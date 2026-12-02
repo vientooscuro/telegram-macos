@@ -385,10 +385,6 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
     private var captureExclusionToken: CaptureExclusionManager.Token?
     private weak var captureExclusionWindow: NSWindow?
     private var isCaptureProtected: Bool = false
-    private var isCopyProtected = false
-    private var isProtectionVisible = false
-    private var copyProtectionToken: CaptureExclusionManager.Token?
-    private weak var copyProtectionWindow: NSWindow?
     var pendingDictation: Bool = false
 
     private let hasScheduledMessagesDisposable = MetaDisposable()
@@ -1363,15 +1359,12 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
         
         
         let isSavedMessagesThread = self.mode.isSavedMessagesThread
-        genericView.updateCopyProtection(true)
         let copyProtectionEnabled = self.peerView.get()
         |> map { view -> Bool in
-            if isSavedMessagesThread {
-                return false
-            }
-            guard let view = view as? PeerView,
+            guard !isSavedMessagesThread,
+                  let view = view as? PeerView,
                   let peer = view.peers[view.peerId] else {
-                return true
+                return false
             }
             if let cachedUserData = view.cachedData as? CachedUserData {
                 return cachedUserData.flags.contains(.copyProtectionEnabled) || cachedUserData.flags.contains(.myCopyProtectionEnabled)
@@ -1381,7 +1374,7 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
         |> distinctUntilChanged
         |> deliverOnMainQueue
         presentationDisposable.add(copyProtectionEnabled.start(next: { [weak self] enabled in
-            self?.updateCopyProtection(enabled)
+            self?.genericView.updateCopyProtection(enabled)
         }))
 
         let currentAccountPeer = self.context.account.postbox.loadedPeerWithId(self.context.account.peerId)
@@ -9992,8 +9985,6 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
             return
         }
         didCleanup = true
-        genericView.updateCopyProtection(isCopyProtected)
-        removeCopyProtectionExclusion()
         cancelAlwaysUseAIRequest()
         alwaysUseAIRequestDisposable.dispose()
         alwaysUseAISettingsDisposable.dispose()
@@ -10195,43 +10186,11 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
     public override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         isAnalyticsVisible = false
-        isProtectionVisible = false
         resetReadingSpace()
-        genericView.updateCopyProtection(isCopyProtected)
-        removeCopyProtectionExclusion()
-        removeCaptureExclusion()
+        DispatchQueue.main.async { [weak self] in
+            self?.removeCaptureExclusion()
+        }
         LoomCaches.relieveAllocatorSoon()
-    }
-
-    private func updateCopyProtection(_ enabled: Bool) {
-        isCopyProtected = enabled
-        genericView.updateCopyProtection(enabled)
-        if enabled {
-            applyCopyProtectionExclusion()
-        } else {
-            removeCopyProtectionExclusion()
-        }
-    }
-
-    private func applyCopyProtectionExclusion() {
-        guard isCopyProtected, isProtectionVisible else { return }
-        if let window = self.window, copyProtectionWindow !== window {
-            genericView.updateCopyProtection(true)
-            removeCopyProtectionExclusion()
-            copyProtectionToken = accountCaptureExclusionManager(for: context)?.addRequiredWindowExclusion(for: window)
-            if copyProtectionToken != nil {
-                copyProtectionWindow = window
-            }
-        }
-        genericView.updateCopyProtection(copyProtectionToken == nil)
-    }
-
-    private func removeCopyProtectionExclusion() {
-        if let token = copyProtectionToken, let window = copyProtectionWindow {
-            accountCaptureExclusionManager(for: context)?.removeExclusion(token, for: window)
-        }
-        copyProtectionToken = nil
-        copyProtectionWindow = nil
     }
 
     private func updateCaptureExclusion(_ isProtected: Bool) {
@@ -10785,8 +10744,6 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
             NewsRecommendationVisit.enterChannel(in: self.context.window, visit: self.newsRecommendationVisit)
         }
         super.viewWillAppear(animated)
-        isProtectionVisible = true
-        applyCopyProtectionExclusion()
         removeOffscreenAppearAnimationsBeforeCommit()
         
 
@@ -10798,7 +10755,6 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.applyCaptureExclusionIfNeeded()
-            self.applyCopyProtectionExclusion()
             if self.genericView.window === self.context.window, self.navigationController?.controller === self, !hasModals(self.context.window) {
                 _ = self.context.window.makeFirstResponder(self.firstResponder())
             }

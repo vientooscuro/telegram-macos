@@ -255,8 +255,9 @@ extension ChatControllerView {
     func updateCopyProtection(_ enabled: Bool) {
         guard isCopyProtectionEnabled != enabled else { return }
         isCopyProtectionEnabled = enabled
-        isHidden = enabled
-        header.updateCopyProtection(false)
+        CaptureProtectedMask.update(on: history.view, enabled: enabled)
+        CaptureProtectedMask.update(on: floatingPhotosView, enabled: enabled)
+        header.updateCopyProtection(enabled)
     }
 
     var headerState: ChatHeaderState {
@@ -1882,6 +1883,10 @@ public class ChatControllerView : View, ChatInputDelegate {
         }
         inputView.updateFloatingColumnAnchor(floatingColumnAnchor, transition: transition)
         transition.updateFrame(view: floatingPhotosView, frame: history.frame)
+        if isCopyProtectionEnabled {
+            CaptureProtectedMask.update(on: history.view, enabled: true)
+            CaptureProtectedMask.update(on: floatingPhotosView, enabled: true)
+        }
 
         if let toasterView = self.toasterView {
             transition.updateFrame(view: toasterView, frame: toasterRect)
