@@ -555,7 +555,7 @@ class SharedAccountContext {
                     }
                     
                     if self.activeAccountsValue!.primary == nil && self.activeAccountsValue!.currentAuth == nil {
-                        self.beginNewAuth(testingEnvironment: ApiEnvironment.isolatedTestProfile != nil)
+                        self.beginNewAuth(testingEnvironment: false)
                     }
                     
                     if (authAccount != nil || self.activeAccountsValue!.primary != nil) && !self.cleaningUpAccounts {
