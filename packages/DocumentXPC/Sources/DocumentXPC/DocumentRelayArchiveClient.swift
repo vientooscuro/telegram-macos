@@ -1,0 +1,134 @@
+import Foundation
+
+public enum DocumentRelayArchiveFailure: Error, Equatable {
+    case invalidConfiguration
+    case unauthorized
+    case serverStatus(Int)
+    case invalidResponse
+    case responseTooLarge
+    case transport
+}
+
+public struct DeletedArchiveRelayClient {
+    private let origin: URL
+    private let documentClient: DocumentClient
+    private let callbackQueue: DispatchQueue
+
+    public init(origin: URL, documentClient: DocumentClient = .fast, callbackQueue: DispatchQueue = .main) {
+        self.origin = origin
+        self.documentClient = documentClient
+        self.callbackQueue = callbackQueue
+    }
+
+    @discardableResult
+    public func fetchPage(token: String, accountId: Int64, peer: DocumentRelayArchivePeer, limit: Int = 200, offset: Int, completion: @escaping (Result<DocumentRelayArchivePage, DocumentRelayArchiveFailure>) -> Void) -> DocumentCancellation {
+        let cancellation = DocumentCancellation()
+        let deliver: (Result<DocumentRelayArchivePage, DocumentRelayArchiveFailure>) -> Void = { result in
+            callbackQueue.async {
+                if !cancellation.isCancelled {
+                    completion(result)
+                }
+            }
+        }
+        guard let request = DocumentRelayArchiveRequest.make(origin: origin, token: token, accountId: accountId, peer: peer, limit: limit, offset: offset) else {
+            deliver(.failure(.invalidConfiguration))
+            return cancellation
+        }
+        let loader = DocumentRelayArchiveLoader { result in
+            guard !cancellation.isCancelled else { return }
+            switch result {
+            case let .failure(error):
+                deliver(.failure(error))
+            case let .success(data):
+                let parse = documentClient.parseNative(data: data, kind: DocumentNativeKind.relayArchive.rawValue, validate: {
+                    DocumentRelayArchiveWire.decode($0) != nil
+                }, completion: { reply in
+                    guard let page = reply.flatMap(DocumentRelayArchiveWire.decode), page.acceptsCursor(offset: offset, limit: limit) else {
+                        deliver(.failure(.invalidResponse))
+                        return
+                    }
+                    deliver(.success(page))
+                })
+                cancellation.install { parse.cancel() }
+            }
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.urlCredentialStorage = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.timeoutIntervalForResource = 90
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        let session = URLSession(configuration: config, delegate: loader, delegateQueue: queue)
+        let task = session.dataTask(with: request)
+        cancellation.install { [weak session] in session?.invalidateAndCancel() }
+        task.resume()
+        return cancellation
+    }
+}
+
+final class DocumentRelayArchiveLoader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let completion: (Result<Data, DocumentRelayArchiveFailure>) -> Void
+    private var data = Data()
+    private var isAccepted = false
+    private var failure: DocumentRelayArchiveFailure?
+
+    init(completion: @escaping (Result<Data, DocumentRelayArchiveFailure>) -> Void) {
+        self.completion = completion
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        failure = .invalidResponse
+        completionHandler(nil)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        if failure == nil {
+            if let response = response as? HTTPURLResponse {
+                switch response.statusCode {
+                case 401, 403:
+                    failure = .unauthorized
+                case 200 where response.mimeType?.lowercased() == "application/json":
+                    if response.expectedContentLength > Int64(DocumentRelayArchiveWire.maximumInputBytes) {
+                        failure = .responseTooLarge
+                    } else {
+                        isAccepted = true
+                    }
+                case 200:
+                    failure = .invalidResponse
+                default:
+                    failure = .serverStatus(response.statusCode)
+                }
+            } else {
+                failure = .invalidResponse
+            }
+        }
+        completionHandler(isAccepted ? .allow : .cancel)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+        guard failure == nil else { return }
+        guard chunk.count <= DocumentRelayArchiveWire.maximumInputBytes - data.count else {
+            failure = .responseTooLarge
+            data.removeAll(keepingCapacity: false)
+            dataTask.cancel()
+            return
+        }
+        data.append(chunk)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        session.finishTasksAndInvalidate()
+        if let failure {
+            completion(.failure(failure))
+        } else if error != nil {
+            completion(.failure(.transport))
+        } else if isAccepted, !data.isEmpty {
+            completion(.success(data))
+        } else {
+            completion(.failure(.invalidResponse))
+        }
+        data.removeAll(keepingCapacity: false)
+    }
+}

@@ -37,6 +37,9 @@ public enum DocumentNativeParser {
         case .boundedImage:
             guard let input = DocumentWire.decode(DocumentFaviconInput.self, data: data) else { return nil }
             return DocumentParser.renderBoundedReply(input)
+        case .relayArchive:
+            guard surface == nil else { return nil }
+            return DocumentRelayArchiveParser.parse(data)
         case nil:
             return nil
         }

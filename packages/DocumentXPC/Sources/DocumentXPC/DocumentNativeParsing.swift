@@ -5,6 +5,7 @@ public enum DocumentNativeKind: Int32 {
     case contact = 1, passport, phone, favicon, wallpaper, sizedImage, receivedPDFPreview
     case preparedSVG
     case boundedImage
+    case relayArchive
 }
 
 public struct DocumentContact: Codable {
