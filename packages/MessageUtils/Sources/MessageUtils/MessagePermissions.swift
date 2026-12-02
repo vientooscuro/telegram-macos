@@ -62,7 +62,7 @@ public func canDeleteMessage(_ message:Message, account:Account, chatLocation: C
 public func canForwardMessage(_ sourceMessage: Message, chatInteraction: any MessagePermissionSource) -> Bool {
     let message = messageForForwarding(sourceMessage)
 
-    if let attribute = message.attributes.first(where: { $0 is EphemeralMessageAttribute }) as? EphemeralMessageAttribute, attribute.isForwardingDisabled {
+    if !ForkAyuForwardSettings.enabled, let attribute = message.attributes.first(where: { $0 is EphemeralMessageAttribute }) as? EphemeralMessageAttribute, attribute.isForwardingDisabled {
         return false
     }
         
@@ -85,7 +85,7 @@ public func canForwardMessage(_ sourceMessage: Message, chatInteraction: any Mes
     }
     
     
-    if message.consumableContent != nil, let autoclear = message.autoclearTimeout, autoclear.timeout <= 60 || autoclear.timeout == viewOnceTimeout {
+    if !ForkAyuForwardSettings.enabled, message.consumableContent != nil, let autoclear = message.autoclearTimeout, autoclear.timeout <= 60 || autoclear.timeout == viewOnceTimeout {
         return false
     }
     
@@ -98,7 +98,7 @@ public func canForwardMessage(_ sourceMessage: Message, chatInteraction: any Mes
     if message.adAttribute != nil {
         return false
     }
-    if message.isCopyProtected(cachedData: chatInteraction.permissionCachedData) {
+    if !ForkAyuForwardSettings.enabled && message.isCopyProtected(cachedData: chatInteraction.permissionCachedData) {
         return false
     }
 
@@ -106,18 +106,18 @@ public func canForwardMessage(_ sourceMessage: Message, chatInteraction: any Mes
         return false
     }
     
-    if let peer = message.peers[message.id.peerId] as? TelegramGroup {
+    if !ForkAyuForwardSettings.enabled, let peer = message.peers[message.id.peerId] as? TelegramGroup {
         if peer.flags.contains(.copyProtectionEnabled) {
             return false
         }
     }
-    if let peer = message.peers[message.id.peerId] as? TelegramChannel {
+    if !ForkAyuForwardSettings.enabled, let peer = message.peers[message.id.peerId] as? TelegramChannel {
         if peer.flags.contains(.copyProtectionEnabled) {
             return false
         }
     }
     
-    if let peer = message.peers[message.id.peerId] as? TelegramUser {
+    if !ForkAyuForwardSettings.enabled, let peer = message.peers[message.id.peerId] as? TelegramUser {
         if peer.isUser, let timer = message.autoremoveAttribute {
             if timer.timeout <= 60 {
                 return false;

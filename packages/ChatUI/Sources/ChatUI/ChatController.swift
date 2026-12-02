@@ -1367,7 +1367,7 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
                 return false
             }
             if let cachedUserData = view.cachedData as? CachedUserData {
-                return cachedUserData.flags.contains(.copyProtectionEnabled) || cachedUserData.flags.contains(.myCopyProtectionEnabled)
+                return !ForkCopyProtectionBypass.enabled && (cachedUserData.flags.contains(.copyProtectionEnabled) || cachedUserData.flags.contains(.myCopyProtectionEnabled))
             }
             return peer.isCopyProtectionEnabled
         }
