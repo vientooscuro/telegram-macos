@@ -22,6 +22,24 @@ import TelegramTheme
 import TelegramUtils
 import TGUIKit
 
+private enum GalleryDoubleClickSeek {
+    static let intervals = [0, 5, 10, 15, 30]
+    private static let key = "GalleryDoubleClickSeekSeconds"
+
+    static var seconds: Int {
+        get {
+            guard let value = UserDefaults.standard.object(forKey: key) as? Int,
+                  intervals.contains(value) else {
+                return 15
+            }
+            return value
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: key)
+        }
+    }
+}
+
 final class GalleryVideoImages: LoomImageSource {
     private static let ratePrefix = "galleryVideo:rate:"
     private static let previewPrefix = "galleryVideo:preview:"
@@ -190,14 +208,7 @@ final class GalleryVideoLoomLibrary {
         }
         libraries.implementAction("galleryVideo.seek") { [self] args, _ in
             guard let target = args.first?.asDouble else { return }
-            if let status = currentStatus {
-                let clamped = min(max(0, target), status.duration)
-                let updated = status.withUpdatedTimestamp(clamped)
-                onStatusUpdated?(updated)
-                interactions?.rewind(clamped)
-            } else {
-                interactions?.rewind(max(0, target))
-            }
+            seek(to: target)
         }
         libraries.implementAction("galleryVideo.setVolume") { [self] args, _ in
             guard let value = args.first?.asDouble else { return }
@@ -306,6 +317,33 @@ final class GalleryVideoLoomLibrary {
 
     var isPipMode: Bool {
         snapshot["isPipMode"]?.isTruthy == true
+    }
+
+    func handleDoubleClick(at point: NSPoint, playerBounds: NSRect) -> Bool {
+        let interval = GalleryDoubleClickSeek.seconds
+        guard interval > 0,
+              !isPipMode,
+              let status = currentStatus, status.duration > 0,
+              interactions != nil, playerBounds.contains(point) else {
+            return false
+        }
+        let offset = Double(interval) * (point.x < playerBounds.midX ? -1 : 1)
+        var timestamp = status.timestamp
+        if case .playing = status.status, status.generationTimestamp > 0 {
+            timestamp += max(0, CACurrentMediaTime() - status.generationTimestamp) * status.baseRate
+        }
+        seek(to: timestamp + offset)
+        return true
+    }
+
+    private func seek(to target: Double) {
+        if let status = currentStatus {
+            let clamped = min(max(0, target), status.duration)
+            onStatusUpdated?(status.withUpdatedTimestamp(clamped))
+            interactions?.rewind(clamped)
+        } else {
+            interactions?.rewind(max(0, target))
+        }
     }
 
     func insideControls(in container: NSView, at point: NSPoint) -> Bool {
@@ -596,8 +634,8 @@ final class GalleryVideoLoomLibrary {
             case .auto:
                 iconKey = "auto"
                 assetName = "Icon_VideoSettings_Auto"
-            case let .quality(size):
-                if roundToStandardQuality(size: size) >= 720 {
+            case .quality, .highest, .lowest:
+                if roundToStandardQuality(size: quality.current) >= 720 {
                     iconKey = "hd"
                     assetName = "Icon_VideoSettings_HD"
                 } else {
@@ -653,21 +691,33 @@ final class GalleryVideoLoomLibrary {
 
         menu.addItem(ContextSeparatorItem())
 
-        if let mediaPlayer, let quality = mediaPlayer.videoQualityState() {
-            menu.addItem(ContextMenuItem(L.video.qualityAuto, handler: { [weak self, weak mediaPlayer] in
-                FastSettings.videoQuality = .auto
-                mediaPlayer?.setVideoQuality(.auto)
-                self?.refreshOptions()
-            }, state: quality.preferred == .auto ? .on : nil))
-
-            for value in quality.available {
-                menu.addItem(ContextMenuItem("\(roundToStandardQuality(size: value))p", handler: { [weak self, weak mediaPlayer] in
-                    FastSettings.videoQuality = .quality(value)
-                    mediaPlayer?.setVideoQuality(.quality(value))
-                    self?.refreshOptions()
-                }, state: quality.preferred == .quality(value) ? .on : nil))
+        if let mediaPlayer, let quality = mediaPlayer.videoQualityState(), !quality.available.isEmpty {
+            var options: [(String, UniversalVideoContentVideoQuality)] = [(L.video.qualityAuto, .auto)]
+            if quality.available.count > 1 {
+                options.append((L.video.qualityHighest, .highest))
+                options.append((L.video.qualityLowest, .lowest))
             }
+            options.append(contentsOf: quality.available.map { ("\(roundToStandardQuality(size: $0))p", .quality($0)) })
+            for (title, option) in options {
+                menu.addItem(ContextMenuItem(title, handler: { [weak self, weak mediaPlayer] in
+                    FastSettings.videoQuality = option
+                    mediaPlayer?.setVideoQuality(option)
+                    self?.refreshOptions()
+                }, state: quality.preferred == option ? .on : nil))
+            }
+            menu.addItem(ContextSeparatorItem())
         }
+
+        let seekMenu = ContextMenu(presentation: .current(darkPalette))
+        for interval in GalleryDoubleClickSeek.intervals {
+            let title = interval == 0 ? L.voiceOver.commonOff : L.messageTimer.shortSeconds("\(interval)")
+            seekMenu.addItem(ContextMenuItem(title, handler: {
+                GalleryDoubleClickSeek.seconds = interval
+            }, state: GalleryDoubleClickSeek.seconds == interval ? .on : nil))
+        }
+        let seekItem = ContextMenuItem(L.video.doubleClickSeek)
+        seekItem.submenu = seekMenu
+        menu.addItem(seekItem)
 
         menu.appearance = darkPalette.appearance
         let event = NSApp.currentEvent ?? NSEvent.mouseEvent(

@@ -336,6 +336,7 @@ enum L {
     enum generalSettings {
         static var advancedHeader: String { Localization.translate(key: "GeneralSettings.AdvancedHeader", hash: 0x166d8cdec96a6772) }
         static var bigEmoji: String { Localization.translate(key: "GeneralSettings.BigEmoji", hash: 0x537d4f9c37374ee8) }
+        static var botAPIProfileIDs: String { Localization.translate(key: "GeneralSettings.BotAPIProfileIDs", hash: 0x8dec0e1c45a4951c) }
         static var callSettingsHeader: String { Localization.translate(key: "GeneralSettings.CallSettings.Header", hash: 0x8cdd8660c6c132cb) }
         static var callSettingsText: String { Localization.translate(key: "GeneralSettings.CallSettings.Text", hash: 0x8668b9aa5c60962c) }
         static var chatBackground: String { Localization.translate(key: "GeneralSettings.ChatBackground", hash: 0xf7014d9fff4363d2) }
@@ -351,7 +352,10 @@ enum L {
         static var forceTouchReply: String { Localization.translate(key: "GeneralSettings.ForceTouch.Reply", hash: 0x70ee17a473ba6030) }
         static var inputSettings: String { Localization.translate(key: "GeneralSettings.InputSettings", hash: 0x995df200177f685c) }
         static var interfaceHeader: String { Localization.translate(key: "GeneralSettings.InterfaceHeader", hash: 0xc4d9c8ae1f2da7a1) }
+        static var jumpToStartInChatMenu: String { Localization.translate(key: "GeneralSettings.JumpToStartInChatMenu", hash: 0x3bc005ffe2ab65f3) }
         static var liteMode: String { Localization.translate(key: "GeneralSettings.LiteMode", hash: 0x813d985a800468e9) }
+        static var pinBeyondLimit: String { Localization.translate(key: "GeneralSettings.PinBeyondLimit", hash: 0xf10df6a620437fd0) }
+        static var pinBeyondLimitInfo: String { Localization.translate(key: "GeneralSettings.PinBeyondLimit.Info", hash: 0x9b0e571736ab6ccb) }
         static var previewChatsInfo: String { Localization.translate(key: "GeneralSettings.PreviewChats.Info", hash: 0x79beaeec58c405bc) }
         static var previewChatsText: String { Localization.translate(key: "GeneralSettings.PreviewChats.Text", hash: 0x98d321067dd92f7b) }
         static var sendByCmdEnter: String { Localization.translate(key: "GeneralSettings.SendByCmdEnter", hash: 0x7511f4c70975e9ea) }
@@ -362,11 +366,13 @@ enum L {
         static var showCallsTab: String { Localization.translate(key: "GeneralSettings.ShowCallsTab", hash: 0x1bed0875cdb0837d) }
         static var showContactsTab: String { Localization.translate(key: "GeneralSettings.ShowContactsTab", hash: 0xbcd866e7415f04d6) }
         static var showProfileIdText: String { Localization.translate(key: "GeneralSettings.ShowProfileId.Text", hash: 0x7df58598b6d1e475) }
+        static var showSessionAPIIDs: String { Localization.translate(key: "GeneralSettings.ShowSessionAPIIDs", hash: 0x8f0a9549036acfa1) }
         static var spellingCheckGrammarSpelling: String { Localization.translate(key: "GeneralSettings.Spelling.CheckGrammarSpelling", hash: 0xc38f37218979957d) }
         static var spellingCheckSpellingAutomatically: String { Localization.translate(key: "GeneralSettings.Spelling.CheckSpellingAutomatically", hash: 0xbff98b8164562d9e) }
         static var spellingCheckWhileTyping: String { Localization.translate(key: "GeneralSettings.Spelling.CheckWhileTyping", hash: 0x37c87621dc985e57) }
         static var spellingTitle: String { Localization.translate(key: "GeneralSettings.Spelling.Title", hash: 0xe269f88a5f9624a8) }
         static var statusBarItem: String { Localization.translate(key: "GeneralSettings.StatusBarItem", hash: 0x9e2cca61236d73fb) }
+        static var stripTrackingParameters: String { Localization.translate(key: "GeneralSettings.StripTrackingParameters", hash: 0xa38e8863cbede118) }
     }
 
     enum globalTimer {

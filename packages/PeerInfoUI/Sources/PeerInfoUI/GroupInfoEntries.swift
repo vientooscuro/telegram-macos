@@ -2105,7 +2105,7 @@ func groupInfoEntries<Context: AccountContextProtocol>(view: PeerView, arguments
                 aboutBlock.append(GroupInfoEntry<Context>.addressName(section: GroupInfoSection.desc.rawValue, name: usernames, viewType: .singleItem))
             }
             if FastSettings.canViewPeerId {
-                aboutBlock.append(GroupInfoEntry<Context>.peerId(section: GroupInfoSection.desc.rawValue, value: "\(group.id.id._internalGetInt64Value())", viewType: .singleItem))
+                aboutBlock.append(GroupInfoEntry<Context>.peerId(section: GroupInfoSection.desc.rawValue, value: PeerInfoProfileID.text(group.id), viewType: .singleItem))
             }
 
             loomBlock = applyBlock(aboutBlock)

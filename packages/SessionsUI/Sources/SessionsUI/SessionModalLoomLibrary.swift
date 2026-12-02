@@ -1,6 +1,7 @@
 import Cocoa
 import AlertsUI
 import DateUtils
+import InAppSettings
 import InputDataUI
 import LocalAnimations
 import LoomCore
@@ -164,6 +165,7 @@ enum SessionModalLoomLibrary {
             "device": .string(session.deviceModel),
             "renamedDevice": renamedDevice.map(Value.string) ?? .null,
             "app": .string(session.appName),
+            "apiId": FastSettings.showSessionAPIIDs && session.apiId != 0 ? .string(String(session.apiId)) : .null,
             "version": .string(session.appVersion),
             "platform": .string(session.platform),
             "system": .string(session.systemVersion),

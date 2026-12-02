@@ -239,6 +239,7 @@ enum L {
         static var contextHideAd: String { Localization.translate(key: "Chat.Context.HideAd", hash: 0x1a7672151dd34c36) }
         static var contextInfo: String { Localization.translate(key: "Chat.Context.Info", hash: 0x52f3a72d6060a96d) }
         static var contextInstallWidget: String { Localization.translate(key: "Chat.Context.InstallWidget", hash: 0xbc82c02b2c27f71f) }
+        static var contextJumpToStart: String { Localization.translate(key: "Chat.ContextJumpToStart", hash: 0xed01643b9e8a1b9a) }
         static var contextMenuAddTask: String { Localization.translate(key: "Chat.ContextMenu.AddTask", hash: 0xb9966ff0c0845bb2) }
         static func contextMenuAutoDelete(_ p1: String) -> String { Localization.translate(key: "Chat.ContextMenu.AutoDelete", hash: 0xe195213a396c3205, [p1]) }
         static func contextMessageContainsEmoji(_ p1: Int) -> String { Localization.translate(key: "Chat.Context.Message.ContainsEmoji_other", pluralHashes: .init(zeroHolder: 0xdda4faf36f721bc4, zero: 0x4a5f03a06df57ac7, one: 0x3ecce5c5c98ed434, two: 0x8930177bc7d99c76, few: 0xa1edd7fc9a8b7818, many: 0x7dcc0cf7ca2358e9, other: 0x0fefe974ab818656), [p1]) }

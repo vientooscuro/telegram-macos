@@ -38,6 +38,8 @@ enum L {
     }
 
     enum sessionModal {
+        static var controllerAPIID: String { Localization.translate(key: "SessionModal.Controller.APIID", hash: 0x157c90c4ccf04836) }
+        static func controllerAPIIDText(_ p1: String) -> String { Localization.translate(key: "SessionModal.Controller.APIIDText", hash: 0x0064c1a384e4956d, [p1]) }
         static var controllerConnectionHeader: String { Localization.translate(key: "SessionModal.Controller.ConnectionHeader", hash: 0x30764444667c6e49) }
         static var controllerDeviceHeader: String { Localization.translate(key: "SessionModal.Controller.DeviceHeader", hash: 0xdda2137223d18ada) }
         static var controllerFirstSignedAt: String { Localization.translate(key: "SessionModal.Controller.FirstSignedAt", hash: 0x5802d36f2728810c) }

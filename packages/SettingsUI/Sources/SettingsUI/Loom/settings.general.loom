@@ -6,7 +6,7 @@ meta swipeBackUsesDistanceThreshold = true
 
 import generalSettings
 
-state data = ["ready": false, "liteMode": false, "spellWhileTyping": false, "spellGrammar": false, "spellAuto": false, "emojiReplacements": false, "predictEmoji": true, "bigEmoji": false, "showAssistant": false, "contactsTab": false, "callsTab": false, "statusBar": false, "previewChats": false, "rtf": false, "largePhotos": false, "forceTouch": "", "sending": "enter", "profileId": false] from generalSettings.state()
+state data = ["ready": false, "liteMode": false, "spellWhileTyping": false, "spellGrammar": false, "spellAuto": false, "emojiReplacements": false, "predictEmoji": true, "bigEmoji": false, "showAssistant": false, "contactsTab": false, "callsTab": false, "statusBar": false, "previewChats": false, "rtf": false, "largePhotos": false, "forceTouch": "", "sending": "enter", "profileId": false, "botAPIProfileIDs": false, "showSessionAPIIDs": true, "stripTrackingParameters": true, "pinBeyondLimit": true, "jumpToStartInChatMenu": true] from generalSettings.state()
 
 on toggle(id) { generalSettings.toggle(id) }
 
@@ -107,7 +107,24 @@ SettingsScreen {
         TableHeader(text: l10n("GeneralSettings.CallSettings.Header"))
         Card { LinkRow(title: l10n("GeneralSettings.CallSettings.Text"), id: "calls").onTap { generalSettings.open("calls") } }
         SectionGap()
-        Card { SwitchRow(title: l10n("GeneralSettings.ShowProfileId.Text"), on: data.profileId, id: "profileId") }
+        Card {
+            SwitchRow(title: l10n("GeneralSettings.ShowProfileId.Text"), on: data.profileId, id: "profileId")
+            if data.profileId {
+                RowSeparator()
+                SwitchRow(title: l10n("GeneralSettings.BotAPIProfileIDs"), on: data.botAPIProfileIDs, id: "botAPIProfileIDs")
+            }
+            RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.ShowSessionAPIIDs"), on: data.showSessionAPIIDs, id: "showSessionAPIIDs")
+        }
+        SectionGap()
+        Card {
+            SwitchRow(title: l10n("GeneralSettings.StripTrackingParameters"), on: data.stripTrackingParameters, id: "stripTrackingParameters")
+            RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.JumpToStartInChatMenu"), on: data.jumpToStartInChatMenu, id: "jumpToStartInChatMenu")
+            RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.PinBeyondLimit"), on: data.pinBeyondLimit, id: "pinBeyondLimit")
+        }
+        TableFooter(text: l10n("GeneralSettings.PinBeyondLimit.Info"))
         if data.plugins {
             SectionGap().frame(height: 16)
             TableHeader(text: l10n("Plugins.Title"))

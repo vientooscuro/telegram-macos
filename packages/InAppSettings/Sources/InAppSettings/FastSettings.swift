@@ -404,6 +404,58 @@ public class FastSettings {
         }
     }
 
+    private static let pinBeyondLimitValue = ValuePromise<Bool>(pinBeyondLimit, ignoreRepeated: true)
+
+    public static var pinBeyondLimitChanged: Signal<Bool, NoError> {
+        return pinBeyondLimitValue.get()
+    }
+
+    public static var pinBeyondLimit: Bool {
+        get {
+            return UserDefaults.standard.object(forKey: "kPinBeyondLimit") as? Bool ?? true
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "kPinBeyondLimit")
+            pinBeyondLimitValue.set(newValue)
+        }
+    }
+
+    public static var stripTrackingParameters: Bool {
+        get {
+            return UserDefaults.standard.object(forKey: "kStripTrackingParameters") as? Bool ?? true
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "kStripTrackingParameters")
+        }
+    }
+
+    public static var jumpToStartInChatMenu: Bool {
+        get {
+            return UserDefaults.standard.object(forKey: "kJumpToStartInChatMenu") as? Bool ?? true
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "kJumpToStartInChatMenu")
+        }
+    }
+
+    public static var useBotAPIProfileIDs: Bool {
+        get {
+            return UserDefaults.standard.bool(forKey: "kUseBotAPIProfileIDs")
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "kUseBotAPIProfileIDs")
+        }
+    }
+
+    public static var showSessionAPIIDs: Bool {
+        get {
+            return UserDefaults.standard.object(forKey: "kShowSessionAPIIDs") as? Bool ?? true
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "kShowSessionAPIIDs")
+        }
+    }
+
     public static var newsSkipReadHistory: Bool {
         get {
             return UserDefaults.standard.bool(forKey: "kNewsSkipReadHistory")

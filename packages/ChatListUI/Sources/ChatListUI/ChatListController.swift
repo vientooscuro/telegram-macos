@@ -1048,7 +1048,7 @@ public class ChatListController<Context: AccountContextProtocol> : PeersListCont
 
         
         let hiddenChats = HiddenChatsContext.context(for: context.account)
-        let chatHistoryView: Signal<(ChatListViewUpdate, FilterData, Bool, ChatFolderUpdates?), NoError> = combineLatest(filterSignal |> distinctUntilChanged(isEqual: { lhs, rhs in
+        let chatHistoryView: Signal<(ChatListViewUpdate, FilterData, Bool, ChatFolderUpdates?, EngineChatList), NoError> = combineLatest(filterSignal |> distinctUntilChanged(isEqual: { lhs, rhs in
             return lhs.filter == rhs.filter && lhs.request == rhs.request
         }), hiddenChats.visibility) |> mapToSignal { data, visibility in
             
@@ -1067,13 +1067,21 @@ public class ChatListController<Context: AccountContextProtocol> : PeersListCont
             } else {
                 updates = .single(nil)
             }
-            let signal = combineLatest(archiveState, updates, chatListViewForLocation(chatListLocation: mode.location, location: data.request, filter: filtersHiddenChats ? visibility.apply(to: baseFilter) : baseFilter, account: context.account))
-            return  signal |> map { archiveState, updates, view in
+            let localPins: Signal<[EngineChatList.Item], NoError>
+            if mode == .plain, data.filter == .allChats {
+                localPins = LocalChatPins.items(account: context.account, engine: context.engine)
+            } else {
+                localPins = .single([])
+            }
+            let list = chatListViewForLocation(chatListLocation: mode.location, location: data.request, filter: filtersHiddenChats ? visibility.apply(to: baseFilter) : baseFilter, account: context.account)
+            return combineLatest(archiveState, updates, list, localPins) |> map { archiveState, updates, view, pinnedItems in
                 var view = view
+                let paginationList = filtersHiddenChats ? visibility.apply(to: view.list, archive: archiveState) : view.list
+                view.list = LocalChatPins.merge(pinnedItems.filter { visibility.isVisible($0.renderedPeer.peerId) }, into: view.list)
                 if filtersHiddenChats {
                     view.list = visibility.apply(to: view.list, archive: archiveState)
                 }
-                return (view, data, false, updates)
+                return (view, data, false, updates, paginationList)
             }
         }
         
@@ -1155,7 +1163,7 @@ public class ChatListController<Context: AccountContextProtocol> : PeersListCont
             }
             
 
-            _ = previousChatList.swap(update.list)
+            _ = previousChatList.swap(value.4)
             let showsOnlyAgents = ChatListAgentsFolder.isAgents(filterData.filter)
             var prepare:[(EngineChatList.Item, UIChatAdditionalItem?)] = []
             for value in update.list.items where !showsOnlyAgents {
@@ -1390,7 +1398,7 @@ public class ChatListController<Context: AccountContextProtocol> : PeersListCont
             }
             if update.scroll == nil { appliedLoomTopRequest = nil }
             loomPreparation.prepare(entries.reversed(), width: initialSize.with { $0 }.width, animated: animated, scrollToTop: scrollToTop, makeItem: makeLoomItem)
-            _ = loomPreparedList.swap(update.list)
+            _ = loomPreparedList.swap(value.4)
             return .single(Void())
         }
         
@@ -1723,14 +1731,26 @@ public class ChatListController<Context: AccountContextProtocol> : PeersListCont
             location = .filter(id)
         }
         let engine = context.engine
-        let signal = engine.peers.getPinnedItemIds(location: location) |> mapToSignal { itemIds -> Signal<Bool, NoError> in
+        let usesLocalPins: Bool
+        if mode == .plain, case .group(.root) = location {
+            usesLocalPins = FastSettings.pinBeyondLimit
+        } else {
+            usesLocalPins = false
+        }
+        let localReorder: Signal<Bool, NoError>
+        if usesLocalPins {
+            localReorder = LocalChatPins.reorder(account: context.account, item: itemId, reference: referenceId, down: down)
+        } else {
+            localReorder = .single(false)
+        }
+        let serverReorder = engine.peers.getPinnedItemIds(location: location) |> mapToSignal { itemIds -> Signal<Bool, NoError> in
             guard itemIds.contains(itemId) else {
                 return .single(false)
             }
             var itemIds = itemIds.filter { $0 != itemId }
             if let referenceId, let index = itemIds.firstIndex(of: referenceId) {
                 itemIds.insert(itemId, at: down ? index + 1 : index)
-            } else if down {
+            } else if down || (referenceId != nil && usesLocalPins) {
                 itemIds.append(itemId)
             } else {
                 itemIds.insert(itemId, at: 0)
@@ -1738,7 +1758,9 @@ public class ChatListController<Context: AccountContextProtocol> : PeersListCont
             return engine.peers.reorderPinnedItemIds(location: location, itemIds: itemIds)
         }
         _ = first.swap(true)
-        reorderDisposable.set(signal.start())
+        reorderDisposable.set((localReorder |> mapToSignal { reordered in
+            reordered ? .single(true) : serverReorder
+        }).start())
     }
     
     

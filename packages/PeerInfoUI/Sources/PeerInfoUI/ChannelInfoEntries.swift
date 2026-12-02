@@ -1447,7 +1447,7 @@ func channelInfoEntries<Context: AccountContextProtocol>(view: PeerView, argumen
                 aboutBlock.append(.userName(sectionId: .desc, value: usernames, viewType: .singleItem))
             }
             if FastSettings.canViewPeerId {
-                aboutBlock.append(.peerId(sectionId: .desc, value: "\(channel.id.id._internalGetInt64Value())", viewType: .singleItem))
+                aboutBlock.append(.peerId(sectionId: .desc, value: PeerInfoProfileID.text(channel.id), viewType: .singleItem))
             }
             loomBlock = applyBlock(aboutBlock)
             

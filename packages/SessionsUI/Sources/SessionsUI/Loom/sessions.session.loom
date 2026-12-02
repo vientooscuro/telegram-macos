@@ -152,6 +152,10 @@ Screen {
             SessionDetail(title: l10n("SessionPreview.App"), value: details.app, id: "application",
                 accessory: details.official ? "official" : "", help: details.official ? l10n("SessionModal.Controller.OfficialApp") : "")
             RowSeparator()
+            if details.apiId != nil {
+                SessionDetail(title: l10n("SessionModal.Controller.APIID"), value: details.apiId, id: "api-id", lines: 1)
+                RowSeparator()
+            }
             SessionDetail(title: l10n("SessionModal.Controller.Version"), value: details.version, id: "version", lines: 1)
             RowSeparator()
             SessionDetail(title: l10n("SessionModal.Controller.OS"), value: joined(details.platform, details.system), id: "os", lines: 1)

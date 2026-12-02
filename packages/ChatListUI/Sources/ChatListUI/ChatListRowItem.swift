@@ -1396,7 +1396,6 @@ public class ChatListRowItem: ChatListRow {
             })
         case .chat:
             let location: TogglePeerChatPinnedLocation
-            let itemId: PinnedItemId = .peer(peerId)
             if case .filter = filter {
                 location = .filter(ChatListUIHooks.shared.chatListFilterId(filter))
             } else {
@@ -1404,7 +1403,7 @@ public class ChatListRowItem: ChatListRow {
             }
             let context = context
             
-            _ = (context.engine.peers.toggleItemPinned(location: location, itemId: itemId) |> deliverOnMainQueue).start(next: { result in
+            _ = (LocalChatPins.toggle(account: context.account, engine: context.engine, location: location, peerId: peerId) |> deliverOnMainQueue).start(next: { result in
                 switch result {
                 case .limitExceeded:
                     if context.isPremium {

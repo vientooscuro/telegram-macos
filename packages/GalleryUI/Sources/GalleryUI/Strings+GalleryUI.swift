@@ -91,6 +91,10 @@ enum L {
         static var blockedRiskyFiles: String { Localization.translate(key: "Lockdown.Blocked.RiskyFiles", hash: 0x95b93012f211fcdf) }
     }
 
+    enum messageTimer {
+        static func shortSeconds(_ p1: String) -> String { Localization.translate(key: "MessageTimer.ShortSeconds", hash: 0xee92e36e4ec21595, [p1]) }
+    }
+
     enum peerInfo {
         static var translate: String { Localization.translate(key: "PeerInfo.Translate", hash: 0xc8b050163826da9d) }
     }
@@ -128,7 +132,10 @@ enum L {
     }
 
     enum video {
+        static var doubleClickSeek: String { Localization.translate(key: "Video.DoubleClickSeek", hash: 0xc14377bc39a8cfee) }
         static var qualityAuto: String { Localization.translate(key: "Video.Quality.Auto", hash: 0xf955935bf4734429) }
+        static var qualityHighest: String { Localization.translate(key: "Video.Quality.Highest", hash: 0x9cbdec1cee166784) }
+        static var qualityLowest: String { Localization.translate(key: "Video.Quality.Lowest", hash: 0x385206c643dd9e1f) }
     }
 
     enum voiceOver {
@@ -138,6 +145,7 @@ enum L {
         static var commonFullscreen: String { Localization.translate(key: "VoiceOver.Common.Fullscreen", hash: 0xab71ffc412de99a1) }
         static var commonMute: String { Localization.translate(key: "VoiceOver.Common.Mute", hash: 0x9842d6f6fb72bc0b) }
         static var commonNext: String { Localization.translate(key: "VoiceOver.Common.Next", hash: 0x8cf8e5905ed1a643) }
+        static var commonOff: String { Localization.translate(key: "VoiceOver.Common.Off", hash: 0xa810df38600ae06b) }
         static var commonOptions: String { Localization.translate(key: "VoiceOver.Common.Options", hash: 0xe98848e19e09cbd9) }
         static var commonPhoto: String { Localization.translate(key: "VoiceOver.Common.Photo", hash: 0x492ecd736894577f) }
         static var commonPictureInPicture: String { Localization.translate(key: "VoiceOver.Common.PictureInPicture", hash: 0x98a7991fd1099315) }

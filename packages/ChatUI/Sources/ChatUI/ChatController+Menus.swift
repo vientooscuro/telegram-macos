@@ -21,12 +21,22 @@ extension ChatController {
     func buildChatActionsMenu() -> ContextMenu? {
         let context = self.context
         let chatLocation = self.chatLocation
+        let mode = self.mode
 
         guard !context.isFrozen else {
             return nil
         }
 
         let chatInteraction = self.chatInteraction
+        let jumpToStart: ContextMenuItem?
+        if FastSettings.jumpToStartInChatMenu, mode == .history || mode.isThreadMode || mode.isTopicMode {
+            jumpToStart = ContextMenuItem(L.chat.contextJumpToStart, handler: { [weak chatInteraction] in
+                chatInteraction?.scrollToTheFirst()
+            }, itemImage: MenuAnimation.menu_sort_up.value)
+        } else {
+            jumpToStart = nil
+        }
+
         if let user = chatInteraction.presentation.mainPeer as? TelegramUser,
            let botInfo = user.botInfo,
            botInfo.flags.contains(.hasForum),
@@ -38,6 +48,9 @@ extension ChatController {
                 }
                 self?.genericView.applySearchResponder()
             }, itemImage: MenuAnimation.menu_search.value))
+            if let jumpToStart {
+                menu.addItem(jumpToStart)
+            }
             if botInfo.flags.contains(.forumManagedByUser) {
                 menu.addItem(ContextMenuItem(L.forumTopic.titleCreate, handler: { [weak self] in
                     self?.chatInteraction.updateChatLocationThread(Message.newTopicThreadId)
@@ -51,7 +64,6 @@ extension ChatController {
         }
 
         let menu = ContextMenu(betterInside: true)
-        let mode = self.mode
         var items: [ContextMenuItem] = []
         let peerId = chatLocation.peerId
 
@@ -297,6 +309,10 @@ extension ChatController {
             }, itemImage: MenuAnimation.menu_edit.value))
         case .preview:
             break
+        }
+
+        if let jumpToStart {
+            items.insert(jumpToStart, at: 0)
         }
 
         let sidebarItems = forumSidebarMenuItems()

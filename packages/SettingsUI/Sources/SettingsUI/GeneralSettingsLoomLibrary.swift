@@ -45,6 +45,11 @@ enum GeneralSettingsLoomLibrary {
             "forceTouch": .string(forceTouchId(FastSettings.forceTouchAction)),
             "sending": .string(FastSettings.sendingType == .cmdEnter ? "cmdEnter" : "enter"),
             "profileId": .bool(FastSettings.canViewPeerId),
+            "botAPIProfileIDs": .bool(FastSettings.useBotAPIProfileIDs),
+            "showSessionAPIIDs": .bool(FastSettings.showSessionAPIIDs),
+            "stripTrackingParameters": .bool(FastSettings.stripTrackingParameters),
+            "pinBeyondLimit": .bool(FastSettings.pinBeyondLimit),
+            "jumpToStartInChatMenu": .bool(FastSettings.jumpToStartInChatMenu),
             "plugins": .bool(SettingsPluginHooks.showsInSettings),
         ]
         for (field, key) in spellingKeys {
@@ -102,6 +107,16 @@ enum GeneralSettingsLoomLibrary {
                 FastSettings.sendLargePhotos(!FastSettings.sendLargePhotos)
             case "profileId":
                 FastSettings.canViewPeerId = !FastSettings.canViewPeerId
+            case "botAPIProfileIDs":
+                FastSettings.useBotAPIProfileIDs = !FastSettings.useBotAPIProfileIDs
+            case "showSessionAPIIDs":
+                FastSettings.showSessionAPIIDs = !FastSettings.showSessionAPIIDs
+            case "stripTrackingParameters":
+                FastSettings.stripTrackingParameters = !FastSettings.stripTrackingParameters
+            case "jumpToStartInChatMenu":
+                FastSettings.jumpToStartInChatMenu = !FastSettings.jumpToStartInChatMenu
+            case "pinBeyondLimit":
+                FastSettings.pinBeyondLimit = !FastSettings.pinBeyondLimit
             default:
                 return
             }

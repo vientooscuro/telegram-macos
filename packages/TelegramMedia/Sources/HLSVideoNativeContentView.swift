@@ -113,13 +113,16 @@ public final class HLSVideoNativeContentView: NSView, UniversalVideoContentView 
         self.volume = volume
         self.levels = levels
 
-        var manualLevel: Int?
-        if case let .quality(quality) = initialQuality, let key = HLSVideoContent.qualityKey(keys: levels.map(\.key), initialQuality: .quality(quality)) {
-            manualLevel = levels.firstIndex(where: { $0.key == key })
+        let manualLevel = initialQuality.manualQuality(from: levels.map(\.key)).flatMap { key in
+            levels.firstIndex(where: { $0.key == key })
         }
         if let manualLevel {
             self.preloadLevel = manualLevel
-            self.preferredVideoQuality = .quality(levels[manualLevel].key)
+            if case .quality = initialQuality {
+                self.preferredVideoQuality = .quality(levels[manualLevel].key)
+            } else {
+                self.preferredVideoQuality = initialQuality
+            }
         } else {
             self.preloadLevel = HLSLevels.preloadQualityKey(keys: levels.map(\.key)).flatMap({ key in levels.firstIndex(where: { $0.key == key }) }) ?? 0
         }
@@ -473,15 +476,16 @@ public final class HLSVideoNativeContentView: NSView, UniversalVideoContentView 
     }
 
     public func setVideoQuality(_ videoQuality: UniversalVideoContentVideoQuality) {
-        switch videoQuality {
-        case .auto:
+        if videoQuality == .auto {
             self.preferredVideoQuality = .auto
             self.controller.setManualLevel(nil)
-        case let .quality(quality):
-            if let index = self.levels.firstIndex(where: { $0.key == quality }) {
-                self.preferredVideoQuality = .quality(quality)
-                self.controller.setManualLevel(index)
-            }
+            return
+        }
+        let available = self.levels.indices.filter { !self.controller.isPlaylistRejected(level: $0) }
+        if let key = videoQuality.manualQuality(from: available.map({ self.levels[$0].key })),
+           let index = available.first(where: { self.levels[$0].key == key }) {
+            self.preferredVideoQuality = videoQuality
+            self.controller.setManualLevel(index)
         }
     }
 

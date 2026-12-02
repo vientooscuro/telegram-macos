@@ -234,6 +234,15 @@ public class SVideoView: NSView {
         videoLibrary?.insideControls(in: self, at: convert(windowPoint, from: nil)) ?? false
     }
 
+    func handlePlaybackDoubleClick(_ event: NSEvent) -> Bool {
+        guard event.window === window, event.clickCount == 2, !event.modifierFlags.contains(.control),
+              !containsControls(at: event.locationInWindow) else {
+            return false
+        }
+        let point = mediaPlayer.convert(event.locationInWindow, from: nil)
+        return videoLibrary?.handleDoubleClick(at: point, playerBounds: mediaPlayer.bounds) ?? false
+    }
+
     private var controlsMouseTracking = false
 
     func trackControlsMouse(_ event: NSEvent) -> Bool {

@@ -215,6 +215,7 @@ func searchPeerContextMenuItems(peer: Peer, context: any AccountContextProtocol,
                 canPin: canPin,
                 isMuted: isMuted,
                 isPinned: transaction.getPinnedItemIds(groupId: folders.pinGroupId).contains(.peer(peerId))
+                    || (folders.groupId == .root && LocalChatPins.contains(peerId, transaction: transaction))
             )
             return SearchPeerContextMenuSnapshot(peer: currentPeer, state: state, notificationPeerId: notificationPeerId, folders: folders)
         }

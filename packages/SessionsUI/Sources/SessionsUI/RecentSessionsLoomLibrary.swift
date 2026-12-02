@@ -1,5 +1,6 @@
 import Cocoa
 import DateUtils
+import InAppSettings
 import InputDataUI
 import LocalAnimations
 import Localization
@@ -181,7 +182,10 @@ enum RecentSessionsLoomLibrary {
         func row(_ session: RecentAccountSession, title: String? = nil) -> Value {
             let id = "\(session.hash)"
             sessions[id] = session
-            let app = (session.appName + " " + session.appVersion.prefixWithDots(30) + ", " + session.platform + " " + session.systemVersion).trimmed
+            var app = (session.appName + " " + session.appVersion.prefixWithDots(30) + ", " + session.platform + " " + session.systemVersion).trimmed
+            if FastSettings.showSessionAPIIDs && session.apiId != 0 {
+                app += " · " + L.sessionModal.controllerAPIIDText(String(session.apiId))
+            }
             let date = session.isCurrent ? L.peer.statusOnline : (DateUtils.string(forMessageListDate: session.activityDate) ?? "")
             return .record([
                 "id": .string(id),

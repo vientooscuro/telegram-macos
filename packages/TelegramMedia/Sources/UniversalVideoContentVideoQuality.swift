@@ -13,6 +13,21 @@ import AppKit
 public enum UniversalVideoContentVideoQuality: Equatable {
     case auto
     case quality(Int)
+    case highest
+    case lowest
+
+    func manualQuality(from available: [Int]) -> Int? {
+        switch self {
+        case .auto:
+            return nil
+        case let .quality(quality):
+            return available.sorted().min(by: { abs($0 - quality) < abs($1 - quality) })
+        case .highest:
+            return available.max()
+        case .lowest:
+            return available.min()
+        }
+    }
 }
 
 public protocol UniversalVideoContentView: AnyObject {

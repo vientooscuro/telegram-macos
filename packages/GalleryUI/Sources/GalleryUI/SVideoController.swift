@@ -497,7 +497,10 @@ public class SVideoController: GenericViewController<SVideoView>, PictureInPictu
                 }
             }
             self.updateIdleTimer()
-            return self.genericView.trackControlsMouse(event) ? .invoked : .rejected
+            if self.genericView.trackControlsMouse(event) || (!self.isControlsLimited && !self.pictureInPicture && self.genericView.handlePlaybackDoubleClick(event)) {
+                return .invoked
+            }
+            return .rejected
         }, with: self, for: .leftMouseUp, priority: .modal)
         
         #if DEBUG

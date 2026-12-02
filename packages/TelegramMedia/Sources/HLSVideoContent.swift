@@ -19,12 +19,7 @@ internal extension PixelDimensions {
 
 public enum HLSVideoContent {
     public static func qualityKey(keys: [Int], initialQuality: UniversalVideoContentVideoQuality?) -> Int? {
-        switch initialQuality {
-        case let .quality(quality)?:
-            return keys.sorted().min(by: { abs($0 - quality) < abs($1 - quality) })
-        case .auto?, nil:
-            return HLSLevels.preloadQualityKey(keys: keys)
-        }
+        initialQuality?.manualQuality(from: keys) ?? HLSLevels.preloadQualityKey(keys: keys)
     }
     
     public static func minimizedHLSQuality(file: FileMediaReference, initialQuality: UniversalVideoContentVideoQuality? = nil) -> (playlist: FileMediaReference, file: FileMediaReference)? {

@@ -3166,7 +3166,7 @@ func userInfoEntries<Context: AccountContextProtocol>(view: PeerView, arguments:
             if FastSettings.canViewPeerId, state.editingState == nil {
                 entries.append(UserInfoEntry<Context>.section(sectionId: sectionId))
                 sectionId += 1
-                let peerId = UserInfoEntry<Context>.peerId(sectionId: sectionId, value: "\(user.id.id._internalGetInt64Value())", viewType: .singleItem)
+                let peerId = UserInfoEntry<Context>.peerId(sectionId: sectionId, value: PeerInfoProfileID.text(user.id), viewType: .singleItem)
                 if let rows = PeerInfoLoomRowsEntry.make([peerId], sectionId: sectionId, arguments: arguments) {
                     entries.append(rows)
                 }
