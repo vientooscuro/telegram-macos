@@ -71,6 +71,8 @@ public extension ProxyServerSettings {
             prefix = "socks"
         case .web:
             prefix = "webproxy"
+        case .vless:
+            return ""
         }
         var link: String
         if case .web = self.connection {
@@ -88,7 +90,7 @@ public extension ProxyServerSettings {
             if let password = password {
                 link += "&pass=\(password)"
             }
-        case .web:
+        case .web, .vless:
             break
         }
         return link

@@ -125,6 +125,7 @@ enum DataAndStorageLoomLibrary {
         case .socks5: return L.proxySettings.socks5
         case .mtp: return L.proxySettings.mtp
         case .web: return L.proxySettings.web
+        case .vless: return "VLESS"
         }
     }
 

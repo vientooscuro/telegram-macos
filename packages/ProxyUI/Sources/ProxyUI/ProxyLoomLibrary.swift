@@ -47,6 +47,7 @@ extension ProxyServerSettings {
         case .socks5: return "socks5"
         case .mtp: return "mtp"
         case .web: return "web"
+        case .vless: return "vless"
         }
     }
 
@@ -86,8 +87,8 @@ public enum ProxyType {
 }
 
 private func proxyServerList(_ settings: ProxySettings) -> [ProxyServerSettings] {
-    var list: [ProxyServerSettings] = settings.servers.uniqueElements
-    if let current = settings.effectiveActiveServer, !list.contains(current) {
+    var list: [ProxyServerSettings] = settings.servers.uniqueElements.filter { if case .vless = $0.connection { return false }; return true }
+    if let current = settings.effectiveActiveServer, !current.connection.isVlessProxy, !list.contains(current) {
         list.insert(current, at: 0)
     }
     return list
@@ -151,7 +152,7 @@ private func proxySettingsRecord(_ settings: ProxySettings) -> Value {
     var callsAllowed = true
     if let server = settings.effectiveActiveServer {
         switch server.connection {
-        case .mtp, .web:
+        case .mtp, .web, .vless:
             callsAllowed = false
         default:
             break
@@ -175,6 +176,8 @@ func proxyType(_ connection: ProxyServerConnection) -> ProxyType {
         return .mtp
     case .web:
         return .web
+    case .vless:
+        return .socks5
     }
 }
 
@@ -216,6 +219,8 @@ final class ProxyEditorDraft {
             secretText = String(data: data, encoding: .utf8) ?? ""
         case let .web(data, _):
             secretText = String(data: data, encoding: .utf8) ?? ""
+        case .vless:
+            break
         case let .socks5(user, pass):
             username = user
             passwordText = pass

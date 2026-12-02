@@ -50,7 +50,7 @@ enum ProxyAlertLoomLibrary {
         case let .mtp(secret):
             let value = MTProxySecret.parseData(secret)?.serializeToString() ?? ""
             rows.append(ModalAlertData.TableRow(title: L.proxySettings.secret, value: value))
-        case .web:
+        case .web, .vless:
             break
         }
         rows.append(statusRow(server: server, status: status))
@@ -96,7 +96,7 @@ enum ProxyAlertLoomLibrary {
             settings = MTSocksProxySettings(ip: server.host, port: UInt16(clamping: server.port), username: username, password: password, secret: nil)
         case let .mtp(secret):
             settings = MTSocksProxySettings(ip: server.host, port: UInt16(clamping: server.port), username: nil, password: nil, secret: secret)
-        case .web:
+        case .web, .vless:
             return .single(.notAvailable)
         }
 

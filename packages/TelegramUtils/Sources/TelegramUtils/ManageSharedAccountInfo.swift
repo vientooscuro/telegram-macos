@@ -56,7 +56,7 @@ public func sharedAccountInfos(accountManager: AccountManager<TelegramAccountMan
                     password = passwordValue
                 case let .mtp(secretValue):
                     secret = secretValue
-                case .web:
+                case .web, .vless:
                     return nil
                 }
                 return AccountProxyConnection(host: proxyServer.host, port: proxyServer.port, username: username, password: password, secret: secret)
