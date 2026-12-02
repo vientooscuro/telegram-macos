@@ -1,0 +1,64 @@
+title "Chat.DeletedArchive.Title"
+meta presentation = "modal"
+meta closeButton = true
+meta width = 460
+meta height = 480
+meta analytics = "chat.deleted_archive"
+
+import deletedArchive
+
+state data = ["status": "blocked", "rows": [], "more": false] from deletedArchive.state()
+
+func statusText() = data.status == "blocked" ? l10n("Chat.DeletedArchive.Unavailable") :
+    data.status == "setup" ? l10n("Chat.DeletedArchive.SetupRequired") :
+    data.status == "unauthorized" ? l10n("Chat.DeletedArchive.Unauthorized") :
+    data.status == "failed" ? l10n("Chat.DeletedArchive.Failed") :
+    data.status == "loaded" && count(data.rows) == 0 ? l10n("Chat.DeletedArchive.Empty") : ""
+
+on open(id) {
+    if id == "loadArchivePage" && data.status != "blocked" && data.status != "loading" {
+        deletedArchive.load()
+    } else if id == "cancelArchiveLoad" && data.status == "loading" {
+        deletedArchive.cancel()
+    }
+}
+
+Screen {
+    SectionGap()
+    Footer(l10n("Chat.DeletedArchive.Description"))
+    SectionGap()
+    if data.status != "blocked" {
+        if data.status == "loading" {
+            Card {
+                Row(id: "cancelArchiveLoad") {
+                    RowTitle(l10n("Chat.DeletedArchive.Cancel"), color: "accent")
+                }
+            }
+        } else if data.status != "loaded" || data.more {
+            Card {
+                Row(id: "loadArchivePage") {
+                    RowTitle(data.more ? l10n("Chat.DeletedArchive.LoadMore") : l10n("Chat.DeletedArchive.Load"), color: "accent")
+                }
+            }
+        }
+        if count(data.rows) > 0 {
+            SectionGap()
+            Card {
+                for row, index in data.rows key row.id {
+                    if index > 0 { RowSeparator() }
+                    VStack(spacing: 5, alignment: .leading) {
+                        Text(row.date).font(.body).color(.secondary).lineLimit(1)
+                        if row.text != "" {
+                            Text(row.text).font(.row).color(.text).lineLimit(8)
+                        }
+                    }.padding(h: 14, v: 10).fillWidth()
+                }
+            }
+        }
+    }
+    if statusText() != "" {
+        SectionGap()
+        Footer(statusText())
+    }
+    SectionGap()
+}

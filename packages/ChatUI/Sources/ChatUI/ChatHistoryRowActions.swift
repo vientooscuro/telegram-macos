@@ -65,25 +65,25 @@ extension ChatHistoryRowActions {
         return Self(
             stableId: row.stableId,
             timeDifference: context.timeDifference,
-            isSelectable: row.isSelectable,
+            isSelectable: row.isSelectable && !message.isLocallyDeleted,
             sending: sending,
             isFailed: isFailed,
             resendFailed: resend(interaction),
             reply: { [weak interaction] in
-                guard let interaction, interaction.presentation.canReplyInRestrictedMode,
+                guard !message.isLocallyDeleted, let interaction, interaction.presentation.canReplyInRestrictedMode,
                       ChatCompactVisibilityBadge.allowsReply(message, accountPeerId: interaction.interactionContext.peerId) else { return false }
                 interaction.setupReplyMessage(message, .init(messageId: message.id, quote: nil, innerSubject: nil))
                 return true
             },
             edit: { [weak interaction] in
-                guard let interaction, interaction.presentation.state == .normal || interaction.presentation.state == .editing,
+                guard !message.isLocallyDeleted, let interaction, interaction.presentation.state == .normal || interaction.presentation.state == .editing,
                       !Namespaces.Message.allEphemeral.contains(message.id.namespace), message.activeEphemeralReplacementMessage == nil,
                       canEditMessage(message, chatInteraction: interaction, context: interaction.interactionContext) else { return false }
                 interaction.beginEditingMessage(message)
                 return true
             },
             forward: { [weak interaction] in
-                guard let interaction, !interaction.presentation.isSelecting,
+                guard !message.isLocallyDeleted, let interaction, !interaction.presentation.isSelecting,
                       !ChatCompactVisibilityBadge.hasPrivateNamespace(message) || (!sending && !isFailed),
                       canForwardMessage(message, chatInteraction: interaction) else { return false }
                 interaction.forwardMessagesObserved([message], analyticsContext: interaction.captureAnalyticsContext(sourcePeerId: message.id.peerId), entry: .rowAction)
@@ -113,6 +113,7 @@ extension ChatHistoryRowActions {
     }
 
     static func share(_ message: Message, interaction: ChatInteraction) {
+        guard !message.isLocallyDeleted else { return }
         let context = interaction.interactionContext
         let origin = interaction.captureAnalyticsContext(sourcePeerId: message.id.peerId)
         let presentation = origin.beginPresentation()
@@ -162,7 +163,7 @@ extension ChatHistoryRowActions {
     }
 
     static func reactionIsEligible(for message: Message, entry: ChatHistoryEntry, isPeerSavedMessages: Bool) -> Bool {
-        guard message.peers[message.id.peerId] != nil, message.activeEphemeralReplacementMessage == nil,
+        guard !message.isLocallyDeleted, message.peers[message.id.peerId] != nil, message.activeEphemeralReplacementMessage == nil,
               !entry.isFakeMessage, !isPeerSavedMessages, message.id.namespace == Namespaces.Message.Cloud,
               message.id.peerId.namespace != Namespaces.Peer.SecretChat, message.adAttribute == nil,
               entry.additionalData.updatingMedia == nil, !message.flags.contains(.Unsent),
@@ -184,7 +185,7 @@ extension ChatHistoryRowActions {
             _ = (combineLatest(chatInteraction.getMessages([messageId], false), updatingMedia)
             |> take(1)
             |> deliverOnMainQueue).startStandalone(next: { messages, updatingMedia in
-                guard let current = messages.first,
+                guard let current = messages.first, !current.isLocallyDeleted,
                       canApplyReaction(), updatingMedia[messageId] == nil,
                       !current.flags.contains(.Unsent), !current.flags.contains(.Failed),
                       current.activeEphemeralReplacementMessage == nil,

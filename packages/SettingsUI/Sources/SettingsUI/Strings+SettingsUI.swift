@@ -367,6 +367,8 @@ enum L {
         static var showCallsTab: String { Localization.translate(key: "GeneralSettings.ShowCallsTab", hash: 0x1bed0875cdb0837d) }
         static var showChatCreationDate: String { Localization.translate(key: "GeneralSettings.ShowChatCreationDate", hash: 0xd110794e156884a9) }
         static var showContactsTab: String { Localization.translate(key: "GeneralSettings.ShowContactsTab", hash: 0xbcd866e7415f04d6) }
+        static var showDeletedMessages: String { Localization.translate(key: "GeneralSettings.ShowDeletedMessages", hash: 0xbda5e2f0a97a7cf5) }
+        static var showDeletedMessagesInfo: String { Localization.translate(key: "GeneralSettings.ShowDeletedMessages.Info", hash: 0x18b76adabcbee7c1) }
         static var showMutualContact: String { Localization.translate(key: "GeneralSettings.ShowMutualContact", hash: 0xa02db1061f2eb2c6) }
         static var showOriginalForwardDate: String { Localization.translate(key: "GeneralSettings.ShowOriginalForwardDate", hash: 0x3e4460ece8f04ea3) }
         static var showProfileIdText: String { Localization.translate(key: "GeneralSettings.ShowProfileId.Text", hash: 0x7df58598b6d1e475) }
@@ -921,6 +923,21 @@ enum L {
     enum proxySettings {
         static var addProxy: String { Localization.translate(key: "ProxySettings.AddProxy", hash: 0xd2074b47b313efa3) }
         static var useForCalls: String { Localization.translate(key: "ProxySettings.UseForCalls", hash: 0xd1926bc7d7ad70e4) }
+    }
+
+    enum relayArchiveSettings {
+        static var info: String { Localization.translate(key: "RelayArchiveSettings.Info", hash: 0xfc2f3bb41843035e) }
+        static var invalidOrigin: String { Localization.translate(key: "RelayArchiveSettings.InvalidOrigin", hash: 0x51a3a4ffe10a37d1) }
+        static var invalidToken: String { Localization.translate(key: "RelayArchiveSettings.InvalidToken", hash: 0xb8454a49480b7c9c) }
+        static var keychainError: String { Localization.translate(key: "RelayArchiveSettings.KeychainError", hash: 0xa7f2336078061a28) }
+        static var origin: String { Localization.translate(key: "RelayArchiveSettings.Origin", hash: 0x37fd947acd6ce7b6) }
+        static var originPlaceholder: String { Localization.translate(key: "RelayArchiveSettings.OriginPlaceholder", hash: 0x4440895ad6bc5dc3) }
+        static var remove: String { Localization.translate(key: "RelayArchiveSettings.Remove", hash: 0x786d85b09187b005) }
+        static var removeInfo: String { Localization.translate(key: "RelayArchiveSettings.RemoveInfo", hash: 0x6b07aeae91b5472d) }
+        static var save: String { Localization.translate(key: "RelayArchiveSettings.Save", hash: 0x14a39841895f1b76) }
+        static var title: String { Localization.translate(key: "RelayArchiveSettings.Title", hash: 0x6893e828e3cf37a7) }
+        static var token: String { Localization.translate(key: "RelayArchiveSettings.Token", hash: 0xd5cf97516d058ed5) }
+        static var tokenPlaceholder: String { Localization.translate(key: "RelayArchiveSettings.TokenPlaceholder", hash: 0x1b593b59da838bbf) }
     }
 
     enum searchField {

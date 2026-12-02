@@ -483,6 +483,22 @@ public class FastSettings {
         }
     }
 
+    private static let showDeletedMessagesValue = ValuePromise<Bool>(showDeletedMessages, ignoreRepeated: true)
+
+    public static var showDeletedMessagesChanged: Signal<Bool, NoError> {
+        return showDeletedMessagesValue.get()
+    }
+
+    public static var showDeletedMessages: Bool {
+        get {
+            return UserDefaults.standard.bool(forKey: "kShowDeletedMessages")
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "kShowDeletedMessages")
+            showDeletedMessagesValue.set(newValue)
+        }
+    }
+
     public static var useBotAPIProfileIDs: Bool {
         get {
             return UserDefaults.standard.bool(forKey: "kUseBotAPIProfileIDs")

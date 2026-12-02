@@ -1,0 +1,50 @@
+title "RelayArchiveSettings.Title"
+meta presentation = "modal"
+meta button = "RelayArchiveSettings.Save"
+meta closeButton = true
+meta width = 440
+
+import relayArchiveSettings
+import ui
+
+state data = ["configured": false] from relayArchiveSettings.state()
+state error = ""
+
+on primary() { relayArchiveSettings.save("completed") }
+on completed(result) {
+    if result == "saved" || result == "removed" {
+        ui.done()
+    } else if result == "invalidOrigin" {
+        error = l10n("RelayArchiveSettings.InvalidOrigin")
+    } else if result == "invalidToken" {
+        error = l10n("RelayArchiveSettings.InvalidToken")
+    } else {
+        error = l10n("RelayArchiveSettings.KeychainError")
+    }
+}
+
+Screen {
+    SectionGap()
+    Header(text: l10n("RelayArchiveSettings.Origin"))
+    Card {
+        TextField(l10n("RelayArchiveSettings.OriginPlaceholder"))
+            .secretField("relayArchive.origin").limit(1024).fillWidth().padding(h: 16, v: 10).id("archive_origin")
+    }
+    SectionGap()
+    Header(text: l10n("RelayArchiveSettings.Token"))
+    Card {
+        SecretInputRow(secret: "relayArchive.token", id: "archive_token", placeholder: l10n("RelayArchiveSettings.TokenPlaceholder"), limit: 512)
+    }
+    Footer(text: l10n("RelayArchiveSettings.Info"))
+    if error != "" { Footer(text: error).accessibility(error) }
+    if data.configured {
+        SectionGap()
+        Card {
+            ActionRow(title: l10n("RelayArchiveSettings.Remove"), id: "remove_archive", color: "red").onTap(exclusive: true) {
+                if await ui.confirm(l10n("RelayArchiveSettings.Remove"), l10n("RelayArchiveSettings.RemoveInfo")) {
+                    relayArchiveSettings.remove("completed")
+                }
+            }
+        }
+    }
+}

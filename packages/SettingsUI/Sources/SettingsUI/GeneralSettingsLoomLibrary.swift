@@ -53,6 +53,7 @@ enum GeneralSettingsLoomLibrary {
             "botAPIProfileIDs": .bool(FastSettings.useBotAPIProfileIDs),
             "showSessionAPIIDs": .bool(FastSettings.showSessionAPIIDs),
             "stripTrackingParameters": .bool(FastSettings.stripTrackingParameters),
+            "showDeletedMessages": .bool(FastSettings.showDeletedMessages),
             "pinBeyondLimit": .bool(FastSettings.pinBeyondLimit),
             "jumpToStartInChatMenu": .bool(FastSettings.jumpToStartInChatMenu),
             "plugins": .bool(SettingsPluginHooks.showsInSettings),
@@ -130,6 +131,8 @@ enum GeneralSettingsLoomLibrary {
                 FastSettings.stripTrackingParameters = !FastSettings.stripTrackingParameters
             case "jumpToStartInChatMenu":
                 FastSettings.jumpToStartInChatMenu = !FastSettings.jumpToStartInChatMenu
+            case "showDeletedMessages":
+                FastSettings.showDeletedMessages = !FastSettings.showDeletedMessages
             case "pinBeyondLimit":
                 FastSettings.pinBeyondLimit = !FastSettings.pinBeyondLimit
             default:
@@ -164,6 +167,9 @@ enum GeneralSettingsLoomLibrary {
             case "liteMode": controller = LoomScreens.controller("settings.litemode", context: context)
             case "shortcuts": controller = ShortcutListController(context: context)
             case "calls": controller = LoomScreens.controller("calls.settings", context: context)
+            case "relayArchive":
+                LoomScreens.open("settings.relayarchive", context: context, presentation: .modal)
+                return
             case "plugins":
                 SettingsPluginHooks.open?(context)
                 return

@@ -12,6 +12,8 @@ import SharedCore
 import LocalAnimations
 import TelegramMediaResources
 import MediaDecodeXPC
+import InAppSettings
+import TelegramCore
 
 #if DEBUG || LOOM_BENCH
 LaunchTimeline.start()
@@ -37,6 +39,15 @@ if let profile = ApiEnvironment.isolatedTestProfile, let defaults = UserDefaults
     }
 }
 #endif
+_ = FastSettings.showDeletedMessagesChanged.startStandalone(next: { enabled in
+    _ = MessageSavingBridge.settings.swap(.init(
+        saveDeleted: enabled,
+        saveEdits: false,
+        saveForBots: false,
+        saveMedia: false,
+        proactiveSaveMedia: false
+    ))
+})
 if LockdownMode.restrictImageFormats() { ImageDecodeImageIOPolicy.restrictFormats() }
 
 if let groupURL = ApiEnvironment.legacyContainerURL {

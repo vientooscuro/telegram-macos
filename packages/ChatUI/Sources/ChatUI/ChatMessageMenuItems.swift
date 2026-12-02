@@ -474,6 +474,21 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
         return .complete()
     }
 
+    if message.isLocallyDeleted {
+        guard FastSettings.showDeletedMessages,
+              canShowDeletedMessageInHistory(message, cachedData: chatInteraction.presentation.cachedData) else {
+            return .complete()
+        }
+        let account = chatInteraction.interactionContext.account
+        let id = message.id
+        return .single([ContextMenuItem(L.message.contextDelete, handler: {
+            _ = account.postbox.transaction { transaction in
+                guard transaction.getMessage(id)?.isLocallyDeleted == true else { return }
+                transaction.deleteMessages([id], forEachMedia: nil)
+            }.startStandalone()
+        }, itemMode: .destruct, itemImage: MenuAnimation.menu_delete.value)])
+    }
+
     if message.id.namespace == Namespaces.Message.Local, message.attributes.contains(where: { $0 is TypingDraftMessageAttribute }) {
         return .complete()
     }

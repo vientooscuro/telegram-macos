@@ -47,8 +47,15 @@ final class DocumentRelayArchiveTests: XCTestCase {
         }
     }
 
+    func testSandboxRejectsLegacyAndUnknownArchiveScopes() {
+        let missing = Data(#"{"messages":[],"has_more":false,"next_offset":0}"#.utf8)
+        let unknown = Data(#"{"archive_scope":"legacy","messages":[],"has_more":false,"next_offset":0}"#.utf8)
+        XCTAssertNil(DocumentRelayArchiveParser.parse(missing))
+        XCTAssertNil(DocumentRelayArchiveParser.parse(unknown))
+    }
+
     func testSandboxWirePreservesEmptyPageAndProgress() throws {
-        let empty = Data(#"{"messages":[],"has_more":true,"next_offset":200}"#.utf8)
+        let empty = Data(#"{"archive_scope":"account-v1","messages":[],"has_more":true,"next_offset":200}"#.utf8)
         let reply = try XCTUnwrap(DocumentRelayArchiveParser.parse(empty))
         let page = try XCTUnwrap(DocumentRelayArchiveWire.decode(reply))
         XCTAssertTrue(page.messages.isEmpty)
@@ -58,14 +65,14 @@ final class DocumentRelayArchiveTests: XCTestCase {
     }
 
     func testSandboxPreservesPlainTextAnd64BitSenderAndRejectsMalformedData() throws {
-        let good = Data(#"{"messages":[{"message_id":5,"text":"<tag>","sender_id":4294967297,"date":"2026-01-01T00:00:00.125+00:00","outgoing":false}],"has_more":false,"next_offset":1}"#.utf8)
+        let good = Data(#"{"archive_scope":"account-v1","messages":[{"message_id":5,"text":"<tag>","sender_id":4294967297,"date":"2026-01-01T00:00:00.125+00:00","outgoing":false}],"has_more":false,"next_offset":1}"#.utf8)
         let reply = try XCTUnwrap(DocumentRelayArchiveParser.parse(good))
         let page = try XCTUnwrap(DocumentRelayArchiveWire.decode(reply))
         XCTAssertEqual(page.messages.first?.text, "<tag>")
         XCTAssertEqual(page.messages.first?.senderId, 4_294_967_297)
         XCTAssertEqual(page.messages.first?.date, 1_767_225_600)
         XCTAssertNil(DocumentRelayArchiveWire.decode(reply + Data([0])))
-        let invalid = Data(#"{"messages":[{"message_id":2147483648,"date":"2026-01-01T00:00:00Z"}],"has_more":false,"next_offset":1}"#.utf8)
+        let invalid = Data(#"{"archive_scope":"account-v1","messages":[{"message_id":2147483648,"date":"2026-01-01T00:00:00Z"}],"has_more":false,"next_offset":1}"#.utf8)
         XCTAssertNil(DocumentRelayArchiveParser.parse(invalid))
     }
 }

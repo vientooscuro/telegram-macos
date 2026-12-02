@@ -994,6 +994,12 @@ public enum LoomTelegramLibraries {
         LoomFunction("show", ["screen", "state", "root", "animated", "title", "analytics"], optional: 2, kind: .action, access: .app, summary: "Opens a screen of this Two-Step Verification flow (\"settings.twostep\", \"settings.twostep.entry\" or \"settings.twostep.reset\") with this state through the navigation of whoever opened the flow: root true first goes back to where the flow started (as that caller decides), animated false inserts it without the push animation. title (text) and analytics (an analytics screen id) replace the screen's own."),
     ])
 
+    public static let deletedArchive = LoomLibrary(name: "deletedArchive", summary: "A manual, chat-scoped reader for the configured account archive.", functions: [
+        LoomFunction("state", kind: .source, access: .app, summary: "Observes a temporary archive page in memory. Opening or observing the screen never contacts the relay."),
+        LoomFunction("load", kind: .action, access: .app, summary: "Loads one page after a user press and verifies account and chat access."),
+        LoomFunction("cancel", kind: .action, access: .app, summary: "Cancels the requested archive page."),
+    ])
+
     public static let factCheck = LoomLibrary(name: "factCheck", summary: "Edit the official fact check of the message the screen was opened for (a per-screen library: FactCheckLoomLibrary.make(context:messageId:)).", functions: [
         LoomFunction("save", ["text", "entities"], kind: .action, access: .app, summary: "Sends the updated fact check: the new nonempty text with the entities a RichInputRow reports (records with type, offset and length), plus detected hashtags, as the legacy editor sent messageTextEntities()."),
         LoomFunction("remove", kind: .action, access: .app, summary: "Deletes the message's fact check. Use this when the editor clears an existing fact check and submits it."),
@@ -1987,6 +1993,12 @@ public enum LoomTelegramLibraries {
         LoomFunction("setForceTouch", ["action"], kind: .action, access: .app, summary: "Sets the Force Touch action: reply, edit, forward, react or previewMedia."),
         LoomFunction("setSending", ["key"], kind: .action, access: .app, summary: "Sets the send key: enter or cmdEnter (reports the change to analytics)."),
         LoomFunction("open", ["page"], kind: .action, access: .app, summary: "Pushes a related settings page: liteMode (Power Saving), shortcuts (Keyboard Shortcuts) or calls (Call Settings)."),
+    ])
+
+    public static let relayArchiveSettings = LoomLibrary(name: "relayArchiveSettings", summary: "Local Keychain configuration for manually loading a deleted-message archive.", functions: [
+        LoomFunction("state", kind: .source, access: .app, summary: "Reports whether local archive credentials exist for the current account; never returns credential values."),
+        LoomFunction("save", ["event"], kind: .action, access: .app, summary: "Validates the HTTPS origin and individual account token from native secret fields, and saves them locally without contacting the server."),
+        LoomFunction("remove", ["event"], kind: .action, access: .app, summary: "Removes this account's local archive configuration after confirmation; makes no network request."),
     ])
 
     public static let dataStorage = LoomLibrary(name: "dataStorage", summary: "The Data and Storage settings page of the current account.", functions: [
@@ -3683,6 +3695,7 @@ public enum LoomTelegramLibraries {
         invitePermanent,
         twoStep,
         factCheck,
+        deletedArchive,
         rtmp,
         location,
         channelAdmins,
@@ -3797,6 +3810,7 @@ public enum LoomTelegramLibraries {
         customEmoji,
         dataStorage,
         generalSettings,
+        relayArchiveSettings,
         webSessions,
         installedStickers,
         blockedPeers,

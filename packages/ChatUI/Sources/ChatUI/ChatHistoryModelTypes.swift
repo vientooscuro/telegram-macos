@@ -27,6 +27,7 @@ func chatHistoryContains(_ message: Message, threadId: Int64?, tag: HistoryViewI
 }
 
 func chatHistoryCanSelect(_ message: Message) -> Bool {
+    guard !message.isLocallyDeleted else { return false }
     guard let media = message.media.first else {
         return true
     }

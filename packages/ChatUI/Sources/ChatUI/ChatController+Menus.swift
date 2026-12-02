@@ -314,6 +314,12 @@ extension ChatController {
         if let jumpToStart {
             items.insert(jumpToStart, at: 0)
         }
+        if mode == .history, case .peer = chatLocation, let peer = peerViewMainPeer(peerView),
+           DeletedArchiveLoomLibrary.isAvailable(context: context, peer: peer, cachedData: peerView.cachedData) {
+            items.insert(ContextMenuItem(L.chat.deletedArchiveTitle, handler: {
+                LoomScreens.open("chat.deleted_archive", context: context, native: ["peerId": peerId], presentation: .modal)
+            }, itemImage: MenuAnimation.menu_archive.value), at: 0)
+        }
 
         let sidebarItems = forumSidebarMenuItems()
         if !sidebarItems.isEmpty {

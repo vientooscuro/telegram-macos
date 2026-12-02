@@ -11,6 +11,7 @@ enum DocumentRelayArchiveParser {
             let outgoing: Bool
         }
 
+        let archiveScope: String
         let messages: [Message]
         let hasMore: Bool
         let nextOffset: Int
@@ -21,6 +22,7 @@ enum DocumentRelayArchiveParser {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         guard let page = try? decoder.decode(Page.self, from: data),
+              page.archiveScope == "account-v1",
               page.messages.count <= DocumentRelayArchiveWire.maximumMessages else { return nil }
         let iso = ISO8601DateFormatter()
         let fractional = ISO8601DateFormatter()

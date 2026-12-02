@@ -58,6 +58,9 @@ public enum SettingsLoomScreens {
         LoomScreenRegistry.register("settings.general", bundle: .module) { context, _ in
             GeneralSettingsLoomLibrary.make(context: context)
         }
+        LoomScreenRegistry.register("settings.relayarchive", bundle: .module) { context, _ in
+            RelayArchiveSettingsLoomLibrary.make(context: context)
+        }
         LoomScreenRegistry.register("settings.language", bundle: .module) { context, _ in
             LanguageLoomLibrary.make(context: context)
         }

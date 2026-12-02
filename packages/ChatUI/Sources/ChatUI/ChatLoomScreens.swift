@@ -7,6 +7,10 @@ import TelegramCore
 public enum ChatLoomScreens {
     public static func register() {
         LoomScreenRegistry.register("chat.declinesuggestpost", bundle: .module)
+        LoomScreenRegistry.register("chat.deleted_archive", bundle: .module, makeLibraries: { context, arguments in
+            guard let peerId = arguments.native("peerId", as: PeerId.self) else { return nil }
+            return DeletedArchiveLoomLibrary.make(context: context, peerId: peerId)
+        })
         LoomScreenRegistry.register("chat.edit_post_suggestion", bundle: .module, makeLibraries: { context, arguments in
             guard let peerId = Self.peerId(from: arguments) else {
                 return nil

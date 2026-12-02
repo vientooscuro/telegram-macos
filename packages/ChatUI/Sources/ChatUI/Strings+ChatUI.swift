@@ -300,6 +300,17 @@ enum L {
         static var deleteMessageSuggestedPostHeaderTon: String { Localization.translate(key: "Chat.DeleteMessage.SuggestedPost.Header.Ton", hash: 0x81db49ad4c643eed) }
         static var deleteMessageSuggestedPostInfoStars: String { Localization.translate(key: "Chat.DeleteMessage.SuggestedPost.Info.Stars", hash: 0x6f126f70c55bb7cf) }
         static var deleteMessageSuggestedPostInfoTon: String { Localization.translate(key: "Chat.DeleteMessage.SuggestedPost.Info.Ton", hash: 0xe13f38d5749e441c) }
+        static var deletedArchiveCancel: String { Localization.translate(key: "Chat.DeletedArchive.Cancel", hash: 0x704e5cb622f1b7aa) }
+        static var deletedArchiveDescription: String { Localization.translate(key: "Chat.DeletedArchive.Description", hash: 0x4579a8c187b21c0e) }
+        static var deletedArchiveEmpty: String { Localization.translate(key: "Chat.DeletedArchive.Empty", hash: 0xa75ca91cadf5d46a) }
+        static var deletedArchiveFailed: String { Localization.translate(key: "Chat.DeletedArchive.Failed", hash: 0x18062ad5ba1e159e) }
+        static var deletedArchiveLoad: String { Localization.translate(key: "Chat.DeletedArchive.Load", hash: 0x65a9f436e04c79d2) }
+        static var deletedArchiveLoadMore: String { Localization.translate(key: "Chat.DeletedArchive.LoadMore", hash: 0x8e91b67b0acd564f) }
+        static var deletedArchiveSetupRequired: String { Localization.translate(key: "Chat.DeletedArchive.SetupRequired", hash: 0x798529e7f9f23b7a) }
+        static var deletedArchiveTitle: String { Localization.translate(key: "Chat.DeletedArchive.Title", hash: 0xc68b4ea39298c4a0) }
+        static var deletedArchiveUnauthorized: String { Localization.translate(key: "Chat.DeletedArchive.Unauthorized", hash: 0x230a457655c169b6) }
+        static var deletedArchiveUnavailable: String { Localization.translate(key: "Chat.DeletedArchive.Unavailable", hash: 0x643aa71de24e5ebe) }
+        static var deletedMessageMarker: String { Localization.translate(key: "Chat.DeletedMessageMarker", hash: 0x1515848e2eeec3e7) }
         static var disableAdTooltip: String { Localization.translate(key: "Chat.DisableAd.Tooltip", hash: 0x8a1d62821e909cf4) }
         static var discussionMessageDeleted: String { Localization.translate(key: "Chat.Discussion.MessageDeleted", hash: 0xc222e2537a4b3614) }
         static func downloadLimitText(_ p1: Int) -> String { Localization.translate(key: "Chat.DownloadLimit.Text_other", pluralHashes: .init(zeroHolder: 0x8d553b48fb917f7e, zero: 0x99a23775bad20303, one: 0x82da991f93107751, two: 0x53d32ba3c0bed537, few: 0x1e608f8ad214ccc4, many: 0xf9de5ef9c635d976, other: 0xe27d59d7f8b96a1b), [p1]) }
