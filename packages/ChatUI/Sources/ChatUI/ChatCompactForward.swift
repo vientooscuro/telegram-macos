@@ -1,6 +1,7 @@
 import Cocoa
 import ChatHistoryModel
 import DateUtils
+import InAppSettings
 import Localization
 import MessageUtils
 import Postbox
@@ -161,14 +162,18 @@ enum ChatCompactForward {
         forward.author == nil && forward.source == nil
     }
 
-    static func source(_ message: Message, presentation: TelegramPresentationTheme, incoming: Bool, hasBubble: Bool = true) -> Source? {
+    private static func hiddenSource(_ message: Message, presentation: TelegramPresentationTheme, incoming: Bool,
+                                     hasBubble: Bool, originalDate: String?) -> Source? {
         guard let name = message.forwardInfo?.authorSignature, supportsHiddenName(message) else { return nil }
         let color = !hasBubble ? presentation.colors.grayText : incoming ? presentation.chat.linkColor(true, true) : presentation.chat.grayText(false, true)
-        return .init(string: .initialize(string: L.chat.bubblesForwardedFromNew(name), color: color, font: .normal(.short)))
+        let title = L.chat.bubblesForwardedFromNew(name)
+        let string = originalDate.map { title + ", " + $0 } ?? title
+        return .init(string: .initialize(string: string, color: color, font: .normal(.short)))
     }
 
     static func source(_ message: Message, entry: ChatHistoryEntry, interaction: ChatInteraction,
-                       presentation: TelegramPresentationTheme, incoming: Bool, hasBubble: Bool = true) -> Source? {
+                       presentation: TelegramPresentationTheme, incoming: Bool, hasBubble: Bool = true,
+                       showsOriginalDate: Bool = FastSettings.showOriginalForwardDate) -> Source? {
         if let story = story(message, entry: entry, interaction: interaction, presentation: presentation, incoming: incoming) {
             return story
         }
@@ -176,7 +181,14 @@ enum ChatCompactForward {
               case let .MessageEntry(_, _, _, renderType, itemType, forwardType, _) = entry else { return nil }
         let isList = renderType == .list
         if forward.psaType != nil, isList { return nil }
-        if !isList, let hidden = source(message, presentation: presentation, incoming: incoming, hasBubble: hasBubble) { return hidden }
+        let originalDate: String? = if showsOriginalDate, forward.psaType == nil, forward.date > 0 {
+            DateSelectorUtil.mediaMediumDate.string(from: Date(timeIntervalSince1970: TimeInterval(forward.date)))
+        } else {
+            nil
+        }
+        if !isList, let hidden = hiddenSource(message, presentation: presentation, incoming: incoming, hasBubble: hasBubble, originalDate: originalDate) {
+            return hidden
+        }
         let linkColor = forward.psaType != nil ? presentation.chat.greenUI(incoming, true) : presentation.chat.linkColor(incoming, !isList)
         let title: String
         let link: Any?
@@ -215,7 +227,7 @@ enum ChatCompactForward {
             let range = text.append(string: title, color: linkColor, font: forward.author == nil && forward.source?.isChannel != true ? .normal(.text) : .medium(.text))
             if let link { text.addAttribute(.link, value: link, range: range) }
             _ = text.append(string: " ")
-            _ = text.append(string: DateUtils.string(forLastSeen: forward.date), color: presentation.colors.grayText, font: .normal(.short))
+            _ = text.append(string: originalDate ?? DateUtils.string(forLastSeen: forward.date), color: presentation.colors.grayText, font: .normal(.short))
             let heading = kind == .full || kind == .short
                 ? ChatCompactChrome.line(.initialize(string: L.messages.forwardHeader, color: presentation.colors.grayText, font: .normal(.text)), interactions: TextViewInteractions())
                 : nil
@@ -248,6 +260,9 @@ enum ChatCompactForward {
                     photo = (author, range)
                 }
             }
+        }
+        if let originalDate {
+            _ = text.append(string: ", " + originalDate, color: !hasBubble ? presentation.colors.grayText : presentation.chat.grayText(incoming, true), font: .normal(.short))
         }
         return Source(string: text, photo: photo, hasLink: link != nil && range.location != NSNotFound, psa: forward.psaType != nil)
     }

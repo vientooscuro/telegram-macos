@@ -1508,6 +1508,7 @@ enum UserInfoEntry<Context: AccountContextProtocol>: PeerInfoEntry {
     case phoneNumber(sectionId:Int, index: Int, value: PhoneNumberWithLabel, canCopy: Bool, viewType: PeerInfoViewType)
     case notes(sectionId:Int, index: Int, value: CachedUserData.Note, viewType: PeerInfoViewType)
     case peerId(sectionId:Int, value: String, viewType: PeerInfoViewType)
+    case profileDiagnostic(sectionId: Int, value: PeerInfoProfileDiagnostic, viewType: PeerInfoViewType)
     case userName(sectionId:Int, value: [UserInfoAddress], viewType: PeerInfoViewType)
     case verifiedInfo(sectionId: Int, value: PeerVerification, viewType: PeerInfoViewType)
     case businessLocation(sectionId:Int, peer: EnginePeer, businessLocation: TelegramBusinessLocation, viewType: PeerInfoViewType)
@@ -1592,6 +1593,8 @@ enum UserInfoEntry<Context: AccountContextProtocol>: PeerInfoEntry {
             return viewType
         case .peerId(_, _, let viewType):
             return viewType
+        case .profileDiagnostic(_, _, let viewType):
+            return viewType
         case .userName(_, _, let viewType):
             return viewType
         case .verifiedInfo(_, _, let viewType):
@@ -1675,6 +1678,7 @@ enum UserInfoEntry<Context: AccountContextProtocol>: PeerInfoEntry {
         case let .userName(sectionId, value, _): return .userName(sectionId: sectionId, value: value, viewType: viewType)
         case let .verifiedInfo(sectionId, value, _): return .verifiedInfo(sectionId: sectionId, value: value, viewType: viewType)
         case let .peerId(sectionId, value, _): return .peerId(sectionId: sectionId, value: value, viewType: viewType)
+        case let .profileDiagnostic(sectionId, value, _): return .profileDiagnostic(sectionId: sectionId, value: value, viewType: viewType)
         case let .businessLocation(sectionId, peer, location, _): return .businessLocation(sectionId: sectionId, peer: peer, businessLocation: location, viewType: viewType)
         case let .businessHours(sectionId, peer, businessHours, revealed, displayMyZone, _): return .businessHours(sectionId: sectionId, peer: peer, businessHours: businessHours, revealed: revealed, displayMyZone: displayMyZone, viewType: viewType)
         case let .reportReaction(sectionId, value, _): return .reportReaction(sectionId: sectionId, value: value, viewType: viewType)
@@ -1984,6 +1988,13 @@ enum UserInfoEntry<Context: AccountContextProtocol>: PeerInfoEntry {
             default:
                 return false
             }
+        case let .profileDiagnostic(sectionId, value, viewType):
+            switch entry {
+            case .profileDiagnostic(sectionId, value, viewType):
+                return true
+            default:
+                return false
+            }
         case let .businessLocation(sectionId, peer, location, viewType):
             switch entry {
             case .businessLocation(sectionId, peer: peer, businessLocation: location, viewType):
@@ -2192,6 +2203,8 @@ enum UserInfoEntry<Context: AccountContextProtocol>: PeerInfoEntry {
             return 125
         case .peerId:
             return 126
+        case let .profileDiagnostic(_, value, _):
+            return 190 + value.stableIndex
         case .notes:
             return 127
         case .businessHours:
@@ -2301,6 +2314,8 @@ enum UserInfoEntry<Context: AccountContextProtocol>: PeerInfoEntry {
             return (sectionId * 1000) + stableIndex
         case let .peerId(sectionId, _, _):
             return (sectionId * 1000) + 126
+        case let .profileDiagnostic(sectionId, _, _):
+            return (sectionId * 1000) + stableIndex
         case let .businessHours(sectionId, _, _, _, _, _):
             return (sectionId * 1000) + stableIndex
         case let .businessLocation(sectionId, _, _, _):
@@ -2594,6 +2609,8 @@ enum UserInfoEntry<Context: AccountContextProtocol>: PeerInfoEntry {
             }, linkInteractions: interactions, qrCode: { control in
                 arguments.openQrStudio(from: control)
             })
+        case let .profileDiagnostic(_, value, viewType):
+            return value.item(initialSize, stableId: stableId.hashValue, viewType: viewType, arguments: arguments)
         case let .peerId(_, value, viewType):
             return  TextAndLabelItem(initialSize, stableId: stableId.hashValue, label: "PEER ID", copyMenuText: L.text.copyText, text: value, context: arguments.context, viewType: viewType, profileStyle: true, canCopy: true, _copyToClipboard: {
                 arguments.copy(value)
@@ -3163,11 +3180,20 @@ func userInfoEntries<Context: AccountContextProtocol>(view: PeerView, arguments:
                 
             }
             
-            if FastSettings.canViewPeerId, state.editingState == nil {
-                entries.append(UserInfoEntry<Context>.section(sectionId: sectionId))
-                sectionId += 1
-                let peerId = UserInfoEntry<Context>.peerId(sectionId: sectionId, value: PeerInfoProfileID.text(user.id), viewType: .singleItem)
-                if let rows = PeerInfoLoomRowsEntry.make([peerId], sectionId: sectionId, arguments: arguments) {
+            if state.editingState == nil {
+                let diagnosticSectionId = sectionId + 1
+                var diagnostics: [UserInfoEntry<Context>] = []
+                if FastSettings.canViewPeerId {
+                    diagnostics.append(.peerId(sectionId: diagnosticSectionId, value: PeerInfoProfileID.text(user.id), viewType: .singleItem))
+                }
+                if arguments.peerId.namespace != Namespaces.Peer.SecretChat {
+                    diagnostics.append(contentsOf: PeerInfoProfileDiagnostic.values(for: user, accountPeerID: arguments.context.peerId).map {
+                        .profileDiagnostic(sectionId: diagnosticSectionId, value: $0, viewType: .singleItem)
+                    })
+                }
+                if let rows = PeerInfoLoomRowsEntry.make(diagnostics, sectionId: diagnosticSectionId, arguments: arguments) {
+                    entries.append(UserInfoEntry<Context>.section(sectionId: sectionId))
+                    sectionId = diagnosticSectionId
                     entries.append(rows)
                 }
             }

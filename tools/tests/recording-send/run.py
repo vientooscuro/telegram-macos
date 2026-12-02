@@ -18,8 +18,9 @@ def block(source, marker):
 core = read('ChatRecordingState', 'MediaRecorderUI')
 ui = read('ChatInputRecordingView', 'ChatUI')
 methods = ['public func updateTrimRange', 'public var isTrimmed', 'public var pendingTrimRange', 'public final func applyTrimAndResume', 'public final func send', 'public final func cancel']
-if not args.baseline: methods.append('private func completeSubmission')
+if not args.baseline: methods.extend(['private func completeSubmission', 'private func submitRecording', 'final func pauseAtDurationLimitIfNeeded'])
 core_methods = '\n'.join(block(core, x).replace('public ', '').replace('private ', '').replace('final ', '') for x in methods)
+if args.baseline: core_methods += '\nfunc pauseAtDurationLimitIfNeeded() -> Bool { false }'
 fixture = Path(__file__).with_name('RecordingSendTests.swift').read_text().replace('__CORE__', core_methods)
 audio = core[core.index('public final class ChatRecordingAudioState'):]
 fixture = fixture.replace('__AUDIO__', block(audio, 'public override var data').replace('public override ', ''))

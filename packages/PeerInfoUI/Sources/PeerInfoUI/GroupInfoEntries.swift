@@ -1035,6 +1035,7 @@ enum GroupInfoEntry<Context: AccountContextProtocol>: PeerInfoEntry {
     case addressName(section:Int, name:[UserInfoAddress], viewType: PeerInfoViewType)
     case verifiedInfo(sectionId: Int, value: PeerVerification?, viewType: PeerInfoViewType)
     case peerId(section:Int, value: String, viewType: PeerInfoViewType)
+    case profileDiagnostic(section: Int, value: PeerInfoProfileDiagnostic, viewType: PeerInfoViewType)
     case balance(section: Int, stars: String, canSeeStars: Bool, viewType: PeerInfoViewType)
     case groupTypeSetup(section:Int, isPublic: Bool, viewType: PeerInfoViewType)
     case autoDeleteMessages(section:Int, timer: CachedPeerAutoremoveTimeout?, viewType: PeerInfoViewType)
@@ -1071,6 +1072,7 @@ enum GroupInfoEntry<Context: AccountContextProtocol>: PeerInfoEntry {
         case let .about(section, text, _): return .about(section: section, text: text, viewType: viewType)
         case let .addressName(section, name, _): return .addressName(section: section, name: name, viewType: viewType)
         case let .peerId(section, value, _): return .peerId(section: section, value: value, viewType: viewType)
+        case let .profileDiagnostic(section, value, _): return .profileDiagnostic(section: section, value: value, viewType: viewType)
         case let .balance(section, stars, canSeeStars, _): return .balance(section: section, stars: stars, canSeeStars: canSeeStars, viewType: viewType)
         case let .verifiedInfo(sectionId, verification, _): return .verifiedInfo(sectionId: sectionId, value: verification, viewType: viewType)
         case let .groupTypeSetup(section, isPublic, _): return .groupTypeSetup(section: section, isPublic: isPublic, viewType: viewType)
@@ -1176,6 +1178,12 @@ enum GroupInfoEntry<Context: AccountContextProtocol>: PeerInfoEntry {
             }
         case let .peerId(section, value, viewType):
             if case .peerId(section, value, viewType) = entry {
+                return true
+            } else {
+                return false
+            }
+        case let .profileDiagnostic(section, value, viewType):
+            if case .profileDiagnostic(section, value, viewType) = entry {
                 return true
             } else {
                 return false
@@ -1383,6 +1391,8 @@ enum GroupInfoEntry<Context: AccountContextProtocol>: PeerInfoEntry {
             return 4
         case .peerId:
             return 5
+        case let .profileDiagnostic(_, value, _):
+            return 190 + value.stableIndex
         case .groupDescriptionSetup:
             return 6
         case .groupAboutDescription:
@@ -1453,6 +1463,8 @@ enum GroupInfoEntry<Context: AccountContextProtocol>: PeerInfoEntry {
         case let .addressName(sectionId, _, _):
             return sectionId
         case let .peerId(sectionId, _, _):
+            return sectionId
+        case let .profileDiagnostic(sectionId, _, _):
             return sectionId
         case let .setTitle(sectionId, _, _):
             return sectionId
@@ -1526,6 +1538,8 @@ enum GroupInfoEntry<Context: AccountContextProtocol>: PeerInfoEntry {
         case let .addressName(sectionId, _, _):
             return (sectionId * 100000) + stableIndex
         case let .peerId(sectionId, _, _):
+            return (sectionId * 100000) + stableIndex
+        case let .profileDiagnostic(sectionId, _, _):
             return (sectionId * 100000) + stableIndex
         case let .setTitle(sectionId, _, _):
             return (sectionId * 100000) + stableIndex
@@ -1648,6 +1662,8 @@ enum GroupInfoEntry<Context: AccountContextProtocol>: PeerInfoEntry {
             }, linkInteractions: interactions, qrCode: { control in
                 arguments.openQrStudio(from: control)
             })
+        case let .profileDiagnostic(_, value, viewType):
+            return value.item(initialSize, stableId: stableId.hashValue, viewType: viewType, arguments: arguments)
         case let .peerId(_, value, viewType):
             return  TextAndLabelItem(initialSize, stableId: stableId.hashValue, label: "PEER ID", copyMenuText: L.text.copyText, text: value, context: arguments.context, viewType: viewType, profileStyle: true, canCopy: true, _copyToClipboard: {
                 arguments.copy(value)
@@ -2108,6 +2124,9 @@ func groupInfoEntries<Context: AccountContextProtocol>(view: PeerView, arguments
                 aboutBlock.append(GroupInfoEntry<Context>.peerId(section: GroupInfoSection.desc.rawValue, value: PeerInfoProfileID.text(group.id), viewType: .singleItem))
             }
 
+            aboutBlock.append(contentsOf: PeerInfoProfileDiagnostic.values(for: group, accountPeerID: arguments.context.peerId).map {
+                .profileDiagnostic(section: GroupInfoSection.desc.rawValue, value: $0, viewType: .singleItem)
+            })
             loomBlock = applyBlock(aboutBlock)
 
             if let channel = peerInfoMainPeer(view, context: arguments.context) as? TelegramChannel, let communityId = channel.linkedCommunityId {

@@ -661,7 +661,7 @@ public class ChatInputRecordingView: View {
         overlayWindow.set(mouseHandler: processRightMouse, with: self, for: .rightMouseDown, priority: .modal)
         overlayWindow.set(mouseHandler: processRightMouse, with: self, for: .rightMouseUp, priority: .modal)
 
-        if recorder.autohold {
+        if recorder.autohold || isPaused {
             hold()
         }
     }
@@ -1031,6 +1031,9 @@ public class ChatInputRecordingView: View {
             return
         }
         isPaused = paused
+        if paused, state != .fixed, overlayWindow != nil {
+            hold()
+        }
 
         recView.isHidden = paused || isTranscribing
         timerView.isHidden = paused || isTranscribing

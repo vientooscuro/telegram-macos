@@ -72,7 +72,7 @@ struct PeerInfoLoomRowsEntry: PeerInfoEntry {
             }
         }
         switch entry {
-        case .phoneNumber, .userName, .birthday, .scam:
+        case .phoneNumber, .userName, .birthday, .scam, .profileDiagnostic:
             return true
         case .about:
             return kinds.contains(.about)
@@ -114,7 +114,7 @@ struct PeerInfoLoomRowsEntry: PeerInfoEntry {
 
     static func supports<Context>(_ entry: GroupInfoEntry<Context>, kinds: PeerInfoLoomRowKinds) -> Bool {
         switch entry {
-        case .scam, .about, .addressName, .peerId:
+        case .scam, .about, .addressName, .peerId, .profileDiagnostic:
             return true
         case .balance:
             return kinds.contains(.balance)
@@ -129,7 +129,7 @@ struct PeerInfoLoomRowsEntry: PeerInfoEntry {
 
     static func supports<Context>(_ entry: ChannelInfoEntry<Context>, kinds: PeerInfoLoomRowKinds) -> Bool {
         switch entry {
-        case .scam, .about, .userName, .peerId:
+        case .scam, .about, .userName, .peerId, .profileDiagnostic:
             return true
         case .admins, .members, .stats, .blocked, .recent:
             return kinds.contains(.channelManage)

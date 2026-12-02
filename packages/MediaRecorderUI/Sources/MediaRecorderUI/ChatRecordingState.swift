@@ -85,6 +85,8 @@ open class ChatRecordingState : Equatable {
     private(set) var claimedDurationLimitData = false
     private var trimOperationId: UUID?
     private let submissionDisposable = MetaDisposable()
+    private let previewConfirmationDisposable = MetaDisposable()
+    private var isCheckingPreview = false
     
     public private(set) var trimRange: Range<Double>?
     public private(set) var trimSourceDuration: Double?
@@ -211,12 +213,38 @@ open class ChatRecordingState : Equatable {
     public final func cancel() {
         isCancelled = true
         submissionDisposable.set(nil)
+        previewConfirmationDisposable.set(nil)
+        isCheckingPreview = false
         isPreparingSubmission = false
         stop()
         dispose()
         closeRecorderModal()
     }
     public final func send(from chatInteraction: Any, via: AnalyticsRecordingJourney.Spec.SubmitVia, closingOtherModals: Bool = false) {
+        guard !isCancelled, !hasSubmitted, !isPreparingSubmission, !isCheckingPreview, trimOperationId == nil else { return }
+        guard FastSettings.previewRecordingBeforeSend, canPause else {
+            submitRecording(from: chatInteraction, via: via, closingOtherModals: closingOtherModals)
+            return
+        }
+
+        isCheckingPreview = true
+        weak var destination = chatInteraction as AnyObject
+        let operation = MetaDisposable()
+        previewConfirmationDisposable.set(operation)
+        operation.set((status |> take(1) |> deliverOnMainQueue).start(next: { [weak self] status in
+            guard let self, self.isCheckingPreview, !self.isCancelled else { return }
+            self.isCheckingPreview = false
+            guard let destination, self.trimOperationId == nil, !self.hasSubmitted else { return }
+            switch status {
+            case .recording:
+                self.pause()
+            case .paused:
+                self.submitRecording(from: destination, via: via, closingOtherModals: closingOtherModals)
+            }
+        }))
+    }
+
+    private func submitRecording(from chatInteraction: Any, via: AnalyticsRecordingJourney.Spec.SubmitVia, closingOtherModals: Bool) {
         guard !isCancelled, !hasSubmitted, !isPreparingSubmission, trimOperationId == nil else { return }
         isPreparingSubmission = true
         let request = analyticsRecordingJourney?.prepareSubmission(via: via)
@@ -251,6 +279,14 @@ open class ChatRecordingState : Equatable {
             }
             self.completeSubmission(from: destination, request: request, closingOtherModals: closingOtherModals)
         }))
+    }
+
+    final func pauseAtDurationLimitIfNeeded() -> Bool {
+        guard FastSettings.previewRecordingBeforeSend else { return false }
+        if !isCancelled && !hasSubmitted && !isPreparingSubmission && trimOperationId == nil {
+            pause()
+        }
+        return true
     }
 
     final func claimDurationLimitData() -> Signal<[MediaSenderContainer], NoError>? {
@@ -298,6 +334,7 @@ open class ChatRecordingState : Equatable {
     
     deinit {
         submissionDisposable.dispose()
+        previewConfirmationDisposable.dispose()
     }
 }
 

@@ -6,7 +6,7 @@ meta swipeBackUsesDistanceThreshold = true
 
 import generalSettings
 
-state data = ["ready": false, "liteMode": false, "spellWhileTyping": false, "spellGrammar": false, "spellAuto": false, "emojiReplacements": false, "predictEmoji": true, "bigEmoji": false, "showAssistant": false, "contactsTab": false, "callsTab": false, "statusBar": false, "previewChats": false, "rtf": false, "largePhotos": false, "forceTouch": "", "sending": "enter", "profileId": false, "botAPIProfileIDs": false, "showSessionAPIIDs": true, "stripTrackingParameters": true, "pinBeyondLimit": true, "jumpToStartInChatMenu": true] from generalSettings.state()
+state data = ["ready": false, "liteMode": false, "spellWhileTyping": false, "spellGrammar": false, "spellAuto": false, "emojiReplacements": false, "predictEmoji": true, "bigEmoji": false, "showAssistant": false, "contactsTab": false, "callsTab": false, "statusBar": false, "previewChats": false, "rtf": false, "largePhotos": false, "forceTouch": "", "sending": "enter", "profileId": false, "botAPIProfileIDs": false, "showSessionAPIIDs": true, "stripTrackingParameters": true, "pinBeyondLimit": true, "jumpToStartInChatMenu": true, "showOriginalForwardDate": false, "previewRecordingBeforeSend": false, "showMutualContact": false, "showChatCreationDate": false, "showProfilePhotoDatacenter": false] from generalSettings.state()
 
 on toggle(id) { generalSettings.toggle(id) }
 
@@ -114,6 +114,12 @@ SettingsScreen {
                 SwitchRow(title: l10n("GeneralSettings.BotAPIProfileIDs"), on: data.botAPIProfileIDs, id: "botAPIProfileIDs")
             }
             RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.ShowMutualContact"), on: data.showMutualContact, id: "showMutualContact")
+            RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.ShowChatCreationDate"), on: data.showChatCreationDate, id: "showChatCreationDate")
+            RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.ShowProfilePhotoDatacenter"), on: data.showProfilePhotoDatacenter, id: "showProfilePhotoDatacenter")
+            RowSeparator()
             SwitchRow(title: l10n("GeneralSettings.ShowSessionAPIIDs"), on: data.showSessionAPIIDs, id: "showSessionAPIIDs")
         }
         SectionGap()
@@ -121,6 +127,10 @@ SettingsScreen {
             SwitchRow(title: l10n("GeneralSettings.StripTrackingParameters"), on: data.stripTrackingParameters, id: "stripTrackingParameters")
             RowSeparator()
             SwitchRow(title: l10n("GeneralSettings.JumpToStartInChatMenu"), on: data.jumpToStartInChatMenu, id: "jumpToStartInChatMenu")
+            RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.ShowOriginalForwardDate"), on: data.showOriginalForwardDate, id: "showOriginalForwardDate")
+            RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.PreviewRecordingBeforeSend"), on: data.previewRecordingBeforeSend, id: "previewRecordingBeforeSend")
             RowSeparator()
             SwitchRow(title: l10n("GeneralSettings.PinBeyondLimit"), on: data.pinBeyondLimit, id: "pinBeyondLimit")
         }

@@ -438,6 +438,51 @@ public class FastSettings {
         }
     }
 
+    public static var showOriginalForwardDate: Bool {
+        get {
+            return UserDefaults.standard.bool(forKey: "kShowOriginalForwardDate")
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "kShowOriginalForwardDate")
+        }
+    }
+
+    public static var previewRecordingBeforeSend: Bool {
+        get {
+            return UserDefaults.standard.bool(forKey: "kPreviewRecordingBeforeSend")
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "kPreviewRecordingBeforeSend")
+        }
+    }
+
+    public static var showMutualContact: Bool {
+        get {
+            return UserDefaults.standard.bool(forKey: "kShowMutualContact")
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "kShowMutualContact")
+        }
+    }
+
+    public static var showChatCreationDate: Bool {
+        get {
+            return UserDefaults.standard.bool(forKey: "kShowChatCreationDate")
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "kShowChatCreationDate")
+        }
+    }
+
+    public static var showProfilePhotoDatacenter: Bool {
+        get {
+            return UserDefaults.standard.bool(forKey: "kShowProfilePhotoDatacenter")
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "kShowProfilePhotoDatacenter")
+        }
+    }
+
     public static var useBotAPIProfileIDs: Bool {
         get {
             return UserDefaults.standard.bool(forKey: "kUseBotAPIProfileIDs")

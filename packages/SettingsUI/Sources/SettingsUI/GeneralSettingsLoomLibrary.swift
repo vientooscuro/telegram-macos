@@ -45,6 +45,11 @@ enum GeneralSettingsLoomLibrary {
             "forceTouch": .string(forceTouchId(FastSettings.forceTouchAction)),
             "sending": .string(FastSettings.sendingType == .cmdEnter ? "cmdEnter" : "enter"),
             "profileId": .bool(FastSettings.canViewPeerId),
+            "showOriginalForwardDate": .bool(FastSettings.showOriginalForwardDate),
+            "previewRecordingBeforeSend": .bool(FastSettings.previewRecordingBeforeSend),
+            "showMutualContact": .bool(FastSettings.showMutualContact),
+            "showChatCreationDate": .bool(FastSettings.showChatCreationDate),
+            "showProfilePhotoDatacenter": .bool(FastSettings.showProfilePhotoDatacenter),
             "botAPIProfileIDs": .bool(FastSettings.useBotAPIProfileIDs),
             "showSessionAPIIDs": .bool(FastSettings.showSessionAPIIDs),
             "stripTrackingParameters": .bool(FastSettings.stripTrackingParameters),
@@ -107,6 +112,16 @@ enum GeneralSettingsLoomLibrary {
                 FastSettings.sendLargePhotos(!FastSettings.sendLargePhotos)
             case "profileId":
                 FastSettings.canViewPeerId = !FastSettings.canViewPeerId
+            case "showOriginalForwardDate":
+                FastSettings.showOriginalForwardDate = !FastSettings.showOriginalForwardDate
+            case "previewRecordingBeforeSend":
+                FastSettings.previewRecordingBeforeSend = !FastSettings.previewRecordingBeforeSend
+            case "showMutualContact":
+                FastSettings.showMutualContact = !FastSettings.showMutualContact
+            case "showChatCreationDate":
+                FastSettings.showChatCreationDate = !FastSettings.showChatCreationDate
+            case "showProfilePhotoDatacenter":
+                FastSettings.showProfilePhotoDatacenter = !FastSettings.showProfilePhotoDatacenter
             case "botAPIProfileIDs":
                 FastSettings.useBotAPIProfileIDs = !FastSettings.useBotAPIProfileIDs
             case "showSessionAPIIDs":

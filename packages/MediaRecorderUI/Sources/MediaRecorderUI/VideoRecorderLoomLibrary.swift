@@ -162,7 +162,8 @@ enum VideoRecorderLoomLibrary {
 
         func submitAtLimit() -> Bool {
             let state = context.state
-            guard !state.didRequestStop, let recordedData = state.claimDurationLimitData() else { return false }
+            guard !state.didRequestStop, !state.pauseAtDurationLimitIfNeeded(),
+                  let recordedData = state.claimDurationLimitData() else { return false }
             let pipeline = state.pipeline
             let journey = state.analyticsRecordingJourney
             let request = journey?.prepareSubmission(via: .durationLimit)

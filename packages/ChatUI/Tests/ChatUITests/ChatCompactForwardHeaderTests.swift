@@ -18,6 +18,30 @@ extension ChatHistoryMediaModeTests {
                         subscriptionUntilDate: nil, verificationIconFileId: nil, sendPaidMessageStars: nil, linkedMonoforumId: nil)
     }
 
+    func testOriginalForwardDateDoesNotExtendAuthorLink() throws {
+        applyMacEnglishStrings()
+        let context = try sharedCardAccount()
+        let sender = user(PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(2)), name: "Sender")
+        let author = user(PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(3)), name: "Alice")
+        let date: Int32 = 1_700_000_000
+        let info = MessageForwardInfo(author: author, source: nil, sourceMessageId: nil, date: date, authorSignature: nil, psaType: nil, flags: [])
+        let message = bubbleMessage(id: 3, flags: [.Incoming], peer: sender, author: sender, media: [], forwardInfo: info)
+        let interaction = ChatInteraction(chatLocation: .peer(sender.id), context: context, mode: .history)
+        let entry: ChatHistoryEntry = .MessageEntry(message, message.index, true, .bubble, .Full(rank: nil, rankType: .none, header: .normal), nil, .init())
+        let source = try XCTUnwrap(ChatCompactForward.source(message, entry: entry, interaction: interaction, presentation: theme, incoming: true, showsOriginalDate: true))
+        let originalDate = DateSelectorUtil.mediaMediumDate.string(from: Date(timeIntervalSince1970: TimeInterval(date)))
+        let dateRange = (source.string.string as NSString).range(of: originalDate)
+        let authorRange = (source.string.string as NSString).range(of: author.displayTitle)
+        XCTAssertNotEqual(dateRange.location, NSNotFound)
+        XCTAssertNotEqual(authorRange.location, NSNotFound)
+        if dateRange.location != NSNotFound, authorRange.location != NSNotFound {
+            XCTAssertNil(source.string.attribute(.link, at: dateRange.location, effectiveRange: nil))
+            XCTAssertNotNil(source.string.attribute(.link, at: authorRange.location, effectiveRange: nil))
+        }
+        let withoutDate = try XCTUnwrap(ChatCompactForward.source(message, entry: entry, interaction: interaction, presentation: theme, incoming: true, showsOriginalDate: false))
+        XCTAssertFalse(withoutDate.string.string.contains(originalDate))
+    }
+
     func testForwardedStickersAndMusicUseTheReleaseForwardHeader() throws {
         applyMacEnglishStrings()
         let context = try sharedCardAccount()

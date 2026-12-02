@@ -358,14 +358,19 @@ enum L {
         static var pinBeyondLimitInfo: String { Localization.translate(key: "GeneralSettings.PinBeyondLimit.Info", hash: 0x9b0e571736ab6ccb) }
         static var previewChatsInfo: String { Localization.translate(key: "GeneralSettings.PreviewChats.Info", hash: 0x79beaeec58c405bc) }
         static var previewChatsText: String { Localization.translate(key: "GeneralSettings.PreviewChats.Text", hash: 0x98d321067dd92f7b) }
+        static var previewRecordingBeforeSend: String { Localization.translate(key: "GeneralSettings.PreviewRecordingBeforeSend", hash: 0x58933732af7d1ba2) }
         static var sendByCmdEnter: String { Localization.translate(key: "GeneralSettings.SendByCmdEnter", hash: 0x7511f4c70975e9ea) }
         static var sendByEnter: String { Localization.translate(key: "GeneralSettings.SendByEnter", hash: 0x9b0e422e288b80bf) }
         static var sendLargePhotos: String { Localization.translate(key: "GeneralSettings.SendLargePhotos", hash: 0x4e06db9c1b32e2f0) }
         static var shortcuts: String { Localization.translate(key: "GeneralSettings.Shortcuts", hash: 0x0919a3190315f92c) }
         static var shortcutsHeader: String { Localization.translate(key: "GeneralSettings.ShortcutsHeader", hash: 0x6b00a74e69c2a661) }
         static var showCallsTab: String { Localization.translate(key: "GeneralSettings.ShowCallsTab", hash: 0x1bed0875cdb0837d) }
+        static var showChatCreationDate: String { Localization.translate(key: "GeneralSettings.ShowChatCreationDate", hash: 0xd110794e156884a9) }
         static var showContactsTab: String { Localization.translate(key: "GeneralSettings.ShowContactsTab", hash: 0xbcd866e7415f04d6) }
+        static var showMutualContact: String { Localization.translate(key: "GeneralSettings.ShowMutualContact", hash: 0xa02db1061f2eb2c6) }
+        static var showOriginalForwardDate: String { Localization.translate(key: "GeneralSettings.ShowOriginalForwardDate", hash: 0x3e4460ece8f04ea3) }
         static var showProfileIdText: String { Localization.translate(key: "GeneralSettings.ShowProfileId.Text", hash: 0x7df58598b6d1e475) }
+        static var showProfilePhotoDatacenter: String { Localization.translate(key: "GeneralSettings.ShowProfilePhotoDatacenter", hash: 0x05237c254e145205) }
         static var showSessionAPIIDs: String { Localization.translate(key: "GeneralSettings.ShowSessionAPIIDs", hash: 0x8f0a9549036acfa1) }
         static var spellingCheckGrammarSpelling: String { Localization.translate(key: "GeneralSettings.Spelling.CheckGrammarSpelling", hash: 0xc38f37218979957d) }
         static var spellingCheckSpellingAutomatically: String { Localization.translate(key: "GeneralSettings.Spelling.CheckSpellingAutomatically", hash: 0xbff98b8164562d9e) }

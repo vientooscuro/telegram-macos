@@ -2888,6 +2888,10 @@ open class PeersListController<Context: AccountContextProtocol>: TelegramGeneric
                 for item in items {
                     menu.addItem(item)
                 }
+                if self?.state?.mode == .plain, !HiddenChatsContext.context(for: context.account).isPrivate {
+                    menu.addItem(ContextSeparatorItem())
+                    menu.addItem(readAllChatsMenuItem(context: context))
+                }
             }
             return menu
         }, selectSearchTag: { [weak self] selected in

@@ -686,6 +686,7 @@ enum ChannelInfoEntry<Context: AccountContextProtocol>: PeerInfoEntry {
     case about(sectionId: ChannelInfoSection, text: String, viewType: PeerInfoViewType)
     case userName(sectionId: ChannelInfoSection, value: [UserInfoAddress], viewType: PeerInfoViewType)
     case peerId(sectionId: ChannelInfoSection, value: String, viewType: PeerInfoViewType)
+    case profileDiagnostic(sectionId: ChannelInfoSection, value: PeerInfoProfileDiagnostic, viewType: PeerInfoViewType)
     case setTitle(sectionId: ChannelInfoSection, text: String, viewType: PeerInfoViewType)
     case admins(sectionId: ChannelInfoSection, count:Int32?, viewType: PeerInfoViewType)
     case recent(sectionId: ChannelInfoSection, viewType: PeerInfoViewType)
@@ -719,6 +720,7 @@ enum ChannelInfoEntry<Context: AccountContextProtocol>: PeerInfoEntry {
         case let .about(sectionId, text, _): return .about(sectionId: sectionId, text: text, viewType: viewType)
         case let .userName(sectionId, value, _): return .userName(sectionId: sectionId, value: value, viewType: viewType)
         case let .peerId(sectionId, value, _): return .peerId(sectionId: sectionId, value: value, viewType: viewType)
+        case let .profileDiagnostic(sectionId, value, _): return .profileDiagnostic(sectionId: sectionId, value: value, viewType: viewType)
         case let .setTitle(sectionId, text, _): return .setTitle(sectionId: sectionId, text: text, viewType: viewType)
         case let .admins(sectionId, count, _): return .admins(sectionId: sectionId, count: count, viewType: viewType)
         case let .recent(sectionId, _): return .recent(sectionId: sectionId, viewType: viewType)
@@ -815,6 +817,13 @@ enum ChannelInfoEntry<Context: AccountContextProtocol>: PeerInfoEntry {
         case let .peerId(sectionId, value, viewType):
             switch entry {
             case .peerId(sectionId, value, viewType):
+                return true
+            default:
+                return false
+            }
+        case let .profileDiagnostic(sectionId, value, viewType):
+            switch entry {
+            case .profileDiagnostic(sectionId, value, viewType):
                 return true
             default:
                 return false
@@ -984,6 +993,8 @@ enum ChannelInfoEntry<Context: AccountContextProtocol>: PeerInfoEntry {
             return 4
         case .peerId:
             return 5
+        case let .profileDiagnostic(_, value, _):
+            return 190 + value.stableIndex
         case .admins:
             return 8
         case .balance:
@@ -1045,6 +1056,8 @@ enum ChannelInfoEntry<Context: AccountContextProtocol>: PeerInfoEntry {
             return sectionId.rawValue
         case let .peerId(sectionId, _, _):
             return sectionId.rawValue
+        case let .profileDiagnostic(sectionId, _, _):
+            return sectionId.rawValue
         case let .admins(sectionId, _, _):
             return sectionId.rawValue
         case let .recent(sectionId, _):
@@ -1105,6 +1118,8 @@ enum ChannelInfoEntry<Context: AccountContextProtocol>: PeerInfoEntry {
         case let .userName(sectionId, _, _):
             return (sectionId.rawValue * 1000) + stableIndex
         case let .peerId(sectionId, _, _):
+            return (sectionId.rawValue * 1000) + stableIndex
+        case let .profileDiagnostic(sectionId, _, _):
             return (sectionId.rawValue * 1000) + stableIndex
         case let .admins(sectionId, _, _):
             return (sectionId.rawValue * 1000) + stableIndex
@@ -1228,6 +1243,8 @@ enum ChannelInfoEntry<Context: AccountContextProtocol>: PeerInfoEntry {
             }, linkInteractions: interactions, qrCode: { control in
                 arguments.openQrStudio(from: control)
             })
+        case let .profileDiagnostic(_, value, viewType):
+            return value.item(initialSize, stableId: stableId.hashValue, viewType: viewType, arguments: arguments)
         case let .peerId(_, value, viewType):
             return  TextAndLabelItem(initialSize, stableId: stableId.hashValue, label: "PEER ID", copyMenuText: L.text.copyText, text: value, context: arguments.context, viewType: viewType, profileStyle: true, canCopy: true, _copyToClipboard: {
                 arguments.copy(value)
@@ -1449,6 +1466,9 @@ func channelInfoEntries<Context: AccountContextProtocol>(view: PeerView, argumen
             if FastSettings.canViewPeerId {
                 aboutBlock.append(.peerId(sectionId: .desc, value: PeerInfoProfileID.text(channel.id), viewType: .singleItem))
             }
+            aboutBlock.append(contentsOf: PeerInfoProfileDiagnostic.values(for: channel, accountPeerID: arguments.context.peerId).map {
+                .profileDiagnostic(sectionId: .desc, value: $0, viewType: .singleItem)
+            })
             loomBlock = applyBlock(aboutBlock)
             
             if channel.isVerified || (view.cachedData as? CachedChannelData)?.verification != nil {

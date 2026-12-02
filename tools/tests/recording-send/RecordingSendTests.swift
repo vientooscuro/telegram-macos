@@ -48,6 +48,8 @@ enum MediaRecorderHooks { static var shared = Hooks() }
 var closedAll = 0
 func closeAllModals() { closedAll += 1 }
 enum ChatRecordingSubmissionState { case idle, preparing, failed }
+enum ChatRecordingStatus { case paused(duration: Double), recording(duration: Double) }
+enum FastSettings { static var previewRecordingBeforeSend = false }
 final class Recorder {
     var analyticsRecordingJourney: AnalyticsRecordingJourney? = AnalyticsRecordingJourney()
     var analyticsContext: AnalyticsContext? = AnalyticsContext()
@@ -56,17 +58,24 @@ final class Recorder {
     var isCancelled = false, isPreparingSubmission = false, hasSubmitted = false, isOneTime = false
     var trimOperationId: UUID?
     let submissionDisposable = MetaDisposable()
+    let previewConfirmationDisposable = MetaDisposable()
+    var isCheckingPreview = false
     let submissionState = ValuePromise<ChatRecordingSubmissionState>(.idle)
     let operation = Probe<Bool>()
+    let observedStatus = Probe<ChatRecordingStatus>()
+    var status: Signal<ChatRecordingStatus, NoError> { observedStatus.signal }
+    var canPause = true
+    var pauses = 0
     var stops = 0, resumes = 0, closes = 0, disposes = 0, trimCalls = 0, reads = 0
     var contextBoundData: Signal<[MediaSenderContainer], NoError> { reads += 1; return .single([MediaSenderContainer(path: "prepared", duration: 6)]) }
     func stop() { stops += 1 }
+    func pause() { pauses += 1 }
     func resume() { resumes += 1 }
     func dispose() { disposes += 1 }
     func closeRecorderModal() { closes += 1 }
     func performTrim(_ range: Range<Double>) -> Signal<Bool, NoError> { trimCalls += 1; return operation.signal }
     __CORE__
-    deinit { submissionDisposable.dispose() }
+    deinit { submissionDisposable.dispose(); previewConfirmationDisposable.dispose() }
 }
 final class AudioBackend {
     let result = Probe<AudioData?>()
@@ -94,6 +103,7 @@ __VIDEO__
 class Control { var isEnabled = true, userInteractionEnabled = true, isSelected = true }
 struct LocalStrings { let unknownError = "error" }
 func strings() -> LocalStrings { LocalStrings() }
+enum L { static let unscoped = LocalStrings() }
 var alerts = 0
 func alert(for parent: Int, info: String) { alerts += 1 }
 final class Input {
@@ -128,9 +138,55 @@ class Case: XCTestCase {
         MediaRecorderHooks.shared = Hooks(); closedAll = 0; removed = []; alerts = 0
         export.subscribers = []; export.starts = 0; export.immediate = nil; export.empty = false
         AVURLAsset.duration = 5.95
+        FastSettings.previewRecordingBeforeSend = false
     }
     func drain() { let e = expectation(description: "main"); DispatchQueue.main.async { e.fulfill() }; wait(for: [e], timeout: 2) }
     func send(_ r: Recorder, _ i: Interaction) { r.send(from: i, via: .keyboard, closingOtherModals: true) }
+}
+final class RecordingPreviewTests: Case {
+    func testReleasingAnActiveRecordingPreviewsBeforeTheNextExplicitSend() {
+        FastSettings.previewRecordingBeforeSend = true
+        let recorder = Recorder(), interaction = Interaction()
+        recorder.trimRange = nil
+        recorder.isOneTime = true
+        recorder.send(from: interaction, via: .release)
+        recorder.observedStatus.send(.recording(duration: 3))
+        drain()
+        XCTAssertEqual(recorder.pauses, 1)
+        XCTAssertEqual(recorder.stops, 0)
+        XCTAssertEqual(MediaRecorderHooks.shared.sent, 0)
+        XCTAssertTrue(recorder.isOneTime)
+
+        send(recorder, interaction)
+        recorder.observedStatus.send(.paused(duration: 3))
+        drain()
+        XCTAssertEqual(recorder.stops, 1)
+        XCTAssertEqual(MediaRecorderHooks.shared.sent, 1)
+    }
+
+    func testDuplicateSendAndCancellationWhileCheckingPreviewDoNotEnqueue() {
+        FastSettings.previewRecordingBeforeSend = true
+        let recorder = Recorder(), interaction = Interaction()
+        recorder.trimRange = nil
+        send(recorder, interaction)
+        send(recorder, interaction)
+        XCTAssertEqual(recorder.observedStatus.starts, 1)
+        recorder.cancel()
+        recorder.observedStatus.send(.paused(duration: 3))
+        drain()
+        XCTAssertEqual(MediaRecorderHooks.shared.sent, 0)
+    }
+
+    func testDurationLimitDefersSendingWhenPreviewIsEnabled() {
+        guard !baseline else { return }
+        let recorder = Recorder()
+        XCTAssertFalse(recorder.pauseAtDurationLimitIfNeeded())
+        XCTAssertEqual(recorder.pauses, 0)
+        FastSettings.previewRecordingBeforeSend = true
+        XCTAssertTrue(recorder.pauseAtDurationLimitIfNeeded())
+        XCTAssertEqual(recorder.pauses, 1)
+        XCTAssertEqual(MediaRecorderHooks.shared.sent, 0)
+    }
 }
 final class SendTests: Case {
     func testPendingTrimKeepsRecorderAndDoesNotReadOrStop() { let r = Recorder(), i = Interaction(); send(r,i); XCTAssertTrue(r.isPreparingSubmission); XCTAssertEqual(r.stops,0); XCTAssertEqual(r.reads,0); XCTAssertEqual(MediaRecorderHooks.shared.cleared,0); XCTAssertEqual(r.closes,0) }

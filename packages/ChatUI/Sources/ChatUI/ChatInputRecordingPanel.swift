@@ -1277,7 +1277,7 @@ final class ChatInputRecordingPanel: NSObject {
         overlayWindow.set(mouseHandler: processRightMouse, with: self, for: .rightMouseDown, priority: .modal)
         overlayWindow.set(mouseHandler: processRightMouse, with: self, for: .rightMouseUp, priority: .modal)
 
-        if recorder.autohold {
+        if recorder.autohold || isPaused {
             hold()
         }
     }
@@ -1686,6 +1686,9 @@ final class ChatInputRecordingPanel: NSObject {
             return
         }
         isPaused = paused
+        if paused, state != .fixed, overlayWindow != nil {
+            hold()
+        }
         deleteVisible = paused
         deleteAppearMotion = .immediate
         if paused {

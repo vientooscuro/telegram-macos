@@ -121,6 +121,15 @@ enum L {
         static var muteUntilTitle: String { Localization.translate(key: "ChatList.Mute.Until.Title", hash: 0x2c88767f2bf8974d) }
         static var openMiniApp: String { Localization.translate(key: "ChatList.OpenMiniApp", hash: 0x7bc444a029b189c3) }
         static var postsTag: String { Localization.translate(key: "ChatList.Posts.Tag", hash: 0x830317745ca2be86) }
+        static var readAllChats: String { Localization.translate(key: "ChatList.ReadAllChats", hash: 0x18f8d6808d591323) }
+        static var readAllDeviceInfo: String { Localization.translate(key: "ChatList.ReadAllDeviceInfo", hash: 0xa84b714b6c423ec6) }
+        static func readAllDeviceResult(_ p1: Int, _ p2: Int) -> String { Localization.translate(key: "ChatList.ReadAllDeviceResult", hash: 0x3c3a34e710ab99af, [p1, p2]) }
+        static var readAllEmpty: String { Localization.translate(key: "ChatList.ReadAllEmpty", hash: 0xd5269fcd5fb10c73) }
+        static var readAllIncludeArchive: String { Localization.translate(key: "ChatList.ReadAllIncludeArchive", hash: 0xfe9b3258ce82efdd) }
+        static var readAllOnDevice: String { Localization.translate(key: "ChatList.ReadAllOnDevice", hash: 0xc6cd9dcef4b47137) }
+        static var readAllOnServer: String { Localization.translate(key: "ChatList.ReadAllOnServer", hash: 0x97f93558bc67199b) }
+        static var readAllServerInfo: String { Localization.translate(key: "ChatList.ReadAllServerInfo", hash: 0x05a6957706279748) }
+        static func readAllServerResult(_ p1: Int) -> String { Localization.translate(key: "ChatList.ReadAllServerResult", hash: 0x9608751d2b8344b5, [p1]) }
         static var removeFromCommunity: String { Localization.translate(key: "ChatList.RemoveFromCommunity", hash: 0x900b3ed449b3caff) }
         static var revealActionCollapse: String { Localization.translate(key: "ChatList.RevealAction.Collapse", hash: 0xbc91b104a8282dd3) }
         static var revealActionExpand: String { Localization.translate(key: "ChatList.RevealAction.Expand", hash: 0x5d8adfabd199f16a) }
