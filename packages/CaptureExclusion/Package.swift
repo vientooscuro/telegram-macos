@@ -18,5 +18,6 @@ let package = Package(
                 .product(name: "SharedCore", package: "SharedCore"),
             ],
             path: "Sources/CaptureExclusion"),
+        .testTarget(name: "CaptureExclusionTests", dependencies: ["CaptureExclusion"], path: "Tests/CaptureExclusionTests"),
     ]
 )

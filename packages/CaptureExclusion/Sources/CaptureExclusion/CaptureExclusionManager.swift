@@ -24,10 +24,26 @@ public final class CaptureExclusionManager {
         public let source: ExclusionSource
     }
 
-    private var entries: [Token: ExclusionEntry] = [:]
-    private var windowTokens: [ObjectIdentifier: Set<Token>] = [:]
-    private var trackedWindows: [ObjectIdentifier: WeakWindowRef] = [:]
-    private var observations: [Token: [NSObjectProtocol]] = [:]
+    private static var entries: [Token: ExclusionEntry] = [:]
+    private static var windowTokens: [ObjectIdentifier: Set<Token>] = [:]
+    private static var trackedWindows: [ObjectIdentifier: WeakWindowRef] = [:]
+    private static var observations: [Token: [NSObjectProtocol]] = [:]
+    private var ownedTokens: Set<Token> = []
+    static var applyExclusion: (NSWindow, CGRect, Bool) -> Bool = setWindowCaptureExclusion
+
+    static func resetApplyExclusion() {
+        applyExclusion = setWindowCaptureExclusion
+    }
+
+    public func addRequiredWindowExclusion(for window: NSWindow) -> Token? {
+        let token = Token(id: UUID())
+        insertEntry(token, entry: ExclusionEntry(window: window, source: .fullWindow))
+        guard reapply(for: window) else {
+            removeExclusion(token, for: window)
+            return nil
+        }
+        return token
+    }
 
     public func addExclusion(for window: NSWindow) -> Token {
         let token = Token(id: UUID())
@@ -81,7 +97,7 @@ public final class CaptureExclusionManager {
             ))
         }
 
-        observations[token] = observers
+        Self.observations[token] = observers
         reapply(for: window)
         return token
     }
@@ -93,60 +109,60 @@ public final class CaptureExclusionManager {
     }
 
     public func removeExclusion(_ token: Token, for window: NSWindow) {
-        guard entries.removeValue(forKey: token) != nil else { return }
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.removeExclusion(token, for: window) }
+            return
+        }
+        guard ownedTokens.remove(token) != nil, let entry = Self.entries.removeValue(forKey: token) else { return }
         removeObservers(for: token)
 
+        let window = entry.window
         let key = ObjectIdentifier(window)
-        windowTokens[key]?.remove(token)
-        if windowTokens[key]?.isEmpty == true {
-            windowTokens.removeValue(forKey: key)
-            trackedWindows.removeValue(forKey: key)
-            DispatchQueue.main.async {
-                setWindowCaptureExclusion(window, .zero, false)
-            }
+        Self.windowTokens[key]?.remove(token)
+        if Self.windowTokens[key]?.isEmpty == true {
+            Self.windowTokens.removeValue(forKey: key)
+            Self.trackedWindows.removeValue(forKey: key)
+            _ = Self.applyExclusion(window, .zero, false)
         } else {
-            reapply(for: window)
+            _ = reapply(for: window)
         }
     }
 
     public func cleanup() {
-        for (_, weakRef) in trackedWindows {
-            if let window = weakRef.window {
-                DispatchQueue.main.async {
-                    setWindowCaptureExclusion(window, .zero, false)
-                }
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.cleanup() }
+            return
+        }
+        for token in Array(ownedTokens) {
+            if let window = Self.entries[token]?.window {
+                removeExclusion(token, for: window)
             }
         }
-        for token in observations.keys {
-            removeObservers(for: token)
-        }
-        entries.removeAll()
-        windowTokens.removeAll()
-        trackedWindows.removeAll()
-        observations.removeAll()
     }
 
     private func insertEntry(_ token: Token, entry: ExclusionEntry) {
-        entries[token] = entry
+        Self.entries[token] = entry
+        ownedTokens.insert(token)
         let key = ObjectIdentifier(entry.window)
-        if windowTokens[key] == nil {
-            windowTokens[key] = []
-            trackedWindows[key] = WeakWindowRef(entry.window)
+        if Self.windowTokens[key] == nil {
+            Self.windowTokens[key] = []
+            Self.trackedWindows[key] = WeakWindowRef(entry.window)
         }
-        windowTokens[key]!.insert(token)
+        Self.windowTokens[key]!.insert(token)
     }
 
-    private func reapply(for window: NSWindow) {
+    @discardableResult
+    private func reapply(for window: NSWindow) -> Bool {
         let key = ObjectIdentifier(window)
-        guard let tokens = windowTokens[key], !tokens.isEmpty else { return }
+        guard let tokens = Self.windowTokens[key], !tokens.isEmpty else { return false }
 
         var combined: CGRect?
         for token in tokens {
-            guard let entry = entries[token] else { continue }
+            guard let entry = Self.entries[token] else { continue }
             let rect: CGRect
             switch entry.source {
             case .fullWindow:
-                rect = CGRect(x: 0, y: 0, width: window.frame.width, height: window.frame.height)
+                rect = CGRect(x: 0, y: 0, width: 32767, height: 32767)
             case .view(let weakView):
                 guard let view = weakView.view, view.window === window else { continue }
 
@@ -167,15 +183,12 @@ public final class CaptureExclusionManager {
             }
         }
 
-        if let combined = combined {
-            DispatchQueue.main.async {
-                setWindowCaptureExclusion(window, combined, true)
-            }
-        }
+        guard let combined else { return false }
+        return Self.applyExclusion(window, combined, true)
     }
 
     private func removeObservers(for token: Token) {
-        if let tokenObservers = observations.removeValue(forKey: token) {
+        if let tokenObservers = Self.observations.removeValue(forKey: token) {
             for observer in tokenObservers {
                 NotificationCenter.default.removeObserver(observer)
             }

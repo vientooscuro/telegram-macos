@@ -255,7 +255,8 @@ extension ChatControllerView {
     func updateCopyProtection(_ enabled: Bool) {
         guard isCopyProtectionEnabled != enabled else { return }
         isCopyProtectionEnabled = enabled
-        header.updateCopyProtection(enabled)
+        isHidden = enabled
+        header.updateCopyProtection(false)
     }
 
     var headerState: ChatHeaderState {
