@@ -16,6 +16,10 @@ enum DeletedCatalogLoomLibrary {
         let session = Session(context: context)
         let libraries = LoomLibraries([LoomTelegramLibraries.deletedCatalog])
         libraries.implementSource("deletedCatalog.state") { _, _, update in session.observe(update) }
+        libraries.implementSource("deletedCatalog.result") { _, _, update in
+            let disposable = session.resultState.get().start(next: update)
+            return { disposable.dispose() }
+        }
         libraries.implementSource("deletedCatalog.exportState") { _, _, update in
             let disposable = session.exportState.get().start(next: update)
             return { disposable.dispose() }
@@ -24,9 +28,10 @@ enum DeletedCatalogLoomLibrary {
             session.search(args.first?.asString ?? "")
         }
         libraries.implementAction("deletedCatalog.open") { args, _ in
-            guard let value = args.first?.asString, let raw = Int64(value) else { return }
-            session.open(PeerId(raw))
+            guard let value = args.first?.asString else { return }
+            session.open(value)
         }
+        libraries.implementAction("deletedCatalog.closeResult") { _, _ in session.closeResult() }
         libraries.implementAction("deletedCatalog.prepareClear") { args, _ in
             session.prepareClear(args.first?.asString ?? "")
         }
@@ -40,9 +45,12 @@ enum DeletedCatalogLoomLibrary {
     private final class Session {
         private let context: any AccountContextProtocol
         private let state = ValuePromise<Value>(.record(["ready": .bool(false), "failed": .bool(false), "rows": .list([])]), ignoreRepeated: true)
+        let resultState = ValuePromise<Value>(.record(["visible": .bool(false), "author": .string(""), "date": .string(""), "text": .string("")]), ignoreRepeated: true)
         let exportState = ValuePromise<Value>(.record(["busy": .bool(false), "status": .string("")]), ignoreRepeated: true)
         private let access = MetaDisposable()
         private let exportPeers = MetaDisposable()
+        private let restrictionWatch = MetaDisposable()
+        private var resultSelection = DeletedCatalogResultSelection()
         private var epoch: UInt64 = 0
         private var query = ""
         private var pending: DispatchWorkItem?
@@ -93,6 +101,9 @@ enum DeletedCatalogLoomLibrary {
                 _ = self?.cancellation?.swap(true)
                 _ = self?.exportCancellation?.swap(true)
                 self?.exportPeers.set(nil)
+                self?.restrictionWatch.set(nil)
+                self?.resultSelection.replace([])
+                self?.closeResult()
             }
         }
 
@@ -107,6 +118,9 @@ enum DeletedCatalogLoomLibrary {
             let request = epoch
             pending?.cancel()
             _ = cancellation?.swap(true)
+            restrictionWatch.set(nil)
+            resultSelection.replace([])
+            closeResult()
             peers.removeAll()
             visiblePeers.removeAll()
             catalogThrough = nil
@@ -141,6 +155,7 @@ enum DeletedCatalogLoomLibrary {
                         }
                         _ = (signal |> deliverOnMainQueue).startStandalone(next: { [weak self] peers in
                             guard let self, self.epoch == request, self.allowed() else { return }
+                            self.watchRestrictions(ids: ids, initialPeers: peers, request: request)
                             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
                             guard !trimmed.isEmpty, let through, let identity else {
                                 self.render(entries: entries, knownPeers: peers, matches: [], query: query, through: through, request: request)
@@ -201,6 +216,10 @@ enum DeletedCatalogLoomLibrary {
                 peers.insert(id)
                 rows.append(.record(["id": .string(identifier), "peer": .string(identifier), "title": .string(title), "count": .string(String(entry.count)), "preview": .string(entry.latest.text), "available": .bool(true)]))
             }
+            resultSelection.replace(matches.filter { record in
+                let id = PeerId(record.peerId)
+                return allowed(id) && (knownPeers[id].map { $0.restrictionText(context.contentSettings) == nil } ?? true)
+            })
             let formatter = DateFormatter()
             formatter.dateStyle = .medium
             formatter.timeStyle = .short
@@ -213,7 +232,7 @@ enum DeletedCatalogLoomLibrary {
                 var detail = record.authorName
                 if !detail.isEmpty { detail += " · " }
                 detail += formatter.string(from: Date(timeIntervalSince1970: TimeInterval(record.date)))
-                let rowId = "match:\(record.peerId):\(record.namespace):\(record.messageId):\(record.id)"
+                let rowId = DeletedCatalogResultSelection.key(record)
                 visiblePeers.insert(id)
                 peers.insert(id)
                 rows.append(.record(["id": .string(rowId), "peer": .string(identifier), "title": .string(title), "count": .string(detail), "preview": .string(record.text), "available": .bool(true)]))
@@ -221,9 +240,54 @@ enum DeletedCatalogLoomLibrary {
             state.set(.record(["ready": .bool(true), "failed": .bool(false), "rows": .list(rows)]))
         }
 
-        func open(_ peer: PeerId) {
+        private func watchRestrictions(ids: [PeerId], initialPeers: [PeerId: Peer], request: UInt64) {
+            guard !ids.isEmpty else { return }
+            let initial = Dictionary(uniqueKeysWithValues: ids.map { id in
+                (id, initialPeers[id].map { $0.restrictionText(context.contentSettings) != nil } ?? false)
+            })
+            var tracker = DeletedCatalogRestrictionTracker(baseline: initial)
+            let keys = ids.map { PostboxViewKey.peer(peerId: $0, components: [.cachedData]) }
+            restrictionWatch.set((context.account.postbox.combinedView(keys: keys) |> deliverOnMainQueue).start(next: { [weak self] views in
+                guard let self, self.epoch == request else { return }
+                let current = Dictionary(uniqueKeysWithValues: ids.map { id in
+                    let key = PostboxViewKey.peer(peerId: id, components: [.cachedData])
+                    let peer = (views.views[key] as? PeerView)?.peers[id]
+                    return (id, peer.map { $0.restrictionText(self.context.contentSettings) != nil } ?? false)
+                })
+                if tracker.changed(current) {
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.epoch == request else { return }
+                        self.reload()
+                    }
+                }
+            }))
+        }
+
+        func open(_ value: String) {
+            if let record = resultSelection.record(for: value) {
+                let peer = PeerId(record.peerId)
+                guard peers.contains(peer), allowed(peer) else { return }
+                let request = epoch
+                let signal = context.account.postbox.transaction { $0.getPeer(peer) }
+                _ = (signal |> deliverOnMainQueue).startStandalone(next: { [weak self] latestPeer in
+                    guard let self, self.epoch == request, self.allowed(peer), self.resultSelection.record(for: value) == record,
+                          latestPeer.map({ $0.restrictionText(self.context.contentSettings) == nil }) ?? true else { return }
+                    let formatter = DateFormatter()
+                    formatter.dateStyle = .medium
+                    formatter.timeStyle = .short
+                    let date = formatter.string(from: Date(timeIntervalSince1970: TimeInterval(record.date)))
+                    self.resultState.set(.record(["visible": .bool(true), "author": .string(record.authorName), "date": .string(date), "text": .string(record.text)]))
+                })
+                return
+            }
+            guard let raw = Int64(value) else { return }
+            let peer = PeerId(raw)
             guard peers.contains(peer), allowed(peer) else { return }
             LoomScreens.open("chat.deleted_archive", context: context, native: ["peerId": peer], presentation: .modal)
+        }
+
+        func closeResult() {
+            resultState.set(.record(["visible": .bool(false), "author": .string(""), "date": .string(""), "text": .string("")]))
         }
 
         func prepareClear(_ target: String) {
@@ -345,6 +409,6 @@ enum DeletedCatalogLoomLibrary {
             publishExport(status)
         }
 
-        deinit { pending?.cancel(); _ = cancellation?.swap(true); _ = exportCancellation?.swap(true); access.dispose(); exportPeers.dispose() }
+        deinit { pending?.cancel(); _ = cancellation?.swap(true); _ = exportCancellation?.swap(true); access.dispose(); exportPeers.dispose(); restrictionWatch.dispose() }
     }
 }

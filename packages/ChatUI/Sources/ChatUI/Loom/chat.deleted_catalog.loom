@@ -9,6 +9,7 @@ import ui
 
 state query = ""
 state data = ["ready": false, "failed": false, "rows": []] from deletedCatalog.state()
+state result = ["visible": false, "author": "", "date": "", "text": ""] from deletedCatalog.result()
 state backup = ["busy": false, "status": ""] from deletedCatalog.exportState()
 
 on change(name) {
@@ -18,6 +19,21 @@ on change(name) {
 on clearConfirmed() { deletedCatalog.confirmClear() }
 
 Screen {
+    if result.visible {
+        SectionGap()
+        Card {
+            ActionRow(title: l10n("Navigation.back"), id: "back-to-results").onTap { deletedCatalog.closeResult() }
+        }
+        SectionGap()
+        Card {
+            VStack(spacing: 8, alignment: .leading) {
+                Text(result.author).font(.row).color(.text).lineLimit(1)
+                Text(result.date).font(.body).color(.secondary).lineLimit(1)
+                Text(result.text).font(.row).color(.text).lineLimit(0)
+            }.padding(h: 14, v: 12).fillWidth()
+        }
+        SectionGap()
+    } else {
     SectionGap()
     Card {
         InputRow(text: $query, id: "searchDeletedCatalog", placeholder: l10n("Chat.DeletedCatalog.Search"))
@@ -49,7 +65,7 @@ Screen {
                             Text(row.title).font(.row).color(.text).lineLimit(1)
                             Text(row.count).font(.body).color(.secondary).lineLimit(1)
                             if row.preview != "" { Text(row.preview).font(.body).color(.secondary).lineLimit(2) }
-                        }.padding(h: 14, v: 10).fillWidth().onTap { if row.available { deletedCatalog.open(row.peer) } }
+                        }.padding(h: 14, v: 10).fillWidth().onTap { if row.available { deletedCatalog.open(row.id) } }
                             ActionRow(title: l10n("Chat.DeletedCatalog.ClearChat"), id: "clear:" + row.id, color: "red").onTap {
                                 deletedCatalog.prepareClear(row.peer)
                                 ui.confirm("clearConfirmed", l10n("Chat.DeletedCatalog.ClearChat"), l10n("Chat.DeletedCatalog.ClearDescription"), l10n("Chat.DeletedCatalog.ClearAction"), true)
@@ -67,4 +83,5 @@ Screen {
         }
     }
     SectionGap()
+    }
 }

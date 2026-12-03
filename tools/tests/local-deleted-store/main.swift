@@ -461,6 +461,10 @@ do {
 }
 let historicalSearchPage = try backup.searchPage(account: 1, after: nil, through: nil).get()
 try check(historicalSearchPage.records.contains { $0.id == "one" } && historicalSearchPage.records.contains { $0.id == "two" })
+let emojiMatch = MessageSavingRecord(id: "emoji", accountPeerId: 7, peerId: 42, messageId: 1, date: 1, text: "Hi 🐈")
+let noEmoji = MessageSavingRecord(id: "plain", accountPeerId: 7, peerId: 42, messageId: 2, date: 2, text: "Hi there")
+try check(LocalDeletedMessagesJournal.CatalogAccumulator.matches(record: emojiMatch, search: "🐈"))
+try check(!LocalDeletedMessagesJournal.CatalogAccumulator.matches(record: noEmoji, search: "🐈"))
 let searchRows = (1...230).map { n in MessageSavingRecord(id: "r\(n)", accountPeerId: 7, peerId: n <= 210 ? 99 : 42, messageId: Int32(n), date: Int32(n), text: "Café brilliant voyage", authorName: "Marina") }
 let searchPage = LocalDeletedMessagesJournal.CatalogPage(records: searchRows, nextCursor: nil, through: 230, databaseId: "fixture")
 let search = LocalDeletedMessagesJournal.scanMatches(search: "cafe br", allowedPeers: [42], through: 230, databaseId: "fixture", fetch: { _, _ in .success(searchPage) }, isCancelled: { false })

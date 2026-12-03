@@ -94,8 +94,13 @@ public final class LocalDeletedMessagesJournal {
                 value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
                     .components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
             }
-            let text = words(record.text + " " + record.authorName)
-            return words(search).allSatisfy { word in text.contains { $0.hasPrefix(word) } }
+            let rawText = record.text + " " + record.authorName
+            let query = words(search)
+            guard !query.isEmpty else {
+                return search.isEmpty || rawText.localizedCaseInsensitiveContains(search)
+            }
+            let text = words(rawText)
+            return query.allSatisfy { word in text.contains { $0.hasPrefix(word) } }
         }
 
         public var result: [CatalogEntry] { entries.values.sorted { $0.latest.date > $1.latest.date } }

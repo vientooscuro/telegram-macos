@@ -1559,6 +1559,7 @@ enum L {
     }
 
     enum navigation {
+        static var back: String { Localization.translate(key: "Navigation.back", hash: 0x38fb7e56a236f77c) }
         static var cancel: String { Localization.translate(key: "Navigation.Cancel", hash: 0xba58e1426c0528a8) }
         static var close: String { Localization.translate(key: "Navigation.Close", hash: 0x0f8046ea7253d2de) }
         static var done: String { Localization.translate(key: "Navigation.Done", hash: 0x229df821c93d785c) }
