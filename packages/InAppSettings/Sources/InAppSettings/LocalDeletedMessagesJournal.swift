@@ -184,6 +184,19 @@ public final class LocalDeletedMessagesJournal {
         }
     }
 
+    public func isBackupSnapshotCurrent(revision: Int, databaseId: String) -> Bool {
+        queue.sync {
+            do {
+                guard let database, !failed, operations.isEmpty else { return false }
+                if try database.refreshLegacy() { publishChange() }
+                return revisionNumber == revision && database.identity == databaseId
+            } catch {
+                markFailed()
+                return false
+            }
+        }
+    }
+
     public func catalogPage(account: Int64, after cursor: Int64?, through: Int64?) -> Result<CatalogPage, StorageError> {
         queue.sync {
             do {
