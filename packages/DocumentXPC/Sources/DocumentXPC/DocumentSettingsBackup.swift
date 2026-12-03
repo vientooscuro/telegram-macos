@@ -74,6 +74,7 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case downloadSpeedBoost
     case removeLinkPreviews
     case infiniteRecentStickers
+    case keepStickerCache
     case roundVideoCountdown
     case roundVideoRecordAt60FPS
     case roundVideoMaximumQuality

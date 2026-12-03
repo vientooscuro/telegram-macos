@@ -1,3 +1,4 @@
+import DocumentXPC
 import Foundation
 import Postbox
 import TelegramCore
@@ -18,27 +19,17 @@ enum LocalDeletedArchiveMedia {
             isUniquelyReferencedTemporaryFile: false,
             size: size
         )
-        guard let kind = record.mediaKind else {
-            let displayName = (record.text.hasPrefix("[") && record.text.hasSuffix("]"))
-                ? String(record.text.dropFirst().dropLast()) : (path as NSString).lastPathComponent
-            return TelegramMediaFile(
-                fileId: MediaId(namespace: Namespaces.Media.LocalFile, id: identifier),
-                partialReference: nil,
-                resource: resource,
-                previewRepresentations: [],
-                videoThumbnails: [],
-                immediateThumbnailData: nil,
-                mimeType: record.mediaMimeType ?? "application/octet-stream",
-                size: size,
-                attributes: [.FileName(fileName: displayName)],
-                alternativeRepresentations: []
-            )
-        }
-        let dimensions = PixelDimensions(
-            width: record.mediaWidth ?? defaultDimension(for: kind),
-            height: record.mediaHeight ?? defaultDimension(for: kind)
-        )
+        let displayName = (record.text.hasPrefix("[") && record.text.hasSuffix("]"))
+            ? String(record.text.dropFirst().dropLast()) : (path as NSString).lastPathComponent
+        let kind = record.mediaKind.flatMap { DocumentRelayArchiveMediaKind(rawValue: $0.rawValue) } ?? .document
+        return build(kind: kind, mime: record.mediaMimeType, width: record.mediaWidth, height: record.mediaHeight,
+                     duration: record.mediaDuration, emoji: record.mediaEmoji, fileName: displayName,
+                     identifier: identifier, resource: resource, size: size)
+    }
 
+    static func build(kind: DocumentRelayArchiveMediaKind, mime: String?, width: Int32?, height: Int32?, duration: Double?,
+                      emoji: String?, fileName: String, identifier: Int64, resource: TelegramMediaResource, size: Int64) -> Media {
+        let dimensions = PixelDimensions(width: width ?? defaultDimension(for: kind), height: height ?? defaultDimension(for: kind))
         if case .photo = kind {
             return TelegramMediaImage(
                 imageId: MediaId(namespace: Namespaces.Media.LocalImage, id: identifier),
@@ -55,15 +46,15 @@ enum LocalDeletedArchiveMedia {
             )
         }
 
-        let duration = record.mediaDuration ?? 0.0
+        let seconds = duration ?? 0
         var attributes: [TelegramMediaFileAttribute] = []
-        var mimeType = record.mediaMimeType ?? ""
+        var mimeType = mime ?? ""
         switch kind {
         case .photo:
-            return nil
+            break
         case .sticker:
             attributes = [
-                .Sticker(displayText: record.mediaEmoji ?? "", packReference: nil, maskData: nil),
+                .Sticker(displayText: emoji ?? "", packReference: nil, maskData: nil),
                 .ImageSize(size: dimensions)
             ]
             if mimeType.isEmpty {
@@ -71,7 +62,7 @@ enum LocalDeletedArchiveMedia {
             }
         case .animatedSticker:
             attributes = [
-                .Sticker(displayText: record.mediaEmoji ?? "", packReference: nil, maskData: nil),
+                .Sticker(displayText: emoji ?? "", packReference: nil, maskData: nil),
                 .ImageSize(size: dimensions),
                 .FileName(fileName: "sticker.tgs"),
                 .Animated
@@ -79,7 +70,7 @@ enum LocalDeletedArchiveMedia {
             mimeType = "application/x-tgsticker"
         case .videoSticker:
             attributes = [
-                .Sticker(displayText: record.mediaEmoji ?? "", packReference: nil, maskData: nil),
+                .Sticker(displayText: emoji ?? "", packReference: nil, maskData: nil),
                 .ImageSize(size: dimensions),
                 .FileName(fileName: "sticker.webm")
             ]
@@ -87,7 +78,7 @@ enum LocalDeletedArchiveMedia {
         case .gif:
             attributes = [
                 .Animated,
-                .Video(duration: duration, size: dimensions, flags: [], preloadSize: nil, coverTime: nil, videoCodec: nil),
+                .Video(duration: seconds, size: dimensions, flags: [], preloadSize: nil, coverTime: nil, videoCodec: nil),
                 .FileName(fileName: "animation.mp4")
             ]
             if mimeType.isEmpty {
@@ -95,7 +86,7 @@ enum LocalDeletedArchiveMedia {
             }
         case .video:
             attributes = [
-                .Video(duration: duration, size: dimensions, flags: [], preloadSize: nil, coverTime: nil, videoCodec: nil),
+                .Video(duration: seconds, size: dimensions, flags: [], preloadSize: nil, coverTime: nil, videoCodec: nil),
                 .FileName(fileName: "video.mp4")
             ]
             if mimeType.isEmpty {
@@ -103,11 +94,22 @@ enum LocalDeletedArchiveMedia {
             }
         case .videoMessage:
             attributes = [
-                .Video(duration: duration, size: dimensions, flags: [.instantRoundVideo], preloadSize: nil, coverTime: nil, videoCodec: nil),
+                .Video(duration: seconds, size: dimensions, flags: [.instantRoundVideo], preloadSize: nil, coverTime: nil, videoCodec: nil),
                 .FileName(fileName: "video.mp4")
             ]
             if mimeType.isEmpty {
                 mimeType = "video/mp4"
+            }
+        case .audio, .voice:
+            let audioDuration = Int(min(max(0, seconds), Double(Int32.max)))
+            attributes = [
+                .Audio(isVoice: kind == .voice, duration: audioDuration, title: nil, performer: nil, waveform: nil),
+                .FileName(fileName: fileName)
+            ]
+        case .document:
+            attributes = [.FileName(fileName: fileName)]
+            if mimeType.isEmpty {
+                mimeType = "application/octet-stream"
             }
         }
 
@@ -126,6 +128,11 @@ enum LocalDeletedArchiveMedia {
     }
 
     static func isPlaceholderText(_ text: String, for kind: MessageSavingMediaKind) -> Bool {
+        guard let kind = DocumentRelayArchiveMediaKind(rawValue: kind.rawValue) else { return false }
+        return isPlaceholderText(text, for: kind)
+    }
+
+    static func isPlaceholderText(_ text: String, for kind: DocumentRelayArchiveMediaKind) -> Bool {
         switch kind {
         case .photo:
             return text == "[Photo]"
@@ -137,10 +144,12 @@ enum LocalDeletedArchiveMedia {
             return text == "[Video]"
         case .videoMessage:
             return text == "[Video message]"
+        case .audio, .voice, .document:
+            return false
         }
     }
 
-    private static func defaultDimension(for kind: MessageSavingMediaKind) -> Int32 {
+    private static func defaultDimension(for kind: DocumentRelayArchiveMediaKind) -> Int32 {
         switch kind {
         case .sticker, .animatedSticker, .videoSticker:
             return 512
@@ -157,7 +166,7 @@ enum LocalDeletedArchiveMedia {
         return value.int64Value
     }
 
-    private static func stableId(_ string: String) -> Int64 {
+    static func stableId(_ string: String) -> Int64 {
         var hash: UInt64 = 0xcbf29ce484222325
         for byte in string.utf8 {
             hash ^= UInt64(byte)

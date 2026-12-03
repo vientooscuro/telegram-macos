@@ -5,6 +5,12 @@ import SwiftSignalKit
 import TelegramCore
 
 enum DeletedArchiveHistoryImport {
+    enum MediaDisposition: Equatable {
+        case skip
+        case attach
+        case refresh
+    }
+
     static func restore(_ page: DocumentRelayArchivePage, into account: Account, recordId: AccountRecordId,
                         accountPeerId: PeerId, peerId: PeerId, contentSettings: ContentSettings,
                         isAllowed: @escaping () -> Bool) -> Signal<Bool, NoError> {
@@ -35,6 +41,70 @@ enum DeletedArchiveHistoryImport {
             }
             return true
         }
+    }
+
+    static func mediaDisposition(for messageId: Int32, resourceId: MediaResourceId, in account: Account,
+                                 recordId: AccountRecordId, accountPeerId: PeerId, peerId: PeerId,
+                                 contentSettings: ContentSettings, isAllowed: @escaping () -> Bool) -> Signal<MediaDisposition, NoError> {
+        guard account.id == recordId, account.peerId == accountPeerId else { return .single(.skip) }
+        return account.postbox.transaction { transaction in
+            guard authorized(transaction, accountPeerId: accountPeerId, peerId: peerId, contentSettings: contentSettings, isAllowed: isAllowed) else {
+                return .skip
+            }
+            let id = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: messageId)
+            guard let current = transaction.getMessage(id) else { return .attach }
+            guard archived(current) else { return .skip }
+            if current.media.isEmpty { return .attach }
+            return RemoteDeletedArchiveMedia.contains(resourceId, in: current) ? .refresh : .skip
+        }
+    }
+
+    static func restoreMedia(_ message: DocumentRelayArchiveMessage, descriptor: DocumentRelayArchiveMedia,
+                             media: Media, resourceId: MediaResourceId, into account: Account, recordId: AccountRecordId,
+                             accountPeerId: PeerId, peerId: PeerId, contentSettings: ContentSettings,
+                             isAllowed: @escaping () -> Bool) -> Signal<Bool, NoError> {
+        guard account.id == recordId, account.peerId == accountPeerId else { return .single(false) }
+        return account.postbox.transaction { transaction in
+            guard authorized(transaction, accountPeerId: accountPeerId, peerId: peerId, contentSettings: contentSettings, isAllowed: isAllowed) else {
+                return false
+            }
+            let id = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: message.messageId)
+            if let existing = transaction.getMessage(id) {
+                guard archived(existing) else { return false }
+                if !existing.media.isEmpty { return RemoteDeletedArchiveMedia.contains(resourceId, in: existing) }
+                transaction.updateMessage(id) { current in
+                    guard isAllowed(), archived(current), current.media.isEmpty else { return .skip }
+                    let synthesized = current.text != message.text && LocalDeletedArchiveMedia.isPlaceholderText(current.text, for: descriptor.kind)
+                    return .update(StoreMessage(id: current.id, customStableId: nil, globallyUniqueId: current.globallyUniqueId,
+                        groupingKey: current.groupingKey, threadId: current.threadId, timestamp: current.timestamp,
+                        flags: StoreMessageFlags(current.flags), tags: current.tags, globalTags: current.globalTags, localTags: current.localTags,
+                        forwardInfo: current.forwardInfo.map(StoreMessageForwardInfo.init), authorId: current.author?.id,
+                        text: synthesized ? message.text : current.text, attributes: current.attributes, media: [media]))
+                }
+                return true
+            }
+            guard isAllowed() else { return false }
+            let author = senderPeerId(message.senderId) ?? (message.outgoing ? accountPeerId : nil)
+            let restoredAt = Int32(clamping: Int64(Date().timeIntervalSince1970))
+            let item = StoreMessage(id: id, customStableId: nil, globallyUniqueId: nil, groupingKey: nil, threadId: nil,
+                timestamp: message.date, flags: message.outgoing ? [] : [.Incoming], tags: [], globalTags: [], localTags: [],
+                forwardInfo: nil, authorId: author, text: message.text,
+                attributes: [DeletedMessageAttribute(date: restoredAt, isSafeForMacHistory: true)], media: [media])
+            _ = transaction.addMessages([item], location: .Random)
+            return true
+        }
+    }
+
+    private static func archived(_ message: Message) -> Bool {
+        return message.attributes.contains { ($0 as? DeletedMessageAttribute)?.isSafeForMacHistory == true }
+    }
+
+    private static func authorized(_ transaction: Transaction, accountPeerId: PeerId, peerId: PeerId,
+                                   contentSettings: ContentSettings, isAllowed: () -> Bool) -> Bool {
+        guard isAllowed(), (transaction.getState() as? AuthorizedAccountState)?.peerId == accountPeerId,
+              let peer = transaction.getPeer(peerId) else { return false }
+        return DeletedArchiveLoomLibrary.archivePeer(peer: peer, cachedData: transaction.getPeerCachedData(peerId: peerId),
+                                                    accountPeerId: accountPeerId, contentSettings: contentSettings) != nil
     }
 
     private static func senderPeerId(_ value: Int64?) -> PeerId? {

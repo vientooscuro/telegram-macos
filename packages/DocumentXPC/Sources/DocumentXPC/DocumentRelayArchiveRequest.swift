@@ -32,6 +32,18 @@ enum DocumentRelayArchiveRequest {
         ])
     }
 
+    static func makeMedia(origin: URL, token: String, accountId: Int64, peer: DocumentRelayArchivePeer, messageId: Int32) -> URLRequest? {
+        guard accountId > 0, let peerId = peer.markedId, messageId > 0,
+              var request = make(origin: origin, token: token, path: "/v1/archive-media", query: [
+                  URLQueryItem(name: "peer", value: String(peerId)),
+                  URLQueryItem(name: "tg_user_id", value: String(accountId)),
+                  URLQueryItem(name: "message_id", value: String(messageId))
+              ]) else { return nil }
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        return request
+    }
+
     static func make(origin: URL, token: String, path: String, query: [URLQueryItem]) -> URLRequest? {
         guard var components = URLComponents(url: origin, resolvingAgainstBaseURL: false),
               components.scheme?.lowercased() == "https", let host = components.host, !host.isEmpty,

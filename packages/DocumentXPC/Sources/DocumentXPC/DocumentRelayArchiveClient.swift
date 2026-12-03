@@ -21,6 +21,25 @@ public struct DeletedArchiveRelayClient {
     }
 
     @discardableResult
+    public func fetchMedia(token: String, accountId: Int64, peer: DocumentRelayArchivePeer, messageId: Int32,
+                           media: DocumentRelayArchiveMedia,
+                           completion: @escaping (Result<DocumentRelayArchiveMediaFile, DocumentRelayArchiveFailure>) -> Void) -> DocumentCancellation {
+        let cancellation = DocumentCancellation()
+        let deliver: (Result<DocumentRelayArchiveMediaFile, DocumentRelayArchiveFailure>) -> Void = { result in
+            callbackQueue.async {
+                if !cancellation.isCancelled { completion(result) }
+            }
+        }
+        guard media.isValid,
+              let request = DocumentRelayArchiveRequest.makeMedia(origin: origin, token: token, accountId: accountId, peer: peer, messageId: messageId) else {
+            deliver(.failure(.invalidConfiguration))
+            return cancellation
+        }
+        DocumentRelayArchiveMediaLoader.load(request, media: media, cancellation: cancellation, completion: deliver)
+        return cancellation
+    }
+
+    @discardableResult
     public func fetchPage(token: String, accountId: Int64, peer: DocumentRelayArchivePeer, limit: Int = 200, offset: Int, completion: @escaping (Result<DocumentRelayArchivePage, DocumentRelayArchiveFailure>) -> Void) -> DocumentCancellation {
         let cancellation = DocumentCancellation()
         let deliver: (Result<DocumentRelayArchivePage, DocumentRelayArchiveFailure>) -> Void = { result in

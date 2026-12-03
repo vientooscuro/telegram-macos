@@ -26,6 +26,31 @@ final class DocumentRelayArchiveTests: XCTestCase {
         XCTAssertNil(DocumentRelayArchiveRequest.make(origin: URL(string: "https://archive.example.invalid")!, token: "x\r\ny", accountId: 42, peer: .user(1), limit: 50, offset: 0))
     }
 
+    func testMediaRequestUsesTheAccountAndSignedPeer() throws {
+        let origin = try XCTUnwrap(URL(string: "https://archive.example.invalid"))
+        let request = try XCTUnwrap(DocumentRelayArchiveRequest.makeMedia(origin: origin, token: "fixture", accountId: 42, peer: .channel(173), messageId: 17))
+        XCTAssertEqual(request.url?.path, "/v1/archive-media")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "application/octet-stream")
+        let query = try XCTUnwrap(URLComponents(url: XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: query.map { ($0.name, $0.value ?? "") }), [
+            "peer": "-1000000000173", "tg_user_id": "42", "message_id": "17"
+        ])
+        XCTAssertNil(DocumentRelayArchiveRequest.makeMedia(origin: origin, token: "fixture", accountId: 42, peer: .group(173), messageId: 0))
+    }
+
+    func testOptionalMediaPreservesLegacyTextAndDropsMalformedDescriptors() throws {
+        let data = Data(#"{"archive_scope":"account-v1","messages":[{"message_id":1,"text":"Old","date":"2026-01-01T00:00:00Z","outgoing":false},{"message_id":2,"text":"","date":"2026-01-01T00:00:00Z","outgoing":false,"media":{"kind":"voice","mime_type":"audio/ogg","size":123,"duration":2.25}},{"message_id":3,"text":"Caption","date":"2026-01-01T00:00:00Z","outgoing":true,"media":{"kind":"sticker","mime_type":"image/webp","size":999999999}}],"has_more":false,"next_offset":3}"#.utf8)
+        let reply = try XCTUnwrap(DocumentNativeParser.parse(data: data, kind: DocumentNativeKind.relayArchive.rawValue, surface: nil))
+        let page = try XCTUnwrap(DocumentRelayArchiveWire.decode(reply))
+        XCTAssertEqual(page.messages.map(\.text), ["Old", "", "Caption"])
+        XCTAssertEqual(page.messages[1].media, .init(kind: .voice, mimeType: "audio/ogg", size: 123, duration: 2.25))
+        XCTAssertNil(page.messages[0].media)
+        XCTAssertNil(page.messages[2].media)
+        XCTAssertTrue(page.acceptsCursor(offset: 0, limit: 50))
+        XCTAssertNil(DocumentRelayArchiveWire.decode(reply.dropLast()))
+    }
+
     func testLoaderRejectsRedirectsAndAdvertisedOversizedBodies() {
         let url = URL(string: "https://archive.example.invalid/v1/archive-messages")!
         let session = URLSession(configuration: .ephemeral)

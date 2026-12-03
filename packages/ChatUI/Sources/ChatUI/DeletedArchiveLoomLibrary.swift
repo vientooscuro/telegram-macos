@@ -92,6 +92,7 @@ enum DeletedArchiveLoomLibrary {
         private let state = ValuePromise<Value>(.record(["status": .string("blocked"), "rows": .list([]), "more": .bool(false), "remote": .bool(false)]), ignoreRepeated: true)
         private let historyImport = MetaDisposable()
         private let localHistoryImport = MetaDisposable()
+        private let mediaQueue: DeletedArchiveRelayMediaQueue
         private var peer: DocumentRelayArchivePeer?
         private var available = false
         private var status = "blocked"
@@ -103,6 +104,7 @@ enum DeletedArchiveLoomLibrary {
         init(context: any AccountContextProtocol, peerId: PeerId) {
             self.context = context
             self.peerId = peerId
+            self.mediaQueue = DeletedArchiveRelayMediaQueue(account: context.account, peerId: peerId)
         }
 
         func observe(_ update: @escaping (Value) -> Void) -> () -> Void {
@@ -126,7 +128,9 @@ enum DeletedArchiveLoomLibrary {
                 }
                 let wasBlocked = !available
                 available = true
-                self.peer = DeletedArchiveLoomLibrary.archivePeer(peer: peer, cachedData: view.cachedData, accountPeerId: context.peerId, contentSettings: context.contentSettings)
+                let relayPeer = DeletedArchiveLoomLibrary.archivePeer(peer: peer, cachedData: view.cachedData, accountPeerId: context.peerId, contentSettings: context.contentSettings)
+                if self.peer != relayPeer { mediaQueue.cancel() }
+                self.peer = relayPeer
                 localRecords = LocalDeletedMessagesJournal.shared.records(account: context.peerId.toInt64(), peer: peerId.toInt64())
                 restoreLocal()
                 if wasBlocked {
@@ -169,12 +173,14 @@ enum DeletedArchiveLoomLibrary {
             let configuration: RelayArchiveConfiguration
             do {
                 guard let stored = try RelayArchiveKeychain.configuration(recordID: recordId.int64, userID: accountId) else {
+                    mediaQueue.cancel()
                     pagination.reset()
                     publish(status: "setup")
                     return
                 }
                 configuration = stored
             } catch {
+                mediaQueue.cancel()
                 pagination.reset()
                 publish(status: "setup")
                 return
@@ -194,11 +200,13 @@ enum DeletedArchiveLoomLibrary {
                     let current = try? RelayArchiveKeychain.configuration(recordID: recordId.int64, userID: accountId)
                     guard current?.origin == configuration.origin, current?.token == configuration.token else {
                         stopRequest()
+                        mediaQueue.cancel()
                         pagination.reset()
                         publish(status: "setup")
                         return
                     }
-                    restore(page, request: request, requestId: id, recordId: recordId, accountPeerId: accountPeerId)
+                    restore(page, request: request, requestId: id, recordId: recordId, accountPeerId: accountPeerId,
+                            client: client, configuration: configuration, relayPeer: peer)
                     return
                 }
 
@@ -207,12 +215,15 @@ enum DeletedArchiveLoomLibrary {
                 case .success:
                     break
                 case .failure(.unauthorized):
+                    mediaQueue.cancel()
                     pagination.reset()
                     publish(status: "unauthorized")
                 case .failure(.invalidConfiguration):
+                    mediaQueue.cancel()
                     pagination.reset()
                     publish(status: "setup")
                 case .failure(.serverStatus(409)):
+                    mediaQueue.cancel()
                     pagination.reset()
                     publish(status: "failed")
                 case .failure:
@@ -222,7 +233,8 @@ enum DeletedArchiveLoomLibrary {
         }
 
         private func restore(_ page: DocumentRelayArchivePage, request: DocumentCancellation, requestId: UUID,
-                             recordId: AccountRecordId, accountPeerId: PeerId) {
+                             recordId: AccountRecordId, accountPeerId: PeerId, client: DeletedArchiveRelayClient,
+                             configuration: RelayArchiveConfiguration, relayPeer: DocumentRelayArchivePeer) {
             let visibility = HiddenChatsContext.context(for: context.account)
             let peerId = self.peerId
             let importSignal = DeletedArchiveHistoryImport.restore(page, into: context.account, recordId: recordId, accountPeerId: accountPeerId,
@@ -239,10 +251,21 @@ enum DeletedArchiveLoomLibrary {
                 stopRequest()
                 pagination.append(page)
                 publish(status: "loaded")
+                mediaQueue.enqueue(page, client: client, token: configuration.token, relayPeer: relayPeer,
+                                   contentSettings: context.contentSettings, authorize: { [weak self] in
+                    guard let self, self.peer == relayPeer, context.account.id == recordId, context.peerId == accountPeerId,
+                          DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId) else { return false }
+                    let current = try? RelayArchiveKeychain.configuration(recordID: recordId.int64,
+                        userID: accountPeerId.id._internalGetInt64Value())
+                    return current?.origin == configuration.origin && current?.token == configuration.token
+                }, isAllowed: { [context] in
+                    return DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId)
+                })
             }))
         }
 
         func cancel() {
+            mediaQueue.cancel()
             guard requestId != nil else { return }
             stopRequest()
             publish(status: pagination.hasLoaded ? "loaded" : "idle")
@@ -260,6 +283,7 @@ enum DeletedArchiveLoomLibrary {
             available = false
             localRecords = []
             localHistoryImport.set(nil)
+            mediaQueue.cancel()
             stopRequest()
             pagination.reset()
             publish(status: "blocked")
@@ -280,7 +304,7 @@ enum DeletedArchiveLoomLibrary {
                 .record([
                     "id": .int(Int(message.messageId)),
                     "date": .string(DateSelectorUtil.chatFullDateFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(message.date)))),
-                    "text": .string(message.text),
+                    "text": .string(message.text.isEmpty && message.media != nil ? L.voiceOver.chatFile : message.text),
                 ])
             }
             state.set(.record(["status": .string(status), "rows": .list(localRows + remoteRows), "more": .bool(pagination.hasMore), "remote": .bool(peer != nil)]))

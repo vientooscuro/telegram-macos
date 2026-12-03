@@ -400,6 +400,8 @@ enum L {
         static var inputSettings: String { Localization.translate(key: "GeneralSettings.InputSettings", hash: 0x995df200177f685c) }
         static var interfaceHeader: String { Localization.translate(key: "GeneralSettings.InterfaceHeader", hash: 0xc4d9c8ae1f2da7a1) }
         static var jumpToStartInChatMenu: String { Localization.translate(key: "GeneralSettings.JumpToStartInChatMenu", hash: 0x3bc005ffe2ab65f3) }
+        static var keepStickerCache: String { Localization.translate(key: "GeneralSettings.KeepStickerCache", hash: 0x1978f1e0dcbc5ef6) }
+        static var keepStickerCacheInfo: String { Localization.translate(key: "GeneralSettings.KeepStickerCache.Info", hash: 0x082e16b4238d5ded) }
         static var liteMode: String { Localization.translate(key: "GeneralSettings.LiteMode", hash: 0x813d985a800468e9) }
         static var mentionAvatars: String { Localization.translate(key: "GeneralSettings.MentionAvatars", hash: 0xb7c8c53c167973d2) }
         static var messageBookmarks: String { Localization.translate(key: "GeneralSettings.MessageBookmarks", hash: 0x64f34f8ad49d1281) }

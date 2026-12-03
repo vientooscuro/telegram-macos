@@ -7,6 +7,7 @@ public enum ForkMediaPreference: String, CaseIterable {
     case downloadSpeedBoost
     case removeLinkPreviews
     case infiniteRecentStickers
+    case keepStickerCache
     case roundVideoCountdown
     case roundVideoRecordAt60FPS
     case roundVideoMaximumQuality
@@ -26,6 +27,7 @@ public enum ForkMediaPreference: String, CaseIterable {
     }
 
     public static func apply() {
+        ForkKeepStickerCacheSettings.enabled = Self.keepStickerCache.isEnabled
         var state = ForkExtrasHotFlags.current
         state.hidePaidReactions = ForkChatDiagnosticPreference.hidePaidReactions.isEnabled
         state.hidePremiumStatuses = ForkChatDiagnosticPreference.hidePremiumStatuses.isEnabled
