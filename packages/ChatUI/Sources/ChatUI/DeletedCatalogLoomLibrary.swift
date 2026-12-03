@@ -132,7 +132,15 @@ enum DeletedCatalogLoomLibrary {
                             for entry in entries {
                                 let id = PeerId(entry.peer)
                                 guard self.allowed(id) else { continue }
-                                guard let peer = peers[id], peer.restrictionText(self.context.contentSettings) == nil else {
+                                guard let peer = peers[id] else {
+                                    let identifier = String(entry.peer)
+                                    let title = entry.latest.authorName.isEmpty ? L.chat.deletedCatalogUnavailable + " " + identifier : entry.latest.authorName
+                                    guard entry.matchesSearch || title.localizedCaseInsensitiveContains(query.trimmingCharacters(in: .whitespacesAndNewlines)) || identifier.localizedCaseInsensitiveContains(query.trimmingCharacters(in: .whitespacesAndNewlines)) else { continue }
+                                    self.peers.insert(id)
+                                    rows.append(.record(["id": .string(identifier), "title": .string(title), "count": .string(String(entry.count)), "preview": .string(entry.latest.text), "available": .bool(true)]))
+                                    continue
+                                }
+                                guard peer.restrictionText(self.context.contentSettings) == nil else {
                                     let identifier = String(entry.peer)
                                     guard query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || identifier.localizedCaseInsensitiveContains(query.trimmingCharacters(in: .whitespacesAndNewlines)) else { continue }
                                     self.visiblePeers.insert(id)

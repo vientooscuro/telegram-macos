@@ -182,7 +182,7 @@ enum DeletedArchiveLoomLibrary {
     }
 
     static func isAvailable(context: any AccountContextProtocol, peer: Peer, cachedData: CachedPeerData?) -> Bool {
-        return canUseArchive(context: context, peerId: peer.id)
+        return canUseArchive(context: context, peerId: peer.id, archive: AppActions.perform(.archiveLockSession, context))
             && peer.restrictionText(context.contentSettings) == nil
     }
 
@@ -257,12 +257,14 @@ enum DeletedArchiveLoomLibrary {
         }))
     }
 
-    private static func canUseArchive(context: any AccountContextProtocol, peerId: PeerId) -> Bool {
+    private static func canUseArchive(context: any AccountContextProtocol, peerId: PeerId, archive: ArchiveLockSession?) -> Bool {
         guard FastSettings.showDeletedMessages, context.isCurrent, !context.isFrozen, !context.isExternal, !context.isSupport,
               ChatUIHooks.shared.appIsLockedValue() == false,
-              let visibility = HiddenChatsContext.context(for: context.account).currentIfLoaded else {
+              let visibility = HiddenChatsContext.context(for: context.account).currentIfLoaded,
+              let archive else {
             return false
         }
+        guard BookmarkArchiveAccess.allows(archive.state, accountId: context.account.id) else { return false }
         return visibility.isVisible(peerId)
     }
 
@@ -292,6 +294,7 @@ enum DeletedArchiveLoomLibrary {
     private final class Session {
         private let context: any AccountContextProtocol
         private let peerId: PeerId
+        private let archive: ArchiveLockSession?
         private let state = ValuePromise<Value>(.record(["status": .string("blocked"), "metadataIncomplete": .bool(false), "unsupportedMedia": .bool(false), "rows": .list([]), "more": .bool(false), "remote": .bool(false), "scanned": .string("0"), "found": .string("0")]), ignoreRepeated: true)
         private let accessDisposable = MetaDisposable()
         private let historyImport = MetaDisposable()
@@ -301,7 +304,7 @@ enum DeletedArchiveLoomLibrary {
         var onIdle: (() -> Void)?
         let cacheGeneration: UInt64
         var nextOffset: Int? { pagination.nextOffset }
-        var mayCache: Bool { DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId) }
+        var mayCache: Bool { DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId, archive: archive) }
         private(set) var source: Data?
         var snapshot: Snapshot? {
             guard let source, pagination.hasLoaded else { return nil }
@@ -312,6 +315,9 @@ enum DeletedArchiveLoomLibrary {
         private var automaticTicket: UUID?
         private var peer: DocumentRelayArchivePeer?
         private var available = false
+        private var peerAccess: DeletedArchivePeerAccess = .blocked
+        private var localReadGeneration: UInt64 = 0
+        private var localReadCancellation: Atomic<Bool>?
         private var status = "blocked"
         private var localRecords: [MessageSavingRecord] = []
         private var localFailed = false
@@ -330,6 +336,7 @@ enum DeletedArchiveLoomLibrary {
         init(context: any AccountContextProtocol, peerId: PeerId, offset: Int?, source: Data?, preview: Snapshot?, generation: UInt64) {
             self.context = context
             self.peerId = peerId
+            self.archive = AppActions.perform(.archiveLockSession, context)
             self.cacheGeneration = generation
             self.pagination = preview?.pagination ?? Pagination(offset: offset ?? 0)
             self.source = source
@@ -348,38 +355,51 @@ enum DeletedArchiveLoomLibrary {
             let peerView = context.account.postbox.peerView(id: peerId)
             let localChanges = LocalDeletedMessagesJournal.shared.changes(account: context.peerId.toInt64(), peer: peerId.toInt64())
             let access = combineLatest(visibility, locked, activeAccount, peerView, FastSettings.showDeletedMessagesChanged, localChanges)
+            let archive = self.archive
+            let archiveChanges: Signal<ArchiveLockSession.State?, NoError> = archive.map { $0.changes |> map(Optional.some) } ?? .single(nil)
+            let frozen = BookmarkAccessScope.frozenStatus(context: context)
             |> deliverOnMainQueue
-            accessDisposable.set(access.start(next: { [weak self] visibility, locked, activeAccount, view, enabled, revision in
+            accessDisposable.set((combineLatest(access, archiveChanges, frozen) |> deliverOnMainQueue).start(next: { [weak self] values, archiveState, frozen in
                 guard let self else { return }
-                guard enabled, !locked, activeAccount == context.account.id, visibility.isVisible(peerId),
-                      DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId),
-                      let peer = view.peers[peerId],
-                      peer.restrictionText(context.contentSettings) == nil else {
+                let (visibility, locked, activeAccount, view, enabled, revision) = values
+                let peer = view.peers[peerId]
+                let archiveStatus = archiveState?.status(context.account.id)
+                let allowed = enabled && !locked && !frozen && activeAccount == context.account.id && visibility.isVisible(peerId)
+                    && (archiveStatus == .disabled || archiveStatus == .unlocked)
+                    && DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId, archive: self.archive)
+                let nextAccess = DeletedArchivePeerAccess.resolve(permitted: allowed, peerExists: peer != nil,
+                    restricted: peer?.restrictionText(context.contentSettings) != nil)
+                guard nextAccess != .blocked else {
                     clear()
                     return
                 }
+                if peerAccess != nextAccess { clear() }
                 var wasBlocked = !available
                 available = true
-                let relayPeer = DeletedArchiveLoomLibrary.archivePeer(peer: peer, cachedData: view.cachedData, accountPeerId: context.peerId, contentSettings: context.contentSettings)
+                peerAccess = nextAccess
+                let relayPeer = peer.flatMap { DeletedArchiveLoomLibrary.archivePeer(peer: $0, cachedData: view.cachedData, accountPeerId: self.context.peerId, contentSettings: self.context.contentSettings) }
                 if self.peer != nil && self.peer != relayPeer {
                     clear()
                     available = true
+                    peerAccess = nextAccess
                     wasBlocked = true
                 }
                 self.peer = relayPeer
-                if wasBlocked { _ = validateSource() }
+                if wasBlocked && nextAccess.canRestore { _ = validateSource() }
                 if localRevision.shouldRestore(revision: revision, accessChanged: wasBlocked) {
-                    switch LocalDeletedMessagesJournal.shared.records(account: context.peerId.toInt64(), peer: peerId.toInt64()) {
+                    if nextAccess == .localOnly {
+                        loadLocalOnly()
+                    } else { switch LocalDeletedMessagesJournal.shared.records(account: context.peerId.toInt64(), peer: peerId.toInt64()) {
                     case let .success(records):
                         localRecords = records
                         localFailed = false
                         restoreLocal()
                     case .failure:
                         localFailed = true
-                    }
+                    } }
                 }
                 if wasBlocked {
-                    publish(status: pagination.hasLoaded ? "loaded" : "idle")
+                    publish(status: nextAccess == .localOnly || pagination.hasLoaded ? "loaded" : "idle")
                 } else {
                     publish(status: status)
                 }
@@ -406,7 +426,7 @@ enum DeletedArchiveLoomLibrary {
         private func scheduleAutomatic() {
             guard automatic.owners > 0, automatic.needsScan, automaticTicket == nil,
                   available, peer != nil, !run.running,
-                  DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId) else { return }
+                  DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId, archive: self.archive) else { return }
             let accountId = context.peerId.id._internalGetInt64Value()
             guard (try? RelayArchiveKeychain.configuration(recordID: context.account.id.int64, userID: accountId)) != nil else { return }
             let ticket = UUID()
@@ -417,7 +437,7 @@ enum DeletedArchiveLoomLibrary {
                     return
                 }
                 guard self.automatic.owners > 0, self.available, self.peer != nil,
-                      DeletedArchiveLoomLibrary.canUseArchive(context: self.context, peerId: self.peerId) else {
+                      DeletedArchiveLoomLibrary.canUseArchive(context: self.context, peerId: self.peerId, archive: self.archive) else {
                     self.finishAutomatic()
                     return
                 }
@@ -435,9 +455,9 @@ enum DeletedArchiveLoomLibrary {
         func observe(_ update: @escaping (Value) -> Void) -> () -> Void {
             observers += 1
             if available {
-                if !DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId) {
+                if !DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId, archive: self.archive) {
                     clear()
-                } else if !validateSource() {
+                } else if peerAccess.canRestore && !validateSource() {
                     publish(status: "idle")
                 }
             }
@@ -474,18 +494,51 @@ enum DeletedArchiveLoomLibrary {
             return true
         }
 
+        private func loadLocalOnly() {
+            localReadGeneration &+= 1
+            let generation = localReadGeneration
+            _ = localReadCancellation?.swap(true)
+            let cancelled = Atomic(value: false)
+            localReadCancellation = cancelled
+            localRecords = []
+            localFailed = false
+            let account = context.peerId.toInt64()
+            let peer = peerId.toInt64()
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                guard let result = DeletedArchiveLocalRead.read(fetch: { cursor, through in
+                    LocalDeletedMessagesJournal.shared.page(account: account, peer: peer, after: cursor, through: through)
+                }, isCancelled: { cancelled.with { $0 } }) else { return }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.localReadGeneration == generation, self.peerAccess == .localOnly,
+                          DeletedArchiveLoomLibrary.canUseArchive(context: self.context, peerId: self.peerId, archive: self.archive) else { return }
+                    self.localReadCancellation = nil
+                    switch result {
+                    case let .success(records):
+                        self.localFailed = false
+                        self.localRecords = records
+                    case .failure:
+                        self.localFailed = true
+                        self.localRecords = []
+                    }
+                    self.publish(status: self.status)
+                }
+            }
+        }
+
         private func restoreLocal() {
+            guard peerAccess.canRestore else { return }
             guard localImportControl.request() else { return }
             let generation = localImportControl.generation
             let context = self.context
             let visibility = HiddenChatsContext.context(for: context.account)
             let peerId = self.peerId
+            let archive = self.archive
             let signal = LocalDeletedArchiveHistoryImport.restoreJournal(into: context.account,
                 recordId: context.account.id, accountPeerId: context.peerId, peerId: peerId, after: localResumeCursor, through: localSnapshot, databaseId: localDatabaseId, isAllowed: {
                     guard FastSettings.showDeletedMessages, context.isCurrent, !context.isFrozen, !context.isExternal,
                           !context.isSupport, ChatUIHooks.shared.appIsLockedValue() == false,
                           let current = visibility.currentIfLoaded else { return false }
-                    return current.isVisible(peerId)
+                    return current.isVisible(peerId) && archive.map { BookmarkArchiveAccess.allows($0.state, accountId: context.account.id) } == true
                 })
             localHistoryImport.set((signal |> deliverOnMainQueue).start(next: { [weak self] result in
                 guard let self, self.localImportControl.generation == generation else { return }
@@ -537,7 +590,7 @@ enum DeletedArchiveLoomLibrary {
                 finishAutomatic()
                 return
             }
-            guard DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId) else {
+            guard DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId, archive: self.archive) else {
                 clear()
                 return
             }
@@ -587,7 +640,7 @@ enum DeletedArchiveLoomLibrary {
             let client = DeletedArchiveRelayClient(origin: configuration.origin)
             request = client.fetchPage(token: configuration.token, accountId: accountId, peer: peer, limit: 32, offset: offset, useKeyset: pagination.usesKeyset ?? true, cursor: pagination.nextCursor, allowShortPages: true) { [weak self] result in
                 guard let self, requestId == id, let request else { return }
-                guard self.peer != nil, DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId) else {
+                guard self.peer != nil, DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId, archive: self.archive) else {
                     clear()
                     return
                 }
@@ -657,14 +710,15 @@ enum DeletedArchiveLoomLibrary {
             let context = self.context
             let visibility = HiddenChatsContext.context(for: context.account)
             let peerId = self.peerId
+            let archive = self.archive
             let importSignal = DeletedArchiveHistoryImport.restoreFoundCount(page, into: context.account, recordId: recordId, accountPeerId: accountPeerId,
                 peerId: peerId, contentSettings: context.contentSettings, isAllowed: {
                     guard !request.isCancelled, let current = visibility.currentIfLoaded, current.isVisible(peerId) else { return false }
-                    return DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId)
+                    return DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId, archive: archive)
                 })
             historyImport.set((importSignal |> deliverOnMainQueue).start(next: { [weak self] restoredCount in
                 guard let self, self.requestId == requestId else { return }
-                guard let restoredCount, peer != nil, DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId) else {
+                guard let restoredCount, peer != nil, DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId, archive: self.archive) else {
                     clear()
                     return
                 }
@@ -672,15 +726,15 @@ enum DeletedArchiveLoomLibrary {
                 mediaQueue.enqueue(page, client: client, token: configuration.token, relayPeer: relayPeer,
                                    contentSettings: context.contentSettings, authorize: { [weak self] in
                     guard let self, self.peer == relayPeer, context.account.id == recordId, context.peerId == accountPeerId,
-                          DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId) else { return false }
+                          DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId, archive: self.archive) else { return false }
                     let current = try? RelayArchiveKeychain.configuration(recordID: recordId.int64,
                         userID: accountPeerId.id._internalGetInt64Value())
                     return current?.origin == configuration.origin && current?.token == configuration.token
                 }, isAllowed: { [context] in
-                    return DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId)
+                    return DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId, archive: archive)
                 }, completion: { [weak self] success in
                     guard let self, self.requestId == requestId, self.run.running else { return }
-                    guard DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId) else {
+                    guard DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId, archive: self.archive) else {
                         self.clear()
                         return
                     }
@@ -737,6 +791,10 @@ enum DeletedArchiveLoomLibrary {
             finishAutomatic()
             peer = nil
             available = false
+            peerAccess = .blocked
+            localReadGeneration &+= 1
+            _ = localReadCancellation?.swap(true)
+            localReadCancellation = nil
             localRecords = []
             localFailed = false
             localRevision.reset()
@@ -760,18 +818,19 @@ enum DeletedArchiveLoomLibrary {
 
         private func publish(status: String) {
             self.status = status
-            var localIds = Set<Int32>()
+            var localIds = Set<MessageId>()
             let localRows: [Value] = localRecords.compactMap { record in
-                guard localIds.insert(record.messageId).inserted else { return nil }
+                let id = MessageId(peerId: peerId, namespace: record.namespace, id: record.messageId)
+                guard localIds.insert(id).inserted else { return nil }
                 return .record([
-                    "id": .int(Int(record.messageId)),
+                    "id": .string("\(record.namespace):\(record.messageId)"),
                     "date": .string(DateSelectorUtil.chatFullDateFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(record.date)))),
                     "text": .string(record.text),
                 ])
             }
-            let remoteRows: [Value] = pagination.messages.filter { !localIds.contains($0.messageId) }.map { message in
+            let remoteRows: [Value] = pagination.messages.filter { !localIds.contains(MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: $0.messageId)) }.map { message in
                 .record([
-                    "id": .int(Int(message.messageId)),
+                    "id": .string("\(Namespaces.Message.Cloud):\(message.messageId)"),
                     "date": .string(DateSelectorUtil.chatFullDateFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(message.date)))),
                     "text": .string(message.text.isEmpty && message.media != nil ? L.voiceOver.chatFile : message.text),
                 ])
@@ -781,6 +840,7 @@ enum DeletedArchiveLoomLibrary {
         }
 
         deinit {
+            _ = localReadCancellation?.swap(true)
             accessDisposable.dispose()
             historyImport.dispose()
             localHistoryImport.dispose()
