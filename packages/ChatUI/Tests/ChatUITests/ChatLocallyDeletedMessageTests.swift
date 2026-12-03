@@ -28,7 +28,7 @@ extension ChatHistoryMediaModeTests {
             return Set(rows.flatMap(\.messages).map { $0.id.id })
         }
         XCTAssertEqual(shownIds(enabled: false), [1])
-        XCTAssertEqual(shownIds(enabled: true), [1, 2])
+        XCTAssertEqual(shownIds(enabled: true), [1, 2, 3, 4, 5])
         XCTAssertFalse(chatHistoryCanSelect(messages[1]))
     }
 }

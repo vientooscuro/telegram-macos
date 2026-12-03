@@ -1,0 +1,90 @@
+import DocumentXPC
+import Postbox
+import SwiftSignalKit
+import TelegramCore
+import XCTest
+@testable import ChatUI
+
+extension ChatHistoryMediaModeTests {
+    func testArchiveImportIsAccountScopedAndNeverOverwritesLiveHistory() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let account = try openAccount(at: directory.appendingPathComponent("authorized").path).account
+        let other = try openAccount(at: directory.appendingPathComponent("other").path).account
+        XCTAssertEqual(other.peerId, account.peerId)
+        XCTAssertNotEqual(other.id, account.id)
+        let peerId = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(42))
+        let person = user(peerId, name: "Peer")
+        let liveId = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: 11)
+        let missingId = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: 12)
+        let page = DocumentRelayArchivePage(messages: [
+            .init(messageId: liveId.id, text: "Stale copy", senderId: 42, date: 100, outgoing: false),
+            .init(messageId: missingId.id, text: "Archived text", senderId: nil, date: 101, outgoing: true),
+        ], hasMore: false, nextOffset: 2)
+
+        for destination in [account, other] {
+            _ = archiveImportResult(destination.postbox.transaction { transaction in
+                transaction.updatePeersInternal([person], update: { _, updated in updated })
+                transaction.updatePeerCachedData(peerIds: [peerId], update: { _, _ in
+                    CachedUserData().withUpdatedAutoremoveTimeout(.known(nil))
+                })
+                if destination.id == account.id {
+                    let live = StoreMessage(id: liveId, customStableId: nil, globallyUniqueId: nil, groupingKey: nil, threadId: nil,
+                                            timestamp: 100, flags: [.Incoming], tags: [], globalTags: [], localTags: [], forwardInfo: nil,
+                                            authorId: peerId, text: "Current message", attributes: [], media: [])
+                    _ = transaction.addMessages([live], location: .Random)
+                }
+            })
+        }
+
+        func restore(into destination: Account, allowed: Bool) -> Bool? {
+            return archiveImportResult(DeletedArchiveHistoryImport.restore(page, into: destination, recordId: account.id,
+                accountPeerId: account.peerId, peerId: peerId, contentSettings: .default, isAllowed: { allowed }))
+        }
+
+        XCTAssertEqual(restore(into: other, allowed: true), false)
+        XCTAssertEqual(restore(into: account, allowed: false), false)
+        let storedWhileCancelled = archiveImportResult(account.postbox.transaction { transaction in
+            return transaction.getMessage(missingId) != nil
+        })
+        XCTAssertEqual(storedWhileCancelled, false)
+        XCTAssertEqual(restore(into: account, allowed: true), true)
+        XCTAssertEqual(restore(into: account, allowed: true), true)
+
+        let stored = archiveImportResult(account.postbox.transaction { transaction in
+            return (transaction.getMessage(liveId), transaction.getMessage(missingId))
+        })
+        XCTAssertEqual(stored?.0?.text, "Current message")
+        XCTAssertEqual(stored?.0?.isLocallyDeleted, false)
+        let restored = try XCTUnwrap(stored?.1)
+        XCTAssertEqual(restored.text, "Archived text")
+        XCTAssertEqual(restored.timestamp, 101)
+        XCTAssertTrue(restored.attributes.contains { ($0 as? DeletedMessageAttribute)?.isSafeForMacHistory == true })
+        let otherStored = archiveImportResult(other.postbox.transaction { transaction in
+            return transaction.getMessage(liveId) != nil || transaction.getMessage(missingId) != nil
+        })
+        XCTAssertEqual(otherStored, false)
+
+        _ = archiveImportResult(account.postbox.transaction { transaction in
+            transaction.updatePeerCachedData(peerIds: [peerId], update: { _, _ in
+                CachedUserData().withUpdatedAutoremoveTimeout(.known(nil)).withUpdatedFlags([.copyProtectionEnabled])
+            })
+        })
+        XCTAssertEqual(restore(into: account, allowed: true), true)
+    }
+
+    private func archiveImportResult<T>(_ signal: Signal<T, NoError>, file: StaticString = #filePath, line: UInt = #line) -> T? {
+        let completed = expectation(description: "Offline archive transaction")
+        var result: T?
+        let disposable = (signal |> deliverOnMainQueue).start(next: { value in
+            result = value
+            completed.fulfill()
+        })
+        if XCTWaiter.wait(for: [completed], timeout: 5) != .completed {
+            XCTFail("Archive transaction did not finish", file: file, line: line)
+        }
+        disposable.dispose()
+        return result
+    }
+}

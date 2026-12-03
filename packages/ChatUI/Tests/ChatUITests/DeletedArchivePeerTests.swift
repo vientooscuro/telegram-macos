@@ -4,7 +4,7 @@ import XCTest
 @testable import ChatUI
 
 extension ChatHistoryMediaModeTests {
-    func testRelayDirectPeerRequiresResolvedProtectionAndTimer() throws {
+    func testRelayDirectPeerSupportsProtectedAndExpiringChats() throws {
         let accountId = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(1))
         let personId = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(42))
         let person = user(personId, name: "Person")
@@ -16,12 +16,14 @@ extension ChatHistoryMediaModeTests {
             }
         }
         XCTAssertTrue(peer(normal))
-        XCTAssertFalse(peer(nil))
-        XCTAssertFalse(peer(CachedUserData()))
-        XCTAssertFalse(peer(normal.withUpdatedFlags([.copyProtectionEnabled])))
-        XCTAssertFalse(peer(normal.withUpdatedFlags([.myCopyProtectionEnabled])))
-        XCTAssertFalse(peer(normal.withUpdatedAutoremoveTimeout(.known(.init(peerValue: 60)))))
-        XCTAssertFalse(peer(normal.withUpdatedIsBlocked(true)))
-        XCTAssertNil(DeletedArchiveLoomLibrary.archivePeer(peer: person, cachedData: normal, accountPeerId: personId, contentSettings: .default))
+        XCTAssertTrue(peer(nil))
+        XCTAssertTrue(peer(CachedUserData()))
+        XCTAssertTrue(peer(normal.withUpdatedFlags([.copyProtectionEnabled])))
+        XCTAssertTrue(peer(normal.withUpdatedFlags([.myCopyProtectionEnabled])))
+        XCTAssertTrue(peer(normal.withUpdatedAutoremoveTimeout(.known(.init(peerValue: 60)))))
+        XCTAssertTrue(peer(normal.withUpdatedIsBlocked(true)))
+        guard case .user(42)? = DeletedArchiveLoomLibrary.archivePeer(peer: person, cachedData: normal, accountPeerId: personId, contentSettings: .default) else {
+            return XCTFail("Expected the saved messages peer")
+        }
     }
 }

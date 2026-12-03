@@ -55,12 +55,12 @@ enum DeletedArchiveLoomLibrary {
     }
 
     private static func canUseArchive(context: any AccountContextProtocol, peerId: PeerId) -> Bool {
-        guard context.isCurrent, !context.isFrozen, !context.isExternal, !context.isSupport,
+        guard FastSettings.showDeletedMessages, context.isCurrent, !context.isFrozen, !context.isExternal, !context.isSupport,
               ChatUIHooks.shared.appIsLockedValue() == false,
               let visibility = HiddenChatsContext.context(for: context.account).currentIfLoaded else {
             return false
         }
-        return !visibility.isPrivate && visibility.isVisible(peerId)
+        return visibility.isVisible(peerId)
     }
 
     static func archivePeer(peer: Peer, cachedData: CachedPeerData?, accountPeerId: PeerId, contentSettings: ContentSettings) -> DocumentRelayArchivePeer? {
@@ -68,23 +68,18 @@ enum DeletedArchiveLoomLibrary {
         let id = peer.id.id._internalGetInt64Value()
         guard id > 0 else { return nil }
         switch (peer, cachedData) {
-        case let (user as TelegramUser, data as CachedUserData):
-            guard user.id.namespace == Namespaces.Peer.CloudUser, user.id != accountPeerId,
-                  user.botInfo == nil, !user.isDeleted, !data.isBlocked,
-                  !data.flags.contains(.copyProtectionEnabled), !data.flags.contains(.myCopyProtectionEnabled),
-                  data.autoremoveTimeout == .known(nil) else { return nil }
+        case let (user as TelegramUser, _):
+            guard user.id.namespace == Namespaces.Peer.CloudUser, !user.isDeleted else { return nil }
             return .user(id)
-        case let (group as TelegramGroup, data as CachedGroupData):
+        case let (group as TelegramGroup, _):
             guard group.id.namespace == Namespaces.Peer.CloudGroup,
                   group.membership == .Member, group.migrationReference == nil,
-                  !group.flags.contains(.deactivated), !group.flags.contains(.copyProtectionEnabled),
-                  data.autoremoveTimeout == .known(nil) else { return nil }
+                  !group.flags.contains(.deactivated) else { return nil }
             return .group(id)
-        case let (channel as TelegramChannel, data as CachedChannelData):
+        case let (channel as TelegramChannel, _):
             guard channel.id.namespace == Namespaces.Peer.CloudChannel,
-                  channel.participationStatus == .member, !data.isNotAccessible,
-                  !channel.flags.contains(.copyProtectionEnabled), !channel.flags.contains(.isForum),
-                  !channel.flags.contains(.isMonoforum), data.autoremoveTimeout == .known(nil) else { return nil }
+                  channel.participationStatus == .member,
+                  (cachedData as? CachedChannelData)?.isNotAccessible != true else { return nil }
             return .channel(id)
         default:
             return nil
@@ -95,6 +90,7 @@ enum DeletedArchiveLoomLibrary {
         private let context: any AccountContextProtocol
         private let peerId: PeerId
         private let state = ValuePromise<Value>(.record(["status": .string("blocked"), "rows": .list([]), "more": .bool(false)]), ignoreRepeated: true)
+        private let historyImport = MetaDisposable()
         private var peer: DocumentRelayArchivePeer?
         private var request: DocumentCancellation?
         private var requestId: UUID?
@@ -113,11 +109,11 @@ enum DeletedArchiveLoomLibrary {
             |> map { $0.primary?.id }
             |> distinctUntilChanged
             let peerView = context.account.postbox.peerView(id: peerId)
-            let access = combineLatest(visibility, locked, activeAccount, peerView)
+            let access = combineLatest(visibility, locked, activeAccount, peerView, FastSettings.showDeletedMessagesChanged)
             |> deliverOnMainQueue
-            let accessDisposable = access.start(next: { [weak self] visibility, locked, activeAccount, view in
+            let accessDisposable = access.start(next: { [weak self] visibility, locked, activeAccount, view, enabled in
                 guard let self else { return }
-                guard !locked, activeAccount == context.account.id, !visibility.isPrivate, visibility.isVisible(peerId),
+                guard enabled, !locked, activeAccount == context.account.id, visibility.isVisible(peerId),
                       DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId),
                       let peer = view.peers[peerId],
                       let allowed = DeletedArchiveLoomLibrary.archivePeer(peer: peer, cachedData: view.cachedData, accountPeerId: context.peerId, contentSettings: context.contentSettings) else {
@@ -144,10 +140,12 @@ enum DeletedArchiveLoomLibrary {
                 return
             }
             guard let offset = pagination.nextOffset else { return }
-            let accountId = context.peerId.id._internalGetInt64Value()
+            let accountPeerId = context.peerId
+            let accountId = accountPeerId.id._internalGetInt64Value()
+            let recordId = context.account.id
             let configuration: RelayArchiveConfiguration
             do {
-                guard let stored = try RelayArchiveKeychain.configuration(recordID: context.account.id.int64, userID: accountId) else {
+                guard let stored = try RelayArchiveKeychain.configuration(recordID: recordId.int64, userID: accountId) else {
                     pagination.reset()
                     publish(status: "setup")
                     return
@@ -164,17 +162,27 @@ enum DeletedArchiveLoomLibrary {
             publish(status: "loading")
             let client = DeletedArchiveRelayClient(origin: configuration.origin)
             request = client.fetchPage(token: configuration.token, accountId: accountId, peer: peer, limit: 50, offset: offset) { [weak self] result in
-                guard let self, requestId == id else { return }
-                requestId = nil
-                request = nil
+                guard let self, requestId == id, let request else { return }
                 guard self.peer != nil, DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId) else {
                     clear()
                     return
                 }
+                if case let .success(page) = result {
+                    let current = try? RelayArchiveKeychain.configuration(recordID: recordId.int64, userID: accountId)
+                    guard current?.origin == configuration.origin, current?.token == configuration.token else {
+                        stopRequest()
+                        pagination.reset()
+                        publish(status: "setup")
+                        return
+                    }
+                    restore(page, request: request, requestId: id, recordId: recordId, accountPeerId: accountPeerId)
+                    return
+                }
+
+                stopRequest()
                 switch result {
-                case let .success(page):
-                    pagination.append(page)
-                    publish(status: "loaded")
+                case .success:
+                    break
                 case .failure(.unauthorized):
                     pagination.reset()
                     publish(status: "unauthorized")
@@ -190,6 +198,27 @@ enum DeletedArchiveLoomLibrary {
             }
         }
 
+        private func restore(_ page: DocumentRelayArchivePage, request: DocumentCancellation, requestId: UUID,
+                             recordId: AccountRecordId, accountPeerId: PeerId) {
+            let visibility = HiddenChatsContext.context(for: context.account)
+            let peerId = self.peerId
+            let importSignal = DeletedArchiveHistoryImport.restore(page, into: context.account, recordId: recordId, accountPeerId: accountPeerId,
+                peerId: peerId, contentSettings: context.contentSettings, isAllowed: {
+                    guard !request.isCancelled, FastSettings.showDeletedMessages, let current = visibility.currentIfLoaded else { return false }
+                    return current.isVisible(peerId)
+                })
+            historyImport.set((importSignal |> deliverOnMainQueue).start(next: { [weak self] accepted in
+                guard let self, self.requestId == requestId else { return }
+                guard accepted, peer != nil, DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId) else {
+                    clear()
+                    return
+                }
+                stopRequest()
+                pagination.append(page)
+                publish(status: "loaded")
+            }))
+        }
+
         func cancel() {
             guard requestId != nil else { return }
             stopRequest()
@@ -200,6 +229,7 @@ enum DeletedArchiveLoomLibrary {
             requestId = nil
             request?.cancel()
             request = nil
+            historyImport.set(nil)
         }
 
         private func clear() {
