@@ -12,7 +12,7 @@ import TelegramContext
 import TelegramCore
 import Translate
 
-public func TranslateModalController(context: any AccountContextProtocol, from: String?, toLang: String, text: String, entities: [MessageTextEntity] = [], draft: ChatTextInputState? = nil, canBreak: Bool = true, configState: AppConfigTranslateState = .enabled, messageId: MessageId? = nil, isRichMessage: Bool = false, richMessagePage: InstantPage? = nil, onUse: ((NSAttributedString) -> Void)? = nil, onSend: ((NSAttributedString) -> Void)? = nil, richBlocks: [Block]? = nil, onUseRich: (([Block]) -> Void)? = nil, dismissOnly: Bool = false, onToneChanged: ((TranslationTone) -> Void)? = nil, translateEntireChat: (() -> Void)? = nil, alwaysUsePeerId: PeerId? = nil, analyticsContext: AnalyticsContext? = nil, useTextSystemForOriginalCollapse: Bool = false, providerSourceMessageId: MessageId? = nil) -> ModalViewController? {
+public func TranslateModalController(context: any AccountContextProtocol, from: String?, toLang: String, text: String, entities: [MessageTextEntity] = [], draft: ChatTextInputState? = nil, canBreak: Bool = true, configState: AppConfigTranslateState = .enabled, messageId: MessageId? = nil, isRichMessage: Bool = false, richMessagePage: InstantPage? = nil, onUse: ((NSAttributedString) -> Void)? = nil, onSend: ((NSAttributedString) -> Void)? = nil, richBlocks: [Block]? = nil, onUseRich: (([Block]) -> Void)? = nil, dismissOnly: Bool = false, onToneChanged: ((TranslationTone) -> Void)? = nil, translateEntireChat: (() -> Void)? = nil, translateEntireChatToLanguage: ((String) -> Void)? = nil, alwaysUsePeerId: PeerId? = nil, analyticsContext: AnalyticsContext? = nil, useTextSystemForOriginalCollapse: Bool = false, providerSourceMessageId: MessageId? = nil) -> ModalViewController? {
     guard let environment = (context as? LoomUIContextProviding)?.loomUI else { return nil }
     let screen = TranslateLoomLibrary.make(
         context: context,
@@ -33,6 +33,7 @@ public func TranslateModalController(context: any AccountContextProtocol, from: 
         dismissOnly: dismissOnly,
         onToneChanged: onToneChanged,
         translateEntireChat: translateEntireChat,
+        translateEntireChatToLanguage: translateEntireChatToLanguage,
         alwaysUsePeerId: alwaysUsePeerId,
         analyticsContext: analyticsContext,
         useTextSystemForOriginalCollapse: useTextSystemForOriginalCollapse,

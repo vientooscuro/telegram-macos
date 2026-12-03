@@ -361,6 +361,20 @@ func installChatHistoryUIHooks() {
             return TranslateModalController(context: context.concrete, from: from, toLang: toLang, text: text, messageId: id, dismissOnly: true, onToneChanged: onToneChanged, translateEntireChat: translateEntireChat, analyticsContext: analyticsContext)
         }
     }
+    hooks.makeTranslateModalWithLanguageContext = { context, from, toLang, text, entities, source, onToneChanged, translateEntireChat, analyticsContext in
+        switch source {
+        case let .richMessage(id, page):
+            return TranslateModalController(context: context.concrete, from: from, toLang: toLang, text: text, entities: entities, canBreak: true, messageId: id, isRichMessage: true, richMessagePage: page, dismissOnly: true, onToneChanged: onToneChanged, translateEntireChatToLanguage: translateEntireChat, analyticsContext: analyticsContext)
+        case let .poll(id):
+            return TranslateModalController(context: context.concrete, from: from, toLang: toLang, text: text, entities: entities, canBreak: false, messageId: id, dismissOnly: true, onToneChanged: onToneChanged, translateEntireChatToLanguage: translateEntireChat, analyticsContext: analyticsContext)
+        case let .message(id):
+            return TranslateModalController(context: context.concrete, from: from, toLang: toLang, text: text, entities: entities, messageId: id, dismissOnly: true, onToneChanged: onToneChanged, translateEntireChatToLanguage: translateEntireChat, analyticsContext: analyticsContext)
+        case let .selectedText(id):
+            return TranslateModalController(context: context.concrete, from: from, toLang: toLang, text: text, entities: entities, dismissOnly: true, onToneChanged: onToneChanged, translateEntireChatToLanguage: translateEntireChat, analyticsContext: analyticsContext, providerSourceMessageId: id)
+        case let .transcription(id):
+            return TranslateModalController(context: context.concrete, from: from, toLang: toLang, text: text, messageId: id, dismissOnly: true, onToneChanged: onToneChanged, translateEntireChatToLanguage: translateEntireChat, analyticsContext: analyticsContext)
+        }
+    }
     hooks.executeLinkWithContext = { link, analyticsContext in
         if case let .external(url, _) = link as! inAppLink {
             ChatAgentHooks.shared.observe?(nil, "", .linkOpened(url: url))

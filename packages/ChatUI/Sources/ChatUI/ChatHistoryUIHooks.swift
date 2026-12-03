@@ -301,8 +301,9 @@ public struct ChatHistoryUIHooks {
     public let makeSelectedTextTranslateModal: (any AccountContextProtocol, String?, String, String, [MessageTextEntity], ((TranslationTone) -> Void)?, (() -> Void)?) -> ModalViewController?
     public let makeTranscriptionTranslateModal: (any AccountContextProtocol, String?, String, String, MessageId?, ((TranslationTone) -> Void)?, (() -> Void)?) -> ModalViewController?
     public var makeTranslateModalWithContext: ((any AccountContextProtocol, String?, String, String, [MessageTextEntity], ChatHistoryTranslationSource, ((TranslationTone) -> Void)?, (() -> Void)?, AnalyticsContext) -> ModalViewController?)?
+    public var makeTranslateModalWithLanguageContext: ((any AccountContextProtocol, String?, String, String, [MessageTextEntity], ChatHistoryTranslationSource, ((TranslationTone) -> Void)?, ((String) -> Void)?, AnalyticsContext) -> ModalViewController?)?
 
-    public func makeTranslateModalObserved(_ context: any AccountContextProtocol, _ from: String?, _ toLang: String, _ text: String, _ entities: [MessageTextEntity], source: ChatHistoryTranslationSource, analyticsContext: AnalyticsContext, onToneChanged: ((TranslationTone) -> Void)?, translateEntireChat: (() -> Void)?) -> ModalViewController? {
+    public func makeTranslateModalObserved(_ context: any AccountContextProtocol, _ from: String?, _ toLang: String, _ text: String, _ entities: [MessageTextEntity], source: ChatHistoryTranslationSource, analyticsContext: AnalyticsContext, onToneChanged: ((TranslationTone) -> Void)?, translateEntireChat: (() -> Void)?, translateEntireChatToLanguage: ((String) -> Void)? = nil) -> ModalViewController? {
         let origin = Analytics.shared.captureContext(engine: context.engine, peerId: source.messageId?.peerId ?? context.peerId, inherited: analyticsContext)
         let presentation = origin.beginPresentation()
         defer { presentation.end() }
@@ -322,15 +323,27 @@ public struct ChatHistoryUIHooks {
                 callback()
             }
         }
+        if let makeTranslateModalWithLanguageContext, let translateEntireChatToLanguage {
+            let entireToLanguage: (String) -> Void = { language in
+                let current = Analytics.shared.captureContext(engine: context.engine, peerId: source.messageId?.peerId ?? context.peerId, inherited: origin)
+                let presentation = current.beginPresentation()
+                defer { presentation.end() }
+                translateEntireChatToLanguage(language)
+            }
+            return makeTranslateModalWithLanguageContext(context, from, toLang, text, entities, source, tone, entireToLanguage, origin)
+        }
+        let fallbackEntire: (() -> Void)? = entire ?? translateEntireChatToLanguage.map { callback in
+            return { callback(toLang) }
+        }
         if let makeTranslateModalWithContext {
-            return makeTranslateModalWithContext(context, from, toLang, text, entities, source, tone, entire, origin)
+            return makeTranslateModalWithContext(context, from, toLang, text, entities, source, tone, fallbackEntire, origin)
         }
         switch source {
-        case let .richMessage(id, page): return makeRichMessageTranslateModal(context, from, toLang, text, entities, id, page, tone, entire)
-        case let .poll(id): return makePollTranslateModal(context, from, toLang, text, entities, id, tone, entire)
-        case let .message(id): return makeMessageTranslateModal(context, from, toLang, text, entities, id, tone, entire)
-        case .selectedText: return makeSelectedTextTranslateModal(context, from, toLang, text, entities, tone, entire)
-        case let .transcription(id): return makeTranscriptionTranslateModal(context, from, toLang, text, id, tone, entire)
+        case let .richMessage(id, page): return makeRichMessageTranslateModal(context, from, toLang, text, entities, id, page, tone, fallbackEntire)
+        case let .poll(id): return makePollTranslateModal(context, from, toLang, text, entities, id, tone, fallbackEntire)
+        case let .message(id): return makeMessageTranslateModal(context, from, toLang, text, entities, id, tone, fallbackEntire)
+        case .selectedText: return makeSelectedTextTranslateModal(context, from, toLang, text, entities, tone, fallbackEntire)
+        case let .transcription(id): return makeTranscriptionTranslateModal(context, from, toLang, text, id, tone, fallbackEntire)
         }
     }
 

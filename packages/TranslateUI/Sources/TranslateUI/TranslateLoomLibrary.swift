@@ -368,6 +368,7 @@ enum TranslateLoomLibrary {
         let dismissOnly: Bool
         let onToneChanged: ((TranslationTone) -> Void)?
         let translateEntireChatCallback: (() -> Void)?
+        let translateEntireChatToLanguageCallback: ((String) -> Void)?
         let alwaysUsePeerId: PeerId?
         let isInputMode: Bool
         let blocks: [(String, [MessageTextEntity])]
@@ -387,7 +388,7 @@ enum TranslateLoomLibrary {
         private var richLayoutCache: [String: (width: CGFloat, theme: ObjectIdentifier, layout: InstantPageV2Layout, pageTheme: InstantPageTheme, fullHeight: CGFloat, collapsedHeight: CGFloat)] = [:]
         weak var activeView: LoomView?
 
-        init(context: any AccountContextProtocol, from: String?, toLang: String, text: String, entities: [MessageTextEntity], draft: ChatTextInputState?, canBreak: Bool, configState: AppConfigTranslateState, messageId: MessageId?, isRichMessage: Bool, richMessagePage: InstantPage?, onUse: ((NSAttributedString) -> Void)?, onSend: ((NSAttributedString) -> Void)?, richBlocks: [Block]?, onUseRich: (([Block]) -> Void)?, dismissOnly: Bool, onToneChanged: ((TranslationTone) -> Void)?, translateEntireChat: (() -> Void)?, alwaysUsePeerId: PeerId?, analyticsContext: AnalyticsContext?, useTextSystemForOriginalCollapse: Bool, providerSourceMessageId: MessageId?) {
+        init(context: any AccountContextProtocol, from: String?, toLang: String, text: String, entities: [MessageTextEntity], draft: ChatTextInputState?, canBreak: Bool, configState: AppConfigTranslateState, messageId: MessageId?, isRichMessage: Bool, richMessagePage: InstantPage?, onUse: ((NSAttributedString) -> Void)?, onSend: ((NSAttributedString) -> Void)?, richBlocks: [Block]?, onUseRich: (([Block]) -> Void)?, dismissOnly: Bool, onToneChanged: ((TranslationTone) -> Void)?, translateEntireChat: (() -> Void)?, translateEntireChatToLanguage: ((String) -> Void)?, alwaysUsePeerId: PeerId?, analyticsContext: AnalyticsContext?, useTextSystemForOriginalCollapse: Bool, providerSourceMessageId: MessageId?) {
             self.context = context
             self.origin = Analytics.shared.captureContext(engine: context.engine, peerId: messageId?.peerId ?? context.peerId, inherited: analyticsContext ?? Analytics.shared.unresolvedContext())
             self.draft = draft
@@ -405,6 +406,7 @@ enum TranslateLoomLibrary {
             self.dismissOnly = dismissOnly
             self.onToneChanged = onToneChanged
             self.translateEntireChatCallback = translateEntireChat
+            self.translateEntireChatToLanguageCallback = translateEntireChatToLanguage
             self.alwaysUsePeerId = alwaysUsePeerId
             let inputMode = onUse != nil || onUseRich != nil
             self.isInputMode = inputMode
@@ -500,7 +502,7 @@ enum TranslateLoomLibrary {
                 isInputMode: isInputMode,
                 dismissOnly: dismissOnly,
                 hasSend: onSend != nil,
-                hasTranslateEntireChat: translateEntireChatCallback != nil,
+                hasTranslateEntireChat: translateEntireChatCallback != nil || translateEntireChatToLanguageCallback != nil,
                 isRich: richPage != nil,
                 hasAlwaysUse: alwaysUsePeerId != nil && state.alwaysUse != nil,
                 fromFitsCollapsed: fromFits,
@@ -959,7 +961,7 @@ enum TranslateLoomLibrary {
         func translateEntireChat() {
             let presentation = capture().beginPresentation()
             defer { presentation.end() }
-            translateEntireChatCallback?()
+            TranslateEntireChatDispatch.perform(target: state.to, languageCallback: translateEntireChatToLanguageCallback, legacyCallback: translateEntireChatCallback)
         }
 
         func toggleAlwaysUse() {
@@ -1376,7 +1378,7 @@ enum TranslateLoomLibrary {
         return modal
     }
 
-    static func make(context: any AccountContextProtocol, from: String?, toLang: String, text: String, entities: [MessageTextEntity], draft: ChatTextInputState?, canBreak: Bool, configState: AppConfigTranslateState, messageId: MessageId?, isRichMessage: Bool, richMessagePage: InstantPage?, onUse: ((NSAttributedString) -> Void)?, onSend: ((NSAttributedString) -> Void)?, richBlocks: [Block]?, onUseRich: (([Block]) -> Void)?, dismissOnly: Bool, onToneChanged: ((TranslationTone) -> Void)?, translateEntireChat: (() -> Void)?, alwaysUsePeerId: PeerId?, analyticsContext: AnalyticsContext?, useTextSystemForOriginalCollapse: Bool, providerSourceMessageId: MessageId?) -> Screen {
+    static func make(context: any AccountContextProtocol, from: String?, toLang: String, text: String, entities: [MessageTextEntity], draft: ChatTextInputState?, canBreak: Bool, configState: AppConfigTranslateState, messageId: MessageId?, isRichMessage: Bool, richMessagePage: InstantPage?, onUse: ((NSAttributedString) -> Void)?, onSend: ((NSAttributedString) -> Void)?, richBlocks: [Block]?, onUseRich: (([Block]) -> Void)?, dismissOnly: Bool, onToneChanged: ((TranslationTone) -> Void)?, translateEntireChat: (() -> Void)?, translateEntireChatToLanguage: ((String) -> Void)?, alwaysUsePeerId: PeerId?, analyticsContext: AnalyticsContext?, useTextSystemForOriginalCollapse: Bool, providerSourceMessageId: MessageId?) -> Screen {
         let session = Session(
             context: context,
             from: from,
@@ -1396,6 +1398,7 @@ enum TranslateLoomLibrary {
             dismissOnly: dismissOnly,
             onToneChanged: onToneChanged,
             translateEntireChat: translateEntireChat,
+            translateEntireChatToLanguage: translateEntireChatToLanguage,
             alwaysUsePeerId: alwaysUsePeerId,
             analyticsContext: analyticsContext,
             useTextSystemForOriginalCollapse: useTextSystemForOriginalCollapse,

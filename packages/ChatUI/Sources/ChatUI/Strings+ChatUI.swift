@@ -290,6 +290,8 @@ enum L {
         static var contextTodoTaskFallback: String { Localization.translate(key: "Chat.Context.Todo.TaskFallback", hash: 0xb49f6b2bc324db47) }
         static var contextTodoUncheck: String { Localization.translate(key: "Chat.Context.Todo.Uncheck", hash: 0x09f7fb2dded74ad2) }
         static var contextTranslate: String { Localization.translate(key: "Chat.Context.Translate", hash: 0x92283b89b58c2fee) }
+        static var contextTranslateTranscription: String { Localization.translate(key: "Chat.Context.TranslateTranscription", hash: 0x6b0607c036d80b2e) }
+        static var contextTranslateTranscriptionToLanguage: String { Localization.translate(key: "Chat.Context.TranslateTranscriptionToLanguage", hash: 0x77b6627174f3ce0c) }
         static var contextUnarchive: String { Localization.translate(key: "Chat.Context.Unarchive", hash: 0xae781f944fa972cb) }
         static var contextViewStatistics: String { Localization.translate(key: "Chat.Context.ViewStatistics", hash: 0xbf06278b5dc59ffc) }
         static var controllerAIAssistant: String { Localization.translate(key: "Chat.Controller.AIAssistant", hash: 0xbab6ffdba11dcbb7) }

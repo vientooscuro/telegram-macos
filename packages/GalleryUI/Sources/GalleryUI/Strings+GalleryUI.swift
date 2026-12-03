@@ -74,6 +74,8 @@ enum L {
         static var publicPhoto: String { Localization.translate(key: "Gallery.PublicPhoto", hash: 0x9c7efc5cbb7f6bdc) }
         static var removeGif: String { Localization.translate(key: "Gallery.RemoveGif", hash: 0x983fea96aaf17836) }
         static var saveGif: String { Localization.translate(key: "Gallery.SaveGif", hash: 0xf776a57b2aa4f7e0) }
+        static var secretTimer: String { Localization.translate(key: "Gallery.SecretTimer", hash: 0xece7600a69271f97) }
+        static var secretTimerExpire: String { Localization.translate(key: "Gallery.SecretTimer.Expire", hash: 0xd6d8c76f99ea3c02) }
         static var sendHere: String { Localization.translate(key: "Gallery.SendHere", hash: 0x555695881094da35) }
         static var subjectNotFound: String { Localization.translate(key: "Gallery.Subject.NotFound", hash: 0xa2209c520a0a6c9a) }
         static var translate: String { Localization.translate(key: "Gallery.Translate", hash: 0x744b04949208f8de) }

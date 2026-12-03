@@ -529,7 +529,6 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
         let account = context.account
         let mode = chatInteraction.mode
         let isIncoming = data.message.isIncoming(context.account, false)
-        let translateConfig = AppConfigTranslateState(rawValue: context.appConfiguration.getStringValue("translations_manual_enabled", orElse: "enabled")) ?? .disabled
         var isService = data.message.extendedMedia is TelegramMediaAction || mode.isSavedMode || mode == .preview || chatInteraction.isLogInteraction
         
 
@@ -996,37 +995,53 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
             }
         }
         
-        var muteTranslate = false
-        if let translate = entry?.additionalData.translate {
-            switch translate {
-            case .loading:
-                break
-            case let .complete(toLang):
-                if let _ = message.translationAttribute(toLang: toLang) {
-                    muteTranslate = true
+        func translationItems(text: String, entities: [MessageTextEntity], source: ChatHistoryTranslationSource) -> [ContextMenuItem] {
+            guard MessageTranslatePolicy.canTranslate(text: text, isSecret: data.chatLocation.peerId.namespace == Namespaces.Peer.SecretChat) else { return [] }
+            let language = Translate.detectLanguage(for: text)
+            let open: (String) -> Void = { target in
+                let translationContext = messageTranslationAnalyticsContext(data.message, chatInteraction: data.chatInteraction, inherited: translationOrigin)
+                let presentation = translationContext.beginPresentation()
+                defer { presentation.end() }
+                if let modal = ChatHistoryUIHooks.shared.makeTranslateModalObserved(context, language, target, text, entities, source: source, analyticsContext: translationContext, onToneChanged: { tone in
+                    data.chatInteraction.setTranslateTone(tone)
+                }, translateEntireChat: nil, translateEntireChatToLanguage: { selectedTarget in
+                    data.chatInteraction.translateTo(selectedTarget)
+                }) {
+                    showModal(with: modal, for: context.window)
                 }
+                data.chatInteraction.enableTranslatePaywall()
             }
+            let isTranscription: Bool
+            if case .transcription = source {
+                isTranscription = true
+            } else {
+                isTranscription = false
+            }
+            let (translateTitle, chooseTitle) = MessageTranslatePolicy.titles(
+                isTranscription: isTranscription,
+                message: (L.chat.contextTranslate, L.chat.draftTranslationChooseLanguage),
+                transcription: (L.chat.contextTranslateTranscription, L.chat.contextTranslateTranscriptionToLanguage)
+            )
+            let translate = ContextMenuItem(translateTitle, handler: {
+                open(appAppearance.languageCode)
+            }, itemImage: MenuAnimation.menu_translate.value).configurable(as: .translate)
+            let choose = ContextMenuItem(chooseTitle, itemImage: MenuAnimation.menu_translate.value).configurable(as: .translate)
+            let languages = ContextMenu()
+            for item in Translate.codes.sorted(by: {
+                _NSLocalizedString($0.localizationKey).localizedStandardCompare(_NSLocalizedString($1.localizationKey)) == .orderedAscending
+            }) {
+                guard let code = item.code.first else { continue }
+                languages.addItem(ContextMenuItem(_NSLocalizedString(item.localizationKey), handler: {
+                    open(code)
+                }))
+            }
+            choose.submenu = languages
+            return [translate, choose]
         }
-        
+
         if let richAttribute = message.attributes.compactMap({ $0 as? RichTextMessageAttribute }).first, mode.customChatContents == nil {
             let (text, entities) = richTextPlainPreview(from: richAttribute.instantPage)
-            let language = Translate.detectLanguage(for: text)
-            let toLang = context.sharedContext.baseSettings.doNotTranslate.union([appAppearance.languageCode])
-            if !text.isEmpty, TranslationProviderSettings.quickTranslate || language.map({ !toLang.contains($0) }) != false, !muteTranslate, !isService, translateConfig.canTranslate {
-                thirdBlock.append(ContextMenuItem(L.chat.contextTranslate, handler: {
-                    let translationContext = messageTranslationAnalyticsContext(data.message, chatInteraction: data.chatInteraction, inherited: translationOrigin)
-                    let presentation = translationContext.beginPresentation()
-                    defer { presentation.end() }
-                    if let modal = ChatHistoryUIHooks.shared.makeTranslateModalObserved(context, language, appAppearance.languageCode, text, entities, source: .richMessage(message.id, richAttribute.instantPage), analyticsContext: translationContext, onToneChanged: { tone in
-                        data.chatInteraction.setTranslateTone(tone)
-                    }, translateEntireChat: {
-                        data.chatInteraction.translateTo(appAppearance.languageCode)
-                    }) {
-                        showModal(with: modal, for: context.window)
-                    }
-                    data.chatInteraction.enableTranslatePaywall()
-                }, itemImage: MenuAnimation.menu_translate.value).configurable(as: .translate))
-            }
+            thirdBlock.append(contentsOf: translationItems(text: text, entities: entities, source: .richMessage(message.id, richAttribute.instantPage)))
         }
 
         if let poll = message.media.first as? TelegramMediaPoll, mode.customChatContents == nil, data.textLayout?.0?.selectedRange.hasSelectText != true {
@@ -1043,55 +1058,22 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                     entities.append(current)
                 }
             }
-            let language = Translate.detectLanguage(for: text)
-                        
-            let toLang = context.sharedContext.baseSettings.doNotTranslate.union([appAppearance.languageCode])
-            if TranslationProviderSettings.quickTranslate || language.map({ !toLang.contains($0) }) != false, !muteTranslate, !isService, translateConfig.canTranslate {
-                _ = peer?.canSendMessage(data.chatMode.isThreadMode) == true
-                thirdBlock.append(ContextMenuItem(L.chat.contextTranslate, handler: {
-                    let translationContext = messageTranslationAnalyticsContext(data.message, chatInteraction: data.chatInteraction, inherited: translationOrigin)
-                    let presentation = translationContext.beginPresentation()
-                    defer { presentation.end() }
-                    if let modal = ChatHistoryUIHooks.shared.makeTranslateModalObserved(context, language, appAppearance.languageCode, text, entities, source: .poll(message.id), analyticsContext: translationContext, onToneChanged: { tone in
-                        data.chatInteraction.setTranslateTone(tone)
-                    }, translateEntireChat: {
-                        data.chatInteraction.translateTo(appAppearance.languageCode)
-                    }) {
-                        showModal(with: modal, for: context.window)
-                    }
-                    data.chatInteraction.enableTranslatePaywall()
-                }, itemImage: MenuAnimation.menu_translate.value).configurable(as: .translate))
+            if !poll.text.isEmpty {
+                thirdBlock.append(contentsOf: translationItems(text: text, entities: entities, source: .poll(message.id)))
             }
+        }
+
+        if data.textLayout?.0?.selectedRange.hasSelectText != true,
+           mode.customChatContents == nil,
+           !message.attributes.contains(where: { $0 is RichTextMessageAttribute }),
+           !(message.media.first is TelegramMediaPoll) {
+            thirdBlock.append(contentsOf: translationItems(text: message.text, entities: message.textEntities?.entities ?? [], source: .message(messageId)))
         }
 
     //    if !data.message.isCopyProtected() {
         if let textLayout = data.textLayout?.0, (mode.customChatContents == nil || mode.customChatContents?.kind.allowsTextCopy == true), data.peer?.isSecretChat == false {
             
             if !textLayout.selectedRange.hasSelectText {
-                let text = message.text
-                let entities = message.textEntities?.entities ?? []
-                let language = Translate.detectLanguage(for: text)
-
-                let toLang = context.sharedContext.baseSettings.doNotTranslate.union([appAppearance.languageCode])
-                // Rich messages get their own Translate item above (flattened preview + translateRichMessage) —
-                // skip the plain-text item so the menu doesn't offer two.
-                let isRichMessage = message.attributes.contains(where: { $0 is RichTextMessageAttribute })
-                if !isRichMessage, !(message.media.first is TelegramMediaPoll), TranslationProviderSettings.quickTranslate || language.map({ !toLang.contains($0) }) != false, !muteTranslate, !isService, translateConfig.canTranslate {
-                    thirdBlock.append(ContextMenuItem(L.chat.contextTranslate, handler: {
-                        let translationContext = messageTranslationAnalyticsContext(data.message, chatInteraction: data.chatInteraction, inherited: translationOrigin)
-                        let presentation = translationContext.beginPresentation()
-                        defer { presentation.end() }
-                        if let modal = ChatHistoryUIHooks.shared.makeTranslateModalObserved(context, language, appAppearance.languageCode, text, entities, source: .message(messageId), analyticsContext: translationContext, onToneChanged: { tone in
-                            data.chatInteraction.setTranslateTone(tone)
-                        }, translateEntireChat: {
-                            data.chatInteraction.translateTo(appAppearance.languageCode)
-                        }) {
-                            showModal(with: modal, for: context.window)
-                        }
-                        data.chatInteraction.enableTranslatePaywall()
-                    }, itemImage: MenuAnimation.menu_translate.value).configurable(as: .translate))
-                }
-
                 if let entry, !FastSettings.hideAIButton {
                     for message in entry.messages {
                         if let _ = message.summarizeAttribute {
@@ -1184,26 +1166,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                                 showModalText(for: context.window, text: L.messageFilters.added)
                             }))
                         }
-                        let language = Translate.detectLanguage(for: text)
-                        let toLang = context.sharedContext.baseSettings.doNotTranslate.union([appAppearance.languageCode])
-                        
-                        
-                        if TranslationProviderSettings.quickTranslate || language.map({ !toLang.contains($0) }) != false, !muteTranslate, !isService, translateConfig.canTranslate {
-                            _ = peer?.canSendMessage(data.chatMode.isThreadMode) == true
-                            thirdBlock.append(ContextMenuItem(L.chat.contextTranslate, handler: {
-                                let translationContext = messageTranslationAnalyticsContext(data.message, chatInteraction: data.chatInteraction, inherited: translationOrigin)
-                                let presentation = translationContext.beginPresentation()
-                                defer { presentation.end() }
-                                if let modal = ChatHistoryUIHooks.shared.makeTranslateModalObserved(context, language, appAppearance.languageCode, text, entities, source: .selectedText(messageId), analyticsContext: translationContext, onToneChanged: { tone in
-                                    data.chatInteraction.setTranslateTone(tone)
-                                }, translateEntireChat: {
-                                    data.chatInteraction.translateTo(appAppearance.languageCode)
-                                }) {
-                                    showModal(with: modal, for: context.window)
-                                }
-                                data.chatInteraction.enableTranslatePaywall()
-                            }, itemImage: MenuAnimation.menu_translate.value).configurable(as: .translate))
-                        }
+                        thirdBlock.append(contentsOf: translationItems(text: text, entities: entities, source: .selectedText(messageId)))
                         thirdBlock.append(ContextMenuItem(L.chat.copySelectedText, handler: { [weak textLayout] in
                             if let textLayout = textLayout {
                                 let attr = textLayout.attributedString
@@ -1231,24 +1194,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
         if let state = data.message.audioTranscription {
             if !state.text.isEmpty && !state.isPending {
                 let text = state.text
-                let language = Translate.detectLanguage(for: text)
-                let toLang = context.sharedContext.baseSettings.doNotTranslate.union([appAppearance.languageCode])
-                if TranslationProviderSettings.quickTranslate || language.map({ !toLang.contains($0) }) != false, !isService, translateConfig.canTranslate {
-                    _ = peer?.canSendMessage(data.chatMode.isThreadMode) == true
-                    thirdBlock.append(ContextMenuItem(L.chat.contextTranslate, handler: {
-                        let translationContext = messageTranslationAnalyticsContext(data.message, chatInteraction: data.chatInteraction, inherited: translationOrigin)
-                        let presentation = translationContext.beginPresentation()
-                        defer { presentation.end() }
-                        if let modal = ChatHistoryUIHooks.shared.makeTranslateModalObserved(context, language, appAppearance.languageCode, text, [], source: .transcription(messageId), analyticsContext: translationContext, onToneChanged: { tone in
-                            data.chatInteraction.setTranslateTone(tone)
-                        }, translateEntireChat: {
-                            data.chatInteraction.translateTo(appAppearance.languageCode)
-                        }) {
-                            showModal(with: modal, for: context.window)
-                        }
-                        data.chatInteraction.enableTranslatePaywall()
-                    }, itemImage: MenuAnimation.menu_translate.value).configurable(as: .translate))
-                }
+                thirdBlock.append(contentsOf: translationItems(text: text, entities: [], source: .transcription(messageId)))
             }
         }
 
