@@ -409,4 +409,18 @@ do {
     _ = try store.append(.init(id: "pending-arrival", accountPeerId: 1, peerId: 3, messageId: 4, date: 4, text: "pending"))
     try check(try store.preview(account: 1, peer: 3, limit: 10).first?.mediaPath == "new-pending")
 }
+let largeEditDirectory = directory.appendingPathComponent("large-export")
+try FileManager.default.createDirectory(at: largeEditDirectory, withIntermediateDirectories: true)
+let manyEdits = (0..<5100).map { i in MessageSavingRecord(id: "large-\(i)", accountPeerId: 1, peerId: 4, messageId: 2, date: Int32(i), text: "v-\(i)", kind: .edited) }
+try JSONEncoder().encode(manyEdits).write(to: largeEditDirectory.appendingPathComponent("message-edit-history-v1.json"))
+let manyJournal = LocalEditHistoryJournal()
+manyJournal.start(in: largeEditDirectory)
+let emptyDeleted = LocalDeletedMessagesJournal()
+emptyDeleted.start(in: largeEditDirectory)
+try check(emptyDeleted.flush())
+let largeExport = largeEditDirectory.appendingPathComponent("backup")
+let totalEdits = try LocalMessageBackupExporter.export(account: 1, to: largeExport, attachmentsRoot: attachments, deleted: emptyDeleted, edits: manyJournal, isPeerAllowed: { _ in true }, isAllowed: { true })
+try check(totalEdits == 5100)
+let largeRecords = try JSONDecoder().decode([MessageSavingRecord].self, from: Data(contentsOf: largeExport.appendingPathComponent("records.json")))
+try check(largeRecords.count == 5100 && largeRecords.first?.id == "large-0" && largeRecords.last?.id == "large-5099")
 print("local deleted store synthetic tests passed")

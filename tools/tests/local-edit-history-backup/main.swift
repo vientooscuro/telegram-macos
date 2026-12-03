@@ -27,4 +27,73 @@ try Data("broken json".utf8).write(to: corruptDirectory.appendingPathComponent("
 let corrupt = LocalEditHistoryJournal()
 corrupt.start(in: corruptDirectory)
 if case .success = corrupt.backupSnapshot(account: 1) { fatalError("corrupt history must not be exported as empty") }
+corrupt.append(edit("queued-edit", 1, "queued"))
+precondition(!corrupt.flush())
+let corruptFile = corruptDirectory.appendingPathComponent("message-edit-history-v1.json")
+let brokenBytes = try Data(contentsOf: corruptFile)
+precondition(brokenBytes == Data("broken json".utf8))
+try JSONEncoder().encode([MessageSavingRecord]()).write(to: corruptFile, options: .atomic)
+precondition(corrupt.flush())
+let recovered = try corrupt.backupSnapshot(account: 1).get()
+precondition(recovered.records.map(\.id) == ["queued-edit"])
+let largeDirectory = directory.appendingPathComponent("large")
+try FileManager.default.createDirectory(at: largeDirectory, withIntermediateDirectories: true)
+let original = (0..<5100).map { i in MessageSavingRecord(id: "history-\(i)", accountPeerId: i == 5099 ? 2 : 1, peerId: 42, messageId: 1, date: Int32(i), text: "version-\(i)", kind: .edited) }
+try JSONEncoder().encode(original).write(to: largeDirectory.appendingPathComponent("message-edit-history-v1.json"))
+let largeJournal = LocalEditHistoryJournal()
+largeJournal.start(in: largeDirectory)
+if case .success = largeJournal.backupSnapshot(account: 1) { fatalError("large snapshot must not allocate all records") }
+var cursor: Int64?
+var through: Int64?
+var revision: Int?
+var backupCount = 0
+repeat {
+    let page = try largeJournal.backupPage(account: 1, after: cursor, through: through, revision: revision, limit: 128).get()
+    backupCount += page.records.count
+    cursor = page.nextCursor
+    through = page.through
+    revision = page.revision
+} while cursor != nil
+precondition(backupCount == 5099)
+precondition(largeJournal.edits(account: 1, peer: 42, namespace: 0, message: 1).count == 5099)
+largeJournal.append(MessageSavingRecord(id: "latest", accountPeerId: 1, peerId: 42, messageId: 1, date: 5101, text: "new", kind: .edited))
+largeJournal.flush()
+let reopened = LocalEditHistoryJournal()
+reopened.start(in: largeDirectory)
+let reopenedPage = try reopened.backupPage(account: 1, limit: 1).get()
+precondition(reopenedPage.records.count == 1)
+precondition(reopened.edits(account: 1, peer: 42, namespace: 0, message: 1).count == 5100)
+let reopenedTwo = try reopened.backupSnapshot(account: 2).get()
+precondition(reopenedTwo.records.count == 1)
+precondition(reopened.hasEdits(account: 1, peer: 42, namespace: 0, message: 1))
+reopened.remove(id: "history-0", account: 1, peer: 42, namespace: 0, message: 1)
+reopened.flush()
+precondition(reopened.edits(account: 1, peer: 42, namespace: 0, message: 1).count == 5099)
+let reopenedAgain = LocalEditHistoryJournal()
+reopenedAgain.start(in: largeDirectory)
+precondition(reopenedAgain.edits(account: 1, peer: 42, namespace: 0, message: 1).count == 5099)
+precondition(!reopenedAgain.hasEdits(account: 1, peer: 42, namespace: 0, message: 99))
+let externalDirectory = directory.appendingPathComponent("external")
+try FileManager.default.createDirectory(at: externalDirectory, withIntermediateDirectories: true)
+let firstJournal = LocalEditHistoryJournal()
+firstJournal.start(in: externalDirectory)
+firstJournal.append(edit("first-external", 1, "one"))
+firstJournal.flush()
+let firstPage = try firstJournal.backupPage(account: 1, limit: 1).get()
+let secondJournal = LocalEditHistoryJournal()
+secondJournal.start(in: externalDirectory)
+secondJournal.append(edit("second-external", 1, "two"))
+secondJournal.flush()
+precondition(!firstJournal.isBackupSnapshotCurrent(firstPage.revision))
+if case .success = firstJournal.backupPage(account: 1, after: firstPage.nextCursor, through: firstPage.through, revision: firstPage.revision, limit: 1) { fatalError("external change must invalidate snapshot") }
+let duplicateDirectory = directory.appendingPathComponent("duplicate")
+try FileManager.default.createDirectory(at: duplicateDirectory, withIntermediateDirectories: true)
+let duplicateFile = duplicateDirectory.appendingPathComponent("message-edit-history-v1.json")
+let duplicateData = try JSONEncoder().encode([edit("same", 1, "one"), edit("same", 1, "different")])
+try duplicateData.write(to: duplicateFile)
+let duplicateJournal = LocalEditHistoryJournal()
+duplicateJournal.start(in: duplicateDirectory)
+if case .success = duplicateJournal.backupSnapshot(account: 1) { fatalError("duplicate ids must not be silently dropped") }
+let preservedDuplicateData = try Data(contentsOf: duplicateFile)
+precondition(preservedDuplicateData == duplicateData)
 print("local edit history backup tests passed")
