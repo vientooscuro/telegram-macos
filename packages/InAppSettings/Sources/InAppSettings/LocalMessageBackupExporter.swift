@@ -5,12 +5,13 @@ import TelegramCore
 public enum LocalMessageBackupExporter {
     public enum ExportError: Error {
         case accessChanged
+        case peerUnavailable
         case archiveChanged
         case attachmentUnavailable
         case io
     }
 
-    public static func export(account: Int64, to destination: URL, attachmentsRoot: URL, deleted: LocalDeletedMessagesJournal, edits: LocalEditHistoryJournal, isPeerAllowed: (Int64) -> Bool, isAllowed: () -> Bool) throws -> Int {
+    public static func export(account: Int64, to destination: URL, attachmentsRoot: URL, deleted: LocalDeletedMessagesJournal, edits: LocalEditHistoryJournal, isPeerAllowed: (Int64) -> Bool, isAllowed: () -> Bool, validatePublication: () throws -> Void) throws -> Int {
         guard isAllowed() else { throw ExportError.accessChanged }
         guard case let .success(editSnapshot) = edits.backupSnapshot(account: account) else { throw ExportError.io }
         let fileManager = FileManager.default
@@ -28,7 +29,8 @@ public enum LocalMessageBackupExporter {
         var count = 0
         let encoder = JSONEncoder()
         func append(_ record: MessageSavingRecord) throws {
-            guard isAllowed(), isPeerAllowed(record.peerId) else { throw ExportError.accessChanged }
+            guard isAllowed() else { throw ExportError.accessChanged }
+            guard isPeerAllowed(record.peerId) else { throw ExportError.peerUnavailable }
             if let path = record.mediaPath {
                 let url = URL(fileURLWithPath: path).standardizedFileURL
                 let name = url.lastPathComponent
@@ -94,7 +96,15 @@ public enum LocalMessageBackupExporter {
         guard fsync(output) == 0 else { throw ExportError.io }
         guard isAllowed() else { throw ExportError.accessChanged }
         guard let revision, let databaseId, deleted.isBackupSnapshotCurrent(revision: revision, databaseId: databaseId), edits.isBackupSnapshotCurrent(editSnapshot.revision) else { throw ExportError.archiveChanged }
-        try fileManager.moveItem(at: stage, to: destination)
+        if Thread.isMainThread {
+            try validatePublication()
+            try fileManager.moveItem(at: stage, to: destination)
+        } else {
+            try DispatchQueue.main.sync {
+                try validatePublication()
+                try fileManager.moveItem(at: stage, to: destination)
+            }
+        }
         return count
     }
 

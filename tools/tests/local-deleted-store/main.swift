@@ -315,22 +315,22 @@ editJournal.start(in: backupDirectory)
 editJournal.append(.init(id: "edit", accountPeerId: 1, peerId: 2, messageId: 4, date: 4, text: "before", kind: .edited))
 editJournal.append(.init(id: "foreign-edit", accountPeerId: 2, peerId: 2, messageId: 4, date: 4, text: "foreign", kind: .edited))
 let exportURL = backupDirectory.appendingPathComponent("export")
-let exported = try LocalMessageBackupExporter.export(account: 1, to: exportURL, attachmentsRoot: attachments, deleted: backup, edits: editJournal, isPeerAllowed: { _ in true }, isAllowed: { true })
+let exported = try LocalMessageBackupExporter.export(account: 1, to: exportURL, attachmentsRoot: attachments, deleted: backup, edits: editJournal, isPeerAllowed: { _ in true }, isAllowed: { true }, validatePublication: {})
 try check(exported == 5)
 let exportedRecords = try JSONDecoder().decode([MessageSavingRecord].self, from: Data(contentsOf: exportURL.appendingPathComponent("records.json")))
 try check(Set(exportedRecords.map(\.id)) == Set(["one", "two", "three", "with-media", "edit"]))
 try check(try Data(contentsOf: exportURL.appendingPathComponent("Saved Attachments/photo.dat")) == Data("photo content".utf8))
 let refusedURL = backupDirectory.appendingPathComponent("refused")
 do {
-    _ = try LocalMessageBackupExporter.export(account: 1, to: refusedURL, attachmentsRoot: attachments, deleted: backup, edits: editJournal, isPeerAllowed: { _ in true }, isAllowed: { false })
+    _ = try LocalMessageBackupExporter.export(account: 1, to: refusedURL, attachmentsRoot: attachments, deleted: backup, edits: editJournal, isPeerAllowed: { _ in true }, isAllowed: { false }, validatePublication: {})
     throw TestFailure.failed
 } catch LocalMessageBackupExporter.ExportError.accessChanged {}
 try check(!FileManager.default.fileExists(atPath: refusedURL.path))
 let hiddenURL = backupDirectory.appendingPathComponent("hidden-export")
 do {
-    _ = try LocalMessageBackupExporter.export(account: 1, to: hiddenURL, attachmentsRoot: attachments, deleted: backup, edits: editJournal, isPeerAllowed: { $0 != 2 }, isAllowed: { true })
+    _ = try LocalMessageBackupExporter.export(account: 1, to: hiddenURL, attachmentsRoot: attachments, deleted: backup, edits: editJournal, isPeerAllowed: { $0 != 2 }, isAllowed: { true }, validatePublication: {})
     throw TestFailure.failed
-} catch LocalMessageBackupExporter.ExportError.accessChanged {}
+} catch LocalMessageBackupExporter.ExportError.peerUnavailable {}
 try check(!FileManager.default.fileExists(atPath: hiddenURL.path))
 let changingURL = backupDirectory.appendingPathComponent("changing")
 var checks = 0
@@ -342,17 +342,46 @@ do {
             _ = backup.flush()
         }
         return true
-    })
+    }, validatePublication: {})
     throw TestFailure.failed
 } catch LocalMessageBackupExporter.ExportError.archiveChanged {}
 try check(!FileManager.default.fileExists(atPath: changingURL.path))
+let cancelledAtPublish = backupDirectory.appendingPathComponent("cancelled-at-publish")
+var allowedAtPublish = true
+var publicationAttempted = false
+do {
+    _ = try LocalMessageBackupExporter.export(account: 1, to: cancelledAtPublish, attachmentsRoot: attachments, deleted: backup, edits: editJournal, isPeerAllowed: { _ in true }, isAllowed: { allowedAtPublish }, validatePublication: {
+        precondition(Thread.isMainThread)
+        publicationAttempted = true
+        allowedAtPublish = false
+        if !allowedAtPublish { throw LocalMessageBackupExporter.ExportError.accessChanged }
+    })
+    throw TestFailure.failed
+} catch LocalMessageBackupExporter.ExportError.accessChanged {}
+try check(publicationAttempted && !FileManager.default.fileExists(atPath: cancelledAtPublish.path))
+let backgroundURL = backupDirectory.appendingPathComponent("background-export")
+let backgroundDone = DispatchSemaphore(value: 0)
+var backgroundError: Error?
+DispatchQueue.global(qos: .utility).async {
+    do {
+        _ = try LocalMessageBackupExporter.export(account: 1, to: backgroundURL, attachmentsRoot: attachments, deleted: backup, edits: editJournal, isPeerAllowed: { _ in true }, isAllowed: { true }, validatePublication: { precondition(Thread.isMainThread) })
+    } catch { backgroundError = error }
+    backgroundDone.signal()
+}
+let backgroundDeadline = Date().addingTimeInterval(10)
+while backgroundDone.wait(timeout: .now()) != .success {
+    guard Date() < backgroundDeadline else { throw TestFailure.failed }
+    _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+}
+if let backgroundError { throw backgroundError }
+try check(FileManager.default.fileExists(atPath: backgroundURL.appendingPathComponent("records.json").path))
 let symlink = attachments.appendingPathComponent("link.dat")
 try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: media)
 backup.append(.init(id: "symlink", accountPeerId: 1, peerId: 1, messageId: 11, date: 11, text: "link", mediaPath: symlink.path))
 try check(backup.flush())
 let symlinkURL = backupDirectory.appendingPathComponent("symlink-export")
 do {
-    _ = try LocalMessageBackupExporter.export(account: 1, to: symlinkURL, attachmentsRoot: attachments, deleted: backup, edits: editJournal, isPeerAllowed: { _ in true }, isAllowed: { true })
+    _ = try LocalMessageBackupExporter.export(account: 1, to: symlinkURL, attachmentsRoot: attachments, deleted: backup, edits: editJournal, isPeerAllowed: { _ in true }, isAllowed: { true }, validatePublication: {})
     throw TestFailure.failed
 } catch LocalMessageBackupExporter.ExportError.attachmentUnavailable {}
 try check(!FileManager.default.fileExists(atPath: symlinkURL.path))

@@ -260,19 +260,26 @@ enum DeletedCatalogLoomLibrary {
             DispatchQueue.global(qos: .utility).async { [weak self] in
                 let scoped = destination.startAccessingSecurityScopedResource()
                 defer { if scoped { destination.stopAccessingSecurityScopedResource() } }
-                let success: Bool
+                let status: String
                 do {
                     _ = try LocalMessageBackupExporter.export(account: account, to: destination, attachmentsRoot: MessageSavingBridge.savedAttachmentsDirectory, deleted: .shared, edits: .shared, isPeerAllowed: { [weak self] raw in
                         let id = PeerId(raw)
                         return DispatchQueue.main.sync { self?.exportIsAllowed(request, cancelled) == true && ids.contains(id) && self?.exportRestricted.contains(id) == false && self?.allowed(id) == true }
                     }, isAllowed: { [weak self] in
                         DispatchQueue.main.sync { self?.exportIsAllowed(request, cancelled) == true }
+                    }, validatePublication: { [weak self] in
+                        guard let self, self.exportIsAllowed(request, cancelled) else { throw LocalMessageBackupExporter.ExportError.accessChanged }
+                        guard ids.allSatisfy({ !self.exportRestricted.contains($0) && self.allowed($0) }) else { throw LocalMessageBackupExporter.ExportError.peerUnavailable }
                     })
-                    success = true
+                    status = "done"
+                } catch LocalMessageBackupExporter.ExportError.peerUnavailable {
+                    status = "peerUnavailable"
+                } catch LocalMessageBackupExporter.ExportError.accessChanged {
+                    status = "accessChanged"
                 } catch {
-                    success = false
+                    status = "failed"
                 }
-                DispatchQueue.main.async { [weak self] in self?.finishExport(success ? "done" : "failed") }
+                DispatchQueue.main.async { [weak self] in self?.finishExport(status) }
             }
         }
 

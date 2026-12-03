@@ -31,6 +31,8 @@ Screen {
     Footer(l10n("Chat.DeletedCatalog.ExportTip"))
     if backup.busy { Footer(l10n("Chat.DeletedCatalog.Exporting")) }
     if backup.status == "done" { Footer(l10n("Chat.DeletedCatalog.ExportDone")) }
+    if backup.status == "peerUnavailable" { Footer(l10n("Chat.DeletedCatalog.ExportPeerUnavailable")) }
+    if backup.status == "accessChanged" { Footer(l10n("Chat.DeletedCatalog.ExportAccessChanged")) }
     if backup.status == "failed" { Footer(l10n("Chat.DeletedCatalog.ExportFailed")) }
     SectionGap()
     if data.failed {
