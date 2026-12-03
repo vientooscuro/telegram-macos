@@ -231,19 +231,25 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
     private let disposableDict: DisposableDict<AccountRecordId> = DisposableDict()
     private let storyDisposableDict: DisposableDict<AccountRecordId> = DisposableDict()
     private let inAppSettingsDisposable = MetaDisposable()
+    private let accountPrivacyDisposable = MetaDisposable()
+    private let archivePrivacyDisposables = DisposableDict<AccountRecordId>()
     private let lockTimeoutDisposable = MetaDisposable()
     let accountManager: AccountManager<TelegramAccountManagerTypes>
     var resignTimestamp:Int32? = nil
     
     var activeAccounts: (primary: Account?, accounts: [(AccountRecordId, Account)]) = (primary: nil, accounts: [])
     let bindings: SharedNotificationBindings
+    let canNotify: (AccountRecordId) -> Bool
+    private let archiveLock: ArchiveLockSession
     
     private var lockers:[ModalViewController] = []
     private var localWipeOutcome: Signal<Bool, NoError>?
     
-    init(activeAccounts: Signal<(primary: Account?, accounts: [(AccountRecordId, Account)]), NoError>, accountManager: AccountManager<TelegramAccountManagerTypes>, bindings: SharedNotificationBindings) {
+    init(activeAccounts: Signal<(primary: Account?, accounts: [(AccountRecordId, Account)]), NoError>, accountManager: AccountManager<TelegramAccountManagerTypes>, bindings: SharedNotificationBindings, archiveLock: ArchiveLockSession, canNotify: @escaping (AccountRecordId) -> Bool) {
         self.accountManager = accountManager
         self.bindings = bindings
+        self.canNotify = canNotify
+        self.archiveLock = archiveLock
         
         
         super.init()
@@ -253,6 +259,12 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
         }
         
         UNUserNotifications.initialize(manager: self)
+        accountPrivacyDisposable.set((HiddenAccountsStore.policy(accountManager: accountManager)
+        |> map { $0.map { Set($0.owners.keys) } ?? [] }
+        |> distinctUntilChanged
+        |> deliverOnMainQueue).start(next: { hiddenIds in
+            UNUserNotifications.current?.clearNotifies(hiddenAccountIds: hiddenIds)
+        }))
         
         inAppSettingsDisposable.set((appNotificationSettings(accountManager: accountManager) |> deliverOnMainQueue).start(next: { [weak self] inAppSettings in
             self?.showNotificationsOutOfFocus = inAppSettings.showNotificationsOutOfFocus
@@ -347,9 +359,13 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
             for (id, _) in self.activeAccounts.accounts where !activeIds.contains(id) {
                 self.disposableDict.set(nil, forKey: id)
                 self.storyDisposableDict.set(nil, forKey: id)
+                self.archivePrivacyDisposables.set(nil, forKey: id)
             }
             for account in accounts.accounts {
                 self.startNotifyListener(with: account.1, primary: account.0 == accounts.primary?.id)
+                self.archivePrivacyDisposables.set((archiveProtectedPeerIds(account: account.1, session: self.archiveLock) |> deliverOnMainQueue).start(next: { peers in
+                    UNUserNotifications.current?.clearNotifies(peerIds: peers, accountId: account.0)
+                }), forKey: account.0)
             }
             self.activeAccounts = accounts
         })
@@ -417,7 +433,6 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
             return .single(false)
         }
         let accountManager = self.accountManager
-        let ids = self.activeAccounts.accounts.map { $0.0 }
         let outcome = Promise<Bool>()
         let result = outcome.get() |> take(1)
         self.localWipeOutcome = result
@@ -439,13 +454,16 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
             subscriber.putCompletion()
             return EmptyDisposable
         } |> runOn(Queue.concurrentDefaultQueue())
-        let recordsRemoved = accountManager.accountRecords()
-        |> filter { view in
-            return !view.records.contains(where: { ids.contains($0.id) })
-        }
-        |> take(1)
-        |> ignoreValues
-        let serverLogout = (combineLatest(ids.map { logoutFromAccount(id: $0, accountManager: accountManager, alreadyLoggedOutRemotely: false) }) |> ignoreValues |> then(recordsRemoved))
+        let serverLogout = (accountManager.accountRecords() |> take(1) |> mapToSignal { view -> Signal<Never, NoError> in
+            let ids = Set(view.records.map(\.id))
+            let recordsRemoved = accountManager.accountRecords()
+            |> filter { observed in !observed.records.contains(where: { ids.contains($0.id) }) }
+            |> take(1)
+            |> ignoreValues
+            return combineLatest(ids.map { logoutFromAccount(id: $0, accountManager: accountManager, alreadyLoggedOutRemotely: false) })
+            |> ignoreValues
+            |> then(recordsRemoved)
+        })
         |> timeout(5.0, queue: Queue.mainQueue(), alternate: .complete())
         _ = (committed |> deliverOnMainQueue).start(next: { [weak self] committed in
             guard committed else {
@@ -996,7 +1014,29 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
                     notification.hasReplyButton = false
                 }
             }
+            if archiveLock.state.status(accountId) != .disabled, let account = activeAccounts.accounts.first(where: { $0.0 == accountId })?.1 {
+                _ = (account.postbox.transaction { transaction in
+                    transaction.getPeerChatListIndex(peerId)?.0 == Namespaces.PeerGroup.archive
+                } |> deliverOnMainQueue).startStandalone(next: { [weak self] archived in
+                    guard let self else { return }
+                    if archived, self.archiveLock.state.status(accountId) != .disabled {
+                        notification.identifier = "archive-" + UUID().uuidString
+                        notification.title = appName
+                        notification.subtitle = nil
+                        notification.informativeText = L.notification.lockedPreview
+                        notification.contentImage = nil
+                        notification.hasReplyButton = false
+                        notification.userInfo = ["accountId": rawAccountId]
+                    }
+                    self.send(notification)
+                })
+                return
+            }
         }
+        send(notification)
+    }
+
+    private func send(_ notification: NSUserNotification) {
         _ = UNUserNotifications.authorizationStatus.start(next: { status in
             switch status {
             case .authorized:

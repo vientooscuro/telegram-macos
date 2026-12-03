@@ -10,6 +10,9 @@ import ui
 state settings = ["unmuted": false, "folders": false, "newChats": false] from archive.settings()
 state newChatsAvailable = true from archive.newChatsAvailable()
 state premium = false from account.isPremium()
+state lockStatus = "unavailable" from archive.lockStatus()
+state biometrics = ["available": false, "enabled": false] from archive.biometrics()
+state hiddenAccounts = [] from archive.hiddenAccounts()
 
 on learnPremium() { navigate.premium() }
 
@@ -31,5 +34,42 @@ Screen {
             }
         }
         Footer(text: l10n("Archive.NewChats.Desc"))
+    }
+    if lockStatus != "unavailable" {
+        SectionGap()
+        Header(text: l10n("Archive.Lock.Title"))
+        Card {
+            if lockStatus == "disabled" {
+                LinkRow(title: l10n("Archive.Lock.Set"), id: "set-password").onTap { archive.lockAction("set") }
+            } else {
+                LinkRow(title: l10n("Archive.Lock.Change"), id: "change-password").onTap { archive.lockAction("change") }
+                RowSeparator()
+                if biometrics.available {
+                    SwitchRow(title: l10n("Archive.Lock.TouchID"), on: biometrics.enabled, id: "touch-id", controlled: true)
+                        .onTap { archive.lockAction(biometrics.enabled ? "disableBiometrics" : "enableBiometrics") }
+                    RowSeparator()
+                }
+                ActionRow(title: l10n("Archive.Lock.Remove"), id: "remove-password", color: "red").onTap { archive.lockAction("remove") }
+                RowSeparator()
+                if lockStatus == "unlocked" {
+                    ActionRow(title: l10n("Archive.Lock.LockNow"), id: "lock-now").onTap { archive.lockAction("lock") }
+                } else {
+                    LinkRow(title: l10n("Archive.Lock.Password"), id: "unlock-archive").onTap { archive.lockAction("unlock") }
+                }
+            }
+        }
+        Footer(text: l10n("Archive.Lock.Info"))
+    }
+    if lockStatus == "unlocked" && count(hiddenAccounts) > 0 {
+        SectionGap()
+        Header(text: l10n("HiddenChats.Accounts.Title"))
+        Card {
+            for account, index in hiddenAccounts key account.id {
+                if index > 0 { RowSeparator() }
+                SwitchRow(title: account.title, on: account.hidden, id: "archive:hidden:" + account.id, controlled: true)
+                    .onTap { archive.setAccountHidden(account.id, !account.hidden) }
+            }
+        }
+        Footer(text: l10n("Archive.Lock.AccountsInfo"))
     }
 }

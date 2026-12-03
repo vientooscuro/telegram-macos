@@ -11,16 +11,22 @@ public enum LockdownChatNavigationHooks {
 }
 
 public func confirmLockdownChatNavigation(context: any AccountContextProtocol, peerId: PeerId, open: @escaping () -> Void) {
-    if LockdownChatNavigationHooks.isOpen(context, peerId) {
-        open()
-    } else {
-        confirmLockdownChat(context: context, peerId: peerId, scope: .extended, open: open)
+    withArchivePeerAccess(context: context, peerId: peerId) {
+        if LockdownChatNavigationHooks.isOpen(context, peerId) {
+            open()
+        } else {
+            authorizeLockdownChat(context: context, peerId: peerId, scope: .extended) { confirmed in
+                if confirmed { open() }
+            }
+        }
     }
 }
 
 public func confirmLockdownChat(context: any AccountContextProtocol, peerId: PeerId, scope: LockdownMode.Scope = .baseline, open: @escaping () -> Void) {
-    authorizeLockdownChat(context: context, peerId: peerId, scope: scope) { confirmed in
-        if confirmed { open() }
+    withArchivePeerAccess(context: context, peerId: peerId) {
+        authorizeLockdownChat(context: context, peerId: peerId, scope: scope) { confirmed in
+            if confirmed { open() }
+        }
     }
 }
 

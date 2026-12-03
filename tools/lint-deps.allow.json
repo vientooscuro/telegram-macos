@@ -1,5 +1,7 @@
 {
   "EntertainmentUI -> Reactions": "Direct dependency after removing Reactions from TelegramContext",
+  "EntertainmentUI -> StickerSemanticIndex": "Reuse the iOS sticker tokenizer, embedding and ranker for imported indexes",
   "InputTextView -> TGModernGrowingTextView": "Hosts LoomInputControl moved out of InputDataUI hub",
-  "SceneEffects -> Reactions": "Direct dependency after removing Reactions from TelegramContext"
+  "SceneEffects -> Reactions": "Direct dependency after removing Reactions from TelegramContext",
+  "Translate -> DocumentXPC": "External translation response parsing runs in the document XPC service"
 }

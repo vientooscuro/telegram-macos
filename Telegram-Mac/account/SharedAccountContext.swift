@@ -20,6 +20,7 @@ import AudioPlayerCore
 import AudioPlayerUI
 import TelegramCallsCore
 import GroupCallScreenUI
+import HiddenChats
 import TelegramMediaUtils
 import TelegramUtils
 import WebAppUI
@@ -52,6 +53,7 @@ private enum AddedAccountResult {
 
 class SharedAccountContext {
     let accountManager: AccountManager<TelegramAccountManagerTypes>
+    let archiveLockSession: ArchiveLockSession
 
     #if !SHARE
     var peerCall: PeerCallScreen? {
@@ -132,10 +134,36 @@ class SharedAccountContext {
     }
     
     private var activeAccountsValue: (primary: Account?, accounts: [(AccountRecordId, Account, Int32)], currentAuth: UnauthorizedAccount?)?
+    private let hiddenAccountsState = Atomic(value: HiddenAccountsSessionState())
+    private let hiddenAccountsRefresh = ValuePromise<Int>(0, ignoreRepeated: true)
+    private var hiddenAccountsRevision = 0
+    private var visibleAccountIds: [AccountRecordId] = []
+    private let signedInAccountsPromise = Promise<[Account]>([])
     private let activeAccountsPromise = Promise<(primary: Account?, accounts: [(AccountRecordId, Account, Int32)], currentAuth: UnauthorizedAccount?)>()
     var activeAccounts: Signal<(primary: Account?, accounts: [(AccountRecordId, Account, Int32)], currentAuth: UnauthorizedAccount?), NoError> {
         return self.activeAccountsPromise.get()
     }
+
+    #if !SHARE
+    var signedInAccounts: Signal<[Account], NoError> {
+        return signedInAccountsPromise.get()
+    }
+
+    var externallyVisibleAccounts: Signal<(primary: Account?, accounts: [(AccountRecordId, Account, Int32)]), NoError> {
+        return combineLatest(activeAccounts, HiddenAccountsStore.policy(accountManager: accountManager))
+        |> map { snapshot, policy in
+            var access = HiddenAccountsSessionState()
+            access.updatePolicy(policy)
+            let visible = snapshot.accounts.filter { access.canOpen($0.0.int64, externally: true) }
+            let primary = access.preferredAccountId(snapshot.accounts.map { $0.0.int64 }, preferred: snapshot.primary?.id.int64, externally: true)
+            return (visible.first(where: { $0.0.int64 == primary })?.1, visible)
+        }
+    }
+
+    func canExposeAccountOutsideApp(_ id: AccountRecordId) -> Bool {
+        return hiddenAccountsState.with { $0.canOpen(id.int64, externally: true) }
+    }
+    #endif
 
     func clearDatabaseMemoryCaches() {
         assertOnMainThread()
@@ -290,6 +318,7 @@ class SharedAccountContext {
     
     init(accountManager: AccountManager<TelegramAccountManagerTypes>, networkArguments: NetworkInitializationArguments, rootPath: String, encryptionParameters: ValueBoxEncryptionParameters, appEncryption: AppEncryptionParameters, displayUpgradeProgress: @escaping(Float?) -> Void) {
         self.accountManager = accountManager
+        self.archiveLockSession = ArchiveLockSession(accountManager: accountManager)
         self.displayUpgradeProgress = displayUpgradeProgress
         self.appEncryption = Atomic(value: appEncryption)
         #if !SHARE
@@ -328,7 +357,7 @@ class SharedAccountContext {
         
 
         let differenceDisposable = MetaDisposable()
-        let _ = (accountManager.accountRecords()
+        let accountRecords = accountManager.accountRecords()
             |> map { view -> (AccountRecordId?, [AccountRecordId: AccountAttributes], (AccountRecordId, Bool)?) in
                 var result: [AccountRecordId: AccountAttributes] = [:]
                 for record in view.records {
@@ -388,7 +417,22 @@ class SharedAccountContext {
                 }
                 return true
             })
-            |> deliverOnMainQueue).start(next: { primaryId, records, authRecord in
+        let _ = (combineLatest(accountRecords, HiddenAccountsStore.policy(accountManager: accountManager), hiddenAccountsRefresh.get())
+            |> deliverOnMainQueue).start(next: { recordsView, hiddenAccountsPolicy, _ in
+                let (primaryId, records, authRecord) = recordsView
+                _ = self.hiddenAccountsState.modify { current in
+                    var updated = current
+                    updated.updatePolicy(hiddenAccountsPolicy)
+                    return updated
+                }
+                #if !SHARE
+                let recordIds = Set(records.keys.map(\.int64))
+                if hiddenAccountsPolicy?.owners.contains(where: { !recordIds.contains($0.key) || !recordIds.contains($0.value.accountId) }) == true {
+                    _ = HiddenAccountsStore.update(accountManager: accountManager) { policy, accounts in
+                        policy.removeInactive(accountIds: accounts)
+                    }.start()
+                }
+                #endif
                 var addedSignals: [Signal<AddedAccountResult, NoError>] = []
                 var addedAuthSignal: Signal<UnauthorizedAccount?, NoError> = .single(nil)
                 for (id, attributes) in records {
@@ -526,15 +570,16 @@ class SharedAccountContext {
                             self.managedAccountDisposables.set(nil, forKey: id)
                         }
                     }
-                    var primary: Account?
-                    if let primaryId = primaryId {
-                        if let index = self.activeAccountsValue?.accounts.firstIndex(where: { $0.0 == primaryId }) {
-                            primary = self.activeAccountsValue?.accounts[index].1
-                        }
-                    }
-                    if primary == nil && !self.activeAccountsValue!.accounts.isEmpty {
-                        primary = self.activeAccountsValue!.accounts.first?.1
-                    }
+                    self.activeAccountsValue!.accounts.sort(by: { $0.2 < $1.2 })
+                    let accounts = self.activeAccountsValue!.accounts
+                    let access = self.hiddenAccountsState.with { $0 }
+                    let visibleAccounts = accounts.filter { access.canOpen($0.0.int64, externally: supplementary) }
+                    let visibleIds = visibleAccounts.map { $0.0 }
+                    hadUpdates = hadUpdates || self.visibleAccountIds != visibleIds
+                    self.visibleAccountIds = visibleIds
+                    let preferredId = access.preferredAccountId(accounts.map { $0.0.int64 }, preferred: primaryId?.int64,
+                                                               externally: supplementary)
+                    let primary = visibleAccounts.first(where: { $0.0.int64 == preferredId })?.1
                     if primary !== self.activeAccountsValue!.primary {
                         hadUpdates = true
                         self.activeAccountsValue!.primary?.postbox.clearCaches()
@@ -550,11 +595,28 @@ class SharedAccountContext {
                         self.activeAccountsValue!.currentAuth = authAccount
                     }
                     if hadUpdates {
-                        self.activeAccountsValue!.accounts.sort(by: { $0.2 < $1.2 })
-                        self.activeAccountsPromise.set(.single(self.activeAccountsValue!))
+                        self.signedInAccountsPromise.set(.single(accounts.map(\.1)))
+                        self.activeAccountsPromise.set(.single((primary, visibleAccounts, self.activeAccountsValue!.currentAuth)))
                     }
-                    
-                    if self.activeAccountsValue!.primary == nil && self.activeAccountsValue!.currentAuth == nil {
+
+                    #if !SHARE
+                    for (_, account, _) in accounts where !access.canOpen(account.id.int64) {
+                        appDelegate?.supportAccountContextValue?.close(account: account)
+                        appDelegate?.supportAccountContextValue?.closeExternalChats(accountId: account.id)
+                        BrowserStateContext.hide(account.id)
+                    }
+                    if let primaryId, let primary, !access.canOpen(primaryId.int64) {
+                        _ = accountManager.transaction { transaction in
+                            guard transaction.getCurrent()?.0 == primaryId, let policy = HiddenAccountsStore.policy(transaction: transaction) else { return }
+                            var access = self.hiddenAccountsState.with { $0 }
+                            access.updatePolicy(policy)
+                            guard !access.canOpen(primaryId.int64), access.canOpen(primary.id.int64) else { return }
+                            transaction.setCurrentId(primary.id)
+                        }.start()
+                    }
+                    #endif
+
+                    if records.isEmpty && access.policy != nil && self.activeAccountsValue!.currentAuth == nil {
                         self.beginNewAuth(testingEnvironment: false)
                     }
                     
@@ -628,14 +690,15 @@ class SharedAccountContext {
             self.activeAccountsInfoValue = (primary, accounts)
             self.accountPhotos = photos
             self.updateStatusBarMenuItem()
-            BrowserStateContext.checkActive(accounts.map { $0.account.id })
+            BrowserStateContext.checkActive(self.activeAccountsValue?.accounts.map(\.0) ?? [])
             
             #if !SHARE
-            let activeAccountIds = Set(accounts.map { $0.account.id })
+            let exposedAccounts = accounts.filter { self.canExposeAccountOutsideApp($0.account.id) }
+            let activeAccountIds = Set(exposedAccounts.map { $0.account.id })
             for accountId in Array(spotlights.keys) where !activeAccountIds.contains(accountId) {
                 spotlights.removeValue(forKey: accountId)
             }
-            for info in accounts where spotlights[info.account.id]?.engine.account !== info.account {
+            for info in exposedAccounts where spotlights[info.account.id]?.engine.account !== info.account {
                 spotlights[info.account.id] = SpotlightContext(engine: TelegramEngine(account: info.account))
             }
             #endif
@@ -713,7 +776,59 @@ class SharedAccountContext {
     }
 
     
+    func canOpenAccount(_ id: AccountRecordId) -> Bool {
+        return hiddenAccountsState.with { access in
+            #if SHARE
+            return access.canOpen(id.int64, externally: true)
+            #else
+            return access.canOpen(id.int64)
+            #endif
+        }
+    }
+
+    #if !SHARE
+    func hiddenAccountManagementRows(owner: HiddenAccountOwner) -> Signal<[HiddenAccountManagementRow], NoError> {
+        let accounts = self.activeAccountsValue?.accounts ?? []
+        let accountIds = Set(accounts.map { $0.0.int64 })
+        return HiddenAccountsStore.policy(accountManager: accountManager)
+        |> mapToSignal { policy -> Signal<[HiddenAccountManagementRow], NoError> in
+            guard let policy else { return .single([]) }
+            let rows = accounts.compactMap { id, account, _ -> Signal<HiddenAccountManagementRow?, NoError>? in
+                guard policy.canManage(id.int64, owner: owner, activeAccountIds: accountIds) else { return nil }
+                return account.postbox.peerView(id: account.peerId)
+                |> map { view in
+                    view.peers[account.peerId].map {
+                        HiddenAccountManagementRow(id: id.int64, title: $0.displayTitle, isHidden: policy.owners[id.int64] == owner)
+                    }
+                }
+            }
+            return combineLatest(rows) |> map { $0.compactMap { $0 } }
+        }
+    }
+
+    func unlockHiddenAccounts(owner: HiddenAccountOwner) {
+        updateHiddenAccountsState { $0.unlock(owner: owner) }
+    }
+
+    func relockHiddenAccounts(preserveArchiveBiometricPrompt: Bool = false) {
+        archiveLockSession.relock(preserveBiometricPrompt: preserveArchiveBiometricPrompt)
+        updateHiddenAccountsState { $0.relock() }
+    }
+
+    private func updateHiddenAccountsState(_ update: (inout HiddenAccountsSessionState) -> Void) {
+        assert(Thread.isMainThread)
+        let previous = hiddenAccountsState.with { $0 }
+        var next = previous
+        update(&next)
+        guard previous != next else { return }
+        _ = hiddenAccountsState.swap(next)
+        hiddenAccountsRevision &+= 1
+        hiddenAccountsRefresh.set(hiddenAccountsRevision)
+    }
+    #endif
+
     public func switchToAccount(id: AccountRecordId, action: LaunchNavigation?) {
+        guard canOpenAccount(id) else { return }
         
         #if !SHARE
         if let value = appDelegate?.supportAccountContextValue?.find(id) {
@@ -736,7 +851,8 @@ class SharedAccountContext {
         if let activeAccountsValue = self.activeAccountsValue, let account = activeAccountsValue.accounts.first(where: {$0.0 == id}) {
             var activeAccountsValue = activeAccountsValue
             activeAccountsValue.primary = account.1
-            self.activeAccountsPromise.set(.single(activeAccountsValue))
+            let visible = activeAccountsValue.accounts.filter { self.canOpenAccount($0.0) }
+            self.activeAccountsPromise.set(.single((account.1, visible, activeAccountsValue.currentAuth)))
             self.activeAccountsValue = activeAccountsValue
         }
         return
@@ -744,9 +860,12 @@ class SharedAccountContext {
 
 
          _ = self.accountManager.transaction({ transaction in
-            guard transaction.getRecords().contains(where: { $0.id == id }) else {
+            guard transaction.getRecords().contains(where: { $0.id == id }), let policy = HiddenAccountsStore.policy(transaction: transaction) else {
                 return
             }
+            var access = self.hiddenAccountsState.with { $0 }
+            access.updatePolicy(policy)
+            guard access.canOpen(id.int64) else { return }
             if transaction.getCurrent()?.0 != id {
                 transaction.setCurrentId(id)
             }
@@ -762,11 +881,13 @@ class SharedAccountContext {
     
     public func openAccount(id: AccountRecordId) {
     #if !SHARE
+        guard canOpenAccount(id) else { return }
 
         let signal = self.activeAccounts
         |> take(1)
         |> deliverOnMainQueue
         _ = signal.start(next: { values in
+            guard self.canOpenAccount(id) else { return }
             for account in values.accounts {
                 if account.0 == id {
                     appDelegate?.openAccountInNewWindow(account.1)

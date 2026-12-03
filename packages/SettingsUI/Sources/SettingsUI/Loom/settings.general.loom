@@ -6,7 +6,7 @@ meta swipeBackUsesDistanceThreshold = true
 
 import generalSettings
 
-state data = ["ready": false, "liteMode": false, "spellWhileTyping": false, "spellGrammar": false, "spellAuto": false, "emojiReplacements": false, "predictEmoji": true, "bigEmoji": false, "showAssistant": false, "contactsTab": false, "callsTab": false, "statusBar": false, "previewChats": false, "rtf": false, "largePhotos": false, "forceTouch": "", "sending": "enter", "profileId": false, "botAPIProfileIDs": false, "showSessionAPIIDs": true, "stripTrackingParameters": true, "showDeletedMessages": false, "pinBeyondLimit": true, "jumpToStartInChatMenu": true, "showOriginalForwardDate": false, "previewRecordingBeforeSend": false, "showMutualContact": false, "showChatCreationDate": false, "showProfilePhotoDatacenter": false] from generalSettings.state()
+state data = ["ready": false, "liteMode": false, "spellWhileTyping": false, "spellGrammar": false, "spellAuto": false, "emojiReplacements": false, "predictEmoji": true, "bigEmoji": false, "showAssistant": false, "contactsTab": false, "callsTab": false, "statusBar": false, "previewChats": false, "rtf": false, "largePhotos": false, "forceTouch": "", "sending": "enter", "profileId": false, "botAPIProfileIDs": false, "showSessionAPIIDs": true, "stripTrackingParameters": true, "showDeletedMessages": false, "messageBookmarks": false, "recentChatsMenu": false, "pinBeyondLimit": true, "jumpToStartInChatMenu": true, "showOriginalForwardDate": false, "previewRecordingBeforeSend": false, "showMutualContact": false, "showChatCreationDate": false, "showProfilePhotoDatacenter": false] from generalSettings.state()
 
 on toggle(id) { generalSettings.toggle(id) }
 
@@ -102,6 +102,18 @@ SettingsScreen {
             CheckRow(title: l10n("GeneralSettings.SendByEnter"), id: "sendEnter", on: data.sending == "enter").onTap { generalSettings.setSending("enter") }
             RowSeparator()
             CheckRow(title: l10n("GeneralSettings.SendByCmdEnter"), id: "sendCmdEnter", on: data.sending == "cmdEnter").onTap { generalSettings.setSending("cmdEnter") }
+            RowSeparator()
+            Row(id: "translation") {
+                RowTitle(text: l10n("TranslationSettings.Title"))
+                Spacer()
+                RowNext()
+            }.onTap { generalSettings.open("translation") }
+            RowSeparator()
+            Row(id: "ghostMode") {
+                RowTitle(text: l10n("GhostMode.Title"))
+                Spacer()
+                RowNext()
+            }.onTap { generalSettings.open("ghostMode") }
         }
         SectionGap().frame(height: 16)
         TableHeader(text: l10n("GeneralSettings.CallSettings.Header"))
@@ -132,7 +144,15 @@ SettingsScreen {
             RowSeparator()
             SwitchRow(title: l10n("GeneralSettings.PreviewRecordingBeforeSend"), on: data.previewRecordingBeforeSend, id: "previewRecordingBeforeSend")
             RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.MessageBookmarks"), on: data.messageBookmarks, id: "messageBookmarks")
+            RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.RecentChatsMenu"), on: data.recentChatsMenu, id: "recentChatsMenu")
+            RowSeparator()
             SwitchRow(title: l10n("GeneralSettings.PinBeyondLimit"), on: data.pinBeyondLimit, id: "pinBeyondLimit")
+            RowSeparator()
+            LinkRow(title: l10n("MessageFilters.Title"), id: "messageFilters").onTap { generalSettings.open("messageFilters") }
+            RowSeparator()
+            LinkRow(title: l10n("MessageMenu.Title"), id: "messageMenu").onTap { generalSettings.open("messageMenu") }
         }
         TableFooter(text: l10n("GeneralSettings.PinBeyondLimit.Info"))
         SectionGap()

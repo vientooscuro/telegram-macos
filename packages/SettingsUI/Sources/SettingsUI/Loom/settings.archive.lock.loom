@@ -1,0 +1,48 @@
+title "Archive.Lock.Title"
+meta presentation = "modal"
+meta button = "Navigation.Done"
+meta closeButton = true
+meta width = 420
+
+import archive
+import ui
+
+state mode = "unlock"
+state working = false
+state error = ""
+
+on primary() {
+    if !working {
+        working = true
+        error = ""
+        archive.submitPassword("completed")
+    }
+}
+on completed(result) {
+    working = false
+    if result == "success" {
+        ui.done(true)
+    } else if result == "invalid" {
+        error = l10n("Archive.Lock.InvalidPassword")
+    } else if result == "mismatch" {
+        error = l10n("Archive.Lock.PasswordMismatch")
+    } else {
+        error = l10n("Archive.Lock.Unavailable")
+    }
+}
+
+Screen {
+    SectionGap()
+    Card {
+        if mode != "set" {
+            SecretInputRow(secret: "archiveLock.current", id: "current", placeholder: l10n("Archive.Lock.Password"), limit: 256)
+        }
+        if mode == "set" || mode == "change" {
+            if mode == "change" { RowSeparator() }
+            SecretInputRow(secret: "archiveLock.new", id: "new", placeholder: l10n("Archive.Lock.NewPassword"), limit: 256)
+            RowSeparator()
+            SecretInputRow(secret: "archiveLock.confirm", id: "confirm", placeholder: l10n("Archive.Lock.ConfirmPassword"), limit: 256)
+        }
+    }
+    if error != "" { Footer(text: error).accessibility(error) }
+}

@@ -8,6 +8,16 @@ final class IncomingRingingTests: XCTestCase {
         XCTAssertEqual(incomingRingingAction(ringing, hasActiveCall: false, activeCallId: nil, activeConferenceSourceId: nil, presentingId: nil), .present)
     }
 
+    func testProtectedArchiveCallIsDroppedBeforeAnyIncomingWindow() {
+        XCTAssertEqual(incomingRingingAction(ringing, hasActiveCall: false, activeCallId: nil, activeConferenceSourceId: nil,
+                                             presentingId: nil, protectedByArchive: true), .dropForPrivacy)
+    }
+
+    func testProtectedArchiveDoesNotDropAnAlreadyAcceptedCall() {
+        XCTAssertEqual(incomingRingingAction(ringing, hasActiveCall: true, activeCallId: ringing, activeConferenceSourceId: nil,
+                                             presentingId: nil, protectedByArchive: true), .ignore)
+    }
+
     func testRingingAgainBeforeThePresentedCallRegistersIsIgnored() {
         XCTAssertEqual(incomingRingingAction(ringing, hasActiveCall: false, activeCallId: nil, activeConferenceSourceId: nil, presentingId: ringing), .ignore)
     }

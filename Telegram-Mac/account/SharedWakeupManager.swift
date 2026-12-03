@@ -3,6 +3,7 @@ import SwiftSignalKit
 import Postbox
 import TelegramCore
 import HiddenChats
+import InAppSettings
 import CallsUI
 import TelegramCallsCore
 
@@ -90,6 +91,13 @@ class SharedWakeupManager {
 
         
         _ = signal.start(next: { accountsAndTasks in
+            let active = Set(accountsAndTasks.map { $0.0.id })
+            for (account, _, _) in self.accountsAndTasks where !active.contains(account.id) {
+                account.shouldBeServiceTaskMaster.set(.single(.never))
+                account.shouldExplicitelyKeepWorkerConnections.set(.single(false))
+                account.shouldKeepOnlinePresence.set(.single(false))
+                account.shouldKeepBackgroundDownloadConnections.set(.single(false))
+            }
             self.accountsAndTasks = accountsAndTasks
             self.updateRindingsStatuses(self.accountsAndTasks.map( { $0.0 } ))
             self.checkTasks()
@@ -113,10 +121,11 @@ class SharedWakeupManager {
     @objc func receiveWakeNote(_ notificaiton:Notification) {
         if self.isSleeping {
             for (account, _, _) in self.accountsAndTasks {
-               account.shouldBeServiceTaskMaster.set(.single(.never) |> then(.single(.always)))
+                account.shouldBeServiceTaskMaster.set(.single(.never))
             }
         }
         self.isSleeping = false
+        self.checkTasks()
     }
 
     private func updateRindingsStatuses(_ accounts:[Account]) {
@@ -128,13 +137,18 @@ class SharedWakeupManager {
             HiddenChatsContext.remove(accountId: id)
         }
         let accountManager = sharedContext.accountManager
+        let archiveLock = sharedContext.archiveLockSession
         for account in accounts {
             if self.ringingStatesDisposables[account.id] == nil {
                 let hiddenChats = HiddenChatsContext.context(for: account)
-                let combine = combineLatest(account.stateManager.isUpdating, account.callSessionManager.ringingStates()) |> mapToSignal { loading, states -> Signal<(Bool, CallSessionRingingState, PCallSession.InitialData, Bool)?, NoError> in
+                let protectedPeers = archiveProtectedPeerIds(account: account, session: archiveLock)
+                let combine = combineLatest(account.stateManager.isUpdating, account.callSessionManager.ringingStates(), protectedPeers) |> mapToSignal { loading, states, protectedPeers -> Signal<(Bool, CallSessionRingingState, PCallSession.InitialData?, Bool, Bool)?, NoError> in
                     if let state = states.first {
+                        if protectedPeers.contains(state.peerId) {
+                            return .single((loading, state, nil, false, true))
+                        }
                         return combineLatest(getPrivateCallSessionData(account, accountManager: accountManager, peerId: state.peerId), hiddenChats.currentWhenLoaded) |> map { data, visibility in
-                            (loading, state, data, visibility.allowsActivity(from: state.peerId))
+                            (loading, state, data, visibility.allowsActivity(from: state.peerId), false)
                         }
                     } else {
                         return .single(nil)
@@ -147,11 +161,14 @@ class SharedWakeupManager {
                     let state = data.1
                     let initialData = data.2
                     let allowedByHiddenChats = data.3
+                    let protectedByArchive = data.4
                     
                     let conferenceSourceId = (self.sharedContext.getCrossAccountGroupCall()?.call as? PresentationGroupCallImpl)?.conferenceSource
-                    switch incomingRingingAction(state.id, hasActiveCall: self.sharedContext.hasActiveCall, activeCallId: self.sharedContext.p2pCall?.internalId, activeConferenceSourceId: conferenceSourceId, presentingId: self.presentingIncomingCallId) {
+                    switch incomingRingingAction(state.id, hasActiveCall: self.sharedContext.hasActiveCall, activeCallId: self.sharedContext.p2pCall?.internalId, activeConferenceSourceId: conferenceSourceId, presentingId: self.presentingIncomingCallId, protectedByArchive: protectedByArchive) {
                     case .dropAsMissed:
                         account.callSessionManager.drop(internalId: state.id, reason: .missed, debugLog: .single(nil))
+                    case .dropForPrivacy:
+                        account.callSessionManager.drop(internalId: state.id, reason: .hangUp, debugLog: .single(nil))
                     case .ignore:
                         break
                     case .present:
@@ -159,6 +176,7 @@ class SharedWakeupManager {
                             account.callSessionManager.drop(internalId: state.id, reason: .busy, debugLog: .single(nil))
                             return
                         }
+                        guard let initialData else { return }
                         
                         var otherParticipants: [EnginePeer] = state.otherParticipants
                         
@@ -187,15 +205,16 @@ class SharedWakeupManager {
     
     private func updateAccounts() {
         for (account, primary, tasks) in self.accountsAndTasks {
-            account.shouldBeServiceTaskMaster.set(.single(.always))
-            account.shouldExplicitelyKeepWorkerConnections.set(.single(tasks.backgroundAudio))
-            
             let based = appDelegate?.supportAccountContextValue?.find(account.id)
+            let visible = sharedContext.canExposeAccountOutsideApp(account.id)
+            let inUse = (primary || based != nil) && self.inForeground
+            let allowsNetwork = !self.isSleeping && (visible || inUse || !tasks.isEmpty)
+            account.shouldBeServiceTaskMaster.set(.single(allowsNetwork ? .always : .never))
+            account.shouldExplicitelyKeepWorkerConnections.set(.single(allowsNetwork && tasks.backgroundAudio))
+            account.shouldKeepOnlinePresence.set(.single(allowsNetwork && inUse))
+            account.shouldKeepBackgroundDownloadConnections.set(.single(allowsNetwork && tasks.backgroundDownloads))
             
-            account.shouldKeepOnlinePresence.set(.single((primary || based != nil) && self.inForeground))
-            account.shouldKeepBackgroundDownloadConnections.set(.single(tasks.backgroundDownloads))
-            
-            if !stateManagmentReseted.contains(account.id) {
+            if allowsNetwork, !stateManagmentReseted.contains(account.id) {
                 account.resetStateManagement()
                 stateManagmentReseted.insert(account.id)
             }

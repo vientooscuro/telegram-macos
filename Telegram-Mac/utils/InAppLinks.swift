@@ -50,6 +50,7 @@ import TranslateUI
 import WallpaperUI
 import WebAppUI
 import GroupCallScreenUI
+import DocumentXPC
 
 
 
@@ -2895,9 +2896,107 @@ enum inAppLink {
     }
 }
 
+private final class MessageFilterImportDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let completion: (Data?) -> Void
+    private var data = Data()
+
+    init(completion: @escaping (Data?) -> Void) {
+        self.completion = completion
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(request.url.map(AyuMessageFilterLink.allowsImportURL) == true ? request : nil)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode),
+              response.url.map(AyuMessageFilterLink.allowsImportURL) == true,
+              response.expectedContentLength <= Int64(DocumentRegexFilterList.maximumBytes) else {
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard data.count <= DocumentRegexFilterList.maximumBytes - self.data.count else {
+            dataTask.cancel()
+            return
+        }
+        self.data.append(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        session.finishTasksAndInvalidate()
+        completion(error == nil && !data.isEmpty ? data : nil)
+    }
+
+    static func download(_ url: URL) -> Signal<Data?, NoError> {
+        return Signal { subscriber in
+            let delegate = MessageFilterImportDownload { data in
+                subscriber.putNext(data)
+                subscriber.putCompletion()
+            }
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.httpShouldSetCookies = false
+            configuration.httpCookieStorage = nil
+            configuration.urlCredentialStorage = nil
+            configuration.timeoutIntervalForRequest = 15
+            configuration.timeoutIntervalForResource = 30
+            let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+            let task = session.dataTask(with: url)
+            task.resume()
+            return ActionDisposable { task.cancel() }
+        }
+    }
+}
+
+private func openMessageFilterLink(_ link: AyuMessageFilterLink, context: AccountContext) {
+    guard context.isCurrent else { return }
+    switch link {
+    case .unsupported:
+        break
+    case .settings:
+        LoomScreens.open("settings.messagefilters", context: context, presentation: .modal)
+    case let .importList(url):
+        confirmLockdownCategory(for: context.window, category: .links, title: L.inAppLinks.confirmOpenExternalHeader, information: url.absoluteString, action: L.inAppLinks.confirmOpenExternalOK, blockedInformation: L.lockdown.blockedLinks) { [weak context] confirmed in
+            guard confirmed, let context, context.isCurrent else { return }
+            let parsed = MessageFilterImportDownload.download(url)
+            |> mapToSignal { data -> Signal<DocumentRegexFilterList?, NoError> in
+                guard let data else { return .single(nil) }
+                return Signal { subscriber in
+                    let cancellation = DocumentClient.shared.parseRegexFilterList(data) { list in
+                        subscriber.putNext(list)
+                        subscriber.putCompletion()
+                    }
+                    return ActionDisposable { cancellation.cancel() }
+                }
+            }
+            _ = (showModalProgress(signal: parsed, for: context.window) |> deliverOnMainQueue).startStandalone(next: { [weak context] list in
+                guard let context, context.isCurrent else { return }
+                guard let list else {
+                    showModalText(for: context.window, text: L.messageFilters.importFailed)
+                    return
+                }
+                var preferences = LocalMessageFilterPreferences.current
+                preferences.appendPatterns(list.patterns)
+                preferences.save()
+                LoomScreens.open("settings.messagefilters", context: context, presentation: .modal)
+            })
+        }
+    }
+}
+
 func inApp(for url:NSString, context: AccountContext? = nil, peerId:PeerId? = nil, messageId: MessageId? = nil, openInfo:((PeerId, Bool, MessageId?, ChatInitialAction?)->Void)? = nil, hashtag:((String)->Void)? = nil, command:((String)->Void)? = nil, applyProxy:((ProxyServerSettings) -> Void)? = nil, confirm: Bool = false) -> inAppLink {
 
     let source = normalizedTelegramLinkQuery(url as String)
+    if let filterLink = AyuMessageFilterLink(source) {
+        guard filterLink != .unsupported, let context else { return .nothing }
+        return .callback(source, { [weak context] _ in
+            guard let context else { return }
+            openMessageFilterLink(filterLink, context: context)
+        })
+    }
     if #available(macOS 10.15, *), let context, let walletContext = context.walletContext, WalletContext.isTonConnectUrl(source) {
         return .callback(source, { link in
             context.withWalletAvailability { [weak context, weak walletContext] available in

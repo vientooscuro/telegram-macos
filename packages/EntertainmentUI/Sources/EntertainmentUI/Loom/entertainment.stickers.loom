@@ -109,6 +109,10 @@ on searched(requested, result) {
     }
 }
 
+on searchOptionsPicked(id) {
+    if id == "importIndex" { stickerPanel.importSemanticIndex() }
+}
+
 on queryChanged(text) {
     emit("runSearch")
 }
@@ -419,6 +423,12 @@ component SearchBand() {
                 }
                 if showCategories {
                     Categories().grow(1)
+                }
+                if mode == "common" && category == nil {
+                    ImageButton(image: "icon.chatActionsActive", width: 26, height: 26)
+                        .id("stickerSearchOptions").accessibility(l10n("VoiceOver.Common.More"), role: "button")
+                        .tapOnPress()
+                        .onTap { ui.menu("searchOptionsPicked", [["id": "importIndex", "title": l10n("Stickers.Semantic.ImportIndex")]]) }
                 }
             }.frame(height: 30).fillWidth().background(menuPanel ? "clear" : "surface").cornerRadius(15).clip()
         }.frame(height: 30).fillWidth().margin(leading: 8, top: 8, trailing: 8)

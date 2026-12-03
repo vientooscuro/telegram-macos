@@ -1754,8 +1754,17 @@ public class SearchController<Context: AccountContextProtocol>: GenericViewContr
             |> map { ($0, input.scope, input.revision) }
         }
 
-        let transition = combineLatest(queue: prepareQueue, searchItems, appearanceSignal, context.globalPeerHandler.get() |> distinctUntilChanged, HiddenChatsContext.context(for: context.account).visibility) |> map { value, appearance, location, visibility -> SearchRenderUpdate in
-            let entries = filterHiddenSearchEntries(value.0.0, visibility: visibility, query: value.1.query)
+        let protectedPeers = AppActions.perform(.archiveLockProtectedPeers, context) ?? .single([])
+        let lockedPeers: Signal<Set<PeerId>, NoError>
+        if case .common(Namespaces.PeerGroup.archive) = target, let archive = AppActions.perform(.archiveLockSession, context) {
+            lockedPeers = combineLatest(protectedPeers, archive.changes) |> map { peers, state in
+                state.status(context.account.id) == .unlocked ? [] : peers
+            }
+        } else {
+            lockedPeers = protectedPeers
+        }
+        let transition = combineLatest(queue: prepareQueue, searchItems, appearanceSignal, context.globalPeerHandler.get() |> distinctUntilChanged, HiddenChatsContext.context(for: context.account).visibility, lockedPeers) |> map { value, appearance, location, visibility, lockedPeers -> SearchRenderUpdate in
+            let entries = filterHiddenSearchEntries(value.0.0, visibility: visibility, query: value.1.query, lockedPeers: lockedPeers)
             let location = value.0.2 ? nil : location
             let results = ChatListSearchLoomResults.prepare(entries, context: arguments.context, target: arguments.target, appearance: appearance)
             return SearchRenderUpdate(results: results, loading: value.0.1, location: location, messageState: value.0.3, messageResult: value.0.4, scope: value.1, revision: value.2)
@@ -2473,42 +2482,46 @@ fileprivate func moveHiddenPublicPeers(localPeers: [ChatListSearchEntry], remote
     return (local, (remoteLocal, global, remotePeers.2))
 }
 
-fileprivate func filterHiddenSearchEntries(_ entries: [ChatListSearchEntry], visibility: HiddenChatsVisibility, query: String) -> [ChatListSearchEntry] {
-    guard visibility.isPrivate || !visibility.hiddenPeerIds.isEmpty else {
+fileprivate func filterHiddenSearchEntries(_ entries: [ChatListSearchEntry], visibility: HiddenChatsVisibility, query: String, lockedPeers: Set<PeerId>) -> [ChatListSearchEntry] {
+    guard visibility.isPrivate || !visibility.hiddenPeerIds.isEmpty || !lockedPeers.isEmpty else {
         return entries
+    }
+    func canDisplay(_ peerId: PeerId) -> Bool {
+        return !lockedPeers.contains(peerId) && visibility.isVisible(peerId)
     }
     var filtered: [ChatListSearchEntry] = []
     for entry in entries {
         switch entry {
         case let .localPeer(peer, _, _, _, _, _, _):
-            if visibility.isVisible(peer.peerId) {
+            if canDisplay(peer.peerId) {
                 filtered.append(entry)
             }
         case let .topic(item, _, _, _, _):
-            if visibility.isVisible(item.renderedPeer.peerId) {
+            if canDisplay(item.renderedPeer.peerId) {
                 filtered.append(entry)
             }
         case let .recentlySearch(peer, _, _, _, _, _, _, _, _, _):
-            if visibility.isVisible(peer.peerId) {
+            if canDisplay(peer.peerId) {
                 filtered.append(entry)
             }
         case let .globalPeer(found, _, index, adPeer):
+            guard !lockedPeers.contains(found.peer.id) else { continue }
             if visibility.isVisible(found.peer.id) {
                 filtered.append(entry)
             } else if visibility.showsAsStranger(found.peer._asPeer(), query: query) {
                 filtered.append(.globalPeer(found, .none, index, adPeer))
             }
         case let .savedMessages(peer):
-            if visibility.isVisible(peer.id) {
+            if canDisplay(peer.id) {
                 filtered.append(entry)
             }
         case let .message(message, _, _, _, _):
-            if visibility.isVisible(message) {
+            if !lockedPeers.contains(message.id.peerId) && visibility.isVisible(message) {
                 filtered.append(entry)
             }
         case let .topPeers(index, articlesEnabled, unreadArticles, selfPeer, peers, unread, online):
             if !visibility.isPrivate {
-                filtered.append(.topPeers(index, articlesEnabled: articlesEnabled, unreadArticles: unreadArticles, selfPeer: selfPeer, peers: peers.filter { visibility.isVisible($0.id) }, unread: unread, online: online))
+                filtered.append(.topPeers(index, articlesEnabled: articlesEnabled, unreadArticles: unreadArticles, selfPeer: selfPeer, peers: peers.filter { canDisplay($0.id) }, unread: unread, online: online))
             }
         case .foundStories:
             if !visibility.isPrivate {

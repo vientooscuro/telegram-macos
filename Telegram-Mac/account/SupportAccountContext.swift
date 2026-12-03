@@ -305,6 +305,12 @@ final class SupportAccountContext {
         value.context.window.orderOut(nil)
         value.context.window.contentView?.removeAllSubviews()
     }
+
+    func closeExternalChats(accountId: AccountRecordId) {
+        for key in Array(externalChats.keys) where key.accountId == accountId {
+            close(peerId: key.peerId, accountId: accountId)
+        }
+    }
     
     func enumerateAccountContext(_ f:(AccountContext)->Void) {
         for context in contexts {

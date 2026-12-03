@@ -10,6 +10,9 @@ public struct MediaDecodeMetadata {
     public let audioStart: Double
     public let displaySize: CGSize
     public let frameRate: Double
+    public let bitRate: Double?
+    public let videoCodec: UInt32?
+    public let audioCodec: UInt32?
     public let hasVideo: Bool
     public let hasAudio: Bool
     public let title: String?
@@ -17,12 +20,12 @@ public struct MediaDecodeMetadata {
     public let artwork: CVPixelBuffer?
 
     init?(wire: Data, title: String?, performer: String?, artwork: CVPixelBuffer?) {
-        guard let values = MediaDecodeWire.decode(wire, count: 9),
+        guard let values = MediaDecodeWire.decode(wire, count: 11) ?? MediaDecodeWire.decode(wire, count: 9),
               title.map({ $0.utf8.count <= 4096 }) ?? true,
               performer.map({ $0.utf8.count <= 4096 }) ?? true else { return nil }
         let numbers = values.prefix(7).map { Double(bitPattern: UInt64(bitPattern: $0)) }
         guard numbers.allSatisfy({ $0.isFinite && abs($0) <= Double(MediaDecodeLimits.maximumTimeSeconds) }),
-              numbers[0] >= 0, numbers[1] >= 0, numbers[3] >= 0, numbers[4] >= 0,
+              numbers[0] >= 0, numbers[1] >= 0, numbers[3] >= 0, numbers[4] >= 0, numbers[6] >= 0,
               numbers[3] <= 32768, numbers[4] <= 32768, (0 ... 1000).contains(numbers[5]),
               (0 ... 1).contains(values[7]), (0 ... 1).contains(values[8]) else { return nil }
         self.duration = numbers[0]
@@ -30,6 +33,15 @@ public struct MediaDecodeMetadata {
         self.audioStart = numbers[2]
         self.displaySize = CGSize(width: numbers[3], height: numbers[4])
         self.frameRate = numbers[5]
+        self.bitRate = numbers[6] > 0 ? numbers[6] : nil
+        if values.count == 11 {
+            guard let video = UInt32(exactly: values[9]), let audio = UInt32(exactly: values[10]) else { return nil }
+            self.videoCodec = video == 0 ? nil : video
+            self.audioCodec = audio == 0 ? nil : audio
+        } else {
+            self.videoCodec = nil
+            self.audioCodec = nil
+        }
         self.hasVideo = values[7] == 1
         self.hasAudio = values[8] == 1
         self.title = title

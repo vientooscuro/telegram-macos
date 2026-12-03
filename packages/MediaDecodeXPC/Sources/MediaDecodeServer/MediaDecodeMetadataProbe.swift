@@ -1,6 +1,7 @@
 import Foundation
 import AVFoundation
 import CoreGraphics
+import CoreMedia
 import IOSurface
 import ImageIO
 import MediaDecodeXPC
@@ -33,6 +34,13 @@ struct MediaDecodeMetadataProbe {
         return (title, artist.isEmpty ? fallback : artist)
     }
 
+    private static func codec(_ track: AVAssetTrack?) -> Int64 {
+        guard let description = track?.formatDescriptions.first else { return 0 }
+        let value = description as AnyObject
+        guard CFGetTypeID(value) == CMFormatDescriptionGetTypeID() else { return 0 }
+        return Int64(CMFormatDescriptionGetMediaSubType(value as! CMFormatDescription))
+    }
+
     init?(file: FileHandle, fileExtension: String) {
         guard let input = MediaDecodeThumbnailInput(file: file) else { return nil }
         let asset = input.asset(fileExtension: fileExtension)
@@ -41,8 +49,10 @@ struct MediaDecodeMetadataProbe {
             let video = asset.tracks(withMediaType: .video).first
             let audio = asset.tracks(withMediaType: .audio).first
             let size = video.map { $0.naturalSize.applying($0.preferredTransform) } ?? .zero
+            let estimatedBitRate = Double((video ?? audio)?.estimatedDataRate ?? 0)
+            let bitRate = estimatedBitRate.isFinite && (0 ... Double(MediaDecodeLimits.maximumTimeSeconds)).contains(estimatedBitRate) ? estimatedBitRate : 0
             let numbers = [duration, audio?.timeRange.duration.seconds ?? 0, audio?.timeRange.start.seconds ?? 0,
-                           abs(size.width), abs(size.height), Double(video?.nominalFrameRate ?? 0), 0]
+                           abs(size.width), abs(size.height), Double(video?.nominalFrameRate ?? 0), bitRate]
             guard numbers.allSatisfy({ $0.isFinite && abs($0) <= Double(MediaDecodeLimits.maximumTimeSeconds) }) else { return nil }
             let metadata = asset.availableMetadataFormats.flatMap { asset.metadata(forFormat: $0) }
             let tagValues = Self.tags(asset.availableMetadataFormats.map { asset.metadata(forFormat: $0) })
@@ -55,7 +65,7 @@ struct MediaDecodeMetadataProbe {
                let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 320, kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary) {
                 artwork = MediaDecodeThumbnail.surface(image, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
             }
-            return (numbers.map { Int64(bitPattern: $0.bitPattern) } + [video == nil ? 0 : 1, audio == nil ? 0 : 1], title.map { String($0.prefix(1024)) }, String(artist.prefix(1024)), artwork)
+            return (numbers.map { Int64(bitPattern: $0.bitPattern) } + [video == nil ? 0 : 1, audio == nil ? 0 : 1, Self.codec(video), Self.codec(audio)], title.map { String($0.prefix(1024)) }, String(artist.prefix(1024)), artwork)
         }
         guard let result else { return nil }
         values = result.0; title = result.1; performer = result.2; artwork = result.3

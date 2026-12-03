@@ -3356,7 +3356,9 @@ open class PeersListController<Context: AccountContextProtocol>: TelegramGeneric
             case let .chatList(peerId):
                 
                 if openAsTopics {
-                    ForumUI.open(peerId, addition: false, context: context, threadId: threadId, fullWidth: fullWidthTopics, navigationStyle: selectionStyle)
+                    withArchivePeerAccess(context: context, peerId: peerId) {
+                        ForumUI.open(peerId, addition: false, context: self.context, threadId: threadId, fullWidth: fullWidthTopics, navigationStyle: selectionStyle)
+                    }
                 } else {
                     if let modalAction = navigation.modalAction as? ChatListForwardAction, peerId == context.peerId {
                         _ = Sender.forwardMessages(messageIds: modalAction.messages.map{$0.id}, context: context, peerId: context.peerId, replyId: nil, threadId: nil).start()
@@ -3391,10 +3393,18 @@ open class PeersListController<Context: AccountContextProtocol>: TelegramGeneric
                 }
                 
             case let .forum(threadId):
-                _ = (ForumUI.openTopic(threadId, peerId: peerId, context: context, messageId: messageId, navigationStyle: selectionStyle) |> take(1)).start()
+                withArchivePeerAccess(context: context, peerId: peerId) {
+                    _ = (ForumUI.openTopic(threadId, peerId: peerId, context: self.context, messageId: messageId, navigationStyle: selectionStyle) |> take(1)).start()
+                }
             }
         case let .groupId(groupId):
-            self.navigationController?.push(ChatListController(context, modal: false, mode: .folder(groupId)), !instantSelection)
+            let open: () -> Void = { [weak self] in
+                guard let self else { return }
+                self.navigationController?.push(ChatListController(self.context, modal: false, mode: .folder(groupId)), !instantSelection)
+            }
+            if groupId != .archive || AppActions.perform(.archiveLockOpen, context, open) == nil {
+                open()
+            }
         case let .forum(peerId):
             let current = navigationController?.controller as? ChatListController<Context>
             if case .forum(peerId, _, _) = current?.mode {
@@ -3412,7 +3422,9 @@ open class PeersListController<Context: AccountContextProtocol>: TelegramGeneric
                 }
                 self.genericView.searchView.cancelSearch()
                 self.genericView.searchView.change(state: .None, !instantSelection)
-                ForumUI.open(peerId, addition: false, context: context, threadId: threadId, navigationStyle: selectionStyle)
+                withArchivePeerAccess(context: context, peerId: peerId) {
+                    ForumUI.open(peerId, addition: false, context: self.context, threadId: threadId, navigationStyle: selectionStyle)
+                }
             }
         case .aiAssistant:
             AppActions.perform(.chatListOpenAIAssistant, context, !instantSelection)

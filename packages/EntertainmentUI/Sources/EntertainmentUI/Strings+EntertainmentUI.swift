@@ -157,6 +157,9 @@ enum L {
         static var recent: String { Localization.translate(key: "Stickers.Recent", hash: 0x50e7c0dddd8ce8a8) }
         static var searchAdd: String { Localization.translate(key: "Stickers.SearchAdd", hash: 0xe616e8ab7b4f5c64) }
         static var searchAdded: String { Localization.translate(key: "Stickers.SearchAdded", hash: 0xa420e8dfc1ccd73d) }
+        static var semanticImportFailed: String { Localization.translate(key: "Stickers.Semantic.ImportFailed", hash: 0x9397fff74d300b0a) }
+        static var semanticImportIndex: String { Localization.translate(key: "Stickers.Semantic.ImportIndex", hash: 0xce6d027517512740) }
+        static var semanticImported: String { Localization.translate(key: "Stickers.Semantic.Imported", hash: 0xc5bd94dc8a8f046d) }
         static var trending: String { Localization.translate(key: "Stickers.Trending", hash: 0x3c55689ab337a4e0) }
         static var viewControllerCreateSticker: String { Localization.translate(key: "Stickers.ViewController.CreateSticker", hash: 0xa8c995cc0e6c759d) }
     }

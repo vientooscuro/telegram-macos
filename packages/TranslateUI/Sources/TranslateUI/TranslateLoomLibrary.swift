@@ -209,9 +209,17 @@ func translateConfigStyles(from context: any AccountContextProtocol) -> [Transla
     return defaultTranslationStyles
 }
 
-func translateBlocks(context: any AccountContextProtocol, from: String?, to: String, blocks: [(String, [MessageTextEntity])], configState: AppConfigTranslateState, tone: TranslationTone = .neutral) -> Signal<(detect: String?, result: String, entities: [MessageTextEntity]), Translate.Error> {
+func translateBlocks(context: any AccountContextProtocol, from: String?, to: String, blocks: [(String, [MessageTextEntity])], configState: AppConfigTranslateState, tone: TranslationTone = .neutral, allowExternalOverride: Bool = false) -> Signal<(detect: String?, result: String, entities: [MessageTextEntity]), Translate.Error> {
     var signals: [Signal<(detect: String?, result: String, entities: [MessageTextEntity]), Translate.Error>] = []
     for block in blocks {
+        if TranslationProviders.hasOverride, configState.canTranslate {
+            signals.append(TranslationProviders.translate(text: block.0, from: from, to: to, allowExternal: allowExternalOverride) {
+                context.engine.messages.translate(text: block.0, toLang: to, entities: block.1, tone: tone)
+                |> mapError { _ in Translate.Error.generic }
+                |> map { (detect: nil, result: $0?.0 ?? "", entities: $0?.1 ?? []) }
+            })
+            continue
+        }
         switch configState {
         case .enabled:
             signals.append(context.engine.messages.translate(text: block.0, toLang: to, entities: block.1, tone: tone) |> `catch` { error in
@@ -350,6 +358,7 @@ enum TranslateLoomLibrary {
         let origin: AnalyticsContext
         let draft: ChatTextInputState?
         let configState: AppConfigTranslateState
+        let providerSourceMessageId: MessageId?
         let messageId: MessageId?
         let isRichMessage: Bool
         let richPage: InstantPage?
@@ -378,11 +387,12 @@ enum TranslateLoomLibrary {
         private var richLayoutCache: [String: (width: CGFloat, theme: ObjectIdentifier, layout: InstantPageV2Layout, pageTheme: InstantPageTheme, fullHeight: CGFloat, collapsedHeight: CGFloat)] = [:]
         weak var activeView: LoomView?
 
-        init(context: any AccountContextProtocol, from: String?, toLang: String, text: String, entities: [MessageTextEntity], draft: ChatTextInputState?, canBreak: Bool, configState: AppConfigTranslateState, messageId: MessageId?, isRichMessage: Bool, richMessagePage: InstantPage?, onUse: ((NSAttributedString) -> Void)?, onSend: ((NSAttributedString) -> Void)?, richBlocks: [Block]?, onUseRich: (([Block]) -> Void)?, dismissOnly: Bool, onToneChanged: ((TranslationTone) -> Void)?, translateEntireChat: (() -> Void)?, alwaysUsePeerId: PeerId?, analyticsContext: AnalyticsContext?, useTextSystemForOriginalCollapse: Bool) {
+        init(context: any AccountContextProtocol, from: String?, toLang: String, text: String, entities: [MessageTextEntity], draft: ChatTextInputState?, canBreak: Bool, configState: AppConfigTranslateState, messageId: MessageId?, isRichMessage: Bool, richMessagePage: InstantPage?, onUse: ((NSAttributedString) -> Void)?, onSend: ((NSAttributedString) -> Void)?, richBlocks: [Block]?, onUseRich: (([Block]) -> Void)?, dismissOnly: Bool, onToneChanged: ((TranslationTone) -> Void)?, translateEntireChat: (() -> Void)?, alwaysUsePeerId: PeerId?, analyticsContext: AnalyticsContext?, useTextSystemForOriginalCollapse: Bool, providerSourceMessageId: MessageId?) {
             self.context = context
             self.origin = Analytics.shared.captureContext(engine: context.engine, peerId: messageId?.peerId ?? context.peerId, inherited: analyticsContext ?? Analytics.shared.unresolvedContext())
             self.draft = draft
             self.configState = configState
+            self.providerSourceMessageId = providerSourceMessageId
             self.messageId = messageId
             self.isRichMessage = isRichMessage
             let page = richMessagePage ?? richBlocks.flatMap { richTextInstantPage(from: outgoingBlocks(fromSelection: $0), media: [:]) }
@@ -673,6 +683,7 @@ enum TranslateLoomLibrary {
             let presentation = capture().beginPresentation()
             defer { presentation.end() }
             let current = state
+            let context = self.context
 
             if current.limitExceeded {
                 return
@@ -781,7 +792,15 @@ enum TranslateLoomLibrary {
             }
 
             let signal: Signal<(detect: String?, result: String, entities: [MessageTextEntity]), Translate.Error>
-            if isInputMode {
+            if isInputMode, current.mode == .translate, current.translationStyle == nil, !current.emojify, TranslationProviders.hasOverride {
+                signal = canUseExternalProvider() |> mapToSignal { allowExternal in
+                    TranslationProviders.translate(text: current.text, from: current.from, to: current.to, allowExternal: allowExternal) {
+                        context.engine.messages.translate(text: current.text, toLang: current.to, entities: current.textEntities, tone: current.tone)
+                        |> mapError { _ in Translate.Error.generic }
+                        |> map { (detect: nil, result: $0?.0 ?? "", entities: $0?.1 ?? []) }
+                    }
+                }
+            } else if isInputMode {
                 let proofread = current.mode == .fix
                 let translateToLang: String? = current.mode == .translate ? current.to : nil
                 let changeStyle: TelegramComposeAIMessageMode.CloudStyle.Reference?
@@ -805,19 +824,26 @@ enum TranslateLoomLibrary {
                     return (detect: nil, result: result.0, entities: result.1)
                 }
             } else if let messageId {
-                signal = context.engine.messages.translate(text: current.text, toLang: current.to, tone: current.tone, messageId: messageId)
-                |> mapError { _ -> Translate.Error in
-                    return .generic
+                let telegram = {
+                    context.engine.messages.translate(text: current.text, toLang: current.to, tone: current.tone, messageId: messageId)
+                    |> mapError { _ in Translate.Error.generic }
+                    |> map { (detect: nil as String?, result: $0?.0 ?? "", entities: $0?.1 ?? []) }
                 }
-                |> map { result -> (detect: String?, result: String, entities: [MessageTextEntity]) in
-                    if let result {
-                        return (detect: nil, result: result.0, entities: result.1)
-                    } else {
-                        return (detect: nil, result: "", entities: [])
+                if TranslationProviders.hasOverride {
+                    signal = canUseExternalProvider()
+                    |> mapToSignal { allowExternal in
+                        TranslationProviders.translate(text: current.text, from: current.from, to: current.to, allowExternal: allowExternal, telegram: telegram)
                     }
+                } else {
+                    signal = telegram()
                 }
             } else {
-                signal = translateBlocks(context: context, from: current.from, to: current.to, blocks: blocks, configState: configState, tone: current.tone)
+                let blocks = self.blocks
+                let configState = self.configState
+                signal = canUseExternalProvider()
+                |> mapToSignal { allowExternal in
+                    translateBlocks(context: context, from: current.from, to: current.to, blocks: blocks, configState: configState, tone: current.tone, allowExternalOverride: allowExternal)
+                }
             }
 
             requestDisposable.set(capture().preservingPresentation(signal).start(next: { [weak self] result in
@@ -847,6 +873,22 @@ enum TranslateLoomLibrary {
                     }
                 }
             }))
+        }
+
+        private func canUseExternalProvider() -> Signal<Bool, Translate.Error> {
+            guard TranslationProviders.hasOverride,
+                  let peerId = providerSourceMessageId?.peerId ?? alwaysUsePeerId else { return .single(false) }
+            let messageId = providerSourceMessageId
+            return context.account.postbox.transaction { transaction -> Bool in
+                let cached = transaction.getPeerCachedData(peerId: peerId)
+                if let messageId {
+                    guard let message = transaction.getMessage(messageId) else { return false }
+                    return TranslationProviders.canUseExternalProvider(message: message, cachedData: cached)
+                }
+                guard let peer = transaction.getPeer(peerId) else { return false }
+                return TranslationProviders.canUseExternalProvider(peer: peer, cachedData: cached)
+            }
+            |> castError(Translate.Error.self)
         }
 
         func setMode(_ raw: String) {
@@ -1334,7 +1376,7 @@ enum TranslateLoomLibrary {
         return modal
     }
 
-    static func make(context: any AccountContextProtocol, from: String?, toLang: String, text: String, entities: [MessageTextEntity], draft: ChatTextInputState?, canBreak: Bool, configState: AppConfigTranslateState, messageId: MessageId?, isRichMessage: Bool, richMessagePage: InstantPage?, onUse: ((NSAttributedString) -> Void)?, onSend: ((NSAttributedString) -> Void)?, richBlocks: [Block]?, onUseRich: (([Block]) -> Void)?, dismissOnly: Bool, onToneChanged: ((TranslationTone) -> Void)?, translateEntireChat: (() -> Void)?, alwaysUsePeerId: PeerId?, analyticsContext: AnalyticsContext?, useTextSystemForOriginalCollapse: Bool) -> Screen {
+    static func make(context: any AccountContextProtocol, from: String?, toLang: String, text: String, entities: [MessageTextEntity], draft: ChatTextInputState?, canBreak: Bool, configState: AppConfigTranslateState, messageId: MessageId?, isRichMessage: Bool, richMessagePage: InstantPage?, onUse: ((NSAttributedString) -> Void)?, onSend: ((NSAttributedString) -> Void)?, richBlocks: [Block]?, onUseRich: (([Block]) -> Void)?, dismissOnly: Bool, onToneChanged: ((TranslationTone) -> Void)?, translateEntireChat: (() -> Void)?, alwaysUsePeerId: PeerId?, analyticsContext: AnalyticsContext?, useTextSystemForOriginalCollapse: Bool, providerSourceMessageId: MessageId?) -> Screen {
         let session = Session(
             context: context,
             from: from,
@@ -1356,7 +1398,8 @@ enum TranslateLoomLibrary {
             translateEntireChat: translateEntireChat,
             alwaysUsePeerId: alwaysUsePeerId,
             analyticsContext: analyticsContext,
-            useTextSystemForOriginalCollapse: useTextSystemForOriginalCollapse
+            useTextSystemForOriginalCollapse: useTextSystemForOriginalCollapse,
+            providerSourceMessageId: providerSourceMessageId
         )
 
         let libraries = LoomLibraries([LoomTelegramLibraries.translate])

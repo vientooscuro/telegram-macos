@@ -141,6 +141,7 @@ public protocol MainTabBarContainer: AnyObject {
     var allowsTabReordering: Bool { get }
     func selectTab(at index: Int)
     func repeatTab()
+    func tabTapped(at index: Int)
     func moveTab(from: Int, to: Int)
     func hoverTab(at index: Int, hovering: Bool)
     func longHoverTab(at index: Int)
@@ -148,6 +149,8 @@ public protocol MainTabBarContainer: AnyObject {
 }
 
 public extension MainTabBarContainer {
+    func tabTapped(at index: Int) {}
+
     func hoverTab(at index: Int, hovering: Bool) {
         guard (0 ..< tabCount).contains(index) else { return }
         anchorControl(for: index).controlState = hovering ? .Hover : .Normal
@@ -295,6 +298,8 @@ final class MainTabBarModel {
             lottie[args.first?.asString ?? ""]?.layer?.play()
         case "repeatTab":
             container.repeatTab()
+        case "tabTap":
+            container.tabTapped(at: index)
         case "moveTab":
             container.moveTab(from: index, to: args.count > 1 ? args[1].asInt ?? index : index)
             schedulePush()

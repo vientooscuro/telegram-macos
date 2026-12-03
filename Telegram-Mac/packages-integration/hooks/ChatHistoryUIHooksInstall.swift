@@ -355,8 +355,8 @@ func installChatHistoryUIHooks() {
             return TranslateModalController(context: context.concrete, from: from, toLang: toLang, text: text, entities: entities, canBreak: false, messageId: id, dismissOnly: true, onToneChanged: onToneChanged, translateEntireChat: translateEntireChat, analyticsContext: analyticsContext)
         case let .message(id):
             return TranslateModalController(context: context.concrete, from: from, toLang: toLang, text: text, entities: entities, messageId: id, dismissOnly: true, onToneChanged: onToneChanged, translateEntireChat: translateEntireChat, analyticsContext: analyticsContext)
-        case .selectedText:
-            return TranslateModalController(context: context.concrete, from: from, toLang: toLang, text: text, entities: entities, dismissOnly: true, onToneChanged: onToneChanged, translateEntireChat: translateEntireChat, analyticsContext: analyticsContext)
+        case let .selectedText(id):
+            return TranslateModalController(context: context.concrete, from: from, toLang: toLang, text: text, entities: entities, dismissOnly: true, onToneChanged: onToneChanged, translateEntireChat: translateEntireChat, analyticsContext: analyticsContext, providerSourceMessageId: id)
         case let .transcription(id):
             return TranslateModalController(context: context.concrete, from: from, toLang: toLang, text: text, messageId: id, dismissOnly: true, onToneChanged: onToneChanged, translateEntireChat: translateEntireChat, analyticsContext: analyticsContext)
         }

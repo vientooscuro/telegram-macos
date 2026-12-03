@@ -72,6 +72,7 @@ class UNUserNotifications : NSObject {
     }
     
     fileprivate func activateNotification(userInfo:[AnyHashable : Any], replyText: String? = nil) {
+        guard canExpose(userInfo) else { return }
         if manager.deferUntilPasscodeUnlock({ [weak self] in self?.activateNotification(userInfo: userInfo) }) {
             manager.find(nil)?.window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -162,8 +163,24 @@ class UNUserNotifications : NSObject {
        
     }
 
-    func clearNotifies(peerIds: Set<PeerId>) {
+    func clearNotifies(peerIds: Set<PeerId>, accountId: AccountRecordId? = nil) {
 
+    }
+
+    func clearNotifies(hiddenAccountIds: Set<Int64>) {}
+
+    fileprivate static func notificationAccountId(_ userInfo: [AnyHashable: Any]) -> Int64? {
+        if let id = userInfo["accountId"] as? Int64 { return id }
+        if let id = userInfo["accountId"] as? String { return Int64(id) }
+        return nil
+    }
+
+    fileprivate func canExpose(_ userInfo: [AnyHashable: Any]) -> Bool {
+        return Self.notificationAccountId(userInfo).map { manager.canNotify(AccountRecordId(rawValue: $0)) } ?? true
+    }
+
+    fileprivate static func isForHiddenAccount(_ userInfo: [AnyHashable: Any], hiddenAccountIds: Set<Int64>) -> Bool {
+        return notificationAccountId(userInfo).map { hiddenAccountIds.contains($0) } ?? true
     }
 
     static func notificationPeerId(_ userInfo: [AnyHashable: Any]) -> PeerId? {
@@ -184,8 +201,20 @@ class UNUserNotifications : NSObject {
 
 
 final class UNUserNotificationsOld : UNUserNotifications, NSUserNotificationCenterDelegate {
+    override func clearNotifies(hiddenAccountIds: Set<Int64>) {
+        guard !hiddenAccountIds.isEmpty else { return }
+        queue.async {
+            let center = NSUserNotificationCenter.default
+            for notification in center.deliveredNotifications where Self.isForHiddenAccount(notification.userInfo ?? [:], hiddenAccountIds: hiddenAccountIds) {
+                center.removeDeliveredNotification(notification)
+            }
+        }
+    }
     func userNotificationCenter(_ center: NSUserNotificationCenter, didDeliver notification: NSUserNotification) {
-        
+        guard canExpose(notification.userInfo ?? [:]) else {
+            center.removeDeliveredNotification(notification)
+            return
+        }
         let window: Window?
         if let accountId = notification.userInfo?["accountId"] as? Int64 {
             let accountId = AccountRecordId(rawValue: accountId)
@@ -252,13 +281,15 @@ final class UNUserNotificationsOld : UNUserNotifications, NSUserNotificationCent
     }
 
 
-    override func clearNotifies(peerIds: Set<PeerId>) {
+    override func clearNotifies(peerIds: Set<PeerId>, accountId: AccountRecordId? = nil) {
         guard !peerIds.isEmpty else {
             return
         }
         queue.async {
             for notification in NSUserNotificationCenter.default.deliveredNotifications {
-                if let peerId = UNUserNotifications.notificationPeerId(notification.userInfo ?? [:]), peerIds.contains(peerId) {
+                let data = notification.userInfo ?? [:]
+                if accountId.map({ Self.notificationAccountId(data) == $0.int64 }) ?? true,
+                   let peerId = UNUserNotifications.notificationPeerId(data), peerIds.contains(peerId) {
                     NSUserNotificationCenter.default.removeDeliveredNotification(notification)
                 }
             }
@@ -282,12 +313,29 @@ final class UNUserNotificationsOld : UNUserNotifications, NSUserNotificationCent
     }
     
     override func add(_ notification: NSUserNotification) -> Void {
+        guard canExpose(notification.userInfo ?? [:]) else { return }
         NSUserNotificationCenter.default.deliver(notification)
     }
 }
     
 @available(macOS 10.14, *)
 final class UNUserNotificationsNew : UNUserNotifications, UNUserNotificationCenterDelegate {
+    override func clearNotifies(hiddenAccountIds: Set<Int64>) {
+        guard !hiddenAccountIds.isEmpty else { return }
+        let center = UNUserNotificationCenter.current()
+        center.getDeliveredNotifications { notifications in
+            let identifiers = notifications.filter {
+                Self.isForHiddenAccount($0.request.content.userInfo, hiddenAccountIds: hiddenAccountIds)
+            }.map { $0.request.identifier }
+            center.removeDeliveredNotifications(withIdentifiers: identifiers)
+        }
+        center.getPendingNotificationRequests { requests in
+            let identifiers = requests.filter {
+                Self.isForHiddenAccount($0.content.userInfo, hiddenAccountIds: hiddenAccountIds)
+            }.map(\.identifier)
+            center.removePendingNotificationRequests(withIdentifiers: identifiers)
+        }
+    }
     
     private var soundSettings: UNNotificationSetting? = nil
     required init(manager: SharedNotificationManager) {
@@ -296,13 +344,15 @@ final class UNUserNotificationsNew : UNUserNotifications, UNUserNotificationCent
     }
     
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-
-        completionHandler([.alert, .sound])
+        completionHandler(canExpose(notification.request.content.userInfo) ? [.alert, .sound] : [])
     }
     
     
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
-    
+        guard canExpose(response.notification.request.content.userInfo) else {
+            completionHandler()
+            return
+        }
         switch response.actionIdentifier {
         case UNNotificationDismissActionIdentifier: // Notification was dismissed by user
             completionHandler()
@@ -335,6 +385,7 @@ final class UNUserNotificationsNew : UNUserNotifications, UNUserNotificationCent
         }
     }
     override func add(_ notification: NSUserNotification) -> Void {
+        guard canExpose(notification.userInfo ?? [:]) else { return }
         let content = UNMutableNotificationContent()
         content.title = notification.title ?? ""
         content.body = notification.informativeText ?? ""
@@ -411,7 +462,7 @@ final class UNUserNotificationsNew : UNUserNotifications, UNUserNotificationCent
     }
 
 
-    override func clearNotifies(peerIds: Set<PeerId>) {
+    override func clearNotifies(peerIds: Set<PeerId>, accountId: AccountRecordId? = nil) {
         guard !peerIds.isEmpty else {
             return
         }
@@ -419,7 +470,9 @@ final class UNUserNotificationsNew : UNUserNotifications, UNUserNotificationCent
             let manager = UNUserNotificationCenter.current()
             manager.getDeliveredNotifications(completionHandler: { notifications in
                 let identifiers = notifications.filter { notification in
-                    return UNUserNotifications.notificationPeerId(notification.request.content.userInfo).map { peerIds.contains($0) } ?? false
+                    let data = notification.request.content.userInfo
+                    let matches = accountId.map { Self.notificationAccountId(data) == $0.int64 } ?? true
+                    return matches && (UNUserNotifications.notificationPeerId(data).map { peerIds.contains($0) } ?? false)
                 }.map { $0.request.identifier }
                 if !identifiers.isEmpty {
                     manager.removeDeliveredNotifications(withIdentifiers: identifiers)
@@ -427,7 +480,9 @@ final class UNUserNotificationsNew : UNUserNotifications, UNUserNotificationCent
             })
             manager.getPendingNotificationRequests(completionHandler: { requests in
                 let identifiers = requests.filter { request in
-                    return UNUserNotifications.notificationPeerId(request.content.userInfo).map { peerIds.contains($0) } ?? false
+                    let data = request.content.userInfo
+                    let matches = accountId.map { Self.notificationAccountId(data) == $0.int64 } ?? true
+                    return matches && (UNUserNotifications.notificationPeerId(data).map { peerIds.contains($0) } ?? false)
                 }.map { $0.identifier }
                 if !identifiers.isEmpty {
                     manager.removePendingNotificationRequests(withIdentifiers: identifiers)

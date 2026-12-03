@@ -944,7 +944,7 @@ public final class MediaDecodeClient {
                 self.queue.async {
                     guard self.finish(token, operation) != nil else { return }
                     defer { self.remove(token) }
-                    guard success, let wire = MediaDecodeLimits.readMetadata(board: board, slot: entry.slot, count: 9) else { completion(.failure(.rejected)); return }
+                    guard success, let wire = MediaDecodeLimits.readMetadata(board: board, slot: entry.slot, count: 11) else { completion(.failure(.rejected)); return }
                     var pixels: CVPixelBuffer?
                     if let artwork {
                         guard artwork.width <= 320, artwork.height <= 320, artwork.pixelFormat == kCVPixelFormatType_32BGRA,

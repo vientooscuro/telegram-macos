@@ -3,6 +3,7 @@ meta priority = "medium"
 state change = false
 state spaceActions = false
 state minLength = 8
+state hiddenAccounts = []
 
 SettingsScreen {
     SectionGap()
@@ -22,5 +23,16 @@ SettingsScreen {
             ActionRow(title: l10n("HiddenChats.Phrase.Delete"), id: "delete", color: "red")
         }
         Footer(text: l10n("HiddenChats.Phrase.SpaceInfo"))
+        if count(hiddenAccounts) > 0 {
+            SectionGap()
+            Header(text: l10n("HiddenChats.Accounts.Title"))
+            Card {
+                for account, index in hiddenAccounts key account.rowId {
+                    if index > 0 { RowSeparator() }
+                    SwitchRow(title: account.title, on: account.hidden, id: account.rowId, controlled: true)
+                }
+            }
+            Footer(text: l10n("HiddenChats.Accounts.Info"))
+        }
     }
 }

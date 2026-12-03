@@ -6,6 +6,11 @@ public enum DocumentNativeKind: Int32 {
     case preparedSVG
     case boundedImage
     case relayArchive
+    case googleTranslation
+    case deeplTranslation
+    case yandexTranslation
+    case stickerIndex
+    case regexFilterList
 }
 
 public struct DocumentContact: Codable {

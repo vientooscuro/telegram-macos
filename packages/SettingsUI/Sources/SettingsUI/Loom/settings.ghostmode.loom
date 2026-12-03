@@ -1,0 +1,32 @@
+title "GhostMode.Title"
+meta presentation = "modal"
+meta closeButton = true
+meta width = 460
+
+import ghostModeSettings
+
+state data = ["reads": false, "stories": false, "online": false, "typing": false, "autoOffline": false, "readOnInteract": false, "askBeforeStory": false] from ghostModeSettings.state()
+
+on toggle(id) { ghostModeSettings.toggle(id) }
+
+Screen {
+    SectionGap()
+    Card {
+        SwitchRow(title: l10n("GhostMode.DontReadMessages"), on: data.reads, id: "reads")
+        RowSeparator()
+        SwitchRow(title: l10n("GhostMode.DontReadStories"), on: data.stories, id: "stories")
+        RowSeparator()
+        SwitchRow(title: l10n("GhostMode.DontSendOnline"), on: data.online, id: "online")
+        RowSeparator()
+        SwitchRow(title: l10n("GhostMode.DontSendTyping"), on: data.typing, id: "typing")
+    }
+    Footer(text: l10n("GhostMode.ExceptionsInfo"))
+    SectionGap()
+    Card { SwitchRow(title: l10n("GhostMode.GoOfflineAutomatically"), on: data.autoOffline, id: "autoOffline") }
+    Footer(text: l10n("GhostMode.GoOfflineInfo"))
+    SectionGap()
+    Card { SwitchRow(title: l10n("GhostMode.ReadOnInteract"), on: data.readOnInteract, id: "readOnInteract") }
+    Footer(text: l10n("GhostMode.ReadOnInteractInfo"))
+    SectionGap()
+    Card { SwitchRow(title: l10n("GhostMode.AskBeforeStory"), on: data.askBeforeStory, id: "askBeforeStory") }
+}

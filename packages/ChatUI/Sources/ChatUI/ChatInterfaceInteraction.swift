@@ -537,6 +537,7 @@ public final class ChatInteraction: NSObject {
     }
     public var reportMessages:(ReportReasonValue, [MessageId]) -> Void = { _, _ in }
     public var sendMessage: (Bool, Schedule?, AvailableMessageEffects.MessageEffect?) -> Void = { _, _, _ in }
+    var readOnGhostInteraction: () -> Void = {}
     var sendAIEditorResult: (() -> Void)?
     private(set) var appliedAIEditorDraft: ChatTextInputState?
 
@@ -2026,5 +2027,6 @@ public func sendMessageMenuItems(chatInteraction: ChatInteraction, analyticsCont
         break
     }
 
+    items.append(contentsOf: chatInteraction.draftTranslationMenuItems())
     return items
 }

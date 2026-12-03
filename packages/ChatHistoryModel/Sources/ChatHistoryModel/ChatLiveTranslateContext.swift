@@ -624,9 +624,8 @@ public final class ChatLiveTranslateContext {
                         return textCount < 25000 && count < 21
                     }).uniqueElements
 
-                    let messageIds = messages.map { $0.id }.uniqueElements.sorted(by: >)
-                    if !messageIds.isEmpty {
-                        self?.activateTranslation(for: messageIds, state: state)
+                    if !messages.isEmpty {
+                        self?.activateTranslation(for: Array(messages), state: state)
                     }
                 }
                 if !state.queuedTranscriptions.isEmpty {
@@ -645,8 +644,26 @@ public final class ChatLiveTranslateContext {
         }))
     }
         
-    private func activateTranslation(for msgIds: [MessageId], state: State) -> Void {
-        let signal = context.engine.messages.translateMessages(messageIds: msgIds, fromLang: nil, toLang: state.to, enableLocalIfPossible: false, tone: state.tone)
+    private func activateTranslation(for messages: [Message], state: State) -> Void {
+        let msgIds = messages.map(\.id).uniqueElements.sorted(by: >)
+        let engine = context.engine
+        let telegram: TranslationProviders.ChatRequest = { service in
+            engine.messages.translateMessages(messageIds: msgIds, fromLang: service == nil ? nil : state.from, toLang: state.to, enableLocalIfPossible: false, tone: state.tone, translationService: service)
+        }
+        let signal: Signal<Never, TelegramCore.TranslationError>
+        if TranslationProviders.hasOverride {
+            signal = context.account.postbox.transaction { transaction in
+                messages.allSatisfy {
+                    TranslationProviders.canUseExternalProvider(message: $0, cachedData: transaction.getPeerCachedData(peerId: $0.id.peerId))
+                }
+            }
+            |> castError(TelegramCore.TranslationError.self)
+            |> mapToSignal { allowExternal in
+                TranslationProviders.translateChat(allowExternal: allowExternal, telegram: telegram)
+            }
+        } else {
+            signal = telegram(nil)
+        }
 
         actionsDisposable.add(signal.start(error: { [weak self] error in
             self?.updateState { current in

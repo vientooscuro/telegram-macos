@@ -68,6 +68,10 @@ enum L {
         static var unsufficientDataTitle: String { Localization.translate(key: "ApplyLanguage.UnsufficientDataTitle", hash: 0xf7d9b84167a504cd) }
     }
 
+    enum archive {
+        static var lockBiometricReason: String { Localization.translate(key: "Archive.Lock.BiometricReason", hash: 0x095394228dab4660) }
+    }
+
     enum auction {
         static var errorNotExists: String { Localization.translate(key: "Auction.Error.NotExists", hash: 0x3f0731a705f1d354) }
     }
@@ -343,6 +347,10 @@ enum L {
     enum mainViewController {
         static var aiAssistant: String { Localization.translate(key: "MainViewController.AIAssistant", hash: 0xc1af8580074f3abd) }
         static var news: String { Localization.translate(key: "MainViewController.News", hash: 0xb63a36e554ea5b6c) }
+    }
+
+    enum messageFilters {
+        static var importFailed: String { Localization.translate(key: "MessageFilters.ImportFailed", hash: 0x46598286f7be89e4) }
     }
 
     enum modal {

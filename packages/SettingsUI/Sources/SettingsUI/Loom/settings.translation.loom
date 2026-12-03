@@ -1,0 +1,74 @@
+title "TranslationSettings.Title"
+meta presentation = "modal"
+meta closeButton = true
+meta width = 440
+
+import translationSettings
+
+state data = ["provider": "telegram", "fallback": false, "translateDraft": false, "quickTranslate": false, "appleAvailable": false, "deeplConfigured": false, "yandexConfigured": false] from translationSettings.state()
+state feedback = ""
+
+on toggle(id) { translationSettings.toggle(id) }
+on completed(result) {
+    if result == "saved" {
+        feedback = ""
+    } else if result == "invalid" {
+        feedback = l10n("TranslationSettings.InvalidKey")
+    } else {
+        feedback = l10n("TranslationSettings.KeychainError")
+    }
+}
+
+component Provider(title, id, selected) {
+    Row(id: id) { RowTitle(text: title); Spacer(); RowCheck(on: selected == id) }
+        .onTap { translationSettings.select(id) }
+}
+
+component Credential(title, id, configured) {
+    Header(text: title)
+    Card {
+        SecretInputRow(secret: "translation." + id, id: id, placeholder: l10n("TranslationSettings.KeyPlaceholder"), limit: 1024)
+        RowSeparator()
+        ActionRow(title: l10n("TranslationSettings.SaveKey"), id: "save_" + id).onTap {
+            translationSettings.credential(id, "save", "completed")
+        }
+        if configured {
+            RowSeparator()
+            ActionRow(title: l10n("TranslationSettings.RemoveKey"), id: "remove_" + id, color: "red").onTap {
+                translationSettings.credential(id, "remove", "completed")
+            }
+        }
+    }
+}
+
+Screen {
+    SectionGap()
+    Header(text: l10n("TranslationSettings.Provider"))
+    Card {
+        Provider(title: "Telegram", id: "telegram", selected: data.provider)
+        RowSeparator()
+        if data.appleAvailable {
+            Provider(title: l10n("TranslationSettings.Apple"), id: "apple", selected: data.provider)
+            RowSeparator()
+        }
+        Provider(title: "Google", id: "google", selected: data.provider)
+        RowSeparator()
+        Provider(title: "DeepL", id: "deepl", selected: data.provider)
+        RowSeparator()
+        Provider(title: "Yandex", id: "yandex", selected: data.provider)
+    }
+    Footer(text: l10n("TranslationSettings.ExternalInfo"))
+    SectionGap()
+    Card {
+        SwitchRow(title: l10n("TranslationSettings.Fallback"), on: data.fallback, id: "fallback")
+        RowSeparator()
+        SwitchRow(title: l10n("TranslationSettings.TranslateDraft"), on: data.translateDraft, id: "translateDraft")
+        RowSeparator()
+        SwitchRow(title: l10n("TranslationSettings.QuickTranslate"), on: data.quickTranslate, id: "quickTranslate")
+    }
+    SectionGap()
+    Credential(title: "DeepL", id: "deepl", configured: data.deeplConfigured)
+    SectionGap()
+    Credential(title: "Yandex", id: "yandex", configured: data.yandexConfigured)
+    if feedback != "" { Footer(text: feedback).accessibility(feedback) }
+}

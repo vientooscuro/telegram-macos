@@ -264,6 +264,7 @@ extension ChatHistoryRowActions {
             if context.isFrozen {
                 AppActions.perform(.chatInterfaceFreezeAlert, context)
             } else {
+                chatInteraction.readOnGhostInteraction()
                 chatAnalyticsReact(reaction, message: message, isTags: context.peerId == message.id.peerId, via: .click)
                 context.reactions.react(messageId, reaction: reaction, values: ChatHistoryUIHooks.shared.messageNewReactions(message, reaction.toUpdate(), context.peerId == message.id.peerId))
             }
@@ -467,6 +468,7 @@ extension ChatHistoryRowActions {
                     guard let current = messages.first else { return }
                     let isRemoving = value.reaction != .stars && current.effectiveReactions(isTags: isTags)?.contains(where: { $0.value == value.reaction && $0.isSelected }) == true
                     guard isTags || isRemoving || reactionPermission() else { return }
+                    if !isTags { chatInteraction.readOnGhostInteraction() }
                     let updated = ChatHistoryUIHooks.shared.messageNewReactions(current, value, isTags)
                     context.reactions.react(messageId, reaction: value.reaction, values: updated, fromRect: fromRect, storeAsRecentlyUsed: true, isLarge: isLarge)
                 })

@@ -804,6 +804,7 @@ public class ChatListController<Context: AccountContextProtocol> : PeersListCont
     private let downloadsSummary: DownloadsSummary
     
     private let suggestAutoarchiveDisposable = MetaDisposable()
+    private let archiveAccessDisposable = MetaDisposable()
     
     private var didSuggestAutoarchive: Bool = false
     
@@ -1048,6 +1049,19 @@ public class ChatListController<Context: AccountContextProtocol> : PeersListCont
 
         
         let hiddenChats = HiddenChatsContext.context(for: context.account)
+        let archiveVisibility = AppActions.perform(.archiveLockSession, context).map { session in
+            return session.changes |> map { state in
+                let status = state.status(context.account.id)
+                return (status == .locked || status == .unavailable, state.showsFolder(context.account.id))
+            } |> distinctUntilChanged(isEqual: ==)
+        } ?? .single((false, true))
+        let archiveLocked = archiveVisibility |> map { $0.0 } |> distinctUntilChanged
+        if mode.groupId == .archive {
+            archiveAccessDisposable.set((archiveLocked |> deliverOnMainQueue).start(next: { [weak self] locked in
+                guard locked, let self else { return }
+                self.navigationController?.removeImmediately(self)
+            }))
+        }
         let chatHistoryView: Signal<(ChatListViewUpdate, FilterData, Bool, ChatFolderUpdates?, EngineChatList), NoError> = combineLatest(filterSignal |> distinctUntilChanged(isEqual: { lhs, rhs in
             return lhs.filter == rhs.filter && lhs.request == rhs.request
         }), hiddenChats.visibility) |> mapToSignal { data, visibility in
@@ -1074,12 +1088,25 @@ public class ChatListController<Context: AccountContextProtocol> : PeersListCont
                 localPins = .single([])
             }
             let list = chatListViewForLocation(chatListLocation: mode.location, location: data.request, filter: filtersHiddenChats ? visibility.apply(to: baseFilter) : baseFilter, account: context.account)
-            return combineLatest(archiveState, updates, list, localPins) |> map { archiveState, updates, view, pinnedItems in
+            return combineLatest(archiveState, updates, list, localPins, archiveVisibility) |> map { archiveState, updates, view, pinnedItems, archiveVisibility in
                 var view = view
                 let paginationList = filtersHiddenChats ? visibility.apply(to: view.list, archive: archiveState) : view.list
                 view.list = LocalChatPins.merge(pinnedItems.filter { visibility.isVisible($0.renderedPeer.peerId) }, into: view.list)
                 if filtersHiddenChats {
                     view.list = visibility.apply(to: view.list, archive: archiveState)
+                }
+                if archiveVisibility.0 {
+                    let list = view.list
+                    if mode.groupId == .archive {
+                        view.list = EngineChatList(items: [], groupItems: [], additionalItems: [], hasEarlier: false, hasLater: false, isLoading: false)
+                    } else if mode.groupId == .root {
+                        let groups = list.groupItems.compactMap { group -> EngineChatList.GroupItem? in
+                            guard group.id == .archive else { return group }
+                            return archiveVisibility.1 ? .init(id: group.id, topMessage: nil, items: [], unreadCount: 0) : nil
+                        }
+                        view.list = EngineChatList(items: list.items, groupItems: groups, additionalItems: list.additionalItems,
+                                                   hasEarlier: list.hasEarlier, hasLater: list.hasLater, isLoading: list.isLoading)
+                    }
                 }
                 return (view, data, false, updates, paginationList)
             }
@@ -1090,8 +1117,8 @@ public class ChatListController<Context: AccountContextProtocol> : PeersListCont
         
         let storyState: Signal<EngineStorySubscriptions?, NoError>
         if self.mode.groupId == .root {
-            storyState = combineLatest(context.engine.messages.storySubscriptions(isHidden: true), HiddenChatsContext.context(for: context.account).visibility) |> map { stories, visibility in
-                return Optional(visibility.apply(to: stories))
+            storyState = combineLatest(context.engine.messages.storySubscriptions(isHidden: true), HiddenChatsContext.context(for: context.account).visibility, archiveLocked) |> map { stories, visibility, locked in
+                return locked ? nil : visibility.apply(to: stories)
             }
         } else {
             storyState = .single(nil)
@@ -2018,6 +2045,7 @@ public class ChatListController<Context: AccountContextProtocol> : PeersListCont
         globalPeerDisposable.dispose()
         filterDisposable.dispose()
         suggestAutoarchiveDisposable.dispose()
+        archiveAccessDisposable.dispose()
         downloadsDisposable.dispose()
         removalUndoDisposable.dispose()
         folderUpdatesDisposable.dispose()

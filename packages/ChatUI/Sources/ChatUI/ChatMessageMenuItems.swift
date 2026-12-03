@@ -468,6 +468,20 @@ func messageTextRange(of range: NSRange, in shown: NSAttributedString, message: 
     return NSMakeRange(lower, location - lower)
 }
 
+private extension ContextMenuItem {
+    static var messageActionPrefix: String { "message.action." }
+
+    var configurableMessageAction: MessageMenuAction? {
+        guard let value = identifier?.rawValue, value.hasPrefix(Self.messageActionPrefix) else { return nil }
+        return MessageMenuAction(rawValue: String(value.dropFirst(Self.messageActionPrefix.count)))
+    }
+
+    func configurable(as action: MessageMenuAction) -> Self {
+        identifier = NSUserInterfaceItemIdentifier(rawValue: Self.messageActionPrefix + action.rawValue)
+        return self
+    }
+}
+
 public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLayout: (ChatDrawnSelectableText?, LinkType?)?, chatInteraction: ChatInteraction, useGroupIfNeeded: Bool = true, fromAdPromo: Bool = false, source: ChatMenuItemSource = .general) -> Signal<[ContextMenuItem], NoError> {
     
     if chatInteraction.interactionContext.isFrozen {
@@ -504,6 +518,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
 
     return combineLatest(queue: .mainQueue(), chatMenuItemsData(for: message, textLayout: textLayout, entry: entry, chatInteraction: chatInteraction, source: source), selectedMessages) |> map { [chatInteraction] data, selectedMessages in
         
+        let menuPreferences = MessageMenuPreferences.current
         let peer = data.message.peers[data.message.id.peerId]
         let isNotFailed = !message.flags.contains(.Failed) && !message.flags.contains(.Unsent) && !data.message.flags.contains(.Sending)
         let protected = data.message.containsSecretMedia || data.message.isCopyProtected(cachedData: data.chatInteraction.presentation.cachedData)
@@ -896,7 +911,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
             }
             firstBlock.append(ContextMenuItem(replyTitle, handler: {
                 data.chatInteraction.setupReplyMessage(data.message, .init(messageId: data.message.id, quote: nil, innerSubject: innerSubject))
-            }, itemImage: MenuAnimation.menu_reply.value, keyEquivalent: .cmdr))
+            }, itemImage: MenuAnimation.menu_reply.value, keyEquivalent: .cmdr).configurable(as: .reply))
         }
 
         if let action = data.message.media.first as? TelegramMediaAction, case .starGift = action.action {
@@ -977,7 +992,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                 let text = modeIsReplies ? L.message.contextViewReplies(Int(attr.count)) : L.message.contextViewComments(Int(attr.count))
                 secondBlock.append(ContextMenuItem(text, handler: {
                     data.chatInteraction.openReplyThread(messageId, !modeIsReplies, true, modeIsReplies ? .replies(origin: messageId) : .comments(origin: messageId))
-                }, itemImage: MenuAnimation.menu_view_replies.value))
+                }, itemImage: MenuAnimation.menu_view_replies.value).configurable(as: .viewReplies))
             }
         }
         
@@ -997,7 +1012,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
             let (text, entities) = richTextPlainPreview(from: richAttribute.instantPage)
             let language = Translate.detectLanguage(for: text)
             let toLang = context.sharedContext.baseSettings.doNotTranslate.union([appAppearance.languageCode])
-            if !text.isEmpty, language == nil || !toLang.contains(language!), !muteTranslate, !isService, translateConfig.canTranslate {
+            if !text.isEmpty, TranslationProviderSettings.quickTranslate || language.map({ !toLang.contains($0) }) != false, !muteTranslate, !isService, translateConfig.canTranslate {
                 thirdBlock.append(ContextMenuItem(L.chat.contextTranslate, handler: {
                     let translationContext = messageTranslationAnalyticsContext(data.message, chatInteraction: data.chatInteraction, inherited: translationOrigin)
                     let presentation = translationContext.beginPresentation()
@@ -1010,7 +1025,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                         showModal(with: modal, for: context.window)
                     }
                     data.chatInteraction.enableTranslatePaywall()
-                }, itemImage: MenuAnimation.menu_translate.value))
+                }, itemImage: MenuAnimation.menu_translate.value).configurable(as: .translate))
             }
         }
 
@@ -1031,7 +1046,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
             let language = Translate.detectLanguage(for: text)
                         
             let toLang = context.sharedContext.baseSettings.doNotTranslate.union([appAppearance.languageCode])
-            if language == nil || !toLang.contains(language!), !muteTranslate, !isService, translateConfig.canTranslate {
+            if TranslationProviderSettings.quickTranslate || language.map({ !toLang.contains($0) }) != false, !muteTranslate, !isService, translateConfig.canTranslate {
                 _ = peer?.canSendMessage(data.chatMode.isThreadMode) == true
                 thirdBlock.append(ContextMenuItem(L.chat.contextTranslate, handler: {
                     let translationContext = messageTranslationAnalyticsContext(data.message, chatInteraction: data.chatInteraction, inherited: translationOrigin)
@@ -1045,7 +1060,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                         showModal(with: modal, for: context.window)
                     }
                     data.chatInteraction.enableTranslatePaywall()
-                }, itemImage: MenuAnimation.menu_translate.value))
+                }, itemImage: MenuAnimation.menu_translate.value).configurable(as: .translate))
             }
         }
 
@@ -1061,7 +1076,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                 // Rich messages get their own Translate item above (flattened preview + translateRichMessage) —
                 // skip the plain-text item so the menu doesn't offer two.
                 let isRichMessage = message.attributes.contains(where: { $0 is RichTextMessageAttribute })
-                if !isRichMessage, !(message.media.first is TelegramMediaPoll), language == nil || !toLang.contains(language!), !muteTranslate, !isService, translateConfig.canTranslate {
+                if !isRichMessage, !(message.media.first is TelegramMediaPoll), TranslationProviderSettings.quickTranslate || language.map({ !toLang.contains($0) }) != false, !muteTranslate, !isService, translateConfig.canTranslate {
                     thirdBlock.append(ContextMenuItem(L.chat.contextTranslate, handler: {
                         let translationContext = messageTranslationAnalyticsContext(data.message, chatInteraction: data.chatInteraction, inherited: translationOrigin)
                         let presentation = translationContext.beginPresentation()
@@ -1074,7 +1089,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                             showModal(with: modal, for: context.window)
                         }
                         data.chatInteraction.enableTranslatePaywall()
-                    }, itemImage: MenuAnimation.menu_translate.value))
+                    }, itemImage: MenuAnimation.menu_translate.value).configurable(as: .translate))
                 }
 
                 if let entry {
@@ -1083,7 +1098,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                             if entry.additionalData.summarize == nil {
                                 thirdBlock.append(ContextMenuItem(L.chat.contextSummarize, handler: {
                                     data.chatInteraction.summarize(message)
-                                }, itemImage: MenuAnimation.menu_collapse.value))
+                                }, itemImage: MenuAnimation.menu_collapse.value).configurable(as: .summarize))
                             }
                             break
                         }
@@ -1103,7 +1118,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                             let isTranslated = translatedPage != nil
                             thirdBlock.append(ContextMenuItem(L.chat.contextCopyText, handler: {
                                 copyRichTextMessage(message, text: richText, page: page, isTranslated: isTranslated)
-                            }, itemImage: MenuAnimation.menu_copy.value, keyEquivalent: .cmdc))
+                            }, itemImage: MenuAnimation.menu_copy.value, keyEquivalent: .cmdc).configurable(as: .copy))
                         }
                     } else {
                         thirdBlock.append(ContextMenuItem(L.chat.contextCopyText, handler: { [weak textLayout] in
@@ -1112,7 +1127,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                                     copyToClipboard(textLayout.attributedString.string)
                                 }
                             }
-                        }, itemImage: MenuAnimation.menu_copy.value, keyEquivalent: .cmdc))
+                        }, itemImage: MenuAnimation.menu_copy.value, keyEquivalent: .cmdc).configurable(as: .copy))
                     }
                 }
                 
@@ -1159,17 +1174,27 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                         let entities = state.messageTextEntities()
 
                         let text = state.inputText
+                        if !isService, !fromAdPromo, !isEphemeralNamespace, context.isCurrent,
+                           let pattern = LocalMessageFilterPreferences.literalPattern(for: text) {
+                            thirdBlock.append(ContextMenuItem(L.messageFilters.addFromSelection, handler: {
+                                guard context.isCurrent else { return }
+                                var preferences = LocalMessageFilterPreferences.current
+                                preferences.appendPatterns([pattern])
+                                preferences.save()
+                                showModalText(for: context.window, text: L.messageFilters.added)
+                            }))
+                        }
                         let language = Translate.detectLanguage(for: text)
                         let toLang = context.sharedContext.baseSettings.doNotTranslate.union([appAppearance.languageCode])
                         
                         
-                        if language == nil || !toLang.contains(language!), !muteTranslate, !isService, translateConfig.canTranslate {
+                        if TranslationProviderSettings.quickTranslate || language.map({ !toLang.contains($0) }) != false, !muteTranslate, !isService, translateConfig.canTranslate {
                             _ = peer?.canSendMessage(data.chatMode.isThreadMode) == true
                             thirdBlock.append(ContextMenuItem(L.chat.contextTranslate, handler: {
                                 let translationContext = messageTranslationAnalyticsContext(data.message, chatInteraction: data.chatInteraction, inherited: translationOrigin)
                                 let presentation = translationContext.beginPresentation()
                                 defer { presentation.end() }
-                                if let modal = ChatHistoryUIHooks.shared.makeTranslateModalObserved(context, language, appAppearance.languageCode, text, entities, source: .selectedText, analyticsContext: translationContext, onToneChanged: { tone in
+                                if let modal = ChatHistoryUIHooks.shared.makeTranslateModalObserved(context, language, appAppearance.languageCode, text, entities, source: .selectedText(messageId), analyticsContext: translationContext, onToneChanged: { tone in
                                     data.chatInteraction.setTranslateTone(tone)
                                 }, translateEntireChat: {
                                     data.chatInteraction.translateTo(appAppearance.languageCode)
@@ -1177,7 +1202,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                                     showModal(with: modal, for: context.window)
                                 }
                                 data.chatInteraction.enableTranslatePaywall()
-                            }, itemImage: MenuAnimation.menu_translate.value))
+                            }, itemImage: MenuAnimation.menu_translate.value).configurable(as: .translate))
                         }
                         thirdBlock.append(ContextMenuItem(L.chat.copySelectedText, handler: { [weak textLayout] in
                             if let textLayout = textLayout {
@@ -1197,7 +1222,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                                     }
                                 }
                             }
-                        }, itemImage: MenuAnimation.menu_copy.value, keyEquivalent: .cmdc))
+                        }, itemImage: MenuAnimation.menu_copy.value, keyEquivalent: .cmdc).configurable(as: .copy))
 
                     }
                 }
@@ -1208,7 +1233,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                 let text = state.text
                 let language = Translate.detectLanguage(for: text)
                 let toLang = context.sharedContext.baseSettings.doNotTranslate.union([appAppearance.languageCode])
-                if language == nil || !toLang.contains(language!), !isService, translateConfig.canTranslate {
+                if TranslationProviderSettings.quickTranslate || language.map({ !toLang.contains($0) }) != false, !isService, translateConfig.canTranslate {
                     _ = peer?.canSendMessage(data.chatMode.isThreadMode) == true
                     thirdBlock.append(ContextMenuItem(L.chat.contextTranslate, handler: {
                         let translationContext = messageTranslationAnalyticsContext(data.message, chatInteraction: data.chatInteraction, inherited: translationOrigin)
@@ -1222,7 +1247,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                             showModal(with: modal, for: context.window)
                         }
                         data.chatInteraction.enableTranslatePaywall()
-                    }, itemImage: MenuAnimation.menu_translate.value))
+                    }, itemImage: MenuAnimation.menu_translate.value).configurable(as: .translate))
                 }
             }
         }
@@ -1246,7 +1271,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                         showSuccess(window: context.window)
                     }
                 })
-            }, itemImage: MenuAnimation.menu_copy_link.value))
+            }, itemImage: MenuAnimation.menu_copy_link.value).configurable(as: .copyLink))
         }
         
         if canEditMessage(data.message, chatInteraction: data.chatInteraction, context: context), !isService {
@@ -1268,7 +1293,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                 }
             }
             
-            secondBlock.append(edit)
+            secondBlock.append(edit.configurable(as: .edit))
             
             
         }
@@ -1310,13 +1335,13 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                             } else {
                                 data.chatInteraction.updatePinned(data.message.id, needUnpin, true, false)
                             }
-                        }, itemImage: pinImage))
+                        }, itemImage: pinImage).configurable(as: .pin))
                     }
                 }
             } else if data.message.id.peerId == context.peerId {
                 secondBlock.append(ContextMenuItem(pinText, handler: {
                     data.chatInteraction.updatePinned(data.message.id, needUnpin, true, false)
-                }, itemImage: pinImage))
+                }, itemImage: pinImage).configurable(as: .pin))
             } else if let peer = peer as? TelegramGroup, peer.canPinMessage, (needUnpin || data.chatMode != .pinned) {
                 secondBlock.append(ContextMenuItem(pinText, handler: {
                     if !needUnpin {
@@ -1326,7 +1351,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                     } else {
                         data.chatInteraction.updatePinned(data.message.id, needUnpin, false, false)
                     }
-                }, itemImage: pinImage))
+                }, itemImage: pinImage).configurable(as: .pin))
             } else if data.canPinMessage, let peer = data.peer, (needUnpin || data.chatMode != .pinned) {
                 secondBlock.append(ContextMenuItem(pinText, handler: {
                     if !needUnpin {
@@ -1336,7 +1361,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                     } else {
                         data.chatInteraction.updatePinned(data.message.id, needUnpin, false, false)
                     }
-                }, itemImage: pinImage))
+                }, itemImage: pinImage).configurable(as: .pin))
             }
         }
         
@@ -1449,7 +1474,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
             if data.chatInteraction.mode.customChatContents?.canForwardMessages != true {
                 forwardItem.submenu = forwardMenu
             }
-            secondBlock.append(forwardItem)
+            secondBlock.append(forwardItem.configurable(as: .forward))
         }
         /*
          else if data.message.id.peerId.namespace == Namespaces.Peer.SecretChat, !data.message.containsSecretMedia {
@@ -1469,7 +1494,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                 data.chatInteraction.withToggledSelectedMessage({
                     $0.withSelectedMessages(targetIds)
                 })
-            }, itemImage: MenuAnimation.menu_select_messages.value))
+            }, itemImage: MenuAnimation.menu_select_messages.value).configurable(as: .select))
         }
         
         if let channel = data.message.peers[message.id.peerId] as? TelegramChannel, channel.isChannel, !isService {
@@ -1485,7 +1510,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                     thirdBlock.append(ContextMenuItem.init(L.chat.contextViewStatistics, handler: {
                         let origin = chatInteraction.captureAnalyticsContext(sourcePeerId: messageId.peerId)
                         ChatNavigationHooks.shared.pushMessageStatsObserved(context, data.message, analyticsContext: origin)
-                    }, itemImage: MenuAnimation.menu_statistics.value))
+                    }, itemImage: MenuAnimation.menu_statistics.value).configurable(as: .statistics))
                 }
             }
         }
@@ -1498,7 +1523,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
             let title = selectedMessages.isEmpty ? L.chat.contextSaveAllPhotos : L.chat.contextSaveSelectedPhotos
             thirdBlock.append(ContextMenuItem(title, handler: {
                 ChatPhotoSaveAction.save(photos.map { $0.message }, chatInteraction: chatInteraction)
-            }, itemImage: MenuAnimation.menu_save_as.value))
+            }, itemImage: MenuAnimation.menu_save_as.value).configurable(as: .saveMedia))
         }
 
         if let resourceData = data.resourceData, !protected {
@@ -1508,7 +1533,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                         thirdBlock.append(ContextMenuItem(L.message.contextRemoveGif, handler: {
                             showModalText(for: context.window, text: L.chat.contextGifRemoved)
                             _ = removeSavedGif(postbox: account.postbox, mediaId: file.fileId).start()
-                        }, itemImage: MenuAnimation.menu_remove_gif.value))
+                        }, itemImage: MenuAnimation.menu_remove_gif.value).configurable(as: .saveGif))
                     } else {
                         thirdBlock.append(ContextMenuItem(L.message.contextSaveGif, handler: {
                             
@@ -1521,7 +1546,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                                 showModalText(for: context.window, text: L.chat.contextGifAdded)
                             }
                             _ = addSavedGif(postbox: account.postbox, fileReference: FileMediaReference.message(message: MessageReference(data.message), media: file)).start()
-                        }, itemImage: MenuAnimation.menu_add_gif.value))
+                        }, itemImage: MenuAnimation.menu_add_gif.value).configurable(as: .saveGif))
                     }
                 }
                 if file.isSticker, let saved = data.isStickerSaved {
@@ -1584,7 +1609,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                 }
 
                 if !data.isMediaStory, data.message.pendingProcessingAttribute == nil {
-                    thirdBlock.append(messageFileSaveMenuItem(file: file, context: context, message: message, title: L.chat.contextSaveMedia, keyEquivalent: .cmds))
+                    thirdBlock.append(messageFileSaveMenuItem(file: file, context: context, message: message, title: L.chat.contextSaveMedia, keyEquivalent: .cmds).configurable(as: .saveMedia))
                 }
 
             } else if let image = data.image, !data.isMediaStory {
@@ -1596,11 +1621,11 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                                 showModalText(for: context.window, text: L.context.alertCopied)
                             }
                         }
-                    }, itemImage: MenuAnimation.menu_copy_media.value, keyEquivalent: .cmdc))
+                    }, itemImage: MenuAnimation.menu_copy_media.value, keyEquivalent: .cmdc).configurable(as: .copy))
                 }
                 thirdBlock.append(ContextMenuItem(L.chat.contextSaveMedia, handler: {
                     saveImageAs(image, context: context, message: message)
-                }, itemImage: MenuAnimation.menu_save_as.value, keyEquivalent: .cmds))
+                }, itemImage: MenuAnimation.menu_save_as.value, keyEquivalent: .cmds).configurable(as: .saveMedia))
             }
         }
         
@@ -1641,7 +1666,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                 }
             }, itemImage: MenuAnimation.menu_report.value)
                         
-            fifthBlock.append(reportItem)
+            fifthBlock.append(reportItem.configurable(as: .report))
         }
         if chatInteraction.isLogInteraction, let channel = chatInteraction.peer as? TelegramChannel, let author = message.author ?? message.effectiveAuthor {
             fifthBlock.append(contentsOf: ChatHistoryUIHooks.shared.participantModerationMenuItems(context, channel, author, nil))
@@ -1656,7 +1681,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
         if canDeleteMessage(data.message, account: account, chatLocation: data.chatLocation, mode: data.chatMode), !data.isLogInteraction {
             fifthBlock.append(ContextMenuItem(L.message.contextDelete, handler: {
                 data.chatInteraction.deleteMessages([data.message.id], nil)
-            }, itemMode: .destruct, itemImage: MenuAnimation.menu_delete.value))
+            }, itemMode: .destruct, itemImage: MenuAnimation.menu_delete.value).configurable(as: .delete))
         }
         
         if data.isLogInteraction {
@@ -1766,13 +1791,39 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
             timeBlock.append(contentsOf: mode.customChatContents?.messageMenuItems(message) ?? [])
         }
 
+        if !isService, !fromAdPromo, isNotFailed, mode.customChatContents == nil,
+           MessageBookmarksLoomLibrary.canBookmark(data.message, cachedData: data.cachedData, context: context) {
+            let submenu = ContextMenu()
+            submenu.addItem(ContextMenuItem(L.chat.bookmarksAddOrEdit, handler: {
+                MessageBookmarksLoomLibrary.open(context: context, editing: messageId)
+            }))
+            submenu.addItem(ContextMenuItem(L.chat.bookmarksOpen, handler: {
+                MessageBookmarksLoomLibrary.open(context: context)
+            }))
+            let bookmarks = ContextMenuItem(L.chat.bookmarksTitle, itemImage: MenuAnimation.menu_add_to_favorites.value)
+            bookmarks.submenu = submenu
+            firstBlock.append(bookmarks.configurable(as: .bookmarks))
+        }
+
+        if !fromAdPromo, isNotFailed, !data.isLogInteraction, !data.message.containsSecretMedia,
+           menuPreferences.showsMediaInfo, let media = MessageMediaInfo.media(in: data.message) {
+            fifthBlock.append(ContextMenuItem(L.messageInfo.title, handler: {
+                MessageInspectorLoomLibrary.openMediaInfo(media, interaction: chatInteraction)
+            }, itemImage: MenuAnimation.menu_verification.value).configurable(as: .mediaInfo))
+        }
+        if !fromAdPromo, !data.isLogInteraction, menuPreferences.showsMessageJSON {
+            fifthBlock.append(ContextMenuItem(L.messageInfo.json, handler: {
+                MessageInspectorLoomLibrary.openJSON(data.message, interaction: chatInteraction)
+            }).configurable(as: .messageJson))
+        }
+
         let blocks:[[ContextMenuItem]] = [timeBlock, zeroBlock, firstBlock,
                                           add_secondBlock,
                                           thirdBlock,
                                           secondBlock,
                                           fourthBlock,
                                           fifthBlock,
-                                          sixBlock, sevenBlock].filter { !$0.isEmpty }
+                                          sixBlock, sevenBlock].map { menuPreferences.arranging($0, action: \.configurableMessageAction) }.filter { !$0.isEmpty }
         
         for (i, block) in blocks.enumerated() {
             if i == 0 {

@@ -114,6 +114,7 @@ ZStack(alignment: .topLeading) {
                     .id("glass.back")
                     .accessibility(doc.back.label, role: "button")
                     .onTap { chatHeader.goBack("bar|") }
+                    .onMenu { chatHeader.recentChatsMenu("bar|") }
             }
             if stack.shown {
                 ZStack(alignment: .topLeading) {

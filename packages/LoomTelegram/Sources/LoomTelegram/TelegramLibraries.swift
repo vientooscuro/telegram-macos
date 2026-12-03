@@ -41,6 +41,7 @@ public enum LoomChatHeaderAction: String, CaseIterable {
     case openAvatar
     case openTitle
     case goBack
+    case recentChatsMenu
     case profilePremium
     case unlockSearchTags
     case searchTagsPremium
@@ -489,6 +490,12 @@ public enum LoomTelegramLibraries {
         LoomFunction("settings", kind: .source, access: .app, summary: "Source: a record with unmuted (keep unmuted chats archived), folders (keep chats from folders archived) and newChats (archive new chats from non-contacts)."),
         LoomFunction("set", ["key", "on"], kind: .action, access: .app, summary: "Turns one archive setting on or off: key is \"unmuted\", \"folders\" or \"newChats\". The settings source updates at once."),
         LoomFunction("newChatsAvailable", kind: .source, access: .app, summary: "Source: true when the server offers archiving new chats from non-contacts."),
+        LoomFunction("lockStatus", kind: .source, access: .app, summary: "Source: the local archive passcode status for the current account."),
+        LoomFunction("biometrics", kind: .source, access: .app, summary: "Source: availability and the current archive Touch ID preference."),
+        LoomFunction("lockAction", ["action"], kind: .action, access: .app, summary: "Opens a password operation or locks the archive immediately."),
+        LoomFunction("submitPassword", ["event"], kind: .action, access: .app, summary: "Submits the masked password fields using the mode chosen by the native host."),
+        LoomFunction("hiddenAccounts", kind: .source, access: .app, summary: "Source: accounts eligible for hiding by the unlocked archive owner."),
+        LoomFunction("setAccountHidden", ["id", "hidden"], kind: .action, access: .app, summary: "Changes hidden-account ownership for the authenticated archive owner."),
     ])
 
     public static let calls = LoomLibrary(name: "calls", summary: "Call devices of this Mac, call feedback, and choosing how to appear when joining or starting a group video chat, and joining a conference call from an invitation.", functions: [
@@ -992,6 +999,14 @@ public enum LoomTelegramLibraries {
         LoomFunction("setPassword", ["event", "usesCurrent", "hint", "email"], kind: .action, access: .app, summary: "Sets the kept new password (usesCurrent true sends the password twoStep.check kept as the old one) with its hint and recovery email (\"\" for none); the password then becomes the kept current one; replies `on <event>(r)` with r [\"error\": \"\", \"updated\": true when a password was set, \"pending\": true while the email waits for its code, \"codeLength\": that code's length or 0] or [\"error\": \"invalidEmail\" or \"generic\"]."),
         LoomFunction("setEmail", ["event", "email"], kind: .action, access: .app, summary: "Sets the recovery email (the current password is the one twoStep.check kept); replies `on <event>(r)` as setPassword does."),
         LoomFunction("show", ["screen", "state", "root", "animated", "title", "analytics"], optional: 2, kind: .action, access: .app, summary: "Opens a screen of this Two-Step Verification flow (\"settings.twostep\", \"settings.twostep.entry\" or \"settings.twostep.reset\") with this state through the navigation of whoever opened the flow: root true first goes back to where the flow started (as that caller decides), animated false inserts it without the push animation. title (text) and analytics (an analytics screen id) replace the screen's own."),
+    ])
+
+    public static let messageBookmarks = LoomLibrary(name: "messageBookmarks", summary: "Local message bookmarks for the active account.", functions: [
+        LoomFunction("state", kind: .source, access: .app, summary: "Observes available bookmarks, tags, and the active tag editor."),
+        LoomFunction("edit", ["id"], kind: .action, access: .app, summary: "Opens the bookmark tag editor."),
+        LoomFunction("cancel", kind: .action, access: .app, summary: "Closes the tag editor."),
+        LoomFunction("save", ["tags"], kind: .action, access: .app, summary: "Saves the current bookmark with the supplied tag text."),
+        LoomFunction("remove", ["id"], kind: .action, access: .app, summary: "Removes a bookmark from the active account."),
     ])
 
     public static let deletedArchive = LoomLibrary(name: "deletedArchive", summary: "A manual, chat-scoped reader for the configured account archive.", functions: [
@@ -2001,6 +2016,37 @@ public enum LoomTelegramLibraries {
         LoomFunction("remove", ["event"], kind: .action, access: .app, summary: "Removes this account's local archive configuration after confirmation; makes no network request."),
     ])
 
+    public static let translationSettings = LoomLibrary(name: "translationSettings", summary: "Settings for the translation provider, input translation and provider credentials.", functions: [
+        LoomFunction("state", kind: .source, access: .app, summary: "Reports the selected provider, switches and availability without exposing credentials."),
+        LoomFunction("select", ["provider"], kind: .action, access: .app, summary: "Selects the preferred provider."),
+        LoomFunction("toggle", ["field"], kind: .action, access: .app, summary: "Toggles fallback, the draft action or quick translation."),
+        LoomFunction("credential", ["provider", "operation", "event"], kind: .action, access: .app, summary: "Stores a native secret field in the Keychain or removes the stored key."),
+    ])
+
+    public static let ghostModeSettings = LoomLibrary(name: "ghostModeSettings", summary: "Settings for local reads, presence and story opening.", functions: [
+        LoomFunction("state", kind: .source, access: .app, summary: "Reports the current Ghost Mode options."),
+        LoomFunction("toggle", ["field"], kind: .action, access: .app, summary: "Toggles one Ghost Mode option on this device."),
+    ])
+
+    public static let messageFilters = LoomLibrary(name: "messageFilters", summary: "Local message filters for chat history.", functions: [
+        LoomFunction("state", kind: .source, access: .app, summary: "Reports current filter switches and regular-expression validation."),
+        LoomFunction("patterns", kind: .source, access: .app, summary: "Returns saved regular expressions, one per line."),
+        LoomFunction("toggle", ["field"], kind: .action, access: .app, summary: "Toggles a local message filter option."),
+        LoomFunction("save", ["text"], kind: .action, access: .app, summary: "Validates and saves edited regular expressions."),
+    ])
+
+    public static let messageMenuSettings = LoomLibrary(name: "messageMenuSettings", summary: "Local message menu visibility and order.", functions: [
+        LoomFunction("state", kind: .source, access: .app, summary: "The ordered actions, visibility switches and available moves."),
+        LoomFunction("toggle", ["id"], kind: .action, access: .app, summary: "Toggles the visibility of a message action."),
+        LoomFunction("move", ["id", "offset"], parameterTypes: ["string", "number"], kind: .action, access: .app, summary: "Moves an action by one slot."),
+        LoomFunction("reset", kind: .action, access: .app, summary: "Resets order and hidden stock actions."),
+    ])
+
+    public static let messageInspector = LoomLibrary(name: "messageInspector", summary: "Media information and message JSON.", functions: [
+        LoomFunction("state", kind: .source, access: .app, summary: "The report content and whether it can be copied."),
+        LoomFunction("copy", kind: .action, access: .app, summary: "Copies the report when the message allows copying."),
+    ])
+
     public static let dataStorage = LoomLibrary(name: "dataStorage", summary: "The Data and Storage settings page of the current account.", functions: [
         LoomFunction("state", kind: .source, access: .app, summary: "Source: a record with ready, storage and network (formatted usage, empty under 1 MB or while counting), autoDownload, photo, video and file (one-line summaries of each auto-download category), resetEnabled (the auto-download settings differ from the defaults), folder (the download folder path), autoplayGifs, autoplayVideos, proxy (the active proxy type or Disabled), canSensitive and sensitive (18+ content), exportTitle and exportInfo (the full export row). Also turns 18+ content on when an external age verification finishes."),
         LoomFunction("speech", kind: .source, access: .app, summary: "Watches the on-device speech catalog, download status and voice transcription preference for this account."),
@@ -2210,6 +2256,8 @@ public enum LoomTelegramLibraries {
         LoomFunction("topics", ["peer"], kind: .source, access: .app, summary: "With a forum's packed decimal peer id, loads its topic list once behind the app's modal progress and publishes peer, ready and items in chat list order; each item has id (the thread id), title, icon (a Media source for the topic icon, or empty) and avatar (Image name used when icon is empty). With an empty peer publishes an empty, not ready list."),
         LoomFunction("openChat", ["id", "query"], kind: .action, access: .user, summary: "Opens the chat with this packed decimal peer id in the main window; when the query is a t.me link to a post of that chat, scrolls to that message."),
         LoomFunction("openTopic", ["peer", "thread"], kind: .action, access: .user, summary: "Opens the topic with this thread id of the forum with this packed decimal peer id in the main window."),
+        LoomFunction("openRecent", ["peer", "thread"], kind: .action, access: .app, summary: "Opens a previously visited chat or forum topic in the active account."),
+        LoomFunction("clearRecent", kind: .action, access: .app, summary: "Clears the local recent chat history for this account."),
         LoomFunction("switchAccount", ["account"], kind: .action, access: .user, summary: "Makes the account with this record id (from a peers item) the active account."),
         LoomFunction("addAccount", kind: .action, access: .user, sensitive: .signIn, summary: "Starts signing in another account."),
         LoomFunction("accountsLimit", ["count"], kind: .action, access: .user, summary: "Shows the Premium sheet that explains the limit of count accounts."),
@@ -2938,6 +2986,7 @@ public enum LoomTelegramLibraries {
     ])
 
     public static let stickerPanel = LoomLibrary(name: "stickerPanel", summary: "The stickers panel of the chat input (the stickers and emoji picker's Stickers tab) and the standalone sticker pickers: the saved, recent, group and installed sticker packs with their pack tabs, sticker search with the emoji categories, sending stickers, favourites, recents and pack management.", functions: [
+        LoomFunction("importSemanticIndex", kind: .action, access: .app, summary: "Selects and validates an existing sticker index for this account."),
         LoomFunction("packs", ["live"], kind: .source, access: .app, summary: "While live is true, streams the panel's packs as [\"sections\", \"tabs\", \"savedIds\" (ids of every favourite sticker), \"favLimit\", \"favPremiumLimit\" (the favourite stickers limits without and with Premium)]. Sections come in panel order (favourites \"saved\", \"recent\" with up to 20 stickers, the group's own pack \"specific\", then every installed pack \"pack.<packId>\"), a sticker appearing only in the first of favourites, recent and the group pack; premium stickers are dropped where Premium is blocked and placed after the others. A section is [\"id\", \"kind\" (saved, recent, specific, pack), \"title\", \"packId\", \"installed\", \"create\" (shows the Create Sticker tile first: the first recent, group or installed section in the common mode on macOS 14), \"items\": [\"id\", \"media\" (for Media), \"premium\", \"w\", \"h\" (the sticker fitted in 60 pt), \"label\", \"set\" (it knows its sticker set)]]. A tab is [\"id\" (the section it scrolls to), \"kind\", \"label\", \"packId\", \"media\" (the pack thumbnail for Media, or the group avatar for Image)]; every installed pack has a tab even when none of its stickers can be shown. With live false nothing is observed."),
         LoomFunction("featured", ["live"], kind: .source, access: .app, summary: "In the common mode while live is true, streams whether the Trending Stickers tab shows (featured packs exist or are still loading) and whether they have unread packs, as [\"show\", \"unread\"]. Loading waits 1 s after the panel first shows, and stops while the panel is hidden."),
         LoomFunction("categories", kind: .source, access: .app, summary: "The emoji categories of sticker search (none when choosing an avatar; greetings first in the intro mode), as [\"id\", \"title\", \"media\" (the category icon for Media), \"premium\", \"request\" (the text to search for)]."),
@@ -3696,6 +3745,7 @@ public enum LoomTelegramLibraries {
         twoStep,
         factCheck,
         deletedArchive,
+        messageBookmarks,
         rtmp,
         location,
         channelAdmins,
@@ -3811,6 +3861,11 @@ public enum LoomTelegramLibraries {
         dataStorage,
         generalSettings,
         relayArchiveSettings,
+        translationSettings,
+        ghostModeSettings,
+        messageFilters,
+        messageMenuSettings,
+        messageInspector,
         webSessions,
         installedStickers,
         blockedPeers,

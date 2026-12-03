@@ -8,6 +8,7 @@ import LoomCore
 import LoomUI
 import HiddenChats
 import HiddenSpace
+import SwiftSignalKit
 
 private enum Mode {
     case create
@@ -15,6 +16,7 @@ private enum Mode {
 }
 
 private final class HiddenChatsPhraseScreenController: LoomScreenController {
+    let hiddenAccountsSubscription = MetaDisposable()
     private var focused = false
     override var removeAfterDisapper: Bool { true }
 
@@ -24,6 +26,10 @@ private final class HiddenChatsPhraseScreenController: LoomScreenController {
             focused = true
             _ = loomView?.focusField(id: "phrase")
         }
+    }
+
+    deinit {
+        hiddenAccountsSubscription.dispose()
     }
 }
 
@@ -44,6 +50,15 @@ private func makeHiddenChatsPhraseController(context: any AccountContextProtocol
     controller.set("change", .bool(mode == .change))
     controller.set("spaceActions", .bool(showsSpaceActions))
     controller.set("minLength", .int(HiddenSpacePhrase.minimumLength))
+    var hiddenAccounts: [String: HiddenAccountManagementRow] = [:]
+    if showsSpaceActions, let hiddenAccountRows = HiddenChatsEntry.shared.hiddenAccounts?(context.account) {
+        controller.hiddenAccountsSubscription.set((hiddenAccountRows |> deliverOnMainQueue).start(next: { [weak controller] rows in
+            hiddenAccounts = Dictionary(rows.map { ("hiddenAccount:\($0.id)", $0) }, uniquingKeysWith: { first, _ in first })
+            controller?.set("hiddenAccounts", .list(rows.map {
+                .record(["rowId": .string("hiddenAccount:\($0.id)"), "title": .string($0.title), "hidden": .bool($0.isHidden)])
+            }))
+        }))
+    }
 
     let window: () -> Window = { [weak controller] in
         bestWindow(context, controller)
@@ -153,6 +168,10 @@ private func makeHiddenChatsPhraseController(context: any AccountContextProtocol
             changePhrase()
         case ("open", "delete"?):
             deleteSpace()
+        case ("toggle", let id?):
+            if hiddenChats.isPrivate, let row = hiddenAccounts[id] {
+                HiddenChatsEntry.shared.changeHiddenAccount?(context.account, row.id, !row.isHidden)
+            }
         default:
             break
         }

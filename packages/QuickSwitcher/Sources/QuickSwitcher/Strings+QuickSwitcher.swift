@@ -11,6 +11,7 @@ enum L {
     }
 
     enum quickSwitcher {
+        static var clearRecentChats: String { Localization.translate(key: "QuickSwitcher.ClearRecentChats", hash: 0xea8c1df1b59df13d) }
         static var description: String { Localization.translate(key: "QuickSwitcher.Description", hash: 0x0a8c1aab7018048d) }
         static var popular: String { Localization.translate(key: "QuickSwitcher.Popular", hash: 0x79ca0630bd4da784) }
         static var recently: String { Localization.translate(key: "QuickSwitcher.Recently", hash: 0x84c76ba9771386ea) }

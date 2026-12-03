@@ -54,6 +54,8 @@ enum GeneralSettingsLoomLibrary {
             "showSessionAPIIDs": .bool(FastSettings.showSessionAPIIDs),
             "stripTrackingParameters": .bool(FastSettings.stripTrackingParameters),
             "showDeletedMessages": .bool(FastSettings.showDeletedMessages),
+            "messageBookmarks": .bool(FastSettings.messageBookmarks),
+            "recentChatsMenu": .bool(FastSettings.recentChatsMenu),
             "pinBeyondLimit": .bool(FastSettings.pinBeyondLimit),
             "jumpToStartInChatMenu": .bool(FastSettings.jumpToStartInChatMenu),
             "plugins": .bool(SettingsPluginHooks.showsInSettings),
@@ -133,6 +135,10 @@ enum GeneralSettingsLoomLibrary {
                 FastSettings.jumpToStartInChatMenu = !FastSettings.jumpToStartInChatMenu
             case "showDeletedMessages":
                 FastSettings.showDeletedMessages = !FastSettings.showDeletedMessages
+            case "messageBookmarks":
+                FastSettings.messageBookmarks = !FastSettings.messageBookmarks
+            case "recentChatsMenu":
+                FastSettings.recentChatsMenu = !FastSettings.recentChatsMenu
             case "pinBeyondLimit":
                 FastSettings.pinBeyondLimit = !FastSettings.pinBeyondLimit
             default:
@@ -169,6 +175,18 @@ enum GeneralSettingsLoomLibrary {
             case "calls": controller = LoomScreens.controller("calls.settings", context: context)
             case "relayArchive":
                 LoomScreens.open("settings.relayarchive", context: context, presentation: .modal)
+                return
+            case "translation":
+                LoomScreens.open("settings.translation", context: context, presentation: .modal)
+                return
+            case "ghostMode":
+                LoomScreens.open("settings.ghostmode", context: context, presentation: .modal)
+                return
+            case "messageFilters":
+                LoomScreens.open("settings.messagefilters", context: context, presentation: .modal)
+                return
+            case "messageMenu":
+                LoomScreens.open("settings.messagemenu", context: context, presentation: .modal)
                 return
             case "plugins":
                 SettingsPluginHooks.open?(context)

@@ -5,12 +5,26 @@ import TelegramCore
 import SwiftSignalKit
 import HiddenSpace
 
+public struct HiddenAccountManagementRow {
+    public let id: Int64
+    public let title: String
+    public let isHidden: Bool
+
+    public init(id: Int64, title: String, isHidden: Bool) {
+        self.id = id
+        self.title = title
+        self.isHidden = isHidden
+    }
+}
+
 public final class HiddenChatsEntry {
     public static let shared = HiddenChatsEntry()
 
     public var enter: ((Account, HiddenSpaceSlot, NSView) -> Void)?
     public var addChats: ((Account) -> Void)?
     public var deleteCurrentSpace: ((Account) -> Void)?
+    public var hiddenAccounts: ((Account) -> Signal<[HiddenAccountManagementRow], NoError>)?
+    public var changeHiddenAccount: ((Account, Int64, Bool) -> Void)?
 
     private struct EnterTarget {
         let query: String

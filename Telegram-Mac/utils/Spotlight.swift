@@ -8,7 +8,7 @@ import TGUIKit
 import MurMurHash32
 import TelegramTheme
 import TelegramLinks
-import HiddenChats
+import InAppSettings
 
 public enum SpotlightIdentifierSource : Equatable {
     case peerId(PeerId)
@@ -124,7 +124,7 @@ public final class SpotlightContext {
             
             
             
-            let hiddenPeerIds = HiddenChatsContext.context(for: engine.account).visibility |> map { $0.hiddenPeerIds } |> distinctUntilChanged
+            let hiddenPeerIds = excludedPeerIds(account: engine.account) |> distinctUntilChanged
             let signal = combineLatest(queue: .mainQueue(), accountPeer, peers, hiddenPeerIds)
                 |> map { accountPeer, peers, hiddenPeerIds -> (Peer, [Peer], Data?) in
                     let visible = peers.filter({ !hiddenPeerIds.contains($0.id) })

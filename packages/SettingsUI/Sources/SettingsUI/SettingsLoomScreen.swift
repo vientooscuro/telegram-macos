@@ -61,6 +61,18 @@ public enum SettingsLoomScreens {
         LoomScreenRegistry.register("settings.relayarchive", bundle: .module) { context, _ in
             RelayArchiveSettingsLoomLibrary.make(context: context)
         }
+        LoomScreenRegistry.register("settings.translation", bundle: .module) { _, _ in
+            TranslationSettingsLoomLibrary.make()
+        }
+        LoomScreenRegistry.register("settings.ghostmode", bundle: .module) { _, _ in
+            GhostModeSettingsLoomLibrary.make()
+        }
+        LoomScreenRegistry.register("settings.messagefilters", bundle: .module) { _, _ in
+            MessageFiltersLoomLibrary.make()
+        }
+        LoomScreenRegistry.register("settings.messagemenu", bundle: .module) { _, _ in
+            MessageMenuSettingsLoomLibrary.make()
+        }
         LoomScreenRegistry.register("settings.language", bundle: .module) { context, _ in
             LanguageLoomLibrary.make(context: context)
         }
@@ -105,6 +117,10 @@ public enum SettingsLoomScreens {
                 privacy: arguments.native("privacy", as: GlobalPrivacySettings.self),
                 update: arguments.native("update", as: ((GlobalPrivacySettings) -> Void).self) ?? { _ in }
             )
+        }
+        LoomScreenRegistry.register("settings.archive.lock", bundle: .module) { context, arguments in
+            guard let mode = arguments.native("mode", as: ArchiveLockPasswordMode.self) else { return nil }
+            return ArchivePasswordLoomLibrary.make(context: context, mode: mode)
         }
         LoomScreenRegistry.register("settings.privacy.messages", bundle: .module) { context, arguments in
             guard let noPaidMessages = arguments.native("noPaidMessages", as: SelectivePrivacySettings.self),

@@ -245,6 +245,7 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSUserNotificationCenterD
     fileprivate var contextValue: AuthorizedApplicationContext? {
         didSet {
             if oldValue !== contextValue {
+                oldValue?.context.sharedContext.archiveLockSession.relock()
                 HiddenChatsCoordinator.shared.leaveAll()
                 TelegramLoomPlugins.activate(contextValue, passcode: isPasscodeLocked)
             }
@@ -1254,8 +1255,8 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSUserNotificationCenterD
                 
               
                 
-                let rawAccounts = sharedContext.activeAccounts
-                    |> map { _, accounts, _ -> [Account] in
+                let rawAccounts = sharedContext.externallyVisibleAccounts
+                    |> map { _, accounts -> [Account] in
                         return accounts.map({ $0.1 })
                 }
                 let _ = (sharedAccountInfos(accountManager: sharedContext.accountManager, accounts: rawAccounts)
@@ -1360,7 +1361,9 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSUserNotificationCenterD
 
                 })
                 
-                let sharedNotificationManager = SharedNotificationManager(activeAccounts: sharedContext.activeAccounts |> map { ($0.0, $0.1.map { ($0.0, $0.1) }) }, accountManager: accountManager, bindings: notificationsBindings)
+                let sharedNotificationManager = SharedNotificationManager(activeAccounts: sharedContext.externallyVisibleAccounts |> map { ($0.0, $0.1.map { ($0.0, $0.1) }) }, accountManager: accountManager, bindings: notificationsBindings, archiveLock: sharedContext.archiveLockSession, canNotify: { [weak sharedContext] id in
+                    sharedContext?.canExposeAccountOutsideApp(id) == true
+                })
                 let sharedWakeupManager = SharedWakeupManager(sharedContext: sharedContext, inForeground: self.presentAccountStatus.get())
                 let sharedApplicationContext = SharedApplicationContext(sharedContext: sharedContext, notificationManager: sharedNotificationManager, sharedWakeupManager: sharedWakeupManager)
                 
@@ -1544,7 +1547,9 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSUserNotificationCenterD
                                                 
                         if let context = context {
                             context.context.isCurrent = true
-                            LocalAgentActionService.shared.start(context: context.context)
+                            if sharedApplicationContext.sharedContext.canExposeAccountOutsideApp(context.context.account.id) {
+                                LocalAgentActionService.shared.start(context: context.context)
+                            }
                             activateAIAssistant(context: context.context)
                             context.applyNewTheme()
                             self.window.contentView?.addSubview(context.rootView, positioned: .below, relativeTo: self.window.contentView?.subviews.first)
@@ -1754,11 +1759,15 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSUserNotificationCenterD
     }
 
     func openAccountInNewWindow(_ account: Account) {
+        guard sharedApplicationContextValue?.sharedContext.canOpenAccount(account.id) == true else { return }
         supportAccountContextValue?.open(account: account)
     }
     
     func openPeerInNewWindow(peerId: PeerId, parent: AccountContext) {
-        supportAccountContextValue?.openChat(peerId: peerId, parent: parent)
+        guard parent.sharedContext.canOpenAccount(parent.account.id) else { return }
+        withArchivePeerAccess(context: parent, peerId: peerId) { [weak self] in
+            self?.supportAccountContextValue?.openChat(peerId: peerId, parent: parent)
+        }
     }
     
     
@@ -2139,6 +2148,7 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSUserNotificationCenterD
     
     
     func applicationDidResignActive(_ notification: Notification) {
+        HiddenChatsCoordinator.shared.relockAccountSession(preserveArchiveBiometricPrompt: true)
         updatePeerPresence()
         if let start = analyticsForegroundStart {
             analyticsForegroundStart = nil
@@ -2293,6 +2303,7 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSUserNotificationCenterD
         }
         if let context = contextValue?.context {
             AppDelegate.spotlightAction = nil
+            guard context.sharedContext.canExposeAccountOutsideApp(identifier.recordId) else { return }
             if context.account.id == identifier.recordId {
                 switch identifier.source {
                 case let .peerId(peerId):

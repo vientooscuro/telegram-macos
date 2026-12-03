@@ -1493,6 +1493,17 @@ public class ChatListRowItem: ChatListRow {
                     items.insert(ContextSeparatorItem(), at: 1)
                 }
             }
+            if case .chat = self.mode, let peerId = self.peerId, peerId != self.context.account.peerId,
+               self.peer?.isCommunity != true {
+                let accountId = self.context.account.peerId
+                let state = ForkGhostModeSettings.current
+                let excluded = ForkGhostModeSettings.isException(accountPeerId: accountId, peerId: peerId)
+                if state.suppressMessageReads || state.suppressOutgoingActivity || excluded {
+                    items.append(ContextMenuItem(excluded ? L.ghostMode.hideReadsAndActivity : L.ghostMode.allowReadsAndActivity, handler: {
+                        ForkGhostModeSettings.setException(accountPeerId: accountId, peerId: peerId, !excluded)
+                    }))
+                }
+            }
             if let peerId = self.peerId, let plugins = ChatListPluginHooks.menu?(self.context, peerId), !plugins.isEmpty {
                 if !items.isEmpty { items.append(ContextSeparatorItem()) }
                 items.append(contentsOf: plugins)

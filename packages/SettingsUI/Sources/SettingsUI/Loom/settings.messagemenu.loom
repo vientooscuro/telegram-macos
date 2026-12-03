@@ -1,0 +1,41 @@
+title "MessageMenu.Title"
+meta presentation = "modal"
+meta closeButton = true
+meta width = 460
+
+import messageMenuSettings
+
+state rows = [] from messageMenuSettings.state()
+
+on toggle(id) { messageMenuSettings.toggle(id) }
+
+component MoveAction(id, image, label, enabled, offset) {
+    Button { Image(image).color(.secondary).frame(width: 14, height: 14) }
+        .frame(width: 24, height: 28).disabled(!enabled).opacity(enabled ? 1 : 0.35)
+        .tooltip(label).accessibility(label: label).id("move:\(id):\(offset)")
+        .onTap { if enabled { messageMenuSettings.move(id, offset) } }
+}
+
+Screen {
+    SectionGap()
+    Card {
+        for row, index in rows key row.id {
+            if index > 0 { RowSeparator() }
+            HStack(spacing: 2) {
+                SwitchRow(title: row.label, on: row.shown, id: row.id)
+                if row.movable {
+                    MoveAction(id: row.id, image: "chevron.up", label: l10n("MessageMenu.MoveUp"), enabled: row.up, offset: -1)
+                    MoveAction(id: row.id, image: "chevron.down", label: l10n("MessageMenu.MoveDown"), enabled: row.down, offset: 1)
+                } else {
+                    Spacer().frame(width: 50)
+                }
+            }.padding(trailing: 8)
+        }
+    }
+    Footer(text: l10n("MessageMenu.OrderHint"))
+    SectionGap()
+    Card {
+        Row(id: "resetMenu") { RowTitle(l10n("MessageMenu.Reset"), color: "accent") }
+            .onTap { messageMenuSettings.reset() }
+    }
+}

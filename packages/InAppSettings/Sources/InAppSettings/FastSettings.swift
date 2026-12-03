@@ -483,6 +483,22 @@ public class FastSettings {
         }
     }
 
+    private static let messageBookmarksValue = ValuePromise<Bool>(messageBookmarks, ignoreRepeated: true)
+
+    public static var messageBookmarksChanged: Signal<Bool, NoError> {
+        return messageBookmarksValue.get()
+    }
+
+    public static var messageBookmarks: Bool {
+        get {
+            return UserDefaults.standard.bool(forKey: "kMessageBookmarks")
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "kMessageBookmarks")
+            messageBookmarksValue.set(newValue)
+        }
+    }
+
     private static let showDeletedMessagesValue = ValuePromise<Bool>(showDeletedMessages, ignoreRepeated: true)
 
     public static var showDeletedMessagesChanged: Signal<Bool, NoError> {

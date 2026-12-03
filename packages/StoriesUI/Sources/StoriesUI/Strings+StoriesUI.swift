@@ -39,6 +39,12 @@ enum L {
         static var premiumAlert: String { Localization.translate(key: "EmojiPack.PremiumAlert", hash: 0x112be67b99a3080d) }
     }
 
+    enum ghostMode {
+        static var openStory: String { Localization.translate(key: "GhostMode.OpenStory", hash: 0x690a424bc90025c4) }
+        static var storyInfo: String { Localization.translate(key: "GhostMode.StoryInfo", hash: 0x08f0af6e484362c9) }
+        static var title: String { Localization.translate(key: "GhostMode.Title", hash: 0xc31ed369868a2efd) }
+    }
+
     enum inAppLinks {
         static var confirmOpenExternalOK: String { Localization.translate(key: "InAppLinks.Confirm.OpenExternal.OK", hash: 0xbd07a9a13acda299) }
     }

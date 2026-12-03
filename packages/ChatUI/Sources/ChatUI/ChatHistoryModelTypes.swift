@@ -146,15 +146,17 @@ final class ChatHistoryView {
     let theme: TelegramPresentationTheme
     let locationInput: ChatHistoryLocationInput
     let patchedPositions: [Int]?
+    let localMessageFilter: FilteredChatHistoryWindow?
     weak var patchBase: ChatHistoryView?
 
     let patchedTail: Int?
 
-    init(originalView: MessageHistoryView?, filteredEntries: [ChatWrappedEntry], theme: TelegramPresentationTheme, locationInput: ChatHistoryLocationInput, patch: (base: ChatHistoryView, positions: [Int])? = nil, tail: (base: ChatHistoryView, cut: Int)? = nil) {
+    init(originalView: MessageHistoryView?, filteredEntries: [ChatWrappedEntry], theme: TelegramPresentationTheme, locationInput: ChatHistoryLocationInput, patch: (base: ChatHistoryView, positions: [Int])? = nil, tail: (base: ChatHistoryView, cut: Int)? = nil, localMessageFilter: FilteredChatHistoryWindow? = nil) {
         self.originalView = originalView
         self.filteredEntries = filteredEntries
         self.theme = theme
         self.locationInput = locationInput
+        self.localMessageFilter = localMessageFilter
         self.patchedPositions = patch?.positions
         self.patchedTail = tail?.cut
         self.patchBase = patch?.base ?? tail?.base

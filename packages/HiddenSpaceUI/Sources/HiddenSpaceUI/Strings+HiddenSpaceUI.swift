@@ -19,6 +19,8 @@ enum L {
         static var aboutSpacesTitle: String { Localization.translate(key: "HiddenChats.About.SpacesTitle", hash: 0xcf84b07cd2a910a3) }
         static var aboutThisMacText: String { Localization.translate(key: "HiddenChats.About.ThisMacText", hash: 0x76f15d9d1c766483) }
         static var aboutThisMacTitle: String { Localization.translate(key: "HiddenChats.About.ThisMacTitle", hash: 0x0c1f0768f1432610) }
+        static var accountsInfo: String { Localization.translate(key: "HiddenChats.Accounts.Info", hash: 0x3fd6170a2989b06c) }
+        static var accountsTitle: String { Localization.translate(key: "HiddenChats.Accounts.Title", hash: 0xe13a0e62b28c0eda) }
         static var phraseChange: String { Localization.translate(key: "HiddenChats.Phrase.Change", hash: 0xb12f91371bd197e2) }
         static var phraseChangeInfo: String { Localization.translate(key: "HiddenChats.Phrase.ChangeInfo", hash: 0xd5ce87a6858de91d) }
         static var phraseCreateInfo: String { Localization.translate(key: "HiddenChats.Phrase.CreateInfo", hash: 0xb5b0db591fc1ab79) }

@@ -30,6 +30,19 @@ import LoomTelegram
 // Unreachable in legacy and not built: the inline trending row (its entry is commented out), so closeInlineFeatured and openFeatured never run.
 
 final class StickersPanelFlowTests: XCTestCase {
+    func testImportIndexMenuUsesOpeningPress() throws {
+        let flow = try Flow()
+        let options = try XCTUnwrap(flow.find("stickerSearchOptions"))
+        XCTAssertTrue(options.style.tapOnPress)
+
+        try flow.tap("stickerSearchOptions")
+        XCTAssertEqual(flow.stub.menu.map(\.reply), [.string("importIndex")])
+        XCTAssertFalse(flow.stub.calls.contains("importSemanticIndex"))
+
+        flow.pick("importIndex")
+        XCTAssertEqual(flow.stub.calls.filter { $0 == "importSemanticIndex" }, ["importSemanticIndex"])
+    }
+
     func testSectionsAndTabs() throws {
         let flow = try Flow()
         flow.publishPacks()
@@ -300,12 +313,14 @@ final class StickersPanelFlowTests: XCTestCase {
         let placeholder = try XCTUnwrap(flow.find("search")?.parent?.children.first { $0.kind == .text })
         XCTAssertEqual(rest.minX, 18)
         XCTAssertEqual(rest.width, 25 + CGFloat(placeholder.style.text.count * 7))
-        XCTAssertEqual(try strip(), CGRect(x: rest.maxX, y: rest.minY, width: 342 - rest.maxX, height: 30))
+        let options = try XCTUnwrap(flow.find("stickerSearchOptions")).frameInRoot
+        XCTAssertEqual(options.maxX, 342)
+        XCTAssertEqual(try strip(), CGRect(x: rest.maxX, y: rest.minY, width: options.minX - rest.maxX, height: 30))
         XCTAssertEqual(flow.find("search")?.ancestor(.hstack)?.style.background, .token("surface"))
 
         try focus(true)
         XCTAssertNil(flow.find("category.1"))
-        XCTAssertEqual(try field(), CGRect(x: 8, y: rest.minY, width: 334, height: 30))
+        XCTAssertEqual(try field(), CGRect(x: 8, y: rest.minY, width: options.minX - 8, height: 30))
         try focus(false)
         XCTAssertEqual(try field(), rest)
 
@@ -316,7 +331,7 @@ final class StickersPanelFlowTests: XCTestCase {
         try flow.tap("closeCategory")
 
         publishCategories(2)
-        XCTAssertEqual(try strip(), CGRect(x: rest.maxX, y: rest.minY, width: 342 - rest.maxX, height: 30))
+        XCTAssertEqual(try strip(), CGRect(x: rest.maxX, y: rest.minY, width: options.minX - rest.maxX, height: 30))
         XCTAssertEqual(try field(), rest)
 
         flow.runtime.set("menuPanel", .bool(true))
@@ -560,6 +575,7 @@ final class StickersPanelFlowTests: XCTestCase {
             libraries.implementAction("stickerPanel.removeFavorite") { args, _ in stub.calls.append("removeFavorite \(args[0].text)") }
             libraries.implementAction("stickerPanel.favoriteLimitNotice") { _, _ in stub.calls.append("favoriteLimitNotice") }
             libraries.implementAction("stickerPanel.createSticker") { _, _ in stub.calls.append("createSticker") }
+            libraries.implementAction("stickerPanel.importSemanticIndex") { _, _ in stub.calls.append("importSemanticIndex") }
             libraries.implementAction("stickerPanel.drag") { args, _ in stub.calls.append("drag \(args[0].text) \(args[1].isTruthy)") }
             libraries.implementAction("stickerPanel.peek") { _, _ in stub.calls.append("peek") }
             libraries.implementAction("ui.pass") { _, _ in stub.calls.append("pass") }

@@ -1,0 +1,22 @@
+title "MessageInfo.JSON"
+meta presentation = "modal"
+meta closeButton = true
+meta width = 560
+
+import messageInspector
+
+state report = ["text": "", "canCopy": false] from messageInspector.state()
+
+Screen {
+    SectionGap()
+    if report.canCopy {
+        Card {
+            Row(id: "copyJSON") { RowTitle(l10n("Context.Copy"), color: "accent") }
+                .onTap { messageInspector.copy() }
+        }
+        SectionGap()
+    }
+    Card {
+        Text(report.text).font(.body).monospaced().selectable(report.canCopy).lineLimit(0).fillWidth().padding(14)
+    }
+}

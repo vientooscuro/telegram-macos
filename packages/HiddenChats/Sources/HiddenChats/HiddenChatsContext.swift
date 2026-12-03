@@ -430,6 +430,10 @@ public final class HiddenChatsContext {
         return self.privateValue.with { $0?.slot.index }
     }
 
+    public var activeAccountAuthorizationID: Data? {
+        return self.privateValue.with { $0?.slot.derivedKey(label: "hidden-accounts-owner", length: 32) }
+    }
+
     public func enterPrivate(slot: HiddenSpaceSlot) {
         if !HiddenChatsEntry.shared.occupiedSlots.contains(slot.index) {
             HiddenChatsEntry.shared.setSlot(slot.index, occupied: true)
@@ -472,7 +476,7 @@ public final class HiddenChatsContext {
         }
     }
 
-    public func deleteSpace(store: HiddenSpaceStore) -> Signal<Never, NoError> {
+    public func deleteSpace(store: HiddenSpaceStore, keepingSlot: Bool = false) -> Signal<Never, NoError> {
         guard let current = self.privateValue.with({ $0 }) else {
             return .complete()
         }
@@ -482,7 +486,7 @@ public final class HiddenChatsContext {
         let others = ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).filter { name in
             return name.hasPrefix(HiddenChatsContext.chatsFilePrefix) && current.slot.readPaddedSealedFile(name: name, label: HiddenChatsContext.chatsLabel) != nil
         }
-        if others.isEmpty, (try? store.remove(current.slot)) != nil {
+        if !keepingSlot, others.isEmpty, (try? store.remove(current.slot)) != nil {
             HiddenChatsEntry.shared.setSlot(current.slot.index, occupied: false)
         } else {
             HiddenChatsEntry.shared.refreshSlotFiles()

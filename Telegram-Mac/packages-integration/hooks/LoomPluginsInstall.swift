@@ -6,6 +6,7 @@ import ChatListUI
 import ChatUI
 import HiddenChats
 import ImageDecodeXPC
+import InAppSettings
 import InputDataUI
 import LockdownMode
 import Localization
@@ -569,14 +570,16 @@ private final class TelegramLoomPluginAccount: LoomPluginHostImageProvider {
         }
         pluginInterface.undo = { [weak studio] in studio?.undo($0) }
         runtime.showNotification = { [weak context] title, text in
-            guard let context else { return }
+            guard let context, context.sharedContext.canOpenAccount(context.account.id) else { return }
             guard #available(macOS 10.14, *), !NSApp.isActive else {
                 showModalText(for: context.window, text: text, title: title)
                 return
             }
+            guard context.sharedContext.canExposeAccountOutsideApp(context.account.id) else { return }
             let content = UNMutableNotificationContent()
             content.title = title
             content.body = text
+            content.userInfo = ["accountId": context.account.id.int64]
             let request = UNNotificationRequest(identifier: "loom.plugin." + UUID().uuidString, content: content, trigger: nil)
             UNUserNotificationCenter.current().add(request)
         }
@@ -937,11 +940,14 @@ private final class TelegramLoomPluginAccount: LoomPluginHostImageProvider {
         observingCalls = observing
         guard observing, let context else { callsDisposable.set(nil); return }
         var ringing = Set<UUID>()
-        callsDisposable.set((context.account.callSessionManager.ringingStates() |> deliverOnMainQueue).start(next: { [weak self] states in
+        let protectedPeers = archiveProtectedPeerIds(account: context.account, session: context.sharedContext.archiveLockSession)
+        let calls = combineLatest(context.account.callSessionManager.ringingStates(), protectedPeers)
+        callsDisposable.set((calls |> deliverOnMainQueue).start(next: { [weak self] states, protectedPeers in
             guard let self else { return }
             let current = Set(states.map(\.id))
             let timestamp = Int(Date().timeIntervalSince1970)
             for call in states.prefix(16) where !ringing.contains(call.id) {
+                guard !protectedPeers.contains(call.peerId) else { continue }
                 let peer = telegramReadPeerKey(call.peerId)
                 let isGroup = call.conferenceSource != nil
                 self.runtime.dispatchEvent(TelegramEvent(

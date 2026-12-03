@@ -242,6 +242,11 @@ enum L {
         static var contextShowAsMessages: String { Localization.translate(key: "ForumTopic.Context.ShowAsMessages", hash: 0xc4616302a2345756) }
     }
 
+    enum ghostMode {
+        static var allowReadsAndActivity: String { Localization.translate(key: "GhostMode.AllowReadsAndActivity", hash: 0x99cb3356062ff4ad) }
+        static var hideReadsAndActivity: String { Localization.translate(key: "GhostMode.HideReadsAndActivity", hash: 0x6cf651cd8b6f2e9a) }
+    }
+
     enum globalSearch {
         static var emptyDescPremiumRequired: String { Localization.translate(key: "GlobalSearch.Empty.Desc.PremiumRequired", hash: 0x3c06c3c2186ef6cd) }
         static func emptyDescRemaining(_ p1: Int) -> String { Localization.translate(key: "GlobalSearch.Empty.Desc.Remaining_other", pluralHashes: .init(zeroHolder: 0x0b343029a998341f, zero: 0x0ce67a9a692ca434, one: 0x6083887282b62629, two: 0xe8cbb386a1f3abd2, few: 0x014794012660feeb, many: 0x302ba0a811191a93, other: 0x1e48873583d9de25), [p1]) }

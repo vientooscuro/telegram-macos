@@ -36,6 +36,7 @@ public final class MainTabContainerHost: ViewController, MainTabContainer, MainT
     public var didChangedIndex: (Int) -> Void = { _ in }
     public var didReorderTabs: () -> Void = {}
     public var didChangeTabs: () -> Void = {}
+    public var didTapTab: (Int) -> Void = { _ in }
     public var allowsTabReordering = false {
         didSet {
             if allowsTabReordering != oldValue {
@@ -204,6 +205,11 @@ public final class MainTabContainerHost: ViewController, MainTabContainer, MainT
 
     public func repeatTab() {
         current?.scrollup()
+    }
+
+    public func tabTapped(at index: Int) {
+        guard tabs.indices.contains(index) else { return }
+        didTapTab(index)
     }
 
     public func control(for index: Int) -> Control {

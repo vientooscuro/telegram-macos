@@ -151,6 +151,7 @@ class MainViewController: TelegramGenericViewController<MainController_View> {
     let chatList: ChatListController
     let navigation: NavigationViewController
     let tabController: MainTabContainerHost = makeMainTabContainer()
+    private var archiveSettingsTaps: (last: TimeInterval, count: Int) = (0, 0)
 
     override var agentScreen: AgentScreen {
         return tabController.current?.agentScreen ?? super.agentScreen
@@ -315,6 +316,9 @@ class MainViewController: TelegramGenericViewController<MainController_View> {
         let showsContactsSlot = showsAIAssistantTab || context.sharedContext.baseSettings.showContactsTab
         tabController.didChangeTabs = { [weak self] in
             self?.updateTabAccessibility()
+        }
+        tabController.didTapTab = { [weak self] index in
+            self?.handleArchiveSettingsTap(index: index)
         }
         tabSlots.install(showsNews: isNewsFeedEnabled(context: context), showsContactsSlot: showsContactsSlot)
         refreshPluginTabs()
@@ -881,6 +885,20 @@ class MainViewController: TelegramGenericViewController<MainController_View> {
 
     var settingsIndex: Int {
         return tabController.index(of: settings) ?? 0
+    }
+
+    private func handleArchiveSettingsTap(index: Int) {
+        guard tabController.tab(at: index).controller === settings, context.isCurrent,
+              appDelegate?.isLockedValue() == false else {
+            archiveSettingsTaps = (0, 0)
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        let count = now - archiveSettingsTaps.last <= 0.4 ? archiveSettingsTaps.count + 1 : 1
+        archiveSettingsTaps = (now, count == 10 ? 0 : count)
+        if count == 10 {
+            context.sharedContext.archiveLockSession.reveal(accountId: context.account.id)
+        }
     }
 
     func openChat(_ index: Int, force: Bool = false) {

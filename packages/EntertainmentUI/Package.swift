@@ -25,6 +25,8 @@ let deps: [(String, String)] = [
     ("MessageTextUtils", "../MessageTextUtils"),
     ("PremiumStatusUI", "../PremiumStatusUI"),
     ("ChatModeTypes", "../ChatModeTypes"),
+    ("DocumentXPC", "../DocumentXPC"),
+    ("StickerSemanticIndex", "../../submodules/telegram-ios/submodules/StickerSemanticIndex"),
     ("InlineStickerLayer", "../InlineStickerLayer"),
     ("PerfLab", "../PerfLab"),
 ]

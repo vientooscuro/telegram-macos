@@ -1311,11 +1311,12 @@ private func attachAgentBackgroundAccounts(current: AccountContext) {
         service.detach(background: String(previous.peerId.toInt64()))
         AIAssistantChats.detachBackground(account: previous.peerId.toInt64())
     }
-    agentBackgroundAccountsDisposable.set((current.sharedContext.activeAccounts |> deliverOnMainQueue).startStrict(next: { [weak current] accounts in
+    let contexts = combineLatest(current.sharedContext.signedInAccounts, current.sharedContext.externallyVisibleAccounts) |> deliverOnMainQueue
+    agentBackgroundAccountsDisposable.set(contexts.startStrict(next: { [weak current] signedIn, accounts in
         guard let current else {
             return
         }
-        let active = Set(accounts.accounts.map { $0.1.peerId.toInt64() })
+        let active = Set(signedIn.map { $0.peerId.toInt64() })
         let removed = agentKnownAccounts.subtracting(active)
         agentKnownAccounts = active
         if !removed.isEmpty {
@@ -1441,7 +1442,7 @@ func activateAIAssistant(context: AccountContext) {
     observeChatUsage(context: context)
     LocalAgentActionService.shared.onAssistantMessage = { [weak context] text, widget, file, chat, about in
         Queue.mainQueue().async {
-            guard let context else {
+            guard let context, context.sharedContext.canExposeAccountOutsideApp(context.account.id) else {
                 return
             }
             let key = chat.flatMap(AIAssistantConversation.parse)
@@ -1453,10 +1454,11 @@ func activateAIAssistant(context: AccountContext) {
                 AIAssistantChats.shared(context: context).receive(text, widget: widget, file: file, conversation: key?.conversation ?? AIAssistantConversation.mainId)
                 return
             }
-            _ = (context.sharedContext.activeAccounts |> take(1) |> deliverOnMainQueue).startStandalone(next: { [weak context] accounts in
+            let deliveryAccounts = combineLatest(context.sharedContext.signedInAccounts, context.sharedContext.externallyVisibleAccounts)
+            _ = (deliveryAccounts |> take(1) |> deliverOnMainQueue).startStandalone(next: { [weak context] signedIn, accounts in
                 if let (id, account, _) = accounts.accounts.first(where: { $0.1.peerId.toInt64() == key.account }) {
                     AIAssistantChatContents.deliver(text, widget: widget, file: file, account: id, peer: key.account, basePath: account.basePath, conversation: key.conversation)
-                } else if let context {
+                } else if let context, !signedIn.contains(where: { $0.peerId.toInt64() == key.account }) {
                     AIAssistantChats.shared(context: context).receive(text, widget: widget, file: file, conversation: AIAssistantConversation.mainId)
                 }
             })
@@ -1471,7 +1473,7 @@ func activateAIAssistant(context: AccountContext) {
     }
     LocalAgentActionService.shared.onAgentMessage = { [weak context] message in
         Queue.mainQueue().async {
-            guard let context else {
+            guard let context, context.sharedContext.canExposeAccountOutsideApp(context.account.id) else {
                 return
             }
             let key = message.chat.flatMap(AIAssistantConversation.parse)
@@ -1479,7 +1481,7 @@ func activateAIAssistant(context: AccountContext) {
                 AIAssistantChats.shared(context: context).receive(message)
                 return
             }
-            _ = (context.sharedContext.activeAccounts |> take(1) |> deliverOnMainQueue).startStandalone(next: { accounts in
+            _ = (context.sharedContext.externallyVisibleAccounts |> take(1) |> deliverOnMainQueue).startStandalone(next: { accounts in
                 if let (id, account, _) = accounts.accounts.first(where: { $0.1.peerId.toInt64() == key.account }) {
                     AIAssistantChatContents.deliver(message, account: id, peer: key.account, basePath: account.basePath)
                 }

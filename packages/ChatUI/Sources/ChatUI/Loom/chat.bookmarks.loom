@@ -1,0 +1,116 @@
+title "Chat.Bookmarks.Title"
+meta presentation = "modal"
+meta closeButton = true
+meta width = 460
+meta height = 500
+meta analytics = "chat.bookmarks"
+
+import messageBookmarks
+import ui
+
+state data = ["ready": false, "rows": [], "tags": [], "editor": nil] from messageBookmarks.state()
+state filter = ""
+state expanded = ""
+state editingId = ""
+state tags = ""
+
+on change(name) {
+    if name == "data" {
+        let current = data.editor == nil ? "" : data.editor.id
+        if editingId != current {
+            editingId = current
+            tags = data.editor == nil ? "" : data.editor.tags
+        }
+        if !contains(data.tags, filter) {
+            filter = ""
+        }
+        if !data.ready {
+            expanded = ""
+        }
+    }
+}
+
+on submit(id) {
+    if id == "bookmarkTags" && data.editor != nil {
+        messageBookmarks.save(tags)
+    }
+}
+
+component TagRow(title, checked, id) {
+    Row(id: id) {
+        RowTitle(text: title)
+        Spacer()
+        RowCheck(on: checked)
+    }
+}
+
+Screen {
+    SectionGap()
+    if data.editor != nil {
+        Header(text: l10n("Chat.Bookmarks.Tags"))
+        Card {
+            InputRow(text: $tags, id: "bookmarkTags", placeholder: l10n("Chat.Bookmarks.AddTags"))
+            RowSeparator()
+            Row(id: "saveBookmark") {
+                RowTitle(data.editor.existing ? l10n("Modal.Save") : l10n("Chat.Bookmarks.Save"), color: "accent")
+            }.onTap { messageBookmarks.save(tags) }
+            RowSeparator()
+            Row(id: "cancelBookmarkEdit") {
+                RowTitle(l10n("Modal.Cancel"))
+            }.onTap { messageBookmarks.cancel() }
+        }
+        SectionGap()
+    }
+    if data.ready && data.editor == nil {
+        if count(data.tags) > 0 {
+            Card {
+                TagRow(title: l10n("Chat.Bookmarks.All"), checked: filter == "", id: "allBookmarkTags").onTap { filter = "" }
+                for tag in data.tags key tag {
+                    RowSeparator()
+                    TagRow(title: tag, checked: filter == tag, id: "bookmarkTag:" + tag).onTap { filter = tag }
+                }
+            }
+            SectionGap()
+        }
+        if count(data.rows) == 0 {
+            Footer(l10n("Chat.Bookmarks.Empty"))
+        } else {
+            Card {
+                for row in data.rows key row.id {
+                    if filter == "" || contains(row.tags, filter) {
+                        VStack(spacing: 5, alignment: .leading) {
+                            if row.available {
+                                Text(row.title).font(.row).color(.text).lineLimit(1)
+                                if row.preview != "" {
+                                    Text(row.preview).font(.body).color(.text).lineLimit(3)
+                                }
+                                Text(row.date).font(.body).color(.secondary).lineLimit(1)
+                            } else {
+                                Text(l10n("Chat.Bookmarks.Unavailable")).font(.row).color(.secondary)
+                            }
+                            if row.tagLine != "" {
+                                Text(row.tagLine).font(.body).color(.secondary).lineLimit(2)
+                            }
+                        }.padding(h: 14, v: 10).fillWidth().onTap { expanded = expanded == row.id ? "" : row.id }
+                        if expanded == row.id {
+                            Row(id: "goToBookmark:" + row.id) {
+                                RowTitle(l10n("Chat.Bookmarks.GoToMessage"), color: "accent")
+                            }.onTap { ui.done(row.id) }
+                            Row(id: "editBookmark:" + row.id) {
+                                RowTitle(l10n("Chat.Bookmarks.Edit"), color: "accent")
+                            }.onTap { messageBookmarks.edit(row.id) }
+                            Row(id: "removeBookmark:" + row.id) {
+                                RowTitle(l10n("Chat.Bookmarks.Remove"), color: "red")
+                            }.onTap {
+                                messageBookmarks.remove(row.id)
+                                expanded = ""
+                            }
+                        }
+                        RowSeparator()
+                    }
+                }
+            }
+        }
+        SectionGap()
+    }
+}

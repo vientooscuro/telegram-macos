@@ -73,11 +73,14 @@ on tabSelect(index, dragged) {
     group = withSelected(index)
     if dragged {
         emit("play", lottieOf(index))
+    } else {
+        emit("tabTap", index)
     }
     mainTabBar.select(index)
 }
 
 on tabRepeat(index) {
+    emit("tabTap", index)
     emit("repeatTab", index)
 }
 

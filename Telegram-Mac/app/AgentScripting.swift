@@ -4,7 +4,8 @@ import AppIntents
 import LocalAgent
 
 private func activeAgentContext() -> AccountContext? {
-    return appDelegate?.currentContext
+    guard let context = appDelegate?.currentContext, context.sharedContext.canExposeAccountOutsideApp(context.account.id) else { return nil }
+    return context
 }
 
 @available(macOS 13.0, *)

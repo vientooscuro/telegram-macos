@@ -217,13 +217,13 @@ public enum ChatHistoryTranslationSource {
     case richMessage(MessageId?, InstantPage?)
     case poll(MessageId?)
     case message(MessageId?)
-    case selectedText
+    case selectedText(MessageId)
     case transcription(MessageId?)
 
     var messageId: MessageId? {
         switch self {
         case let .richMessage(id, _), let .poll(id), let .message(id), let .transcription(id): return id
-        case .selectedText: return nil
+        case let .selectedText(id): return id
         }
     }
 }

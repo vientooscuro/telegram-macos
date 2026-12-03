@@ -1,0 +1,36 @@
+title "MessageFilters.Title"
+meta presentation = "modal"
+meta closeButton = true
+meta width = 460
+
+import messageFilters
+
+state data = ["service": false, "regex": false, "caseInsensitive": true, "invalid": false] from messageFilters.state()
+state patterns = "" from messageFilters.patterns()
+
+on toggle(id) { messageFilters.toggle(id) }
+
+Screen {
+    SectionGap()
+    Card {
+        SwitchRow(title: l10n("MessageFilters.HideService"), on: data.service, id: "service")
+        RowSeparator()
+        SwitchRow(title: l10n("MessageFilters.Regex"), on: data.regex, id: "regex")
+        if data.regex {
+            RowSeparator()
+            SwitchRow(title: l10n("MessageFilters.CaseInsensitive"), on: data.caseInsensitive, id: "caseInsensitive")
+        }
+    }
+    if data.regex {
+        SectionGap()
+        Card {
+            TextField(l10n("MessageFilters.Patterns"), text: $patterns)
+                .lineLimit(8).limit(32832).fillWidth().padding(12).id("patterns")
+            RowSeparator()
+            Row(id: "save") {
+                RowTitle(l10n("Modal.Save"), color: "accent")
+            }.onTap { messageFilters.save(patterns) }
+        }
+        Footer(text: data.invalid ? l10n("MessageFilters.InvalidPatterns") : l10n("MessageFilters.PatternsHint"))
+    }
+}

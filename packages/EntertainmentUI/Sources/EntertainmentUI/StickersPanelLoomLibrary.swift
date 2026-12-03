@@ -10,6 +10,7 @@ import TelegramTheme
 import TelegramUtils
 import TelegramMediaUtils
 import FoundationUtils
+import FilePanels
 import ObjcUtils
 import MessageTextUtils
 import InlineStickerLayer
@@ -152,6 +153,10 @@ enum StickersPanelLoomLibrary {
 
         libraries.implementAction("stickerPanel.cancelSearch") { _, _ in
             session.searchDisposable.set(nil)
+        }
+
+        libraries.implementAction("stickerPanel.importSemanticIndex") { _, _ in
+            session.importSemanticIndex()
         }
 
         libraries.implement("stickerPanel.rows") { args in
@@ -683,6 +688,7 @@ enum StickersPanelLoomLibrary {
         let loading: Bool
         let related: [FoundStickerItem]
         let premium: [TelegramMediaFile]
+        var semantic: [TelegramMediaFile] = []
     }
 
     static func buildSearch(_ data: SearchData, mode: EntertainmentViewControllerMode) -> (value: Value, files: [Int64: TelegramMediaFile], references: [String: StickerPackReference], found: [ItemCollectionId]) {
@@ -693,8 +699,13 @@ enum StickersPanelLoomLibrary {
         guard !data.loading else {
             return (.record(["loading": .bool(true), "sections": .list([])]), files, references, found)
         }
+        var seen = Set<MediaId>()
+        let semantic = data.semantic.filter { seen.insert($0.fileId).inserted }
+        if !semantic.isEmpty {
+            for file in semantic { files[file.fileId.id] = file }
+            sections.append(.record(["id": .string("semantic"), "kind": .string("related"), "title": .string(""), "subtitle": .string(""), "packId": .string(""), "installed": .bool(false), "create": .bool(false), "items": .list(semantic.map { item($0, section: "semantic") })]))
+        }
         if !data.related.isEmpty {
-            var seen = Set<MediaId>()
             var related: [TelegramMediaFile] = []
             for item in data.related {
                 guard let id = item.file.id, seen.insert(id).inserted else { continue }
@@ -703,7 +714,9 @@ enum StickersPanelLoomLibrary {
             related = related.filter { $0.isAnimatedSticker } + related.filter { !$0.isAnimatedSticker }
             related = sortedPremiumLast(related)
             for file in related { files[file.fileId.id] = file }
-            sections.append(.record(["id": .string("related"), "kind": .string("related"), "title": .string(""), "subtitle": .string(""), "packId": .string(""), "installed": .bool(false), "create": .bool(false), "items": .list(related.map { item($0, section: "related") })]))
+            if !related.isEmpty {
+                sections.append(.record(["id": .string("related"), "kind": .string("related"), "title": .string(""), "subtitle": .string(""), "packId": .string(""), "installed": .bool(false), "create": .bool(false), "items": .list(related.map { item($0, section: "related") })]))
+            }
         }
         if mode == .common {
             var available = data.sets.entries
@@ -749,6 +762,7 @@ enum StickersPanelLoomLibrary {
         let onStage = ValuePromise<Bool>(true, ignoreRepeated: true)
         let peerId = ValuePromise<PeerId>(PeerId(0), ignoreRepeated: true)
         let searchDisposable = MetaDisposable()
+        private let semanticSearch: PanelStickerSemanticSearch
         let avatars: LoomPeerAvatars
         private let preloadDisposable = DisposableSet()
         private var preloaded = Set<ItemCollectionId>()
@@ -784,6 +798,7 @@ enum StickersPanelLoomLibrary {
             self.context = context
             self.chat = chat
             self.mode = mode
+            self.semanticSearch = PanelStickerSemanticSearch(account: context.account)
             let postbox = context.account.postbox
             self.window = InstalledStickerWindow { $0.load(postbox) }
             self.avatars = LoomPeerAvatars(account: context.account)
@@ -855,7 +870,7 @@ enum StickersPanelLoomLibrary {
         func release() {
             savedPosition = view?.scrollPosition().flatMap { position in
                 let id = section(ofRow: position.key.text)
-                return id == "related" || id == "premium" || id.hasPrefix("found.") ? nil : position
+                return id == "related" || id == "semantic" || id == "premium" || id.hasPrefix("found.") ? nil : position
             }
             searchDisposable.set(nil)
             installed.removeAll()
@@ -999,14 +1014,20 @@ enum StickersPanelLoomLibrary {
                 }
             }
             let relatedResults = Signal<([FoundStickerItem], Bool), NoError>.single(([], false)) |> then(related |> delay(0.15, queue: prepareQueue))
+            let semantic: Signal<[TelegramMediaFile], NoError>
+            if category == nil, !searchText.isSingleEmoji, searchText != "premium" {
+                semantic = semanticSearch.search(searchText, languageCode: appCurrentLanguage.languageCode, premiumIsBlocked: context.premiumIsBlocked)
+            } else {
+                semantic = .single([])
+            }
 
-            let signal = combineLatest(queue: prepareQueue, searchLocal, searchRemote, relatedResults, premiumStickers) |> map { local, remote, related, premium in
+            let signal = combineLatest(queue: prepareQueue, searchLocal, searchRemote, relatedResults, premiumStickers, semantic) |> map { local, remote, related, premium, semantic in
                 var sets = FoundStickerSets()
                 if let local { sets = sets.merge(with: local) }
                 if let remote { sets = sets.merge(with: remote) }
                 let pending = isCategory ? !related.1 : remote == nil || !related.1
-                let loading = pending && sets.entries.isEmpty && related.0.isEmpty && premium.isEmpty
-                return buildSearch(SearchData(sets: sets, loading: loading, related: related.0, premium: premium), mode: mode)
+                let loading = pending && sets.entries.isEmpty && related.0.isEmpty && premium.isEmpty && semantic.isEmpty
+                return buildSearch(SearchData(sets: sets, loading: loading, related: related.0, premium: premium, semantic: semantic), mode: mode)
             } |> deliverOnMainQueue
 
             searchDisposable.set(signal.start(next: { [weak self] built in
@@ -1019,6 +1040,16 @@ enum StickersPanelLoomLibrary {
                 }
                 reply(built.value)
             }))
+        }
+
+        func importSemanticIndex() {
+            let window = context.window
+            selectFolder(for: window) { [weak self] path in
+                guard let self else { return }
+                semanticSearch.importDirectory(URL(fileURLWithPath: path, isDirectory: true)) { imported in
+                    showModalText(for: window, text: imported ? L.stickers.semanticImported : L.stickers.semanticImportFailed)
+                }
+            }
         }
 
         func showPack(_ reference: StickerPackReference) {

@@ -37,6 +37,21 @@ final class MediaDecodeMetadataTests: XCTestCase {
         XCTAssertNil(MediaDecodeMetadata(wire: MediaDecodeWire.encode(valid.map { Int64(bitPattern: $0.bitPattern) } + [1, 1]), title: String(repeating: "x", count: 4097), performer: nil, artwork: nil))
         XCTAssertEqual(try metadata().displaySize, CGSize(width: 640, height: 360))
     }
+
+    func testTrackMetadataAndLegacyReplies() throws {
+        let values: [Double] = [2, 2, 0, 640, 360, 30, 128_000]
+        let fields = values.map { Int64(bitPattern: $0.bitPattern) } + [1, 1]
+        let videoCodec = UInt32(0x61766331)
+        let audioCodec = UInt32(0x61616320)
+        let reply = MediaDecodeWire.encode(fields + [Int64(videoCodec), Int64(audioCodec)])
+        let detailed = try XCTUnwrap(MediaDecodeMetadata(wire: reply, title: nil, performer: nil, artwork: nil))
+        XCTAssertEqual(detailed.bitRate, 128_000)
+        XCTAssertEqual(detailed.videoCodec, videoCodec)
+        XCTAssertEqual(detailed.audioCodec, audioCodec)
+        XCTAssertNil(try metadata().videoCodec)
+        XCTAssertNil(try metadata().audioCodec)
+        XCTAssertNil(MediaDecodeMetadata(wire: MediaDecodeWire.encode(fields + [-1, 0]), title: nil, performer: nil, artwork: nil))
+    }
 }
 
 final class MediaDecodeMetadataTagTests: XCTestCase {

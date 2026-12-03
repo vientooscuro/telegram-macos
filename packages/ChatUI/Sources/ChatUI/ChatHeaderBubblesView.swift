@@ -450,6 +450,7 @@ final class ChatHeaderBubblesView: View, InteractionContentViewProtocol {
     }
 
     var backHandler: (() -> Void)?
+    var recentChatsHandler: ((NSView, NSEvent) -> Void)?
     var avatarHandler: (() -> Void)?
     var avatarAccessibilityActionName: (() -> String?)?
     var titleHandler: (() -> Void)?
@@ -507,6 +508,10 @@ final class ChatHeaderBubblesView: View, InteractionContentViewProtocol {
                 switch action {
                 case .goBack:
                     self?.backHandler?()
+                case .recentChatsMenu:
+                    if let self, let event = NSApp.currentEvent {
+                        self.recentChatsHandler?(self, event)
+                    }
                 case .openAvatar:
                     self?.avatarHandler?()
                 case .openTitle:

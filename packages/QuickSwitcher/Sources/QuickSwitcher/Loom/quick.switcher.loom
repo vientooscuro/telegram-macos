@@ -25,7 +25,7 @@ state slide = "parked"
 state highlighted = ""
 state topicHighlighted = ""
 
-func selectable(item) = item.kind == "peer" || item.kind == "addAccount"
+func selectable(item) = item.kind == "peer" || item.kind == "addAccount" || item.kind == "recent" || item.kind == "clearRecent"
 func inForum() = forum != "" && topics != nil && topics.ready && topics.peer == forum && topics.generation == forumGeneration
 func visibleTopics() = query == "" ? topics.items : filter(topics.items, t => contains(lower(t.title), lower(query)))
 func rows() = inForum() ? visibleTopics() : filter(list.items, item => selectable(item))
@@ -129,6 +129,11 @@ on activate(id) {
                     quickSwitcher.addAccount()
                 }
                 ui.done()
+            } else if item.kind == "recent" {
+                quickSwitcher.openRecent(item.peer, item.thread)
+                ui.done()
+            } else if item.kind == "clearRecent" {
+                quickSwitcher.clearRecent()
             } else if mode == "accounts" {
                 quickSwitcher.switchAccount(item.account)
                 ui.done()
@@ -191,6 +196,16 @@ component AddAccountItem(item, selected) {
         .onTap { emit("pick", item.id, "peers") }
 }
 
+component ClearRecentItem(item, selected) {
+    HStack {
+        Text(l10n("QuickSwitcher.ClearRecentChats")).font(.row).color(selected ? "accentText" : "red").lineLimit(1)
+        Spacer()
+    }.padding(leading: 50, trailing: 10).frame(height: 40).fillWidth().background(selected ? "accentSelect" : "card")
+        .id("row_\(item.id)")
+        .accessibility(l10n("QuickSwitcher.ClearRecentChats"), role: "button")
+        .onTap { emit("pick", item.id, "peers") }
+}
+
 component HeaderItem(item) {
     HStack(spacing: 0) {
         Text(upper(l10n(item.id == "recently" ? "QuickSwitcher.Recently" : "QuickSwitcher.Popular"))).font(size: 11.5).color(.secondary).lineLimit(1).padding(leading: 10, trailing: 10)
@@ -226,8 +241,10 @@ VStack(spacing: 0) {
                     for item in peerItems() key item.id {
                         if item.kind == "header" {
                             HeaderItem(item: item)
-                        } else if item.kind == "peer" {
+                        } else if item.kind == "peer" || item.kind == "recent" {
                             PeerItem(item: item, selected: item.id == highlighted)
+                        } else if item.kind == "clearRecent" {
+                            ClearRecentItem(item: item, selected: item.id == highlighted)
                         } else if item.kind == "addAccount" {
                             AddAccountItem(item: item, selected: item.id == highlighted)
                         } else if item.kind == "empty" {

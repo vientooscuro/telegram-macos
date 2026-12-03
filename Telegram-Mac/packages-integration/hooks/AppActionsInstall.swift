@@ -156,6 +156,7 @@ func installLoomScreens() {
 }
 
 func installAppActions() {
+    installArchiveLockAppActions()
     AppActions.register(.hiddenChatsOpen) { context, _ in
         if let controller = HiddenChatsPhraseController(context: context) {
             context.bindings.rootNavigation().push(controller)
@@ -2134,6 +2135,33 @@ private func mapQuickSwitcherInAppLink(_ link: inAppLink) -> QuickSwitcherInAppL
 }
 
 private func installQuickSwitcherAppActions() {
+    AppActions.register(.openRecentChat) { context, location in
+        guard let context = context as? AccountContext, canShowRecentChats(context: context), appDelegate?.isLockedValue() == false else { return }
+        let peerId = PeerId(location.peerId)
+        let account = context.account
+        let recent = account.postbox.transaction { transaction -> Peer? in
+            guard peerId.namespace != Namespaces.Peer.SecretChat,
+                  context.sharedContext.archiveLockSession.state.status(account.id) == .disabled || transaction.getPeerChatListIndex(peerId)?.0 != Namespaces.PeerGroup.archive,
+                  location.threadId.map({ transaction.getMessageHistoryThreadInfo(peerId: peerId, threadId: $0) != nil }) ?? true else { return nil }
+            return transaction.getPeer(peerId)
+        }
+        _ = (recent |> deliverOnMainQueue).startStandalone(next: { [weak context] peer in
+            guard let context, let peer, canShowRecentChats(context: context), appDelegate?.isLockedValue() == false,
+                  let visibility = HiddenChatsContext.context(for: account).currentIfLoaded,
+                  !visibility.isPrivate, visibility.isVisible(peerId) else { return }
+            if let threadId = location.threadId {
+                withArchivePeerAccess(context: context, peerId: peerId) {
+                    _ = (ForumUI.openTopic(threadId, peerId: peerId, context: context, animated: true) |> take(1)).startStandalone()
+                }
+            } else if TelegramUtilsHooks.shared.peerIsForum(peer) {
+                withArchivePeerAccess(context: context, peerId: peerId) {
+                    ForumUI.open(peerId, addition: false, context: context, threadId: nil)
+                }
+            } else {
+                navigateToChat(navigation: context.bindings.rootNavigation(), context: context, chatLocation: .peer(peerId))
+            }
+        })
+    }
     AppActions.register(.quickSwitcherNavigateToChat) { context, input in
         navigateToChat(navigation: input.0, context: context as! AccountContext, chatLocation: input.1)
     }
