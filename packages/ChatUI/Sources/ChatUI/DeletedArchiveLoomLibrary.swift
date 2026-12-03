@@ -73,6 +73,16 @@ enum DeletedArchiveLoomLibrary {
         private var idle: [Key: WeakItem] = [:]
         private var offsets: [Key: Int] = [:]
         private var sources: [Key: Data] = [:]
+        private var previews: [Key: Snapshot] = [:]
+        private var previewOrder: [Key] = []
+        private(set) var generation: UInt64 = 0
+
+        func preview(for key: Key) -> Snapshot? {
+            guard let preview = previews[key] else { return nil }
+            previewOrder.removeAll { $0 == key }
+            previewOrder.append(key)
+            return preview
+        }
 
         func source(for key: Key) -> Data? { sources[key] }
 
@@ -92,12 +102,33 @@ enum DeletedArchiveLoomLibrary {
             return item
         }
 
-        func remove(_ key: Key, item: Item, offset: Int?, source: Data? = nil) {
+        func remove(_ key: Key, item: Item, offset: Int?, source: Data? = nil, preview: Snapshot? = nil, allowed: Bool = true, generation: UInt64? = nil) {
             guard items[key] === item else { return }
-            offsets[key] = offset ?? -1
-            sources[key] = source
+            let allowed = allowed && (generation == nil || generation == self.generation)
+            let preview = allowed ? preview : nil
+            offsets[key] = preview == nil ? 0 : (offset ?? -1)
+            sources[key] = allowed ? source : nil
+            previewOrder.removeAll { $0 == key }
+            previews[key] = preview
+            if preview != nil { previewOrder.append(key) }
+            while previewOrder.count > 4 {
+                let evicted = previewOrder.removeFirst()
+                previews.removeValue(forKey: evicted)
+                offsets[evicted] = 0
+                sources.removeValue(forKey: evicted)
+            }
             idle[key] = WeakItem(item)
             items.removeValue(forKey: key)
+        }
+
+        func clearPreviews() {
+            generation &+= 1
+            for key in previews.keys {
+                offsets[key] = 0
+                sources.removeValue(forKey: key)
+            }
+            previews.removeAll()
+            previewOrder.removeAll()
         }
     }
 
@@ -135,6 +166,15 @@ enum DeletedArchiveLoomLibrary {
         }
     }
 
+    struct Snapshot {
+        let pagination: Pagination
+        let scanned: Int
+        let found: Int
+        let source: Data
+
+        func matches(source: Data) -> Bool { self.source == source }
+    }
+
     static func isAvailable(context: any AccountContextProtocol, peer: Peer, cachedData: CachedPeerData?) -> Bool {
         return canUseArchive(context: context, peerId: peer.id)
             && peer.restrictionText(context.contentSettings) == nil
@@ -146,14 +186,18 @@ enum DeletedArchiveLoomLibrary {
     }
 
     private static let sessions = SessionStore<SessionKey, Session>()
+    private static let lockObservation = MetaDisposable()
+    private static let accountObservation = MetaDisposable()
+    private static var observingCacheLifecycle = false
 
     static func make(context: any AccountContextProtocol, peerId: PeerId) -> LoomLibraries {
         precondition(Thread.isMainThread)
+        observeCacheLifecycle(context: context)
         let key = SessionKey(account: context.account.id.int64, peer: peerId.toInt64())
-        let session = sessions.item(for: key) { Session(context: context, peerId: peerId, offset: sessions.offset(for: key), source: sessions.source(for: key)) }
+        let session = sessions.item(for: key) { Session(context: context, peerId: peerId, offset: sessions.offset(for: key), source: sessions.source(for: key), preview: sessions.preview(for: key), generation: sessions.generation) }
         session.onIdle = { [weak session] in
             guard let session else { return }
-            sessions.remove(key, item: session, offset: session.nextOffset, source: session.source)
+            sessions.remove(key, item: session, offset: session.nextOffset, source: session.source, preview: session.snapshot, allowed: session.mayCache, generation: session.cacheGeneration)
         }
         let libraries = LoomLibraries([LoomTelegramLibraries.deletedArchive])
         libraries.implementSource("deletedArchive.state") { _, _, update in
@@ -166,6 +210,23 @@ enum DeletedArchiveLoomLibrary {
             session.cancel()
         }
         return libraries
+    }
+
+    private static func observeCacheLifecycle(context: any AccountContextProtocol) {
+        guard !observingCacheLifecycle else { return }
+        observingCacheLifecycle = true
+        let locked = ChatUIHooks.shared.appIsLocked() ?? .single(true)
+        lockObservation.set((locked |> deliverOnMainQueue).start(next: { locked in
+            if locked { sessions.clearPreviews() }
+        }))
+        var observed = false
+        var previous: AccountRecordId?
+        let active = context.sharedContext.activeAccounts |> map { $0.primary?.id } |> distinctUntilChanged
+        accountObservation.set((active |> deliverOnMainQueue).start(next: { account in
+            if observed && previous != account { sessions.clearPreviews() }
+            observed = true
+            previous = account
+        }))
     }
 
     private static func canUseArchive(context: any AccountContextProtocol, peerId: PeerId) -> Bool {
@@ -209,8 +270,14 @@ enum DeletedArchiveLoomLibrary {
         private let localHistoryImport = MetaDisposable()
         private let mediaQueue: DeletedArchiveRelayMediaQueue
         var onIdle: (() -> Void)?
+        let cacheGeneration: UInt64
         var nextOffset: Int? { pagination.nextOffset }
+        var mayCache: Bool { DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId) }
         private(set) var source: Data?
+        var snapshot: Snapshot? {
+            guard let source, pagination.hasLoaded else { return nil }
+            return Snapshot(pagination: pagination, scanned: scanned, found: found, source: source)
+        }
         private var observers = 0
         private var peer: DocumentRelayArchivePeer?
         private var available = false
@@ -224,12 +291,14 @@ enum DeletedArchiveLoomLibrary {
         private var found = 0
         private var pageFound = 0
 
-        init(context: any AccountContextProtocol, peerId: PeerId, offset: Int?, source: Data?) {
+        init(context: any AccountContextProtocol, peerId: PeerId, offset: Int?, source: Data?, preview: Snapshot?, generation: UInt64) {
             self.context = context
             self.peerId = peerId
-            self.pagination = Pagination(offset: offset ?? 0)
+            self.cacheGeneration = generation
+            self.pagination = preview?.pagination ?? Pagination(offset: offset ?? 0)
             self.source = source
-            self.scanned = offset ?? 0
+            self.scanned = preview?.scanned ?? (offset ?? 0)
+            self.found = preview?.found ?? 0
             self.mediaQueue = DeletedArchiveRelayMediaQueue(account: context.account, peerId: peerId)
             observeAccess()
         }
@@ -261,10 +330,11 @@ enum DeletedArchiveLoomLibrary {
                     wasBlocked = true
                 }
                 self.peer = relayPeer
+                if wasBlocked { _ = validateSource() }
                 localRecords = LocalDeletedMessagesJournal.shared.records(account: context.peerId.toInt64(), peer: peerId.toInt64())
                 restoreLocal()
                 if wasBlocked {
-                    publish(status: "idle")
+                    publish(status: pagination.hasLoaded ? "loaded" : "idle")
                 } else {
                     publish(status: status)
                 }
@@ -273,6 +343,13 @@ enum DeletedArchiveLoomLibrary {
 
         func observe(_ update: @escaping (Value) -> Void) -> () -> Void {
             observers += 1
+            if available {
+                if !DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId) {
+                    clear()
+                } else if !validateSource() {
+                    publish(status: "idle")
+                }
+            }
             let disposable = state.get().start(next: update)
             return { [weak self] in
                 disposable.dispose()
@@ -284,6 +361,22 @@ enum DeletedArchiveLoomLibrary {
 
         private func releaseIfIdle() {
             if observers == 0 && !run.running { onIdle?() }
+        }
+
+        private func validateSource() -> Bool {
+            guard let source else { return true }
+            let accountId = context.peerId.id._internalGetInt64Value()
+            let configuration = try? RelayArchiveKeychain.configuration(recordID: context.account.id.int64, userID: accountId)
+            let identity = configuration.map { DeletedArchiveLoomLibrary.sourceIdentity(origin: $0.origin, token: $0.token) }
+            guard source == identity else {
+                run.cancel()
+                mediaQueue.cancel()
+                stopRequest()
+                resetPagination()
+                self.source = identity
+                return false
+            }
+            return true
         }
 
         private func restoreLocal() {
