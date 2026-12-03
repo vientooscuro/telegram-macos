@@ -99,6 +99,8 @@ enum SettingsBackupAdapter {
         values[.defaultSendFormatting] = .integer(DefaultSendFormatting.current.rawValue)
         values[.doubleTapSeekSeconds] = .integer(VideoDoubleClickSeekSetting.seconds)
         values[.stickerSizePercent] = .integer(StickerSizePreference.current)
+        values[.deletedMessageMark] = .text(MessageMarkerPreferences.current.deleted)
+        values[.editedMessageMark] = .text(MessageMarkerPreferences.current.edited)
         switch FastSettings.videoQuality {
         case .auto: values[.defaultVideoQuality] = .integer(0)
         case .highest: values[.defaultVideoQuality] = .integer(1)
@@ -158,6 +160,8 @@ enum SettingsBackupAdapter {
             }
         }
         let changes = plan.changes
+        if case let .text(value)? = changes[.deletedMessageMark] { MessageMarkerPreferences.update(deleted: value) }
+        if case let .text(value)? = changes[.editedMessageMark] { MessageMarkerPreferences.update(edited: value) }
         if case let .text(name)? = changes[.transcriptionBackend] {
             ForkChatDiagnosticPreference.appleVoiceTranscription.isEnabled = name == "apple"
         }

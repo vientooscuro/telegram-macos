@@ -99,6 +99,8 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case downloadInstagramReels
     case signDownloadedMedia
     case saveMessagesHistory
+    case deletedMessageMark
+    case editedMessageMark
     case saveForBots
     case saveMedia
     case proactiveSaveMedia
@@ -158,6 +160,9 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
 
     public func accepts(_ value: DocumentSettingsBackupValue) -> Bool {
         switch self {
+        case .deletedMessageMark, .editedMessageMark:
+            if case .text = value { return true }
+            return false
         case .translationBackend:
             guard case let .text(backend) = value else { return false }
             return ["default", "system", "google", "deepl", "yandex"].contains(backend)

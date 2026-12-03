@@ -29,7 +29,9 @@ extension ChatCompactChrome {
         let suffix = " (\(DateSelectorUtil.chatFullDateFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(attribute.date)))))"
         let visible = !attribute.isHidden && !interaction.isLogInteraction && !message.isScheduledMessage && message.id.peerId != context.peerId
         guard visible else { return Edit(label: nil, frame: nil, lead: lead, fullDateSuffix: suffix) }
-        let string = NSAttributedString.initialize(string: primaryEdit(message, interaction: interaction, group: group)?.label ?? L.chat.messageEdited, color: color ?? (isList ? presentation.colors.grayText : presentation.chat.grayText(isIncoming, true)), font: isList ? .normal(.short) : .normal(.small))
+        let marker = MessageMarkerPreferences.current.edited
+        guard let labelText = MessageMarkerRendering.edited(marker, fallback: L.chat.messageEdited, primary: primaryEdit(message, interaction: interaction, group: group)?.label, deleted: message.isLocallyDeleted || group.contains(where: \.isLocallyDeleted)) else { return Edit(label: nil, frame: nil, lead: lead, fullDateSuffix: suffix) }
+        let string = NSAttributedString.initialize(string: labelText, color: color ?? (isList ? presentation.colors.grayText : presentation.chat.grayText(isIncoming, true)), font: isList ? .normal(.short) : .normal(.small))
         guard let label = line(string, interactions: TextViewInteractions()) else { return nil }
         var rect = NSMakeSize(.greatestFiniteMagnitude, ChatCompactRowGeometry.rightHeight).bounds.focus(label.layoutSize)
         rect.origin.x = lead + 2
@@ -59,9 +61,14 @@ extension ChatCompactChrome {
 
     static func stampTime(_ message: Message, group: [Message] = [], interaction: ChatInteraction, date: Date) -> String {
         if message.timestamp == scheduleWhenOnlineTimestamp { return L.chat.dateScheduledUntilOnline }
-        let time = primaryEdit(message, interaction: interaction, group: group)?.time
+        let time = primaryTimestamp(message, interaction: interaction, group: group)
             ?? ChatCompactTextItem.repeatPrefix(message) + (interaction.mode == .scheduled ? botPrefix(message) : "") + timestampClock(date)
         return annotatedStamp(message, time: time, group: group)
+    }
+
+    static func primaryTimestamp(_ message: Message, interaction: ChatInteraction, group: [Message] = []) -> String? {
+        guard let primary = primaryEdit(message, interaction: interaction, group: group) else { return nil }
+        return MessageMarkerRendering.primaryTimestamp(label: primary.label, time: primary.time, deleted: message.isLocallyDeleted || group.contains(where: \.isLocallyDeleted))
     }
 
     private static let messageSecondsFormatter: DateFormatter = {
@@ -97,7 +104,8 @@ extension ChatCompactChrome {
 
     static func markingDeletedMessage(_ message: Message, time: String, group: [Message] = []) -> String {
         if message.isLocallyDeleted || group.contains(where: \.isLocallyDeleted) {
-            return L.chat.deletedMessageMarker + " · " + time
+            let marker = MessageMarkerPreferences.current.deleted
+            return MessageMarkerRendering.deleted(marker) + " " + time
         }
         return time
     }

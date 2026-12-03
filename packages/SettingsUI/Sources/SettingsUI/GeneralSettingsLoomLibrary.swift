@@ -149,6 +149,24 @@ enum GeneralSettingsLoomLibrary {
             })
             return { disposable.dispose() }
         }
+        libraries.implementSource("generalSettings.deletedMessageMark") { _, _, update in
+            let disposable = (MessageMarkerPreferences.changed |> deliverOnMainQueue).start(next: { update(.string($0.deleted)) })
+            return { disposable.dispose() }
+        }
+        libraries.implementSource("generalSettings.editedMessageMark") { _, _, update in
+            let disposable = (MessageMarkerPreferences.changed |> deliverOnMainQueue).start(next: { update(.string($0.edited)) })
+            return { disposable.dispose() }
+        }
+        libraries.implementAction("generalSettings.setMessageMark") { args, _ in
+            guard args.count == 2 else { return }
+            let kind = args[0].text
+            let text = args[1].text
+            switch kind {
+            case "deleted": MessageMarkerPreferences.update(deleted: String(text.prefix(8)))
+            case "edited": MessageMarkerPreferences.update(edited: String(text.prefix(8)))
+            default: return
+            }
+        }
         libraries.implementAction("generalSettings.toggle") { args, _ in
             let field = args.first?.text ?? ""
             if let key = spellingKeys[field] {
