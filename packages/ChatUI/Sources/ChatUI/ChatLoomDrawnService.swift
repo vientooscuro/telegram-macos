@@ -135,7 +135,7 @@ struct ChatLoomDrawnService {
     }
 
     static func centeringWidth(rowWidth: CGFloat, list: Bool) -> CGFloat {
-        list ? min(ChatCompactRowGeometry.listColumnMaxWidth, rowWidth) : rowWidth
+        list ? ChatCompactRowGeometry.listColumnWidth(rowWidth) : rowWidth
     }
 
     static func datePillFrame(textSize: CGSize, width rowWidth: CGFloat, height: CGFloat, vertical: Bool, list: Bool = false) -> CGRect? {

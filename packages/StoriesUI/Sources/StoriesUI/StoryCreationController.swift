@@ -1,5 +1,6 @@
 import AppKit
 import InputDataUI
+import InAppSettings
 import LoomCore
 import LoomUI
 import TelegramContext
@@ -7,6 +8,7 @@ import TelegramTheme
 import TGUIKit
 
 public func StoryCreationController(context: any AccountContextProtocol, availableSize: NSSize? = nil) -> ModalViewController? {
+    guard ForkStoryMentionPolicy.allowsStoryCreation(disabled: ForkChatDiagnosticPreference.disableStoryCreation.isEnabled) else { return nil }
     let presentation = TelegramThemeHooks.shared.darkAppearance()
     guard let environment = InputDataUIHooks.shared.loomEnvironment(presentation) else { return nil }
     let size = availableSize.map { StoryCreationView.preferredSize(in: $0) } ?? CGSize(width: 420, height: 700)

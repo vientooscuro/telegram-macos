@@ -16,6 +16,8 @@ public enum ForkChatDiagnosticPreference: String, CaseIterable {
     case hideFolderUnreadCount
     case compactFolderNames
     case hideAllChats
+    case hideArchive
+    case wideChannelPosts
     case rememberLastFolder
     case hideShareButton
     case hideGiftButton
@@ -32,6 +34,8 @@ public enum ForkChatDiagnosticPreference: String, CaseIterable {
     case keepBannedChats
     case hashtagsPreferCurrentChat
     case hidePinnedNotifications
+    case hideMentionNotifications
+    case disableStoryCreation
     case confirmBeforeCall
     case removePings
     case showMessagesFromMember
@@ -46,6 +50,12 @@ public enum ForkChatDiagnosticPreference: String, CaseIterable {
     case appleVoiceTranscription
     case disableProfileMusicAutoplay
     case onlyAddedStickers
+    case hideStickerReplyColors
+    case hideStickerReplyEmoji
+    case hideStickerReplyBackground
+    case hidePremiumReplyEmoji
+    case disableColoredReplies
+    case disableCustomBackgrounds
     case hideStickerStatus
     case hideStickerChecks
     case autoRevealSpoilers

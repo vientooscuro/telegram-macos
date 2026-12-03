@@ -288,6 +288,7 @@ public struct PeerListState : Equatable {
     public var hiddenItems: PeerListHiddenItems
     public var selectedForum: PeerId?
     public var stories: EngineStorySubscriptions?
+    public var storyCreationDisabled = ForkChatDiagnosticPreference.disableStoryCreation.isEnabled
     public var isContacts: Bool
     public var filterData: FilterData
     public var presentation: TelegramPresentationTheme
@@ -1193,7 +1194,7 @@ public class PeerListContainerView : Control {
         let hideHeader = state.splitState == .minimisize && state.filterData.sidebar
 
         if !hideHeader, let stories = state.stories, state.hasStories {
-            self.storiesItem = .init(stableId: 0, context: arguments.context, isArchive: state.mode.groupId == .archive, state: stories, showsAddStory: state.mode == .plain, open: arguments.openStory, getInterfaceState: arguments.getStoryInterfaceState, reveal: arguments.revealStoriesState)
+            self.storiesItem = .init(stableId: 0, context: arguments.context, isArchive: state.mode.groupId == .archive, state: stories, showsAddStory: state.mode == .plain && !state.storyCreationDisabled, open: arguments.openStory, getInterfaceState: arguments.getStoryInterfaceState, reveal: arguments.revealStoriesState)
         } else {
             self.storiesItem = nil
         }
@@ -2650,6 +2651,14 @@ open class PeersListController<Context: AccountContextProtocol>: TelegramGeneric
             }
         }))
         
+        actionsDisposable.add((ForkChatDiagnosticPreference.changed |> map { $0.contains(.disableStoryCreation) } |> distinctUntilChanged |> deliverOnMainQueue).start(next: { disabled in
+            updateState { state in
+                var state = state
+                state.storyCreationDisabled = disabled
+                return state
+            }
+        }))
+
         if self.mode.groupId == .archive {
             privacy.set(context.engine.privacy.requestAccountPrivacySettings() |> map { $0.globalSettings } |> map(Optional.init))
         }
@@ -2867,9 +2876,11 @@ open class PeersListController<Context: AccountContextProtocol>: TelegramGeneric
                     }, itemImage: MenuAnimation.menu_hide.value))
                     menu.addItem(ContextSeparatorItem())
                 }
-                menu.addItem(ContextMenuItem(L.peersList.controllerNewStory, handler: {
-                    showStoryCreator(context: context, window: context.window)
-                }, itemImage: MenuAnimation.menu_stories.value))
+                if !ForkChatDiagnosticPreference.disableStoryCreation.isEnabled {
+                    menu.addItem(ContextMenuItem(L.peersList.controllerNewStory, handler: {
+                        showStoryCreator(context: context, window: context.window)
+                    }, itemImage: MenuAnimation.menu_stories.value))
+                }
                 let items = [ContextMenuItem(L.compose.popoverNewGroup, handler: { [weak self] in
                     if let context = self?.context {
                         AppActions.perform(.chatListComposeCreateGroup, context, ())

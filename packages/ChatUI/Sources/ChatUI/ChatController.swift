@@ -1747,8 +1747,9 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
         
         
         let hidesChatCustomization = self.chatInteraction.hiddenChatsFloor != nil
-        let themeEmoticon: Signal<ChatTheme?, NoError> = self.peerView.get() |> map {
-            hidesChatCustomization ? nil : ($0 as? PeerView)?.cachedData
+        let customBackgroundsDisabled = ForkChatDiagnosticPreference.changed |> map { $0.contains(.disableCustomBackgrounds) } |> distinctUntilChanged
+        let themeEmoticon: Signal<ChatTheme?, NoError> = combineLatest(self.peerView.get(), customBackgroundsDisabled) |> map { peerView, disabled in
+            hidesChatCustomization || disabled ? nil : (peerView as? PeerView)?.cachedData
         } |> map { cachedData in
             var chatTheme: ChatTheme? = nil
             if let cachedData = cachedData as? CachedUserData {
@@ -1767,7 +1768,8 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
         uploadingPeerMedia = .single([:]) |> then(uploadingPeerMedia)
         
         
-        let wallpaper: Signal<WallpaperTuple, NoError> = combineLatest(uploadingPeerMedia, self.peerView.get(), appearanceSignal) |> map { uploading, peerView, appearance in
+        let wallpaper: Signal<WallpaperTuple, NoError> = combineLatest(uploadingPeerMedia, self.peerView.get(), appearanceSignal, customBackgroundsDisabled) |> map { uploading, peerView, appearance, disabled in
+            if disabled { return WallpaperTuple(nil, appearance) }
             if let content = uploading[peerId]?.content {
                 switch content {
                 case let .wallpaper(wallpaper, _):

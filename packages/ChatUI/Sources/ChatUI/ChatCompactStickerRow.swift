@@ -316,10 +316,11 @@ class ChatCompactStickerLocationRow: HostedRowItem, ChatCompactMediaChromeRow {
     func blockWidth(_ width: CGFloat, bubbleInset: CGFloat) -> CGFloat {
         if isBubbled {
             let layout = ChatCompactRowGeometry.self
-            return min(layout.minBlockWidth, width - contentLeft - bubbleInset * 2 - layout.additionInset - (20 + 10 + layout.additionInset) - 20 - (isSharable ? 35 : 0))
+            let available = width - contentLeft - bubbleInset * 2 - layout.additionInset - (20 + 10 + layout.additionInset) - 20 - (isSharable ? 35 : 0)
+            return WideMessageWidth.limit(rowWidth: width, available: available, enabled: ForkChatDiagnosticPreference.wideChannelPosts.isEnabled)
         }
         let statusWidth = showsAvatar ? date.layoutSize.width : stampParts.size.width
-        return min(800, width) - contentLeft - 44 - statusWidth
+        return ChatCompactRowGeometry.listColumnWidth(width) - contentLeft - 44 - statusWidth
     }
 
     func measureAuthor(_ width: CGFloat) {

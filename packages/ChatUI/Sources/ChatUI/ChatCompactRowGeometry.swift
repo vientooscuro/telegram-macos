@@ -1,6 +1,7 @@
 import Cocoa
 import CoreText
 import LoomUI
+import InAppSettings
 
 struct ChatCompactRowGeometry: Equatable {
     struct Right: Equatable {
@@ -115,7 +116,7 @@ struct ChatCompactRowGeometry: Equatable {
 
     static func blockWidth(rowWidth: CGFloat, sideButtons: Int) -> CGFloat {
         let temp = rowWidth - leftInset - innerInset - (20 + 10 + additionInset) - 20 - 35 * CGFloat(sideButtons)
-        return min(temp, minBlockWidth)
+        return WideMessageWidth.limit(rowWidth: rowWidth, available: temp, enabled: ForkChatDiagnosticPreference.wideChannelPosts.isEnabled)
     }
 
     static let listColumnMaxWidth: CGFloat = 800
@@ -127,8 +128,12 @@ struct ChatCompactRowGeometry: Equatable {
         avatarColumn ? listLeftInset : leftInset
     }
 
+    static func listColumnWidth(_ rowWidth: CGFloat) -> CGFloat {
+        WideMessageWidth.listLimit(rowWidth: rowWidth, enabled: ForkChatDiagnosticPreference.wideChannelPosts.isEnabled)
+    }
+
     static func listBlockWidth(rowWidth: CGFloat, rightWidth: CGFloat, dateWidth: CGFloat? = nil, leadingInset: CGFloat = 0, avatarColumn: Bool = true) -> CGFloat {
-        min(listColumnMaxWidth, rowWidth) - listLeftInset(avatarColumn: avatarColumn) - leadingInset - (dateWidth ?? rightWidth) - 44
+        listColumnWidth(rowWidth) - listLeftInset(avatarColumn: avatarColumn) - leadingInset - (dateWidth ?? rightWidth) - 44
     }
 
     static let listAuthorInset: CGFloat = 2

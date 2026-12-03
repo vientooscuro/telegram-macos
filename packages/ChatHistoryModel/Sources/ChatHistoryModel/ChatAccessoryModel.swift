@@ -760,7 +760,7 @@ public class ChatAccessoryView : Button {
         if let model = model {
             switch model.modelType {
             case .modern:
-                self.backgroundView.backgroundColor = model.presentation.colors.main.withAlphaComponent(0.1).cgColor
+                self.backgroundView.backgroundColor = (model.presentation.showsBackground ? model.presentation.colors.main.withAlphaComponent(0.1) : .clear).cgColor
             case .classic:
                 self.backgroundView.backgroundColor = model.presentation.background.cgColor
             }
@@ -893,8 +893,10 @@ public struct ChatAccessoryPresentation {
     public let quoteIcon: CGImage
     public let pattern: Int64?
     public let giftEmojiFileId: Int64?
+    public let showsBackground: Bool
+    public let hidesStickerEmoji: Bool
     public let app: TelegramPresentationTheme
-    public init(background: NSColor, colors: PeerNameColors.Colors, enabledText: NSColor, disabledText: NSColor, quoteIcon: CGImage, pattern: Int64?, giftEmojiFileId: Int64?, app: TelegramPresentationTheme) {
+    public init(background: NSColor, colors: PeerNameColors.Colors, enabledText: NSColor, disabledText: NSColor, quoteIcon: CGImage, pattern: Int64?, giftEmojiFileId: Int64?, app: TelegramPresentationTheme, showsBackground: Bool = true, hidesStickerEmoji: Bool = false) {
         self.background = background
         self.colors = colors
         self.enabledText = enabledText
@@ -902,10 +904,12 @@ public struct ChatAccessoryPresentation {
         self.quoteIcon = quoteIcon
         self.pattern = pattern
         self.giftEmojiFileId = giftEmojiFileId
+        self.showsBackground = showsBackground
+        self.hidesStickerEmoji = hidesStickerEmoji
         self.app = app
     }
     public func withUpdatedBackground(_ backgroundColor: NSColor) -> ChatAccessoryPresentation {
-        return ChatAccessoryPresentation(background: backgroundColor, colors: self.colors, enabledText: self.enabledText, disabledText: self.disabledText, quoteIcon: self.quoteIcon, pattern: self.pattern, giftEmojiFileId: self.giftEmojiFileId, app: self.app)
+        return ChatAccessoryPresentation(background: backgroundColor, colors: self.colors, enabledText: self.enabledText, disabledText: self.disabledText, quoteIcon: self.quoteIcon, pattern: self.pattern, giftEmojiFileId: self.giftEmojiFileId, app: self.app, showsBackground: self.showsBackground, hidesStickerEmoji: self.hidesStickerEmoji)
     }
 }
 

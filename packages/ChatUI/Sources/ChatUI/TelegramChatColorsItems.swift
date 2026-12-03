@@ -1,4 +1,6 @@
 import Cocoa
+import InAppSettings
+import MessageUtils
 import ChatHistoryModel
 import TGUIKit
 import TelegramCore
@@ -29,12 +31,12 @@ extension TelegramChatColors {
         replyTitle(message, context: context, app: presentation, incoming: incoming, bubbled: bubbled, hasBubble: hasBubble)
     }
 
-    private func replyTitle(_ message: Message?, context: any AccountContextProtocol, app: TelegramPresentationTheme, incoming: Bool, bubbled: Bool, hasBubble: Bool) -> PeerNameColors.Colors {
+    private func replyTitle(_ message: Message?, context: any AccountContextProtocol, app: TelegramPresentationTheme, incoming: Bool, bubbled: Bool, hasBubble: Bool, allowColors: Bool = true) -> PeerNameColors.Colors {
         
         var hasSecondary: Bool = false
         var hasTertiary: Bool = false
         
-        if let message, let replyAttr = message.replyAttribute, let replyMessage = message.associatedMessages[replyAttr.messageId], let author = replyMessage.effectiveAuthor {
+        if allowColors, let message, let replyAttr = message.replyAttribute, let replyMessage = message.associatedMessages[replyAttr.messageId], let author = replyMessage.effectiveAuthor {
             let accept = incoming || !bubbled
             if let nameColor = author.nameColor {
                 let color = nameColor.nameColors(context)
@@ -127,8 +129,8 @@ extension TelegramChatColors {
     
     private static let quoteBaseImage: NSImage = TelegramThemeHooks.shared.image(.iconQuote)
 
-    private func replyQuote(_ message: Message?, context: any AccountContextProtocol, app: TelegramPresentationTheme, incoming: Bool, bubbled: Bool, hasBubble: Bool) -> CGImage {
-        if !app.colors.parent.isMonochrome, let message, let replyAttr = message.replyAttribute, let replyMessage = message.associatedMessages[replyAttr.messageId], let author = replyMessage.effectiveAuthor {
+    private func replyQuote(_ message: Message?, context: any AccountContextProtocol, app: TelegramPresentationTheme, incoming: Bool, bubbled: Bool, hasBubble: Bool, allowColors: Bool = true) -> CGImage {
+        if allowColors, !app.colors.parent.isMonochrome, let message, let replyAttr = message.replyAttribute, let replyMessage = message.associatedMessages[replyAttr.messageId], let author = replyMessage.effectiveAuthor {
             if incoming || !bubbled {
                 if let nameColor = author.namePeerColor {
                     let color = context.peerNameColors.get(nameColor).main
@@ -142,12 +144,24 @@ extension TelegramChatColors {
     }
     
     func historyReplyPresentation(message: Message, context: any AccountContextProtocol, app: TelegramPresentationTheme,
-                                  incoming: Bool, bubbled: Bool, hasBubble: Bool, background: NSColor? = nil) -> ChatAccessoryPresentation {
-        let colors = replyTitle(message, context: context, app: app, incoming: incoming, bubbled: bubbled, hasBubble: hasBubble)
+                                  incoming: Bool, bubbled: Bool, hasBubble: Bool, background: NSColor? = nil, quoteIcon: CGImage? = nil) -> ChatAccessoryPresentation {
+        let reply = message.replyAttribute.flatMap { message.associatedMessages[$0.messageId] }
+        let isSticker = (message.media + (reply?.media ?? [])).contains { ($0 as? TelegramMediaFile)?.isSticker == true }
+            || (message.replyAttribute?.quote?.media as? TelegramMediaFile)?.isSticker == true
+            || (message.quoteAttribute?.quote?.media as? TelegramMediaFile)?.isSticker == true
+        let options = ReplyDecorationPolicy(hideStickerColors: ForkChatDiagnosticPreference.hideStickerReplyColors.isEnabled,
+                                            hideStickerEmoji: ForkChatDiagnosticPreference.hideStickerReplyEmoji.isEnabled,
+                                            hideStickerBackground: ForkChatDiagnosticPreference.hideStickerReplyBackground.isEnabled,
+                                            hidePremiumEmoji: ForkChatDiagnosticPreference.hidePremiumReplyEmoji.isEnabled,
+                                            disableColoredReplies: ForkChatDiagnosticPreference.disableColoredReplies.isEnabled).options(isSticker: isSticker)
+        let allowColors = options.colors
+        let allowEmoji = options.emoji
+        let allowBackground = options.background
+        let colors = replyTitle(message, context: context, app: app, incoming: incoming, bubbled: bubbled, hasBubble: hasBubble, allowColors: allowColors)
         let background = background ?? (hasBubble ? backgroundColor(incoming, bubbled) : bubbled ? app.colors.grayForeground : app.colors.background)
         let text = hasBubble ? (incoming ? app.colors.chatReplyTextEnabledBubble_incoming : app.colors.chatReplyTextEnabledBubble_outgoing) : app.colors.chatReplyTextEnabled
         return ChatAccessoryPresentation(background: background, colors: colors, enabledText: text, disabledText: colors.main,
-                                         quoteIcon: replyQuote(message, context: context, app: app, incoming: incoming, bubbled: bubbled, hasBubble: hasBubble),
-                                         pattern: replyPattern(message), giftEmojiFileId: replyGiftEmojiId(message), app: app)
+                                         quoteIcon: quoteIcon ?? replyQuote(message, context: context, app: app, incoming: incoming, bubbled: bubbled, hasBubble: hasBubble, allowColors: allowColors),
+                                         pattern: allowEmoji ? replyPattern(message) : nil, giftEmojiFileId: allowEmoji && allowColors ? replyGiftEmojiId(message) : nil, app: app, showsBackground: allowBackground, hidesStickerEmoji: ForkChatDiagnosticPreference.hideStickerReplyEmoji.isEnabled)
     }
 }

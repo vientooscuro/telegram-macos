@@ -282,7 +282,7 @@ final class ChatLoomHistoryServiceItem: HostedRowItem, ChatHistoryServiceRow {
     }
 
     private static func textWidth(_ width: CGFloat, bubbled: Bool, vertical: Bool, inset: CGFloat) -> CGFloat {
-        let available = bubbled ? min(450, width - inset) : min(ChatCompactRowGeometry.listColumnMaxWidth, width) - inset
+        let available = bubbled ? min(450, width - inset) : ChatCompactRowGeometry.listColumnWidth(width) - inset
         return max(1, available - (vertical ? 80 : 0))
     }
 

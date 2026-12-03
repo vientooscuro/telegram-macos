@@ -20,22 +20,22 @@ extension TelegramMediaFile {
 
 public class ChatLayoutUtils: NSObject {
 
-    public static func contentSize(for media: Media, with width: CGFloat, hasText: Bool = false, webpIsFile: Bool = false, groupedLayout: GroupedLayout? = nil, spacing: CGFloat = 4.0) -> NSSize {
-        let maxSize = NSSize(width: min(width, 320), height: min(width, 320))
+    public static func contentSize(for media: Media, with width: CGFloat, hasText: Bool = false, webpIsFile: Bool = false, groupedLayout: GroupedLayout? = nil, spacing: CGFloat = 4.0, wideVideo: Bool = false, mediaMaxSize: NSSize? = nil) -> NSSize {
+        let maxSize = mediaMaxSize ?? NSSize(width: min(width, 320), height: min(width, 320))
         if let image = media as? TelegramMediaImage {
             return fittedImageSize(for: image.representationForDisplayAtSize(PixelDimensions(maxSize))?.dimensions.size, maxSize: maxSize, hasText: hasText)
         } else if let file = media as? TelegramMediaFile {
-            return fileContentSize(for: file, width: width, maxSize: maxSize, hasText: hasText, webpIsFile: webpIsFile)
+            return fileContentSize(for: file, width: width, maxSize: maxSize, hasText: hasText, webpIsFile: webpIsFile, wideVideo: wideVideo)
         } else if let map = media as? TelegramMediaMap {
             return map.venue != nil ? NSSize(width: width, height: 60) : NSSize(width: maxSize.width, height: 120)
         } else if let game = media as? TelegramMediaGame {
             if let file = game.file {
-                return contentSize(for: file, with: width)
+                return contentSize(for: file, with: width, wideVideo: wideVideo, mediaMaxSize: mediaMaxSize)
             }
         } else if media is TelegramMediaDice {
             return NSSize(width: 128, height: 128)
         } else if let paid = media as? TelegramMediaPaidContent {
-            return paidContentSize(for: paid, width: width, maxSize: maxSize, hasText: hasText, groupedLayout: groupedLayout, spacing: spacing)
+            return paidContentSize(for: paid, width: width, maxSize: maxSize, hasText: hasText, groupedLayout: groupedLayout, spacing: spacing, wideVideo: wideVideo, mediaMaxSize: mediaMaxSize)
         }
         return NSSize(width: width, height: 40.0)
     }
@@ -102,7 +102,7 @@ public class ChatLayoutUtils: NSObject {
     }
 
     @inline(__always)
-    private static func videoContentSize(contentSize: NSSize, isVideo: Bool, width: CGFloat, maxSize: NSSize, hasText: Bool) -> NSSize {
+    private static func videoContentSize(contentSize: NSSize, isVideo: Bool, width: CGFloat, maxSize: NSSize, hasText: Bool, wideVideo: Bool) -> NSSize {
         var resolved = contentSize
         if resolved.width == 0 || resolved.height == 0 {
             resolved = NSSize(width: 300, height: 300)
@@ -115,7 +115,7 @@ public class ChatLayoutUtils: NSObject {
         }
         var size: NSSize
         if isVideo && resolved.width > resolved.height {
-            size = resolved.aspectFitted(NSSize(width: min(420, width), height: resolved.height))
+            size = resolved.aspectFitted(NSSize(width: WideMessageWidth.videoLimit(available: width, enabled: wideVideo), height: resolved.height))
         } else {
             size = resolved.fitted(maxSize)
         }
@@ -125,7 +125,7 @@ public class ChatLayoutUtils: NSObject {
         return size
     }
 
-    private static func fileContentSize(for file: TelegramMediaFile, width: CGFloat, maxSize: NSSize, hasText: Bool, webpIsFile: Bool) -> NSSize {
+    private static func fileContentSize(for file: TelegramMediaFile, width: CGFloat, maxSize: NSSize, hasText: Bool, webpIsFile: Bool, wideVideo: Bool) -> NSSize {
         var contentSize: NSSize = .zero
         var hasAudio = false
         var isVideo = false
@@ -162,7 +162,7 @@ public class ChatLayoutUtils: NSObject {
             return NSSize(width: 280, height: 280)
         }
         if isVideo || (file.isAnimated && !isGifMimeType(file.mimeType)) {
-            return videoContentSize(contentSize: contentSize, isVideo: isVideo, width: width, maxSize: maxSize, hasText: hasText)
+            return videoContentSize(contentSize: contentSize, isVideo: isVideo, width: width, maxSize: maxSize, hasText: hasText, wideVideo: wideVideo)
         }
         if contentSize.height > 0 || !file.previewRepresentations.isEmpty {
             return NSSize(width: width, height: 70)
@@ -170,13 +170,13 @@ public class ChatLayoutUtils: NSObject {
         return NSSize(width: width, height: 40.0)
     }
 
-    private static func paidContentSize(for paid: TelegramMediaPaidContent, width: CGFloat, maxSize: NSSize, hasText: Bool, groupedLayout: GroupedLayout?, spacing: CGFloat) -> NSSize {
+    private static func paidContentSize(for paid: TelegramMediaPaidContent, width: CGFloat, maxSize: NSSize, hasText: Bool, groupedLayout: GroupedLayout?, spacing: CGFloat, wideVideo: Bool, mediaMaxSize: NSSize?) -> NSSize {
         if paid.extendedMedia.count == 1 {
             switch paid.extendedMedia[0] {
             case let .preview(dimensions, _, _):
                 return fittedImageSize(for: dimensions?.size, maxSize: maxSize, hasText: hasText)
             case let .full(media):
-                return contentSize(for: media, with: width)
+                return contentSize(for: media, with: width, wideVideo: wideVideo, mediaMaxSize: mediaMaxSize)
             }
         }
         if let groupedLayout {

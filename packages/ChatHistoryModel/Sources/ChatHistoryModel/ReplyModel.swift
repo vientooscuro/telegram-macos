@@ -300,7 +300,7 @@ public class ReplyModel: ChatAccessoryModel {
                     let quoteText = messageReplyQuoteText(quote)
                     if quoteText.text.isEmpty, let media = quote.media {
                         let message = Message(media, stableId: 0, messageId: replyMessageId)
-                        text = chatListText(account: context.account, for: message, isPremium: context.isPremium, isReplied: true)
+                        text = presentation.hidesStickerEmoji && (media as? TelegramMediaFile)?.isSticker == true ? .initialize(string: L.voiceOver.commonSticker, color: presentation.enabledText, font: .normal(.text)) : chatListText(account: context.account, for: message, isPremium: context.isPremium, isReplied: true)
                     } else {
                         let textAttr: NSMutableAttributedString
                     
@@ -313,7 +313,7 @@ public class ReplyModel: ChatAccessoryModel {
                     }
                     
                 } else {
-                    text = chatListText(account: context.account, for: message, isPremium: context.isPremium, isReplied: true, innerSubject: self.innerSubject ?? parent?.replyAttribute?.innerSubject)
+                    text = presentation.hidesStickerEmoji && message.media.contains(where: { ($0 as? TelegramMediaFile)?.isSticker == true }) ? .initialize(string: L.voiceOver.commonSticker, color: presentation.enabledText, font: .normal(.text)) : chatListText(account: context.account, for: message, isPremium: context.isPremium, isReplied: true, innerSubject: self.innerSubject ?? parent?.replyAttribute?.innerSubject)
                     if message.media.first is TelegramMediaPoll {
                         let subject = self.innerSubject ?? parent?.replyAttribute?.innerSubject
                         let isPollOption: Bool

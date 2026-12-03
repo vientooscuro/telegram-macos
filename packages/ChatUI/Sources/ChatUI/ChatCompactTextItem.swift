@@ -446,13 +446,11 @@ final class ChatCompactTextItem: HostedRowItem, ChatFloatingAvatarRow, ChatCompa
         self.neighbors = ChatCompactChrome.isThreadRoot(message, interaction: interaction) ? .extracted : ChatHistoryMetrics.bubbleNeighbors(mergedAbove: mergedAbove, mergedBelow: mergedBelow || keyboard, side: keyboard)
         self.mask = messageBubbleMaskImage(incoming: isIncoming, neighbors: self.neighbors)
         if isPreview, !isNewsPreview, let reply = message.replyAttribute, let source = message.associatedMessages[reply.messageId] {
-            let colors = chat.replyTitle(message: message, incoming: isIncoming, bubbled: bubbled, hasBubble: bubbled, context: context, presentation: presentation)
             let palette = presentation.colors
-            let enabledText = bubbled ? (isIncoming ? palette.chatReplyTextEnabledBubble_incoming : palette.chatReplyTextEnabledBubble_outgoing) : palette.chatReplyTextEnabled
             let icon = bubbled ? (isIncoming ? presentation.icons.message_quote_bubble_incoming : presentation.icons.message_quote_bubble_outgoing) : presentation.icons.message_quote_accent
             let background = bubbled ? chat.backgroundColor(isIncoming, true) : palette.background
-            let accessory = ChatAccessoryPresentation(background: background, colors: colors, enabledText: enabledText, disabledText: colors.main,
-                                                      quoteIcon: icon, pattern: chat.replyPattern(message), giftEmojiFileId: chat.replyGiftEmojiId(message), app: presentation)
+            let accessory = chat.historyReplyPresentation(message: message, context: context, app: presentation,
+                                                          incoming: isIncoming, bubbled: bubbled, hasBubble: bubbled, background: background, quoteIcon: icon)
             self.previewReply = ReplyModel(message: message, replyMessageId: reply.messageId, context: context, replyMessage: source, presentation: accessory)
         } else {
             self.previewReply = nil

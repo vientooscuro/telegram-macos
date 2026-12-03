@@ -1054,11 +1054,13 @@ public class ChatListController<Context: AccountContextProtocol> : PeersListCont
         
         let hiddenChats = HiddenChatsContext.context(for: context.account)
         let archiveVisibility = AppActions.perform(.archiveLockSession, context).map { session in
-            return session.changes |> map { state in
+            return combineLatest(session.changes, ForkChatDiagnosticPreference.changed) |> map { state, preferences in
                 let status = state.status(context.account.id)
-                return (status == .locked || status == .unavailable, state.showsFolder(context.account.id))
+                let showsFolder = state.showsFolder(context.account.id)
+                let showsArchive = ArchiveFolderVisibility.shouldShow(protected: status != .disabled, lockedFolderVisible: showsFolder, hideArchive: preferences.contains(.hideArchive))
+                return (status == .locked || status == .unavailable, showsFolder, showsArchive)
             } |> distinctUntilChanged(isEqual: ==)
-        } ?? .single((false, true))
+        } ?? (ForkChatDiagnosticPreference.changed |> map { (false, true, !$0.contains(.hideArchive)) })
         let archiveLocked = archiveVisibility |> map { $0.0 } |> distinctUntilChanged
         if mode.groupId == .archive {
             archiveAccessDisposable.set((archiveLocked |> deliverOnMainQueue).start(next: { [weak self] locked in
@@ -1099,6 +1101,11 @@ public class ChatListController<Context: AccountContextProtocol> : PeersListCont
                 if filtersHiddenChats {
                     view.list = visibility.apply(to: view.list, archive: archiveState)
                 }
+                if mode.groupId == .root && !archiveVisibility.2 {
+                    let list = view.list
+                    view.list = EngineChatList(items: list.items, groupItems: list.groupItems.filter { $0.id != .archive }, additionalItems: list.additionalItems,
+                                               hasEarlier: list.hasEarlier, hasLater: list.hasLater, isLoading: list.isLoading)
+                }
                 if archiveVisibility.0 {
                     let list = view.list
                     if mode.groupId == .archive {
@@ -1121,8 +1128,8 @@ public class ChatListController<Context: AccountContextProtocol> : PeersListCont
         
         let storyState: Signal<EngineStorySubscriptions?, NoError>
         if self.mode.groupId == .root {
-            storyState = combineLatest(context.engine.messages.storySubscriptions(isHidden: true), HiddenChatsContext.context(for: context.account).visibility, archiveLocked) |> map { stories, visibility, locked in
-                return locked ? nil : visibility.apply(to: stories)
+            storyState = combineLatest(context.engine.messages.storySubscriptions(isHidden: true), HiddenChatsContext.context(for: context.account).visibility, archiveVisibility) |> map { stories, visibility, archive in
+                return archive.0 || !archive.2 ? nil : visibility.apply(to: stories)
             }
         } else {
             storyState = .single(nil)

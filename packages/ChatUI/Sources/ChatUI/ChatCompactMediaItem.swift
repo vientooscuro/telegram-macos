@@ -440,11 +440,22 @@ final class ChatCompactMediaItem: HostedRowItem, ChatCompactMediaHostedRow, Chat
         let hasBubble = list == nil && (messages.count == 1 || caption != nil || chrome?.forward != nil || comments != nil)
         let invert = caption != nil && messages.contains(where: { Self.invertsMedia($0) })
         let block = max(1, list?.blockWidth(width) ?? ChatCompactCardGeometry.blockWidth(rowWidth: width, chrome: chrome?.insets ?? .none))
-        let gridWidth = min(max(block, 100), 360)
+        let wide = ForkChatDiagnosticPreference.wideChannelPosts.isEnabled
+        let expandsListMedia = list != nil && wide
+        let isChannelPost: Bool
+        if let channel = messages[0].peers[messages[0].id.peerId] as? TelegramChannel, case let .broadcast(info) = channel.info {
+            isChannelPost = !info.flags.contains(.messagesShouldHaveProfiles)
+        } else {
+            isChannelPost = false
+        }
+        let gridBounds = WideMediaDimensions.size(columnWidth: block, baseline: CGSize(width: 360, height: 320), isChannel: isChannelPost, enabled: expandsListMedia)
+        let gridWidth = min(max(block, 100), gridBounds.width)
         let grid = messages.count > 1 ? ChatAlbumGrid(sizes: messages.map { ChatLayoutUtils.contentSize(for: visualMedia($0) ?? $0.media[0], with: 320) },
-                                                      maxSize: CGSize(width: gridWidth, height: min(gridWidth, 320)),
+                                                      maxSize: CGSize(width: gridWidth, height: min(gridWidth, gridBounds.height)),
                                                       spacing: hasBubble ? 2 : 4, scale: scale) : nil
-        let size = grid?.size ?? ChatLayoutUtils.contentSize(for: visualMedia(messages[0]) ?? messages[0].media[0], with: block, hasText: caption != nil, groupedLayout: paidGroup, spacing: hasBubble ? 2 : 4)
+        let baseline = CGSize(width: min(block, 320), height: min(block, 320))
+        let mediaBounds = WideMediaDimensions.size(columnWidth: block, baseline: baseline, isChannel: isChannelPost, enabled: expandsListMedia)
+        let size = grid?.size ?? ChatLayoutUtils.contentSize(for: visualMedia(messages[0]) ?? messages[0].media[0], with: block, hasText: caption != nil, groupedLayout: paidGroup, spacing: hasBubble ? 2 : 4, wideVideo: wide, mediaMaxSize: mediaBounds)
         let forward = ChatCompactForward.measure(chrome?.forward, blockWidth: size.width - ChatCompactRowGeometry.innerInset)
         let captionWidth = list == nil ? size.width - ChatCompactRowGeometry.innerInset - (grid == nil ? ChatHistoryMetrics.defaultContentInnerInset : 0)
             : size.width - (grid == nil ? ChatHistoryMetrics.defaultContentInnerInset : 0)

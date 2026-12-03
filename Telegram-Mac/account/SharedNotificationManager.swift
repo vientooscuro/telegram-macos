@@ -799,6 +799,10 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
                         if message.isImported {
                             continue
                         }
+                        if ForkStoryMentionPolicy.suppressesMention(hasMention: message.consumableMention != nil, isReaction: source.isReaction, enabled: ForkChatDiagnosticPreference.hideMentionNotifications.isEnabled) {
+                            rememberNotification(notificationKey)
+                            continue
+                        }
                         if PinnedMessageNotificationVisibility.suppresses(media: message.media, isReaction: source.isReaction) {
                             rememberNotification(notificationKey)
                             continue

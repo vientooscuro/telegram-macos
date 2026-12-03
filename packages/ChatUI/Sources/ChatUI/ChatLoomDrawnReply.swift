@@ -31,7 +31,7 @@ enum ChatLoomDrawnReply {
         let colors = model.presentation.colors
         let main = ChatLoomTextBubble.color(colors.main)
         let modern = model.modelType == .modern
-        let background = modern ? colors.main.withAlphaComponent(0.1) : model.presentation.background
+        let background = modern ? (model.presentation.showsBackground ? colors.main.withAlphaComponent(0.1) : .clear) : model.presentation.background
         let scale = System.backingScale
         let barFrame = CGRect(x: 0, y: modern ? 0 : model.topOffset, width: modern ? 3 : 2, height: frame.height - (modern ? 0 : model.topOffset))
         var pictures: [(id: String, image: CGImage, frame: CGRect)] = []
