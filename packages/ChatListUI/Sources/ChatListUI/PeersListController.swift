@@ -2513,7 +2513,7 @@ open class PeersListController<Context: AccountContextProtocol>: TelegramGeneric
         let postbox = context.account.postbox
         let previousPeerCache = Atomic<[PeerId: Peer]>(value: [:])
         let previousActivities = Atomic<PeerListState.InputActivities?>(value: nil)
-        let peerInputActivities = context.account.allPeerInputActivities()
+        let peerInputActivities = PrivateChatActivityVisibility.visible(context.account.allPeerInputActivities())
                                            |> mapToSignal { activitiesByPeerId -> Signal<[PeerActivitySpace: [PeerListState.InputActivities.Activity]], NoError> in
                 var foundAllPeers = true
                 var cachedResult: [PeerActivitySpace: [PeerListState.InputActivities.Activity]] = [:]

@@ -107,6 +107,7 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case avatarLongPressMention
     case hidePremiumStatuses
     case hideVerification
+    case hidePrivateChatActivities
     case hideAIButton
     case defaultSendFormatting
 

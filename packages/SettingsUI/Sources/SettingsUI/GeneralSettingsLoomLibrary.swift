@@ -63,6 +63,7 @@ enum GeneralSettingsLoomLibrary {
             "avatarLongPressMention": .bool(ForkChatDiagnosticPreference.avatarLongPressMention.isEnabled),
             "hidePremiumStatuses": .bool(ForkChatDiagnosticPreference.hidePremiumStatuses.isEnabled),
             "hideVerification": .bool(ForkChatDiagnosticPreference.hideVerification.isEnabled),
+            "hidePrivateChatActivities": .bool(ForkChatDiagnosticPreference.hidePrivateChatActivities.isEnabled),
             "defaultSendFormatting": .string(String(DefaultSendFormatting.current.rawValue)),
             "blockQRDeviceLogin": .bool(FastSettings.blockQRDeviceLogin),
             "guardRecentLoginCodes": .bool(FastSettings.guardRecentLoginCodes),

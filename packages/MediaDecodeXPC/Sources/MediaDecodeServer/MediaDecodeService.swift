@@ -211,6 +211,7 @@ private final class MediaDecodeSession: NSObject, MediaDecodeServiceXPC {
     private static let surfaceBudget = MediaDecodeSurfaceBudget(maximumBytes: 432 * 1024 * 1024, maximumSurfaceBytes: MediaDecodeLimits.maximumSurfaceBytes, maximumResidentBytes: 448 * 1024 * 1024, residentBytes: { Int(clamping: MDDecoderResidentBytes()) })
     private static let streamBudget = MediaDecodeStreamBudget(maximum: MediaDecodeLimits.maximumStreams, reservedForAudio: MediaDecodeLimits.audioReservedStreams)
     private static let thumbnailAdmission = MediaDecodeWorkAdmission(queue: DispatchQueue(label: "org.telegram.MediaDecode.thumbnails", qos: .userInitiated, attributes: .concurrent, autoreleaseFrequency: .workItem), maximumPending: 8)
+    private static let remuxAdmission = MediaDecodeWorkAdmission(queue: DispatchQueue(label: "org.telegram.MediaDecode.downloaded-remux", qos: .utility, attributes: .concurrent), maximumPending: 4, maximumConcurrent: 2)
     private static let firstFrameAdmission = MediaDecodeWorkAdmission(queue: DispatchQueue(label: "org.telegram.MediaDecode.first-frame", qos: .userInitiated, attributes: .concurrent, autoreleaseFrequency: .workItem), maximumPending: 64, maximumConcurrent: 8, didFinish: { if surfaceBudget.reservedBytes == 0 { MDDecoderReclaimMemory() } })
     private let lock = NSLock()
     private let sandboxed: Bool
@@ -587,6 +588,22 @@ private final class MediaDecodeSession: NSObject, MediaDecodeServiceXPC {
             }
             guard let result, MediaDecodeLimits.writeMetadata(result.values, board: board, slot: slot) else { reply(false, nil, nil, nil); return }
             reply(true, result.title, result.performer, result.artwork)
+        }
+    }
+
+    private var remuxInvalidated: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return invalidated
+    }
+
+    func remuxDownloadedMP4(_ video: FileHandle, _ audio: FileHandle, _ output: FileHandle, _ board: IOSurface, _ slot: Int32, reply: @escaping (Bool) -> Void) {
+        guard sandboxed, !remuxInvalidated else {
+            reply(false)
+            return
+        }
+        Self.remuxAdmission.perform({ reply(false) }) {
+            reply(MediaDecodeMP4Remuxer.remux(video: video, audio: audio, output: output, board: board, slot: slot, cancelled: { self.remuxInvalidated }))
         }
     }
 

@@ -389,6 +389,7 @@ enum L {
         static var hideGreetingSticker: String { Localization.translate(key: "GeneralSettings.HideGreetingSticker", hash: 0x6141dd3c490d1643) }
         static var hidePaidReactions: String { Localization.translate(key: "GeneralSettings.HidePaidReactions", hash: 0x2ab4b4285208af23) }
         static var hidePremiumStatuses: String { Localization.translate(key: "GeneralSettings.HidePremiumStatuses", hash: 0x94bea33e5e5c49ae) }
+        static var hidePrivateChatActivities: String { Localization.translate(key: "GeneralSettings.HidePrivateChatActivities", hash: 0x01add0b75d18fb2b) }
         static var hideRichTextEditor: String { Localization.translate(key: "GeneralSettings.HideRichTextEditor", hash: 0x23ff8bad102be3d3) }
         static var hideShareButton: String { Localization.translate(key: "GeneralSettings.HideShareButton", hash: 0xd3194a65142609eb) }
         static var hideVerification: String { Localization.translate(key: "GeneralSettings.HideVerification", hash: 0xa95ebd5b4f2ff2f6) }

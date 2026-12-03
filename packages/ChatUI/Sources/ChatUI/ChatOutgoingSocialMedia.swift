@@ -80,7 +80,10 @@ enum ChatOutgoingSocialMedia {
             let job = SocialMediaDownloadJob(link: link, hasSlowMode: slowMode, resolve: { input, completion in
                 let request = DocumentClient.shared.resolveSocialMedia(input, completion: completion)
                 return { request.cancel() }
-            }, combineTracks: nil)
+            }, combineTracks: { video, audio, output, completion in
+                let request = MediaDecodeDownloadedTracks.remux(video: video, audio: audio, to: output, completion: completion)
+                return { request.cancel() }
+            })
             job.start(progress: { _, _ in }, completion: { result in
                 guard !cancelled.with({ $0 }) else {
                     (try? result.get())?.discard()

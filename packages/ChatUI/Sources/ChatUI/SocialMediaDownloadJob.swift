@@ -43,6 +43,7 @@ final class SocialMediaDownloadJob {
     private let loader = SocialMediaNetworkLoader()
     private let queue = DispatchQueue(label: "org.telegram.social-media-download.job")
     private let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    private var resolvedTikTokID: String?
     private var started = false
     private var finished = false
     private var cancelWork: (() -> Void)?
@@ -88,21 +89,9 @@ final class SocialMediaDownloadJob {
                 Page(request: URLRequest(url: url), source: .instagramPage, hosts: hosts, identifier: code)
             ]
         case let .tiktok(url):
-            let components = url.path.split(separator: "/")
-            let itemID: String
-            if components.count >= 3, ["video", "photo"].contains(String(components[1])) {
-                itemID = String(components[2])
-            } else if components.count == 2, components[0] == "v", components[1].hasSuffix(".html") {
-                itemID = String(components[1].dropLast(5))
-            } else {
-                itemID = ""
-            }
+            let itemID = tiktokID(url) ?? ""
             let direct = Page(request: URLRequest(url: url), source: .tiktokPage, hosts: ["tiktok.com"], identifier: itemID)
-            guard var fallback = URLComponents(string: "https://www.tikwm.com/api/") else { return [direct] }
-            fallback.queryItems = [URLQueryItem(name: "url", value: url.absoluteString)]
-            return [direct] + (fallback.url.map {
-                [Page(request: URLRequest(url: $0), source: .tiktokFallback, hosts: ["tikwm.com"], identifier: itemID)]
-            } ?? [])
+            return [direct] + [tiktokFallback(url, itemID: itemID)].compactMap { $0 }
         case let .youtubeShort(id, url):
             let direct = Page(request: URLRequest(url: url), source: .youtubePage, hosts: ["youtube.com"], identifier: id)
             guard var fallback = URLComponents(string: "https://www.youtube.com/watch") else { return [direct] }
@@ -113,12 +102,47 @@ final class SocialMediaDownloadJob {
         }
     }
 
+    private func tiktokID(_ url: URL) -> String? {
+        guard DocumentSocialMediaRequest.permits(url, domains: ["tiktok.com"]) else { return nil }
+        let path = url.path.split(separator: "/")
+        let id: String
+        if path.count >= 3, path[0].hasPrefix("@"), path[1] == "video" || path[1] == "photo" {
+            id = String(path[2])
+        } else if path.count == 2, path[0] == "v", path[1].hasSuffix(".html") {
+            id = String(path[1].dropLast(5))
+        } else {
+            return nil
+        }
+        return (10...25).contains(id.utf8.count) && id.utf8.allSatisfy { (48...57).contains($0) } ? id : nil
+    }
+
+    private func tiktokFallback(_ url: URL, itemID: String) -> Page? {
+        let source: URL?
+        if itemID.isEmpty {
+            var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            components?.query = nil
+            components?.fragment = nil
+            source = components?.url
+        } else {
+            source = URL(string: "https://www.tiktok.com/@/video/" + itemID)
+        }
+        guard let source, var fallback = URLComponents(string: "https://www.tikwm.com/api/") else { return nil }
+        fallback.queryItems = [URLQueryItem(name: "url", value: source.absoluteString)]
+        return fallback.url.map { Page(request: URLRequest(url: $0), source: .tiktokFallback, hosts: ["tikwm.com"], identifier: itemID) }
+    }
+
     private func resolvePage(_ pages: IndexingIterator<[Page]>) {
         guard !finished else { return }
         var remaining = pages
-        guard let page = remaining.next() else {
+        guard let next = remaining.next() else {
             finish(.failure(.unavailable))
             return
+        }
+        let page: Page
+        if next.source == .tiktokFallback, let id = resolvedTikTokID, case let .tiktok(url) = link {
+            page = tiktokFallback(url, itemID: id) ?? next
+        } else {
+            page = next
         }
         let nextPages = remaining
         let temporaryPage = directory.appendingPathComponent(UUID().uuidString)
@@ -145,8 +169,16 @@ final class SocialMediaDownloadJob {
             finish(.failure(.restricted))
             return
         }
+        if page.source == .tiktokPage, let id = tiktokID(response.finalURL) {
+            if !page.identifier.isEmpty, page.identifier != id {
+                finish(.failure(.unavailable))
+                return
+            }
+            resolvedTikTokID = id
+        }
+        let identifier = page.source == .tiktokPage ? (resolvedTikTokID ?? page.identifier) : page.identifier
         guard let bytes = try? Data(contentsOf: response.file),
-              let input = DocumentSocialMediaRequest(source: page.source, identifier: page.identifier, body: bytes) else {
+              let input = DocumentSocialMediaRequest(source: page.source, identifier: identifier, body: bytes) else {
             resolvePage(remaining)
             return
         }

@@ -21,6 +21,7 @@ public enum ForkChatDiagnosticPreference: String, CaseIterable {
     case avatarLongPressMention
     case hidePremiumStatuses
     case hideVerification
+    case hidePrivateChatActivities
 
     private static let enabledPreferences = ValuePromise(Set(ForkChatDiagnosticPreference.allCases.filter(\.isEnabled)), ignoreRepeated: true)
 

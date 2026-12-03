@@ -69,6 +69,7 @@ enum MediaDecodeInputRecovery {
     func metadata(_ file: FileHandle, board: IOSurface, slot: Int32, fileExtension: String, reply: @escaping (Bool, String?, String?, IOSurface?) -> Void)
     func firstFrame(_ input: MediaDecodeInputXPC, size: Int64, board: IOSurface, slot: Int32, width: Int32, height: Int32, reply: @escaping (Int32, IOSurface?) -> Void)
     func thumbnail(_ file: FileHandle, board: IOSurface, slot: Int32, maximumSide: Int32, reply: @escaping (IOSurface?) -> Void)
+    @objc optional func remuxDownloadedMP4(_ video: FileHandle, _ audio: FileHandle, _ output: FileHandle, _ board: IOSurface, _ slot: Int32, reply: @escaping (Bool) -> Void)
 }
 
 public enum MediaDecodeLimits {

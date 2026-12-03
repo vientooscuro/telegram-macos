@@ -390,10 +390,14 @@ final class ChatHeaderBubblesView: View, InteractionContentViewProtocol {
     }
 
     private var inputActivitiesWidth: CGFloat?
+    private let activityVisibility = MetaDisposable()
+    private var hidesPrivateChatActivities = ForkChatDiagnosticPreference.hidePrivateChatActivities.isEnabled
 
     private func updateInputActivities(width: CGFloat) {
-        if let inputActivities, self.chatInteraction.mode != .scheduled && self.chatInteraction.mode != .pinned {
-            inputActivitiesWidth = width
+        let supportsActivities = chatInteraction.mode != .scheduled && chatInteraction.mode != .pinned
+        inputActivitiesWidth = inputActivities != nil && supportsActivities ? width : nil
+        if let inputActivities, supportsActivities,
+           PrivateChatActivityVisibility.showsIndicators(in: inputActivities.0, hidesPrivateChats: hidesPrivateChatActivities) {
             let textColor = theme.colors.accent
             activities.update(with: inputActivities, for: width, theme: theme.activity(key: 4, foregroundColor: textColor, backgroundColor: .clear), layout: { [weak self] show in
                 guard let self else { return }
@@ -407,7 +411,6 @@ final class ChatHeaderBubblesView: View, InteractionContentViewProtocol {
                 self.needsLayout = true
             })
         } else {
-            inputActivitiesWidth = nil
             activities.clean()
             showActivities = false
             if let view = self.activities.view {
@@ -512,6 +515,12 @@ final class ChatHeaderBubblesView: View, InteractionContentViewProtocol {
             guard let self, let peer = self.statusDisplayPeer else { return }
             self.applyStatusControls(peer, animated: false)
             self.needsLayout = true
+        }))
+
+        activityVisibility.set((PrivateChatActivityVisibility.changed |> deliverOnMainQueue).start(next: { [weak self] hidden in
+            guard let self, self.hidesPrivateChatActivities != hidden else { return }
+            self.hidesPrivateChatActivities = hidden
+            self.updateInputActivities(width: self.inputActivitiesWidth ?? 0)
         }))
 
         if let document {
@@ -1250,6 +1259,7 @@ final class ChatHeaderBubblesView: View, InteractionContentViewProtocol {
 
     deinit {
         badgeVisibility.dispose()
+        activityVisibility.dispose()
         titleScramble?.ticker.invalidate()
         statusScramble?.ticker.invalidate()
         statusDotsTimer?.invalidate()
