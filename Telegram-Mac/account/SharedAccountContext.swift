@@ -23,6 +23,7 @@ import GroupCallScreenUI
 import HiddenChats
 import TelegramMediaUtils
 import TelegramUtils
+import TelegramTheme
 import WebAppUI
 #endif
 
@@ -83,16 +84,13 @@ class SharedAccountContext {
    
     func isLite(_ key: LiteModeKey = .any) -> Bool {
         let mode = baseSettings.liteMode
-        if mode.enabled {
-            return true
+        let lowPower: Bool
+        if #available(macOS 12.0, *) {
+            lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        } else {
+            lowPower = false
         }
-        if mode.lowBatteryPercent != 100 {
-            if batteryLevel <= Double(mode.lowBatteryPercent) {
-                return true
-            }
-        }
-        
-        return !mode.isEnabled(key: key)
+        return mode.isLite(key: key, batteryLevel: batteryLevel, systemLowPower: lowPower)
     }
     #endif
 
@@ -105,6 +103,8 @@ class SharedAccountContext {
     }
 
     private var batteryLevelTimer: SwiftSignalKit.Timer?
+    private var powerStateObserver: NSObjectProtocol?
+    private var enhancedPowerSavingObserver: Disposable?
 
     /// Keep `System.liquidGlass` in sync with the user's lite-mode prefs:
     /// the SDF compositor is heavy enough that the in-app "Disable Liquid
@@ -322,6 +322,13 @@ class SharedAccountContext {
         self.displayUpgradeProgress = displayUpgradeProgress
         self.appEncryption = Atomic(value: appEncryption)
         #if !SHARE
+        if #available(macOS 12.0, *) {
+            self.powerStateObserver = NotificationCenter.default.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: ProcessInfo.processInfo, queue: .main) { [weak self] _ in
+                guard let self else { return }
+                self.syncLiquidGlassWithLite()
+                telegramUpdateTheme(theme.new(), animated: false)
+            }
+        }
         self.accountManager.mediaBox.fetchCachedResourceRepresentation = { (resource, representation) -> Signal<CachedMediaResourceRepresentationResult, NoError> in
             return fetchCachedSharedResourceRepresentation(accountManager: accountManager, resource: resource, representation: representation)
         }
@@ -631,6 +638,12 @@ class SharedAccountContext {
         
         
         #if !SHARE
+        self.enhancedPowerSavingObserver = (combineLatest(self.signedInAccounts, baseAppSettings(accountManager: accountManager)) |> deliverOnMainQueue).start(next: { accounts, settings in
+            let mode = settings.liteMode
+            for account in accounts {
+                _ = reconcileEnhancedPowerSaving(postbox: account.postbox, enabled: mode.enhancedPowerSaving, generation: mode.enhancedPowerSavingGeneration, revision: mode.enhancedPowerSavingRevision).start()
+            }
+        })
         SpeechModels.shared.bind(accounts: self.activeAccounts |> map { primary, accounts, _ in
             if let primary, !primary.testingEnvironment {
                 return primary
@@ -1001,6 +1014,10 @@ class SharedAccountContext {
     
     deinit {
         batteryLevelTimer?.invalidate()
+        enhancedPowerSavingObserver?.dispose()
+        if let powerStateObserver {
+            NotificationCenter.default.removeObserver(powerStateObserver)
+        }
     }
     
 }

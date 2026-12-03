@@ -121,7 +121,8 @@ enum InstalledStickersScene {
     private static func toggleLoop() {
         flip.toggle()
         let on = flip
-        _ = updateAutoplayMediaSettingsInteractively(postbox: LabAccount.account.postbox, { $0.withUpdatedLoopAnimatedStickers(on) }).start()
+        let context = LabAccount.context!
+        _ = updateAutoplayMediaSettingsInteractively(postbox: context.account.postbox, accountManager: context.sharedContext.accountManager, { $0.withUpdatedLoopAnimatedStickers(on) }).start()
     }
 
     static func loom(_ variant: String) -> ScreenSide {

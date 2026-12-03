@@ -466,6 +466,7 @@ public enum LoomTelegramLibraries {
     public static let liteMode = LoomLibrary(name: "liteMode", summary: "Power Saving: the app's lite mode settings.", functions: [
         LoomFunction("state", kind: .source, access: .app, summary: "Source: a record with enabled, lowBattery (the percent that turns Power Saving on), liquidGlass, liquidGlassAvailable and keys, a list of {key, on} in the settings order."),
         LoomFunction("toggle", kind: .action, access: .app, summary: "Turns Power Saving mode on or off."),
+        LoomFunction("toggleEnhanced", kind: .action, access: .app, summary: "Turns enhanced power saving on or off."),
         LoomFunction("setLowBattery", ["percent"], kind: .action, access: .app, summary: "Sets the battery percent below which Power Saving turns on (100 means always available)."),
         LoomFunction("toggleKey", ["key"], kind: .action, access: .app, summary: "Turns one lite mode key (video, gif, stickers, emoji, emoji_effects, animations, blur, menu_animations) on or off."),
         LoomFunction("toggleLiquidGlass", kind: .action, access: .app, summary: "Turns the liquid glass effect on or off."),

@@ -354,6 +354,10 @@ enum L {
         static var usernameInvalid: String { Localization.translate(key: "Error.Username.Invalid", hash: 0x07c717ed69f718eb) }
     }
 
+    enum fork {
+        static var enhancedPowerSaving: String { Localization.translate(key: "Fork.EnhancedPowerSaving", hash: 0xf7b42c900ea51a76) }
+    }
+
     enum forkUpdates {
         static var automatic: String { Localization.translate(key: "ForkUpdates.Automatic", hash: 0x7a3ce4fd2ad07b78) }
         static var available: String { Localization.translate(key: "ForkUpdates.Available", hash: 0x81d59e45a1a9030c) }

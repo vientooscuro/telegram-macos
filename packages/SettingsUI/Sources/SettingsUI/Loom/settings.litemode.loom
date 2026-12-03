@@ -7,9 +7,11 @@ meta priority = "medium"
 import liteMode
 import ui
 
-state lite = ["enabled": false, "lowBattery": 10, "liquidGlass": false, "liquidGlassAvailable": false, "keys": []] from liteMode.state()
+state lite = ["enabled": false, "enhancedEnabled": false, "lowBattery": 10, "liquidGlass": false, "liquidGlassAvailable": false, "keys": []] from liteMode.state()
 
 SettingsScreen {
+    SectionGap()
+    Card { SwitchRow(title: l10n("Fork.EnhancedPowerSaving"), on: lite.enhancedEnabled, id: "enhancedEnabled").onTap { liteMode.toggleEnhanced() } }
     SectionGap()
     Card { SwitchRow(title: l10n("LiteMode.EnableText"), on: lite.enabled, id: "enabled").onTap { liteMode.toggle() } }
     Footer(text: l10n("LiteMode.Info"))

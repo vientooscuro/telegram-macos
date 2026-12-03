@@ -179,7 +179,7 @@ enum InstalledStickerPacksLoomLibrary {
         }
         libraries.implementAction("installedStickers.setLoop") { args, _ in
             let value = args.first?.isTruthy ?? false
-            _ = updateAutoplayMediaSettingsInteractively(postbox: postbox, { $0.withUpdatedLoopAnimatedStickers(value) }).start()
+            _ = updateAutoplayMediaSettingsInteractively(postbox: postbox, accountManager: context.sharedContext.accountManager, { $0.withUpdatedLoopAnimatedStickers(value) }).start()
         }
         libraries.implementAction("installedStickers.toggleDynamicOrder") { _, _ in
             _ = updateStickerSettingsInteractively(postbox: postbox, { $0.withUpdatedDynamicPackOrder(!$0.dynamicPackOrder) }).start()

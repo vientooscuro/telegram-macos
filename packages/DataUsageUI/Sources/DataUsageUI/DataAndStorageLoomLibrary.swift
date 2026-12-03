@@ -285,12 +285,12 @@ enum DataAndStorageLoomLibrary {
         }
         libraries.implementAction("dataStorage.setAutoplayGifs") { args, _ in
             let enable = args.first?.isTruthy ?? false
-            _ = updateAutoplayMediaSettingsInteractively(postbox: postbox, { $0.withUpdatedAutoplayGifs(enable) }).start()
+            _ = updateAutoplayMediaSettingsInteractively(postbox: postbox, accountManager: context.sharedContext.accountManager, { $0.withUpdatedAutoplayGifs(enable) }).start()
             Analytics.shared.send(AnalyticsEvents.settingsChange(.dataAutoplayGifs(enable ? .enabled : .disabled)))
         }
         libraries.implementAction("dataStorage.setAutoplayVideos") { args, _ in
             let enable = args.first?.isTruthy ?? false
-            _ = updateAutoplayMediaSettingsInteractively(postbox: postbox, { $0.withUpdatedAutoplayVideos(enable) }).start()
+            _ = updateAutoplayMediaSettingsInteractively(postbox: postbox, accountManager: context.sharedContext.accountManager, { $0.withUpdatedAutoplayVideos(enable) }).start()
             Analytics.shared.send(AnalyticsEvents.settingsChange(.dataAutoplayVideos(enable ? .enabled : .disabled)))
         }
         libraries.implementAction("dataStorage.setSensitive") { args, _ in

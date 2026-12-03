@@ -81,18 +81,28 @@ public class AutoplayMediaPreferences : Codable, Equatable {
 }
 
 
-public func updateAutoplayMediaSettingsInteractively(postbox: Postbox, _ f: @escaping (AutoplayMediaPreferences) -> AutoplayMediaPreferences) -> Signal<Void, NoError> {
-    return postbox.transaction { transaction -> Void in
-        transaction.updatePreferencesEntry(key: ApplicationSpecificPreferencesKeys.autoplayMedia, { entry in
-            let currentSettings: AutoplayMediaPreferences
-            if let entry = entry?.get(AutoplayMediaPreferences.self) {
-                currentSettings = entry
-            } else {
-                currentSettings = AutoplayMediaPreferences.defaultSettings
+public func updateAutoplayMediaSettingsInteractively(postbox: Postbox, accountManager: AccountManager<TelegramAccountManagerTypes>, _ f: @escaping (AutoplayMediaPreferences) -> AutoplayMediaPreferences) -> Signal<Void, NoError> {
+    return accountManager.transaction { transaction in
+        (transaction.getSharedData(ApplicationSharedPreferencesKeys.baseAppSettings)?.get(BaseApplicationSettings.self) ?? .defaultSettings).liteMode
+    } |> mapToSignal { mode in
+        postbox.transaction { transaction in
+            let previous = transaction.getPreferencesEntry(key: ApplicationSpecificPreferencesKeys.enhancedPowerSaving)?.get(ForkPowerSavingAccountState.self) ?? ForkPowerSavingAccountState()
+            var state = previous
+            let old = transaction.getPreferencesEntry(key: ApplicationSpecificPreferencesKeys.autoplayMedia)?.get(AutoplayMediaPreferences.self) ?? .defaultSettings
+            var media = ForkPowerSavingMedia(gifs: old.gifs, videos: old.videos, loopStickers: old.loopAnimatedStickers)
+            state.applyUserEdit(enabled: mode.enhancedPowerSaving, generation: mode.enhancedPowerSavingGeneration, revision: mode.enhancedPowerSavingRevision, media: &media) { value in
+                let baseline = old.withUpdatedAutoplayGifs(value.gifs).withUpdatedAutoplayVideos(value.videos).withUpdatedLoopAnimatedStickers(value.loopStickers)
+                let edited = f(baseline)
+                value = ForkPowerSavingMedia(gifs: edited.gifs, videos: edited.videos, loopStickers: edited.loopAnimatedStickers)
             }
-            
-            return PreferencesEntry(f(currentSettings))
-        })
+            let updated = f(old).withUpdatedAutoplayGifs(media.gifs).withUpdatedAutoplayVideos(media.videos).withUpdatedLoopAnimatedStickers(media.loopStickers)
+            if state != previous {
+                transaction.updatePreferencesEntry(key: ApplicationSpecificPreferencesKeys.enhancedPowerSaving) { _ in PreferencesEntry(state) }
+            }
+            if updated != old {
+                transaction.updatePreferencesEntry(key: ApplicationSpecificPreferencesKeys.autoplayMedia) { _ in PreferencesEntry(updated) }
+            }
+        }
     }
 }
 
@@ -100,5 +110,22 @@ public func updateAutoplayMediaSettingsInteractively(postbox: Postbox, _ f: @esc
 public func autoplayMediaSettings(postbox: Postbox) -> Signal<AutoplayMediaPreferences, NoError> {
     return postbox.preferencesView(keys: [ApplicationSpecificPreferencesKeys.autoplayMedia]) |> map { views in
         return views.values[ApplicationSpecificPreferencesKeys.autoplayMedia]?.get(AutoplayMediaPreferences.self) ?? AutoplayMediaPreferences.defaultSettings
+    }
+}
+
+public func reconcileEnhancedPowerSaving(postbox: Postbox, enabled: Bool, generation: Int64, revision: Int64) -> Signal<Void, NoError> {
+    return postbox.transaction { transaction in
+        let previous = transaction.getPreferencesEntry(key: ApplicationSpecificPreferencesKeys.enhancedPowerSaving)?.get(ForkPowerSavingAccountState.self) ?? ForkPowerSavingAccountState()
+        var state = previous
+        let old = transaction.getPreferencesEntry(key: ApplicationSpecificPreferencesKeys.autoplayMedia)?.get(AutoplayMediaPreferences.self) ?? .defaultSettings
+        var media = ForkPowerSavingMedia(gifs: old.gifs, videos: old.videos, loopStickers: old.loopAnimatedStickers)
+        state.reconcile(enabled: enabled, generation: generation, revision: revision, media: &media)
+        let updated = old.withUpdatedAutoplayGifs(media.gifs).withUpdatedAutoplayVideos(media.videos).withUpdatedLoopAnimatedStickers(media.loopStickers)
+        if state != previous {
+            transaction.updatePreferencesEntry(key: ApplicationSpecificPreferencesKeys.enhancedPowerSaving) { _ in PreferencesEntry(state) }
+        }
+        if updated != old {
+            transaction.updatePreferencesEntry(key: ApplicationSpecificPreferencesKeys.autoplayMedia) { _ in PreferencesEntry(updated) }
+        }
     }
 }

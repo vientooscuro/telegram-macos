@@ -28,6 +28,10 @@ public struct LiteMode : Codable, Equatable {
         try container.encode(self.lowBatteryPercent, forKey: LiteMode.CodingKeys.lowBatteryPercent)
         try container.encode(self.keys.map { $0.rawValue }, forKey: LiteMode.CodingKeys.keys)
         try container.encode(self.liquidGlassEnabled, forKey: LiteMode.CodingKeys.liquidGlassEnabled)
+        try container.encode(self.enhancedPowerSaving, forKey: .enhancedPowerSaving)
+        try container.encode(self.enhancedPowerSavingGeneration, forKey: .enhancedPowerSavingGeneration)
+        try container.encode(self.enhancedPowerSavingRevision, forKey: .enhancedPowerSavingRevision)
+        try container.encodeIfPresent(self.enhancedPowerSavingSnapshot, forKey: .enhancedPowerSavingSnapshot)
     }
 
     enum CodingKeys: CodingKey {
@@ -35,6 +39,10 @@ public struct LiteMode : Codable, Equatable {
         case lowBatteryPercent
         case keys
         case liquidGlassEnabled
+        case enhancedPowerSaving
+        case enhancedPowerSavingGeneration
+        case enhancedPowerSavingRevision
+        case enhancedPowerSavingSnapshot
     }
 
     public init(from decoder: Decoder) throws {
@@ -46,6 +54,10 @@ public struct LiteMode : Codable, Equatable {
             .init(rawValue: $0)
         }
         self.liquidGlassEnabled = (try? container.decode(Bool.self, forKey: LiteMode.CodingKeys.liquidGlassEnabled)) ?? true
+        self.enhancedPowerSaving = try container.decodeIfPresent(Bool.self, forKey: .enhancedPowerSaving) ?? false
+        self.enhancedPowerSavingGeneration = try container.decodeIfPresent(Int64.self, forKey: .enhancedPowerSavingGeneration) ?? 0
+        self.enhancedPowerSavingRevision = try container.decodeIfPresent(Int64.self, forKey: .enhancedPowerSavingRevision) ?? 0
+        self.enhancedPowerSavingSnapshot = try container.decodeIfPresent(EnhancedSnapshot.self, forKey: .enhancedPowerSavingSnapshot)
     }
 
     init(enabled: Bool, lowBatteryPercent: Int32, keys: [LiteModeKey], liquidGlassEnabled: Bool = true) {
@@ -62,6 +74,31 @@ public struct LiteMode : Codable, Equatable {
     /// because it has a separate default (`true`) and its UI row is
     /// hidden entirely on systems without `System.liquidGlassAvailable`.
     public var liquidGlassEnabled: Bool
+    public var enhancedPowerSaving = false
+    public var enhancedPowerSavingGeneration: Int64 = 0
+    public var enhancedPowerSavingRevision: Int64 = 0
+    public var enhancedPowerSavingSnapshot: EnhancedSnapshot?
+
+    public struct EnhancedSnapshot: Codable, Equatable {
+        public var keys: [String]
+        public var liquidGlassEnabled: Bool
+    }
+
+    public mutating func updateEnhancedPowerSaving(_ enabled: Bool) {
+        guard enabled != self.enhancedPowerSaving else { return }
+        self.enhancedPowerSavingRevision &+= 1
+        if enabled {
+            self.enhancedPowerSavingSnapshot = EnhancedSnapshot(keys: self.keys.map(\.rawValue), liquidGlassEnabled: self.liquidGlassEnabled)
+            self.enhancedPowerSavingGeneration &+= 1
+            self.keys.removeAll()
+            self.liquidGlassEnabled = false
+        } else if let snapshot = self.enhancedPowerSavingSnapshot {
+            self.keys = snapshot.keys.compactMap(LiteModeKey.init(rawValue:))
+            self.liquidGlassEnabled = snapshot.liquidGlassEnabled
+            self.enhancedPowerSavingSnapshot = nil
+        }
+        self.enhancedPowerSaving = enabled
+    }
 
     public static var standart: LiteMode {
         return .init(enabled: false, lowBatteryPercent: 100, keys: LiteMode.allKeys, liquidGlassEnabled: true)
@@ -72,6 +109,10 @@ public struct LiteMode : Codable, Equatable {
             return self.liquidGlassEnabled
         }
         return self.keys.contains(key)
+    }
+
+    public func isLite(key: LiteModeKey, batteryLevel: Double, systemLowPower: Bool) -> Bool {
+        return self.enabled || systemLowPower || (self.lowBatteryPercent != 100 && batteryLevel <= Double(self.lowBatteryPercent)) || !self.isEnabled(key: key)
     }
 
 }

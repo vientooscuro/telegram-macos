@@ -2661,7 +2661,7 @@ private func agentAppSettings() -> [LocalAgentAppSetting] {
         return LocalAgentAppSetting(key: key, group: key.hasPrefix("stickers") ? "Stickers and emoji" : "Media", title: title, read: { context in
             autoplayMediaSettings(postbox: context.account.postbox) |> take(1) |> map { get($0) as Any }
         }, write: { context, value in
-            updateAutoplayMediaSettingsInteractively(postbox: context.account.postbox) { set($0, value as? Bool ?? false) }
+            updateAutoplayMediaSettingsInteractively(postbox: context.account.postbox, accountManager: context.sharedContext.accountManager) { set($0, value as? Bool ?? false) }
         })
     }
     func archive(_ key: String, _ title: String, get: @escaping (GlobalPrivacySettings) -> Bool, set: @escaping (inout GlobalPrivacySettings, Bool) -> Void) -> LocalAgentAppSetting {

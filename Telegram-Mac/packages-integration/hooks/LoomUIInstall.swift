@@ -562,6 +562,7 @@ let telegramLoomLibraries: LoomLibraries = {
             let lite = settings.liteMode
             update(.record([
                 "enabled": .bool(lite.enabled),
+                "enhancedEnabled": .bool(lite.enhancedPowerSaving),
                 "lowBattery": .int(Int(lite.lowBatteryPercent)),
                 "liquidGlass": .bool(lite.liquidGlassEnabled),
                 "liquidGlassAvailable": .bool(System.liquidGlassAvailable),
@@ -574,6 +575,13 @@ let telegramLoomLibraries: LoomLibraries = {
         updateLiteMode(call) { current in
             var current = current
             current.enabled = !current.enabled
+            return current
+        }
+    }
+    libraries.implementAction("liteMode.toggleEnhanced") { _, call in
+        updateLiteMode(call) { current in
+            var current = current
+            current.updateEnhancedPowerSaving(!current.enhancedPowerSaving)
             return current
         }
     }

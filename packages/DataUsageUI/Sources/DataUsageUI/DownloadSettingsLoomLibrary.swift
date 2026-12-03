@@ -41,7 +41,7 @@ enum DownloadSettingsLoomLibrary {
         }
         libraries.implementAction("autoDownload.setPreload") { args, _ in
             let enabled = args.first?.isTruthy ?? false
-            _ = updateAutoplayMediaSettingsInteractively(postbox: postbox, {
+            _ = updateAutoplayMediaSettingsInteractively(postbox: postbox, accountManager: context.sharedContext.accountManager, {
                 $0.withUpdatedAutoplayPreloadVideos(enabled)
             }).start()
         }
