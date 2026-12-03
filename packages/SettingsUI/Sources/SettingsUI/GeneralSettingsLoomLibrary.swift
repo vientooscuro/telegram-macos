@@ -48,6 +48,10 @@ enum GeneralSettingsLoomLibrary {
             "showOriginalForwardDate": .bool(FastSettings.showOriginalForwardDate),
             "previewRecordingBeforeSend": .bool(FastSettings.previewRecordingBeforeSend),
             "saveStickerToPhotos": .bool(FastSettings.saveStickerToPhotos),
+            "hideAIButton": .bool(FastSettings.hideAIButton),
+            "blockQRDeviceLogin": .bool(FastSettings.blockQRDeviceLogin),
+            "guardRecentLoginCodes": .bool(FastSettings.guardRecentLoginCodes),
+            "blockPhoneSharing": .bool(FastSettings.blockPhoneSharing),
             "showMutualContact": .bool(FastSettings.showMutualContact),
             "showChatCreationDate": .bool(FastSettings.showChatCreationDate),
             "showProfilePhotoDatacenter": .bool(FastSettings.showProfilePhotoDatacenter),
@@ -65,6 +69,9 @@ enum GeneralSettingsLoomLibrary {
             "plugins": .bool(SettingsPluginHooks.showsInSettings),
         ]
         for option in ForkMediaPreference.allCases {
+            fields[option.rawValue] = .bool(option.isEnabled)
+        }
+        for option in ForkAudioPreference.allCases {
             fields[option.rawValue] = .bool(option.isEnabled)
         }
         for (field, key) in spellingKeys {
@@ -128,6 +135,14 @@ enum GeneralSettingsLoomLibrary {
                 FastSettings.previewRecordingBeforeSend = !FastSettings.previewRecordingBeforeSend
             case "saveStickerToPhotos":
                 FastSettings.saveStickerToPhotos = !FastSettings.saveStickerToPhotos
+            case "hideAIButton":
+                FastSettings.hideAIButton = !FastSettings.hideAIButton
+            case "blockQRDeviceLogin":
+                FastSettings.blockQRDeviceLogin = !FastSettings.blockQRDeviceLogin
+            case "guardRecentLoginCodes":
+                FastSettings.guardRecentLoginCodes = !FastSettings.guardRecentLoginCodes
+            case "blockPhoneSharing":
+                FastSettings.blockPhoneSharing = !FastSettings.blockPhoneSharing
             case "showMutualContact":
                 FastSettings.showMutualContact = !FastSettings.showMutualContact
             case "showChatCreationDate":
@@ -157,8 +172,13 @@ enum GeneralSettingsLoomLibrary {
             case "pinBeyondLimit":
                 FastSettings.pinBeyondLimit = !FastSettings.pinBeyondLimit
             default:
-                guard let option = ForkMediaPreference(rawValue: field) else { return }
-                option.isEnabled.toggle()
+                if let option = ForkMediaPreference(rawValue: field) {
+                    option.isEnabled.toggle()
+                } else if let option = ForkAudioPreference(rawValue: field) {
+                    option.isEnabled.toggle()
+                } else {
+                    return
+                }
             }
             refresh()
         }

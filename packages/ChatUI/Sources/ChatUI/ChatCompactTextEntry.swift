@@ -1,6 +1,7 @@
 import Cocoa
 import ChatHistoryModel
 import ChatModeTypes
+import InAppSettings
 import MessageUtils
 import Postbox
 import TelegramCore
@@ -199,7 +200,7 @@ enum ChatCompactTextEntry {
     }
 
     static func replacementText(_ message: Message, entry: ChatHistoryEntry) -> (text: String, entities: [MessageTextEntity])? {
-        if case let .complete(language)? = entry.additionalData.summarize,
+        if !FastSettings.hideAIButton, case let .complete(language)? = entry.additionalData.summarize,
            let summary = message.summarizeAttribute?.summaryForLang(language), !summary.text.isEmpty {
             return (summary.text, summary.entities)
         }

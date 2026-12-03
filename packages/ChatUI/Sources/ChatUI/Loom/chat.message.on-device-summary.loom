@@ -1,0 +1,15 @@
+title "OnDeviceSummary.Title"
+meta presentation = "modal"
+meta closeButton = true
+meta width = 450
+
+import messageInspector
+
+state report = ["text": "", "canCopy": false] from messageInspector.state()
+
+Screen {
+    SectionGap()
+    Card {
+        Text(report.text).font(.row).lineLimit(0).fillWidth().padding(14)
+    }
+}

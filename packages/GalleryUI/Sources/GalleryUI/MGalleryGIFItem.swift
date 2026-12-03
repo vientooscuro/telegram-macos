@@ -115,6 +115,10 @@ public class MGalleryGIFItem: MGalleryItem {
         return mediaPlayer
     }
 
+    override func pauseForBackground() {
+        mediaPlayer?.pause()
+    }
+
     private func releasePlayerIfDistant() {
         playbackRetention.requestRelease(isLoaded: hasPlayed, isPictureInPicture: false, isFullscreen: false, position: {
             var position: (timestamp: Double, duration: Double) = (0, 0)

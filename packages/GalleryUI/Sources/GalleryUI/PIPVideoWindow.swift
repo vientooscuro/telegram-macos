@@ -369,6 +369,13 @@ public func pausepip() {
     }
 }
 
+func pausePipForBackground() {
+    if let window = window as? ModernPictureInPictureVideoWindow {
+        window.forcePaused = false
+        window.control.pause()
+    }
+}
+
 func shouldResumePip(forcePaused: Bool, isPlaying: Bool) -> Bool {
     return forcePaused && !isPlaying
 }

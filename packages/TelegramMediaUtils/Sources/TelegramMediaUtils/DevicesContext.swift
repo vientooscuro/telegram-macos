@@ -242,8 +242,8 @@ public final class DevicesContext : NSObject {
         
         var tracker = DevicesChangeTracker()
         
-        let updated = combineLatest(queue: devicesQueue, voiceCallSettings(accountManager), signal, sampleUpdater.get()) |> map { settings, devices, index -> DevicesUpdate in
-            let inputUpdated = DevicesContext.updateMicroId(settings, devices: devices)
+        let updated = combineLatest(queue: devicesQueue, voiceCallSettings(accountManager), signal, sampleUpdater.get(), ForkAudioPreference.forceBuiltInMicChanged) |> map { settings, devices, index, preferBuiltIn in
+            let inputUpdated = DevicesContext.updateMicroId(settings, devices: devices, preferBuiltInMicrophone: preferBuiltIn)
             let cameraUpdated = DevicesContext.updateCameraId(settings, devices: devices)
             let outputUpdated = DevicesContext.updateOutputId(settings, devices: devices)
             
@@ -319,7 +319,10 @@ public final class DevicesContext : NSObject {
         return resolveCaptureDeviceId(selectedId: settings.cameraInputDeviceId, candidates: candidates(devices.camera), defaultId: AVCaptureDevice.default(for: .video)?.uniqueID)
     }
     
-    public static func updateMicroId(_ settings: VoiceCallSettings, devices: IODevices) -> String? {
+    public static func updateMicroId(_ settings: VoiceCallSettings, devices: IODevices, preferBuiltInMicrophone: Bool = false) -> String? {
+        if preferBuiltInMicrophone, let device = AudioInputDeviceSelection.builtInCaptureDevice(in: devices.audioInput) {
+            return device.uniqueID
+        }
         return resolveCaptureDeviceId(selectedId: settings.audioInputDeviceId, candidates: candidates(devices.audioInput), defaultId: AVCaptureDevice.default(for: .audio)?.uniqueID)
     }
     

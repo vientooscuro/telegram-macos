@@ -3344,13 +3344,18 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
                     showModalText(for: context.window, text: L.chat.emptyMessageError)
                     return
                 }
+                func richDraftMessage(text: String, attributes: [MessageAttribute]) -> EnqueueMessage {
+                    .message(text: text, attributes: attributes, inlineStickers: [:],
+                             mediaReference: nil, threadId: ci.chatLocation.threadId,
+                             replyToMessageId: ci.presentation.interfaceState.replyMessageId ?? richTextThreadReplySubject(chatInteraction: ci),
+                             replyToStoryId: nil, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: [])
+                }
                 func enqueueRichDraft(_ date: Date?, _ repeatPeriod: Int32?, text: String = "", attributes: [MessageAttribute]) {
                     let analyticsContext = ci.captureAnalyticsContext(inherited: schedulingAnalyticsContext).restricting(peerId: ci.peerId)
                     submission?.restrict(to: analyticsContext)
                     let analyticsPresentation = analyticsContext.beginPresentation()
                     defer { analyticsPresentation.end() }
                     let sendObservation = strongSelf.makeMessageSendObservation(.text, analyticsContext: analyticsContext, scheduled: date != nil, silent: false)
-                    ci.setRichTextDraft(nil)
                     var attributes = attributes
                     if silent, ci.peerId.namespace == Namespaces.Peer.SecretChat {
                         attributes.append(NotificationInfoMessageAttribute(flags: [.muted]))
@@ -3361,39 +3366,61 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
                     if let date {
                         attributes.append(OutgoingScheduleInfoMessageAttribute(scheduleTime: Int32(min(date.timeIntervalSince1970, Double(scheduleWhenOnlineTimestamp))), repeatPeriod: repeatPeriod))
                     }
-                    let message: EnqueueMessage = .message(text: text, attributes: attributes, inlineStickers: [:],
-                                                           mediaReference: nil, threadId: ci.chatLocation.threadId,
-                                                           replyToMessageId: ci.presentation.interfaceState.replyMessageId ?? richTextThreadReplySubject(chatInteraction: ci), replyToStoryId: nil, localGroupingKey: nil,
-                                                           correlationId: nil, bubbleUpEmojiOrStickersets: [])
+                    let message = richDraftMessage(text: text, attributes: attributes)
                     let resultGroup = submission?.group(part: part, count: 1)
+                    func finishDraft() {
+                        if ci.richTextDraft == draft {
+                            ci.setRichTextDraft(nil)
+                            ci.update { $0.updatedInterfaceState { $0.withUpdatedReplyMessageId(nil) } }
+                        }
+                        if ci.mode != .scheduled, date != nil {
+                            delay(0.1, closure: { [weak ci] in
+                                guard let ci else { return }
+                                let origin = ci.captureAnalyticsContext(inherited: analyticsContext)
+                                let analyticsPresentation = origin.beginPresentation()
+                                defer { analyticsPresentation.end() }
+                                ci.openScheduledMessages()
+                            })
+                        }
+                    }
                     if let customChatContents = ci.mode.customChatContents {
                         submission?.discard()
+                        finishDraft()
                         _ = analyticsContext.preservingPresentation(customChatContents.enqueueMessages(messages: [message])).start()
                     } else {
                         if date == nil { ci.readOnGhostInteraction() }
-                        _ = analyticsContext.preservingPresentation(enqueueMessages(account: context.account, peerId: ci.peerId, messages: [message])).start(next: { ids in
+                        _ = analyticsContext.preservingPresentation(enqueueMessages(account: context.account, peerId: ci.peerId, messages: [message]) |> deliverOnMainQueue).start(next: { ids in
                             sendObservation?.complete(expectedCount: 1, resultCount: ids.count, acceptedCount: ids.compactMap { $0 }.count)
                             resultGroup?.complete(index: 0, buildResult: { chatAnalyticsEnqueueResult(ids) })
+                            if ids.contains(where: { $0 != nil }) { finishDraft() }
                         }, completed: {
                             resultGroup?.end()
                         })
                     }
-                    ci.update { $0.updatedInterfaceState { $0.withUpdatedReplyMessageId(nil) } }
-                    if ci.mode != .scheduled, date != nil {
-                        delay(0.1, closure: { [weak ci] in
-                            guard let ci else { return }
-                            let origin = ci.captureAnalyticsContext(inherited: analyticsContext)
-                            let analyticsPresentation = origin.beginPresentation()
-                            defer { analyticsPresentation.end() }
-                            ci.openScheduledMessages()
-                        })
-                    }
                 }
                 func applyRichDraft(_ date: Date?, _ repeatPeriod: Int32?, text: String = "", attributes: [MessageAttribute]) {
-                    confirmChatPaidMessages(ci, count: 1, analyticsContext: schedulingAnalyticsContext, invoke: {
-                        enqueueRichDraft(date, repeatPeriod, text: text, attributes: attributes)
-                    }, cancelled: {
-                        submission?.discard()
+                    func send() {
+                        confirmChatPaidMessages(ci, count: 1, analyticsContext: schedulingAnalyticsContext, invoke: {
+                            enqueueRichDraft(date, repeatPeriod, text: text, attributes: attributes)
+                        }, cancelled: {
+                            submission?.discard()
+                        })
+                    }
+                    guard ci.mode.customChatContents == nil,
+                          let check = RecentLoginCodeProtection.check(account: context.account, destination: ci.peerId,
+                                                                     messages: [richDraftMessage(text: text, attributes: attributes)]) else {
+                        send()
+                        return
+                    }
+                    let action = ci.captureDeferredSendAction()
+                    _ = (check |> deliverOnMainQueue).startStandalone(next: { decision in
+                        guard action.takeIfCurrent(onInvalidated: { submission?.discard() }) else { return }
+                        guard decision == .allowed else {
+                            submission?.complete(part: part, result: .rejected)
+                            showModalText(for: context.window, text: decision == .recentCode ? L.protection.loginCodeBlocked : L.protection.richLoginCodeUnchecked)
+                            return
+                        }
+                        send()
                     })
                 }
                 if ci.peerId.namespace == Namespaces.Peer.SecretChat {
@@ -3425,9 +3452,8 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
                 let peerId = strongSelf.chatInteraction.peerId
                 let currentSendAsPeerId = presentation.currentSendAsPeerId
                 if presentation.abilityToSend {
-                    func apply(_ controller: ChatController, atDate: Date?, repeatPeriod: Int32?) {
+                    func applyChecked(_ controller: ChatController, atDate: Date?, repeatPeriod: Int32?, destinationPeerId: PeerId) {
                         let confirmationAction = chatInteraction.captureDeferredSendAction()
-                        let destinationPeerId = makePeerId()
                         let schedulingAnalyticsContext = controller.chatInteraction.captureAnalyticsContext(inherited: schedulingAnalyticsContext).restricting(peerId: destinationPeerId)
                         submission?.restrict(to: schedulingAnalyticsContext)
                         let analyticsPresentation = schedulingAnalyticsContext.beginPresentation()
@@ -3575,6 +3601,27 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
                                 submission?.discard()
                             })
                         }
+                    }
+
+                    func apply(_ controller: ChatController, atDate: Date?, repeatPeriod: Int32?) {
+                        let destination = makePeerId()
+                        let text = (rewrittenInput ?? presentation.effectiveInput).inputText
+                        guard customChatContents == nil, presentation.interfaceState.editState == nil,
+                              let check = RecentLoginCodeProtection.check(account: context.account, destination: destination,
+                                                                         text: text, forwards: presentation.interfaceState.forwardMessageIds) else {
+                            applyChecked(controller, atDate: atDate, repeatPeriod: repeatPeriod, destinationPeerId: destination)
+                            return
+                        }
+                        let action = chatInteraction.captureDeferredSendAction()
+                        _ = (check |> deliverOnMainQueue).startStandalone(next: { [weak controller] decision in
+                            guard let controller, action.takeIfCurrent(onInvalidated: { submission?.discard() }) else { return }
+                            guard decision == .allowed else {
+                                submission?.complete(part: part, result: .rejected)
+                                showModalText(for: context.window, text: L.protection.loginCodeBlocked)
+                                return
+                            }
+                            applyChecked(controller, atDate: atDate, repeatPeriod: repeatPeriod, destinationPeerId: destination)
+                        })
                     }
                     
                     switch strongSelf.mode {
@@ -6174,14 +6221,22 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
             if self?.mode.customChatContents?.kind.isLocalConversation == true {
                 return
             }
+            guard !FastSettings.blockPhoneSharing else {
+                showModalText(for: context.window, text: L.protection.phoneSharingBlocked)
+                return
+            }
             if let strongSelf = self, let peer = strongSelf.chatInteraction.peer {
-                if let myPeer = context.myPeer as? TelegramUser {
-                    let media = TelegramMediaContact(firstName: myPeer.firstName ?? "", lastName: myPeer.lastName ?? "", phoneNumber: myPeer.phone ?? "", peerId: myPeer.id, vCardData: nil)
+                if let myPeer = context.myPeer as? TelegramUser, let phone = myPeer.phone, !phone.isEmpty {
+                    let media = TelegramMediaContact(firstName: myPeer.firstName ?? "", lastName: myPeer.lastName ?? "", phoneNumber: phone, peerId: myPeer.id, vCardData: nil)
                     let canSend = peer.canSendMessage(strongSelf.mode.isThreadMode, media: media, threadData: strongSelf.chatInteraction.presentation.threadInfo, cachedData: strongSelf.chatInteraction.presentation.cachedData)
                     if canSend {
                         let analyticsContext = strongSelf.chatInteraction.captureAnalyticsContext(sourcePeerId: replyId?.peerId)
                         confirmChatPaidMessages(strongSelf.chatInteraction, count: 1, analyticsContext: analyticsContext, invoke: { [weak strongSelf] in
                             guard let strongSelf else { return }
+                            guard !FastSettings.blockPhoneSharing else {
+                                showModalText(for: context.window, text: L.protection.phoneSharingBlocked)
+                                return
+                            }
                             let sendObservation = strongSelf.makeMessageSendObservation(.contact, analyticsContext: analyticsContext.restricting(peerId: peerId), scheduled: false, silent: false, hasReply: replyId != nil)
                             _ = Sender.shareContact(context: context, peerId: peerId, media: media, replyId: replyId.flatMap { .init(messageId: $0, quote: nil, innerSubject: nil) }, threadId: threadId64(), sendPaidMessageStars: takePaidMessageStars()).start(next: { ids in
                                 sendObservation?.complete(expectedCount: 1, resultCount: ids.count, acceptedCount: ids.compactMap { $0 }.count)

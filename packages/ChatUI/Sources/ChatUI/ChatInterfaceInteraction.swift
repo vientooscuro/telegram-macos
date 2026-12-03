@@ -1508,10 +1508,19 @@ public final class ChatInteraction: NSObject {
                             })
                         })
                     case .requestPhone:
+                        guard !FastSettings.blockPhoneSharing else {
+                            showModalText(for: strongSelf.context.window, text: L.protection.phoneSharingBlocked)
+                            return
+                        }
                         FastSettings.requstPermission(with: .contact, for: keyboardMessage.id.peerId, success: { [weak strongSelf] in
-                            strongSelf?.shareSelfContact(nil)
+                            guard let strongSelf else { return }
+                            guard !FastSettings.blockPhoneSharing else {
+                                showModalText(for: strongSelf.context.window, text: L.protection.phoneSharingBlocked)
+                                return
+                            }
+                            strongSelf.shareSelfContact(nil)
                             if attribute.flags.contains(.once) {
-                                strongSelf?.update({$0.updatedInterfaceState({$0.withUpdatedMessageActionsState({$0.withUpdatedClosedButtonKeyboardMessageId(keyboardMessage.id)})})})
+                                strongSelf.update({$0.updatedInterfaceState({$0.withUpdatedMessageActionsState({$0.withUpdatedClosedButtonKeyboardMessageId(keyboardMessage.id)})})})
                             }
                         })
                         

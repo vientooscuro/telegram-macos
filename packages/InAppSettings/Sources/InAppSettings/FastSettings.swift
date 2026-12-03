@@ -542,6 +542,26 @@ public class FastSettings {
         set { UserDefaults.standard.set(newValue, forKey: "kSaveStickerToPhotos") }
     }
 
+    public static var blockQRDeviceLogin: Bool {
+        get { UserDefaults.standard.object(forKey: "kBlockQRDeviceLogin") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "kBlockQRDeviceLogin") }
+    }
+
+    public static var guardRecentLoginCodes: Bool {
+        get { UserDefaults.standard.object(forKey: "kGuardRecentLoginCodes") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "kGuardRecentLoginCodes") }
+    }
+
+    public static var blockPhoneSharing: Bool {
+        get { UserDefaults.standard.object(forKey: "kBlockPhoneSharing") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "kBlockPhoneSharing") }
+    }
+
+    public static var hideAIButton: Bool {
+        get { UserDefaults.standard.bool(forKey: "kHideAIButton") }
+        set { UserDefaults.standard.set(newValue, forKey: "kHideAIButton") }
+    }
+
     public static var useBotAPIProfileIDs: Bool {
         get {
             return UserDefaults.standard.bool(forKey: "kUseBotAPIProfileIDs")

@@ -41,6 +41,19 @@ if let profile = ApiEnvironment.isolatedTestProfile, let defaults = UserDefaults
 }
 #endif
 ForkMediaPreference.apply()
+ForkAudioPreference.applyPlaybackFlags()
+_ = macOutgoingMessageProtection.swap { account, destination, messages in
+    guard let check = RecentLoginCodeProtection.check(account: account, destination: destination, messages: messages) else { return nil }
+    return check |> deliverOnMainQueue |> map { decision in
+        guard decision != .allowed else { return true }
+        appDelegate?.enumerateAccountContexts { context in
+            guard context.account === account, context.isCurrent else { return }
+            let text = decision == .recentCode ? L.protection.loginCodeBlocked : L.protection.richLoginCodeUnchecked
+            showModalText(for: context.window, text: text)
+        }
+        return false
+    }
+}
 _ = combineLatest(FastSettings.showDeletedMessagesChanged, FastSettings.saveMessageEditHistoryChanged,
                   FastSettings.saveEditHistoryForBotsChanged).startStandalone(next: { saveDeleted, saveEdits, saveForBots in
     _ = MessageSavingBridge.settings.swap(.init(

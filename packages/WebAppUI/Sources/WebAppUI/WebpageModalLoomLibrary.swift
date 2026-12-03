@@ -2095,6 +2095,15 @@ private final class WebpageModalSession: NSObject, WKNavigationDelegate, WKUIDel
             let paramsString = success ? "{status: \"sent\"}" : "{status: \"cancelled\"}"
             self?.sendEvent(name: "phone_requested", data: paramsString)
         }
+        let blockSharing: () -> Bool = { [weak self] in
+            guard FastSettings.blockPhoneSharing else { return false }
+            if let window = self?.window {
+                showModalText(for: window, text: L.protection.phoneSharingBlocked)
+            }
+            sendEvent(false)
+            return true
+        }
+        guard !blockSharing() else { return }
         let isBlocked = context.engine.data.get(TelegramEngine.EngineData.Item.Peer.IsBlocked(id: botPeer.id))
         |> deliverOnMainQueue
         |> map { $0.knownValue ?? false }
@@ -2109,8 +2118,10 @@ private final class WebpageModalSession: NSObject, WKNavigationDelegate, WKUIDel
             }
             if let window = self?.window {
                 verifyAlert_button(for: window, header: L.conversation.shareBotContactConfirmationTitle, information: nil, ok: L.conversation.shareBotContactConfirmationOK, successHandler: { _ in
+                    guard !blockSharing() else { return }
                     let _ = (context.account.postbox.loadedPeerWithId(context.peerId) |> deliverOnMainQueue).start(next: { peer in
                         if let peer = peer as? TelegramUser, let phone = peer.phone, !phone.isEmpty {
+                            guard !blockSharing() else { return }
                             let sendMessageSignal = enqueueMessages(account: context.account, peerId: botPeer.id, messages: [
                                 .message(text: "", attributes: [], inlineStickers: [:], mediaReference: .standalone(media: TelegramMediaContact(firstName: peer.firstName ?? "", lastName: peer.lastName ?? "", phoneNumber: phone, peerId: peer.id, vCardData: nil)), threadId: nil, replyToMessageId: nil, replyToStoryId: nil, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: [])
                             ])
@@ -2126,6 +2137,7 @@ private final class WebpageModalSession: NSObject, WKNavigationDelegate, WKUIDel
                                 }
                             }
                             let invoke: () -> Void = {
+                                guard !blockSharing() else { return }
                                 let _ = (sendMessageSignal |> deliverOnMainQueue).start(next: { _ in
                                     sendEvent(true)
                                 })

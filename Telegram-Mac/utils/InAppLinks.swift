@@ -1019,7 +1019,7 @@ private func analyticsLinkContext(_ inapp: inAppLink, inherited: AnalyticsContex
          let .createBot(_, context, _, _, _),
          let .addStyle(_, _, context):
         return validated(context)
-    case .external, .botCommand, .callback, .code, .hashtag, .logout, .nothing, .instantView, .loginCode:
+    case .external, .botCommand, .callback, .code, .hashtag, .logout, .nothing, .instantView, .loginCode, .qrDeviceLogin:
         return origin
     }
 }
@@ -1095,6 +1095,14 @@ func execute(inapp:inAppLink, window: Window? = nil, isExternal: Bool = false, a
 }
 
 func execute(inapp:inAppLink, window: Window? = nil, isExternal: Bool = false, afterComplete: @escaping(Bool)->Void = { _ in }, analyticsContext: AnalyticsContext?) {
+    if case .qrDeviceLogin = inapp {
+        if FastSettings.blockQRDeviceLogin,
+           let window = window ?? (NSApp.keyWindow as? Window) ?? (NSApp.mainWindow as? Window) ?? mw {
+            showModalText(for: window, text: L.protection.qrDeviceLoginBlocked)
+        }
+        afterComplete(false)
+        return
+    }
     let linksRule = LockdownMode.effectiveRule(for: .links)
     if linksRule != .allow {
         switch inapp {
@@ -2504,6 +2512,8 @@ private func executeConfirmedLink(_ inapp: inAppLink, window: Window?, isExterna
     case let .loginCode(_, code):
         appDelegate?.applyExternalLoginCode(code)
         afterComplete(true)
+    case .qrDeviceLogin:
+        afterComplete(false)
     case let .boost(_, username, context):
         let signal: Signal<(Peer, ChannelBoostStatus?, MyBoostStatus?)?, NoError> = resolveUsername(username: username, context: context) |> mapToSignal { value in
             if let value = value {
@@ -2785,6 +2795,7 @@ enum inAppLink {
     case dictator(link: String, context: AccountContext)
     case urlAuth(link: String, context: AccountContext)
     case loginCode(link: String, code: String)
+    case qrDeviceLogin
     case folder(link: String, slug: String, context: AccountContext)
     case story(link: String, username: String, storyId: Int32, messageId: MessageId?, context: AccountContext)
     case boost(link: String, username: String, context: AccountContext)
@@ -2866,6 +2877,8 @@ enum inAppLink {
             return link
         case let .loginCode(link, _):
             return link
+        case .qrDeviceLogin:
+            return ""
         case let .story(link, _, _, _, _):
             return link
         case let .boost(link, _, _):
@@ -2996,6 +3009,7 @@ private func openMessageFilterLink(_ link: AyuMessageFilterLink, context: Accoun
 func inApp(for url:NSString, context: AccountContext? = nil, peerId:PeerId? = nil, messageId: MessageId? = nil, openInfo:((PeerId, Bool, MessageId?, ChatInitialAction?)->Void)? = nil, hashtag:((String)->Void)? = nil, command:((String)->Void)? = nil, applyProxy:((ProxyServerSettings) -> Void)? = nil, confirm: Bool = false) -> inAppLink {
 
     let source = normalizedTelegramLinkQuery(url as String)
+    if isQRDeviceLoginLink(source) { return .qrDeviceLogin }
     if let filterLink = AyuMessageFilterLink(source) {
         guard filterLink != .unsupported, let context else { return .nothing }
         return .callback(source, { [weak context] _ in

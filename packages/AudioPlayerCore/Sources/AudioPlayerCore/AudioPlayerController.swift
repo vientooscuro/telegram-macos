@@ -1329,6 +1329,24 @@ public class APController : NSResponder {
         return false
     }
 
+    public func pauseVoicePlaybackForBackground(ifCurrent: @escaping () -> Bool) -> Disposable {
+        guard self is APChatVoiceController, ifCurrent() else { return EmptyDisposable }
+        guard state.status == .waiting else {
+            _ = pause()
+            return EmptyDisposable
+        }
+        return (stateValue
+        |> filter { $0.status != .waiting }
+        |> take(1)
+        |> timeout(2.0, queue: .mainQueue(), alternate: .complete())
+        |> deliverOnMainQueue).start(next: { [weak self] state in
+            guard state.status == .playing else { return }
+            Queue.mainQueue().async { [weak self] in
+                if ifCurrent() { _ = self?.pause() }
+            }
+        })
+    }
+
     public func play() -> Bool {
         if let song {
             if case .paused = state.status {
@@ -1594,6 +1612,14 @@ public class APController : NSResponder {
     }
 
     public func audioPlayerDidFinishPlaying() {
+        if self is APChatVoiceController, case let .song(message)? = song?.entry, let file = message.file {
+            let kind: CompletedPlaybackKind = file.isInstantVideo ? .roundVideo : (file.isVoice ? .voice : .other)
+            let flags = ForkExtrasHotFlags.current
+            if shouldStopAfterPlayback(isVoicePlayer: true, kind: kind, stopAfterVoice: flags.stopAfterVoice, stopAfterRoundVideo: flags.stopAfterRoundVideo) {
+                complete()
+                return
+            }
+        }
         let isAtEnd: Bool
         switch state.orderState {
         case .normal:

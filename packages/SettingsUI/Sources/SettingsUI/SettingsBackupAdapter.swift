@@ -45,8 +45,12 @@ enum SettingsBackupAdapter {
         Flag(field: .quickTranslateButton, read: { TranslationProviderSettings.quickTranslate }, write: { TranslationProviderSettings.quickTranslate = $0 }),
         Flag(field: .saveMessagesHistory, read: { FastSettings.saveMessageEditHistory }, write: { FastSettings.saveMessageEditHistory = $0 }),
         Flag(field: .saveForBots, read: { FastSettings.saveEditHistoryForBots }, write: { FastSettings.saveEditHistoryForBots = $0 }),
+        Flag(field: .saveStickerToPhotos, read: { FastSettings.saveStickerToPhotos }, write: { FastSettings.saveStickerToPhotos = $0 }),
         Flag(field: .sendWithReturnKey, read: { FastSettings.sendingType == .enter }, write: { FastSettings.changeSendingType($0 ? .enter : .cmdEnter) })
     ] + ForkMediaPreference.allCases.compactMap { option in
+        guard let field = Field(rawValue: option.rawValue) else { return nil }
+        return Flag(field: field, read: { option.isEnabled }, write: { option.isEnabled = $0 })
+    } + ForkAudioPreference.allCases.compactMap { option in
         guard let field = Field(rawValue: option.rawValue) else { return nil }
         return Flag(field: field, read: { option.isEnabled }, write: { option.isEnabled = $0 })
     }

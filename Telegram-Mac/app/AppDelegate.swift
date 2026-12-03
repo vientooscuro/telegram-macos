@@ -849,6 +849,8 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSUserNotificationCenterD
     private let databaseKeyRotationPasscodeLocked = Atomic<Bool>(value: true)
     private let coldStartUnlockedWithPasscode = Atomic<Bool>(value: false)
     private let databaseKeyRotationLockDisposable = MetaDisposable()
+    private let backgroundMediaPause = MetaDisposable()
+    private var backgroundMediaGeneration = 0
 
     private func launchAfterUnlock(accountManager: AccountManager<TelegramAccountManagerTypes>, databaseKey unlocked: DeviceSpecificEncryptionParameters, appEncryption: AppEncryptionParameters) -> AppEncryptionStatus {
         let rootPath = containerUrl!
@@ -2024,6 +2026,8 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSUserNotificationCenterD
     }
     
     func applicationDidBecomeActive(_ notification: Notification) {
+        backgroundMediaGeneration &+= 1
+        backgroundMediaPause.set(nil)
         updatePeerPresence()
         Analytics.shared.startSession()
         analyticsForegroundStart = Analytics.shared.now
@@ -2049,6 +2053,7 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSUserNotificationCenterD
     }
     
     func applicationDidHide(_ notification: Notification) {
+        pauseForkMediaForBackground()
         updatePeerPresence()
         updateRenderingVisibility()
     }
@@ -2152,6 +2157,7 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSUserNotificationCenterD
     
     
     func applicationDidResignActive(_ notification: Notification) {
+        pauseForkMediaForBackground()
         HiddenChatsCoordinator.shared.relockAccountSession(preserveArchiveBiometricPrompt: true)
         updatePeerPresence()
         if let start = analyticsForegroundStart {
@@ -2162,6 +2168,20 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSUserNotificationCenterD
             viewer?.window.orderOut(nil)
         }
         self.activeValue.set(false)
+    }
+
+    func pauseForkMediaForBackground() {
+        guard ForkAudioPreference.autoPauseMediaInBackground.isEnabled else { return }
+        backgroundMediaGeneration &+= 1
+        let generation = backgroundMediaGeneration
+        pauseGalleryPlaybackForBackground()
+        let player = contextValue?.context.sharedContext.getAudioPlayer()
+        backgroundMediaPause.set(player?.pauseVoicePlaybackForBackground { [weak self, weak player] in
+            guard let self, let player else { return false }
+            return self.backgroundMediaGeneration == generation
+                && ForkAudioPreference.autoPauseMediaInBackground.isEnabled
+                && self.contextValue?.context.sharedContext.getAudioPlayer() === player
+        })
     }
     
     func applicationWillTerminate(_ notification: Notification) {

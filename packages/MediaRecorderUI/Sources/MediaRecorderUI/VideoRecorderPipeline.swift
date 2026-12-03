@@ -243,8 +243,10 @@ public class VideoRecorderPipeline : NSObject, AVCaptureVideoDataOutputSampleBuf
             setSelectedVideoDevice(videoDevice)
         }
         
-        if let audioDevice = audioDevice {
-            setSelectedAudioDevice(audioDevice)
+        let preferredMicrophone = ForkAudioPreference.forceBuiltInMic.isEnabled ? AudioInputDeviceSelection.builtInCaptureDevice(in: audioDevices) : nil
+        let installedPreferredMicrophone = preferredMicrophone.map { self.setSelectedAudioDevice($0) } ?? false
+        if !installedPreferredMicrophone, let audioDevice {
+            _ = setSelectedAudioDevice(audioDevice)
         }
         
         videoOutput.alwaysDiscardsLateVideoFrames = false
@@ -286,21 +288,22 @@ public class VideoRecorderPipeline : NSObject, AVCaptureVideoDataOutputSampleBuf
     }
     
 
-    private func setSelectedAudioDevice(_ device: AVCaptureDevice) {
-        self.audioDevice = device
+    private func setSelectedAudioDevice(_ device: AVCaptureDevice) -> Bool {
+        guard let selectedInput = try? AVCaptureDeviceInput(device: device) else { return false }
         session.beginConfiguration()
+        defer { session.commitConfiguration() }
         if let audioDeviceInput = audioDeviceInput {
             session.removeInput(audioDeviceInput)
             self.audioDeviceInput = nil
         }
-        if let audioDeviceInput = try? AVCaptureDeviceInput(device: device)  {
-            if !device.supportsSessionPreset(session.sessionPreset) {
-                session.sessionPreset = .high
-            }
-            session.addInput(audioDeviceInput)
-            self.audioDeviceInput = audioDeviceInput
+        if !device.supportsSessionPreset(session.sessionPreset) {
+            session.sessionPreset = .high
         }
-        session.commitConfiguration()
+        guard session.canAddInput(selectedInput) else { return false }
+        session.addInput(selectedInput)
+        self.audioDeviceInput = selectedInput
+        self.audioDevice = device
+        return true
     }
     
     private func setSelectedVideoDevice(_ device: AVCaptureDevice) {

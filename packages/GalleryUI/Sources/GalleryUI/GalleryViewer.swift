@@ -1932,6 +1932,11 @@ public func closeGalleryViewer(_ animated: Bool) {
     viewer?.close(animated)
 }
 
+public func pauseGalleryPlaybackForBackground() {
+    viewer?.pager.selectedItem?.pauseForBackground()
+    pausePipForBackground()
+}
+
 public func showChatGallery(context: any AccountContextProtocol, message:Message, _ delegate:InteractionContentViewProtocol? = nil, _ contentInteractions:(any GalleryContentInteractions)? = nil, type: GalleryAppearType = .history, reversed: Bool = false, chatMode: ChatMode?, chatLocation: ChatLocation?, contextHolder: Atomic<ChatLocationContextHolder?> = Atomic(value: nil), cachedPeerData: CachedPeerData? = nil) {
     showChatGallery(context: context, message: message, delegate, contentInteractions, type: type, reversed: reversed, chatMode: chatMode, chatLocation: chatLocation, contextHolder: contextHolder, cachedPeerData: cachedPeerData, analyticsContext: nil)
 }

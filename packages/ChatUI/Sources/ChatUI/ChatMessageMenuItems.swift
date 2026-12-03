@@ -1092,7 +1092,7 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                     }, itemImage: MenuAnimation.menu_translate.value).configurable(as: .translate))
                 }
 
-                if let entry {
+                if let entry, !FastSettings.hideAIButton {
                     for message in entry.messages {
                         if let _ = message.summarizeAttribute {
                             if entry.additionalData.summarize == nil {
@@ -1659,6 +1659,30 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
             }
         }
         
+        if OnDeviceSummary.isAvailable, !protected, !FastSettings.hideAIButton {
+            let richText = data.message.richText
+            let page: InstantPage?
+            if let richText, case let .complete(language)? = entry?.additionalData.translate,
+               let translatedPage = data.message.translationAttribute(toLang: language)?.instantPage {
+                page = translatedPage
+            } else {
+                page = richText?.instantPage
+            }
+            let markdown = page.map(onDeviceSummaryMarkdown(from:)) ?? ""
+            let text = markdown.isEmpty ? data.message.text : markdown
+            if OnDeviceSummary.supports(text: text, copyProtected: protected, available: true, hidden: false) {
+                let message = data.message
+                thirdBlock.append(ContextMenuItem(L.onDeviceSummary.action, handler: { [weak chatInteraction] in
+                    guard let chatInteraction else { return }
+                    OnDeviceSummary.present(text: text, interaction: chatInteraction) { [weak chatInteraction] in
+                        guard let chatInteraction else { return false }
+                        return chatInteraction.interactionContext.isCurrent && !FastSettings.hideAIButton
+                            && !message.containsSecretMedia && !message.isCopyProtected(cachedData: chatInteraction.presentation.cachedData)
+                    }
+                }, itemImage: MenuAnimation.menu_collapse.value).configurable(as: .summarize))
+            }
+        }
+
         if FastSettings.saveStickerToPhotos, (!protected || ForkCopyProtectionBypass.enabled),
            !data.message.containsSecretMedia, !data.isLogInteraction, !data.isMediaStory, !fromAdPromo, isNotFailed,
            let sticker = data.message.effectiveMedia.lazy.compactMap({ $0 as? TelegramMediaFile }).first(where: { $0.isSticker }) {

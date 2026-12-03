@@ -515,6 +515,11 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
             return previous.withUpdatedScreenLock(true)
         }
         _isLockedValue.set(true)
+        Queue.mainQueue().async { [weak self] in
+            if self?._lockedValue.screenLock == true {
+                appDelegate?.pauseForkMediaForBackground()
+            }
+        }
     }
     
     @objc func sessionDidBecomeActive() {

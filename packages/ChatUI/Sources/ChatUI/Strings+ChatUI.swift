@@ -1577,6 +1577,13 @@ enum L {
         static func starsGiftUpgradeYou(_ p1: String) -> String { Localization.translate(key: "Notification.StarsGift.UpgradeYou", hash: 0xc06ec14a35515c1e, [p1]) }
     }
 
+    enum onDeviceSummary {
+        static var action: String { Localization.translate(key: "OnDeviceSummary.Action", hash: 0x29fe8d1b73b4fb59) }
+        static var busy: String { Localization.translate(key: "OnDeviceSummary.Busy", hash: 0x3aeac954164575c8) }
+        static var failed: String { Localization.translate(key: "OnDeviceSummary.Failed", hash: 0xf10331abb9fd0c95) }
+        static var title: String { Localization.translate(key: "OnDeviceSummary.Title", hash: 0xa37cfaf25b39eace) }
+    }
+
     enum paidMedia {
         static var statusPurchased: String { Localization.translate(key: "PaidMedia.Status.Purchased", hash: 0xe4a9ee80d5a844bd) }
         static func unlockFor(_ p1: Int) -> String { Localization.translate(key: "PaidMedia.UnlockFor_other", pluralHashes: .init(zeroHolder: 0x7120fc3bb350ce2f, zero: 0xe881aaaca9c352bd, one: 0xb0bbf2f2d9e91739, two: 0x190eaeb58af0e887, few: 0xd5b2cc04381a081a, many: 0x49735fc684c1e17b, other: 0xbc6200a7937354af), [p1]) }
@@ -1642,6 +1649,12 @@ enum L {
         static var peekHeader: String { Localization.translate(key: "PrivateChannel.Peek.Header", hash: 0x5ba7cb80ee1686c2) }
         static var peekOK: String { Localization.translate(key: "PrivateChannel.Peek.OK", hash: 0x9dafa85c54168be8) }
         static var peekText: String { Localization.translate(key: "PrivateChannel.Peek.Text", hash: 0x829324bc43d193ca) }
+    }
+
+    enum protection {
+        static var loginCodeBlocked: String { Localization.translate(key: "Protection.LoginCodeBlocked", hash: 0x44a9de56b741d24d) }
+        static var phoneSharingBlocked: String { Localization.translate(key: "Protection.PhoneSharingBlocked", hash: 0x4a30c5ed59bb9cf7) }
+        static var richLoginCodeUnchecked: String { Localization.translate(key: "Protection.RichLoginCodeUnchecked", hash: 0x2a643297ce80d1b8) }
     }
 
     enum psa {

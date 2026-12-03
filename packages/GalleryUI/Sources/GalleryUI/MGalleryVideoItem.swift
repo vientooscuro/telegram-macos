@@ -276,6 +276,10 @@ public class MGalleryVideoItem: MGalleryItem {
     public override func togglePlayerOrPause() {
         controller.togglePlayerOrPause()
     }
+
+    override func pauseForBackground() {
+        controller.pause()
+    }
     
     public override func rewindBack() {
         controller.rewindBackward()

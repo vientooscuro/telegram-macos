@@ -606,6 +606,7 @@ public class MGalleryItem: NSObject, Comparable, Identifiable {
     public func togglePlayerOrPause() {
         
     }
+    func pauseForBackground() {}
     public func rewindBack() {
         
     }

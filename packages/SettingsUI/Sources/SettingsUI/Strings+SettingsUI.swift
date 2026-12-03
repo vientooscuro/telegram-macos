@@ -357,6 +357,7 @@ enum L {
     enum generalSettings {
         static var accelerateUpload: String { Localization.translate(key: "GeneralSettings.AccelerateUpload", hash: 0xc119b81de1ac365f) }
         static var advancedHeader: String { Localization.translate(key: "GeneralSettings.AdvancedHeader", hash: 0x166d8cdec96a6772) }
+        static var autoPauseMediaInBackground: String { Localization.translate(key: "GeneralSettings.AutoPauseMediaInBackground", hash: 0xb485d913045a7a42) }
         static var bigEmoji: String { Localization.translate(key: "GeneralSettings.BigEmoji", hash: 0x537d4f9c37374ee8) }
         static var botAPIProfileIDs: String { Localization.translate(key: "GeneralSettings.BotAPIProfileIDs", hash: 0x8dec0e1c45a4951c) }
         static var callSettingsHeader: String { Localization.translate(key: "GeneralSettings.CallSettings.Header", hash: 0x8cdd8660c6c132cb) }
@@ -370,11 +371,14 @@ enum L {
         static var emojiPrediction: String { Localization.translate(key: "GeneralSettings.EmojiPrediction", hash: 0x01950b880fd59d92) }
         static var emojiReplacements: String { Localization.translate(key: "GeneralSettings.EmojiReplacements", hash: 0x6361ffcbb4cbfea0) }
         static var energySaving: String { Localization.translate(key: "GeneralSettings.EnergySaving", hash: 0x86f554221996f3bb) }
+        static var forceBuiltInMic: String { Localization.translate(key: "GeneralSettings.ForceBuiltInMic", hash: 0x7ca370c4bf0008e1) }
+        static var forceBuiltInMicInfo: String { Localization.translate(key: "GeneralSettings.ForceBuiltInMic.Info", hash: 0x9ab520b899111658) }
         static var forceTouchEdit: String { Localization.translate(key: "GeneralSettings.ForceTouch.Edit", hash: 0xf63e88af688a030c) }
         static var forceTouchForward: String { Localization.translate(key: "GeneralSettings.ForceTouch.Forward", hash: 0xf1c2d244f1252622) }
         static var forceTouchHeader: String { Localization.translate(key: "GeneralSettings.ForceTouchHeader", hash: 0x7b4390101637c832) }
         static var forceTouchReact: String { Localization.translate(key: "GeneralSettings.ForceTouch.React", hash: 0xda44358950c54ee7) }
         static var forceTouchReply: String { Localization.translate(key: "GeneralSettings.ForceTouch.Reply", hash: 0x70ee17a473ba6030) }
+        static var hideAIButton: String { Localization.translate(key: "GeneralSettings.HideAIButton", hash: 0xeaee891ba08f037e) }
         static var infiniteRecentStickers: String { Localization.translate(key: "GeneralSettings.InfiniteRecentStickers", hash: 0x571ee9259d8489fe) }
         static var infiniteRecentStickersInfo: String { Localization.translate(key: "GeneralSettings.InfiniteRecentStickers.Info", hash: 0xa85fd5f3edf7fe79) }
         static var inputSettings: String { Localization.translate(key: "GeneralSettings.InputSettings", hash: 0x995df200177f685c) }
@@ -413,6 +417,8 @@ enum L {
         static var spellingCheckWhileTyping: String { Localization.translate(key: "GeneralSettings.Spelling.CheckWhileTyping", hash: 0x37c87621dc985e57) }
         static var spellingTitle: String { Localization.translate(key: "GeneralSettings.Spelling.Title", hash: 0xe269f88a5f9624a8) }
         static var statusBarItem: String { Localization.translate(key: "GeneralSettings.StatusBarItem", hash: 0x9e2cca61236d73fb) }
+        static var stopAfterRoundVideo: String { Localization.translate(key: "GeneralSettings.StopAfterRoundVideo", hash: 0x192d073cd8a776ef) }
+        static var stopAfterVoice: String { Localization.translate(key: "GeneralSettings.StopAfterVoice", hash: 0x37c0ad1466028137) }
         static var stripTrackingParameters: String { Localization.translate(key: "GeneralSettings.StripTrackingParameters", hash: 0xa38e8863cbede118) }
     }
 
@@ -1007,6 +1013,12 @@ enum L {
         static var voiceMessagesDescription: String { Localization.translate(key: "PrivacySettingsController.VoiceMessagesDescription", hash: 0x89dcf2239d139710) }
         static var voiceMessagesDescriptionNonPremium: String { Localization.translate(key: "PrivacySettingsController.VoiceMessagesDescription.NonPremium", hash: 0x1be38bcfe36447bb) }
         static var voiceMessagesHeader: String { Localization.translate(key: "PrivacySettingsController.VoiceMessagesHeader", hash: 0x20f9ef23103caf25) }
+    }
+
+    enum protection {
+        static var blockPhoneSharing: String { Localization.translate(key: "Protection.BlockPhoneSharing", hash: 0x739bfdd978cfdee1) }
+        static var blockQRDeviceLogin: String { Localization.translate(key: "Protection.BlockQRDeviceLogin", hash: 0x2130ddb054da2f83) }
+        static var guardLoginCodes: String { Localization.translate(key: "Protection.GuardLoginCodes", hash: 0x1ced283c9ffdbf41) }
     }
 
     enum proxySettings {

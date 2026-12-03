@@ -39,7 +39,7 @@ public enum ChatLoomScreens {
             guard let messageId = arguments.native("messageId", as: MessageId.self) else { return nil }
             return MessageEditHistoryLoomLibrary.make(context: context, messageId: messageId)
         }
-        for id in ["chat.message.json", "chat.message.media-info"] {
+        for id in ["chat.message.json", "chat.message.media-info", "chat.message.on-device-summary"] {
             LoomScreenRegistry.register(id, bundle: .module) { _, arguments in
                 guard let payload = arguments.native("payload", as: MessageInspectorLoomLibrary.Payload.self) else { return nil }
                 return MessageInspectorLoomLibrary.make(payload)

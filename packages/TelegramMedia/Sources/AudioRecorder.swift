@@ -253,6 +253,7 @@ public struct RecordedAudioData {
 
 final class ManagedAudioRecorderContext : RecoderContextRenderer {
     private let id: Int32
+    private let preferBuiltInMicrophone: Bool
     private let micLevel: ValuePromise<Float>
     private let recordingState: ValuePromise<AudioRecordingState>
     private var liveUploading:PreUploadManager?
@@ -279,8 +280,9 @@ final class ManagedAudioRecorderContext : RecoderContextRenderer {
     private var pcmTap: (id: UUID, consume: (Data) -> Void)?
     
     
-    init(queue: Queue, micLevel: ValuePromise<Float>, recordingState: ValuePromise<AudioRecordingState>, liveUploading: PreUploadManager?, dataItem: DataItem) {
+    init(queue: Queue, micLevel: ValuePromise<Float>, recordingState: ValuePromise<AudioRecordingState>, liveUploading: PreUploadManager?, dataItem: DataItem, preferBuiltInMicrophone: Bool = false) {
         assert(queue.isCurrent())
+        self.preferBuiltInMicrophone = preferBuiltInMicrophone
         self.liveUploading = liveUploading
         self.id = getNextRecorderContextId()
         self.micLevel = micLevel
@@ -334,6 +336,17 @@ final class ManagedAudioRecorderContext : RecoderContextRenderer {
     }
 
     private func makeInputAudioUnit() -> AudioUnit? {
+        var candidates = preferBuiltInMicrophone ? AudioInputDeviceSelection.builtInInputIDs() : []
+        if let defaultID = AudioInputDeviceSelection.defaultInputID(), !candidates.contains(defaultID) {
+            candidates.append(defaultID)
+        }
+        for deviceID in candidates {
+            if let audioUnit = makeInputAudioUnit(deviceID: deviceID) { return audioUnit }
+        }
+        return nil
+    }
+
+    private func makeInputAudioUnit(deviceID: AudioDeviceID) -> AudioUnit? {
         var desc = AudioComponentDescription()
         desc.componentType = kAudioUnitType_Output
         desc.componentSubType = kAudioUnitSubType_HALOutput
@@ -348,14 +361,14 @@ final class ManagedAudioRecorderContext : RecoderContextRenderer {
             return nil
         }
         
-        guard self.configureInputAudioUnit(audioUnit) else {
+        guard self.configureInputAudioUnit(audioUnit, deviceID: deviceID) else {
             AudioComponentInstanceDispose(audioUnit)
             return nil
         }
         return audioUnit
     }
 
-    private func configureInputAudioUnit(_ audioUnit: AudioUnit) -> Bool {
+    private func configureInputAudioUnit(_ audioUnit: AudioUnit, deviceID: AudioDeviceID) -> Bool {
         var o: UInt32 = 1
         guard AudioUnitSetProperty(audioUnit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &o, 4) == noErr else {
             return false
@@ -366,14 +379,7 @@ final class ManagedAudioRecorderContext : RecoderContextRenderer {
             return false
         }
         
-        var deviceId:AudioDeviceID = AudioDeviceID()
-        var deviceIdRequest:AudioObjectPropertyAddress  = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMaster)
-        var deviceIdSize:UInt32 = UInt32(MemoryLayout<AudioDeviceID>.size)
-
-        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &deviceIdRequest, 0, nil, &deviceIdSize, &deviceId) == noErr else {
-            return false
-        }
-
+        var deviceId = deviceID
         guard AudioUnitSetProperty(audioUnit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, kOutputBus, &deviceId, UInt32(MemoryLayout<AudioDeviceID>.size)) == noErr else {
             return false
         }
@@ -861,10 +867,10 @@ public final class ManagedAudioRecorder {
         return self.recordingStateValue.get()
     }
     
-    public init(liveUploading: PreUploadManager?, dataItem: DataItem) {
+    public init(liveUploading: PreUploadManager?, dataItem: DataItem, preferBuiltInMicrophone: Bool = false) {
         
         self.queue.async {
-            let context = ManagedAudioRecorderContext(queue: self.queue, micLevel: self.micLevelValue, recordingState: self.recordingStateValue, liveUploading: liveUploading, dataItem: dataItem)
+            let context = ManagedAudioRecorderContext(queue: self.queue, micLevel: self.micLevelValue, recordingState: self.recordingStateValue, liveUploading: liveUploading, dataItem: dataItem, preferBuiltInMicrophone: preferBuiltInMicrophone)
             self.contextRef = Unmanaged.passRetained(context)
         }
     }

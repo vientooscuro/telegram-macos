@@ -279,6 +279,10 @@ public class MGalleryExternalVideoItem: MGalleryItem {
             }
         }
     }
+
+    override func pauseForBackground() {
+        _cachedView?.player?.pause()
+    }
     
     public override func rewindBack() {
         _cachedView?.rewindBack()

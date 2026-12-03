@@ -73,6 +73,10 @@ enum L {
         static var miniapp: String { Localization.translate(key: "Presence.miniapp", hash: 0xf9966bc42b688d44) }
     }
 
+    enum protection {
+        static var phoneSharingBlocked: String { Localization.translate(key: "Protection.PhoneSharingBlocked", hash: 0x4a30c5ed59bb9cf7) }
+    }
+
     enum share {
         static var linkCopied: String { Localization.translate(key: "Share.Link.Copied", hash: 0xf3d1d46d7a0b6299) }
     }
