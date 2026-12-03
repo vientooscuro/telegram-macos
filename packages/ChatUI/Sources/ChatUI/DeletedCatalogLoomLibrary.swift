@@ -1,4 +1,4 @@
-import Foundation
+import Cocoa
 import AlertsUI
 import HiddenChats
 import InAppSettings
@@ -16,6 +16,10 @@ enum DeletedCatalogLoomLibrary {
         let session = Session(context: context)
         let libraries = LoomLibraries([LoomTelegramLibraries.deletedCatalog])
         libraries.implementSource("deletedCatalog.state") { _, _, update in session.observe(update) }
+        libraries.implementSource("deletedCatalog.exportState") { _, _, update in
+            let disposable = session.exportState.get().start(next: update)
+            return { disposable.dispose() }
+        }
         libraries.implementAction("deletedCatalog.search") { args, _ in
             session.search(args.first?.asString ?? "")
         }
@@ -29,13 +33,16 @@ enum DeletedCatalogLoomLibrary {
         libraries.implementAction("deletedCatalog.confirmClear") { _, _ in
             session.confirmClear()
         }
+        libraries.implementAction("deletedCatalog.export") { _, _ in session.export() }
         return libraries
     }
 
     private final class Session {
         private let context: any AccountContextProtocol
         private let state = ValuePromise<Value>(.record(["ready": .bool(false), "failed": .bool(false), "rows": .list([])]), ignoreRepeated: true)
+        let exportState = ValuePromise<Value>(.record(["busy": .bool(false), "status": .string("")]), ignoreRepeated: true)
         private let access = MetaDisposable()
+        private let exportPeers = MetaDisposable()
         private var epoch: UInt64 = 0
         private var query = ""
         private var pending: DispatchWorkItem?
@@ -45,6 +52,9 @@ enum DeletedCatalogLoomLibrary {
         private var catalogThrough: Int64?
         private var clearRequest: DeletedCatalogClearSelection?
         private var permitted = false
+        private var exportBusy = false
+        private var exportCancellation: Atomic<Bool>?
+        private var exportRestricted = Set<PeerId>()
 
         init(context: any AccountContextProtocol) { self.context = context }
 
@@ -81,6 +91,8 @@ enum DeletedCatalogLoomLibrary {
                 self?.epoch &+= 1
                 self?.pending?.cancel()
                 _ = self?.cancellation?.swap(true)
+                _ = self?.exportCancellation?.swap(true)
+                self?.exportPeers.set(nil)
             }
         }
 
@@ -186,6 +198,96 @@ enum DeletedCatalogLoomLibrary {
             }
         }
 
-        deinit { pending?.cancel(); _ = cancellation?.swap(true); access.dispose() }
+        func export() {
+            guard allowed(), !exportBusy else { return }
+            let request = epoch
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = "Telegram Saved Messages"
+            panel.canCreateDirectories = true
+            exportBusy = true
+            publishExport("preparing")
+            panel.beginSheetModal(for: context.window) { [weak self] response in
+                guard let self else { return }
+                guard response == .OK, let destination = panel.url, self.epoch == request, self.allowed() else {
+                    self.finishExport("")
+                    return
+                }
+                let cancelled = Atomic(value: false)
+                self.exportCancellation = cancelled
+                let account = self.context.peerId.toInt64()
+                DispatchQueue.global(qos: .utility).async { [weak self] in
+                    guard case let .success(edits) = LocalEditHistoryJournal.shared.backupSnapshot(account: account),
+                          let result = LocalDeletedMessagesJournal.scanCatalog(search: "", fetch: { cursor, through in
+                              LocalDeletedMessagesJournal.shared.catalogPage(account: account, after: cursor, through: through)
+                          }, isCancelled: { cancelled.with { $0 } }), case let .success(entries) = result else {
+                        DispatchQueue.main.async { [weak self] in self?.finishExport("failed") }
+                        return
+                    }
+                    let ids = Set(entries.map { PeerId($0.peer) } + edits.records.map { PeerId($0.peerId) })
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.exportIsAllowed(request, cancelled) else { self?.finishExport("failed"); return }
+                        if ids.isEmpty {
+                            self.performExport(account: account, destination: destination, ids: ids, request: request, cancelled: cancelled)
+                            return
+                        }
+                        let keys = ids.map { PostboxViewKey.peer(peerId: $0, components: [.cachedData]) }
+                        var started = false
+                        self.exportPeers.set((self.context.account.postbox.combinedView(keys: keys) |> deliverOnMainQueue).start(next: { [weak self] views in
+                            guard let self, self.exportIsAllowed(request, cancelled) else { self?.finishExport("failed"); return }
+                            let restricted = Set(ids.filter { id in
+                                let key = PostboxViewKey.peer(peerId: id, components: [.cachedData])
+                                let peer = (views.views[key] as? PeerView)?.peers[id]
+                                return peer?.restrictionText(self.context.contentSettings) != nil
+                            })
+                            if started {
+                                if restricted != self.exportRestricted { _ = cancelled.swap(true) }
+                            } else {
+                                started = true
+                                self.exportRestricted = restricted
+                                self.performExport(account: account, destination: destination, ids: ids, request: request, cancelled: cancelled)
+                            }
+                        }))
+                    }
+                }
+            }
+        }
+
+        private func performExport(account: Int64, destination: URL, ids: Set<PeerId>, request: UInt64, cancelled: Atomic<Bool>) {
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let scoped = destination.startAccessingSecurityScopedResource()
+                defer { if scoped { destination.stopAccessingSecurityScopedResource() } }
+                let success: Bool
+                do {
+                    _ = try LocalMessageBackupExporter.export(account: account, to: destination, attachmentsRoot: MessageSavingBridge.savedAttachmentsDirectory, deleted: .shared, edits: .shared, isPeerAllowed: { [weak self] raw in
+                        let id = PeerId(raw)
+                        return DispatchQueue.main.sync { self?.exportIsAllowed(request, cancelled) == true && ids.contains(id) && self?.exportRestricted.contains(id) == false && self?.allowed(id) == true }
+                    }, isAllowed: { [weak self] in
+                        DispatchQueue.main.sync { self?.exportIsAllowed(request, cancelled) == true }
+                    })
+                    success = true
+                } catch {
+                    success = false
+                }
+                DispatchQueue.main.async { [weak self] in self?.finishExport(success ? "done" : "failed") }
+            }
+        }
+
+        private func exportIsAllowed(_ request: UInt64, _ cancelled: Atomic<Bool>) -> Bool {
+            return !cancelled.with { $0 } && epoch == request && allowed()
+        }
+
+        private func publishExport(_ status: String) {
+            exportState.set(.record(["busy": .bool(exportBusy), "status": .string(status)]))
+        }
+
+        private func finishExport(_ status: String) {
+            exportPeers.set(nil)
+            exportBusy = false
+            exportCancellation = nil
+            exportRestricted.removeAll()
+            publishExport(status)
+        }
+
+        deinit { pending?.cancel(); _ = cancellation?.swap(true); _ = exportCancellation?.swap(true); access.dispose(); exportPeers.dispose() }
     }
 }

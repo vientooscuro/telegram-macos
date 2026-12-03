@@ -335,6 +335,11 @@ enum L {
         static var deletedCatalogClearDescription: String { Localization.translate(key: "Chat.DeletedCatalog.ClearDescription", hash: 0x7e25559aa63f8e9a) }
         static var deletedCatalogClearVisible: String { Localization.translate(key: "Chat.DeletedCatalog.ClearVisible", hash: 0x376dd93093fec254) }
         static var deletedCatalogEmpty: String { Localization.translate(key: "Chat.DeletedCatalog.Empty", hash: 0x49d4448e373f375b) }
+        static var deletedCatalogExport: String { Localization.translate(key: "Chat.DeletedCatalog.Export", hash: 0xc8eadfb9d302e75f) }
+        static var deletedCatalogExportDone: String { Localization.translate(key: "Chat.DeletedCatalog.ExportDone", hash: 0x0026533f79dc7d40) }
+        static var deletedCatalogExportFailed: String { Localization.translate(key: "Chat.DeletedCatalog.ExportFailed", hash: 0x7419ab08b411c0b0) }
+        static var deletedCatalogExportTip: String { Localization.translate(key: "Chat.DeletedCatalog.ExportTip", hash: 0x700dda7d04798cea) }
+        static var deletedCatalogExporting: String { Localization.translate(key: "Chat.DeletedCatalog.Exporting", hash: 0xe507998758177170) }
         static var deletedCatalogSearch: String { Localization.translate(key: "Chat.DeletedCatalog.Search", hash: 0x36810f0991ff20a5) }
         static var deletedCatalogTitle: String { Localization.translate(key: "Chat.DeletedCatalog.Title", hash: 0xb1fb911bee56c62c) }
         static var deletedCatalogUnavailable: String { Localization.translate(key: "Chat.DeletedCatalog.Unavailable", hash: 0x3e5941f274009656) }

@@ -9,6 +9,7 @@ import ui
 
 state query = ""
 state data = ["ready": false, "failed": false, "rows": []] from deletedCatalog.state()
+state backup = ["busy": false, "status": ""] from deletedCatalog.exportState()
 
 on change(name) {
     if name == "query" { deletedCatalog.search(query) }
@@ -21,6 +22,16 @@ Screen {
     Card {
         InputRow(text: $query, id: "searchDeletedCatalog", placeholder: l10n("Chat.DeletedCatalog.Search"))
     }
+    SectionGap()
+    Card {
+        ActionRow(title: l10n("Chat.DeletedCatalog.Export"), id: "export-backup").onTap {
+            if !backup.busy { deletedCatalog.export() }
+        }
+    }
+    Footer(l10n("Chat.DeletedCatalog.ExportTip"))
+    if backup.busy { Footer(l10n("Chat.DeletedCatalog.Exporting")) }
+    if backup.status == "done" { Footer(l10n("Chat.DeletedCatalog.ExportDone")) }
+    if backup.status == "failed" { Footer(l10n("Chat.DeletedCatalog.ExportFailed")) }
     SectionGap()
     if data.failed {
         Footer(l10n("Chat.DeletedArchive.Failed"))

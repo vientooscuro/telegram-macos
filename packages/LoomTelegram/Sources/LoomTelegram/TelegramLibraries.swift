@@ -1025,10 +1025,12 @@ public enum LoomTelegramLibraries {
 
     public static let deletedCatalog = LoomLibrary(name: "deletedCatalog", summary: "Local deleted messages grouped by chat for the active account.", functions: [
         LoomFunction("state", kind: .source, access: .app, summary: "Observes the local archive catalog."),
+        LoomFunction("exportState", kind: .source, access: .app, summary: "Observes the local archive backup operation."),
         LoomFunction("search", ["text"], kind: .action, access: .app, summary: "Filters chats by name, author, or message text."),
         LoomFunction("open", ["peer"], kind: .action, access: .app, summary: "Opens the archive of an accessible chat."),
         LoomFunction("prepareClear", ["peer"], kind: .action, access: .app, summary: "Captures the displayed local records for deletion."),
         LoomFunction("confirmClear", kind: .action, access: .app, summary: "Clears the previously captured local records."),
+        LoomFunction("export", kind: .action, access: .app, summary: "Exports the active account's local archive to a selected folder."),
     ])
 
     public static let messageEditHistory = LoomLibrary(name: "messageEditHistory", summary: "Prior versions of the current message for the active account.", functions: [
