@@ -550,7 +550,8 @@ final class ChatListLoomBody {
     func observeRowPreferences() {
         let rowOptions: Set<ForkChatDiagnosticPreference> = [.hideEmptyReplyDrafts, .hidePremiumStatuses, .hideVerification, .showsOfflineDot]
         let visible = ForkChatDiagnosticPreference.changed |> map { $0.intersection(rowOptions) } |> distinctUntilChanged |> deliverOnMainQueue
-        screenResources.draftVisibility.set(visible.start(next: { [weak self] _ in
+        let blocked = BlockedPeerVisibility.changed(accountPeerId: context.peerId)
+        screenResources.draftVisibility.set(combineLatest(visible, blocked).start(next: { [weak self] _, _ in
             guard let self, let makeItem = self.makeItem else { return }
             self.prepareLatest(refreshDraftRows: true, makeItem: makeItem) { [weak self] in self?.flush() }
         }))

@@ -1,4 +1,5 @@
 import Cocoa
+import InAppSettings
 import TGUIKit
 import Postbox
 import TelegramCore
@@ -53,6 +54,13 @@ enum StickersPanelLoomLibrary {
 
     static func make(context: any AccountContextProtocol, mode: EntertainmentViewControllerMode, chat: StickersPanelChat, bottomInset: CGFloat) -> Panel {
         let libraries = LoomLibraries([LoomTelegramLibraries.stickerPanel])
+        libraries.implementSource("stickerPanel.effectivePremium") { _, _, update in
+            let peer = getPeerView(peerId: context.peerId, postbox: context.account.postbox)
+            let disposable = (combineLatest(peer, ForkLocalPremiumPreference.changed) |> deliverOnMainQueue).start(next: { peer, _ in
+                update(.bool(forkEffectiveIsPremium(accountIsPremium: peer?.isPremium ?? context.isPremium)))
+            })
+            return { disposable.dispose() }
+        }
         let session = Session(context: context, chat: chat, mode: mode)
         let postbox = context.account.postbox
 

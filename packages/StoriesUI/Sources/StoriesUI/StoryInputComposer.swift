@@ -163,7 +163,7 @@ final class StoryInputComposer {
             if let data = pasteboard.data(forType: .kInApp) {
                 let decoder = AdaptedPostboxDecoder()
                 if let decoded = try? decoder.decode(ChatTextInputState.self, from: data) {
-                    let state = decoded.unique(isPremium: chatInteraction.interactionContext.isPremium)
+                    let state = decoded.unique(isPremium: forkEffectiveIsPremium(accountIsPremium: chatInteraction.interactionContext.isPremium))
                     chatInteraction.appendText(state.attributedString())
                     return true
                 }

@@ -392,12 +392,12 @@ public final class StoryContentContextImpl: StoryContentContext {
                 |> distinctUntilChanged,
                 context.engine.data.subscribe(
                     TelegramEngine.EngineData.Item.Peer.Peer(id: context.account.peerId)
-                )
-            )
-            |> map { setting, peer -> Bool in
-                let isPremium = peer?.isPremium ?? false
-                return setting && isPremium
-            }
+                ),
+            ForkLocalPremiumPreference.changed
+        )
+        |> map { setting, peer, _ -> Bool in
+            return setting && forkEffectiveIsPremium(accountIsPremium: peer?.isPremium ?? false)
+        }
             |> distinctUntilChanged
 
             
@@ -1416,11 +1416,11 @@ public final class SingleStoryContentContextImpl: StoryContentContext {
             |> distinctUntilChanged,
             context.engine.data.subscribe(
                 TelegramEngine.EngineData.Item.Peer.Peer(id: context.account.peerId)
-            )
+            ),
+            ForkLocalPremiumPreference.changed
         )
-        |> map { setting, peer -> Bool in
-            let isPremium = peer?.isPremium ?? false
-            return setting && isPremium
+        |> map { setting, peer, _ -> Bool in
+            return setting && forkEffectiveIsPremium(accountIsPremium: peer?.isPremium ?? false)
         }
         |> distinctUntilChanged
                 
@@ -1707,11 +1707,11 @@ public final class PeerStoryListContentContextImpl: StoryContentContext {
             |> distinctUntilChanged,
             context.engine.data.subscribe(
                 TelegramEngine.EngineData.Item.Peer.Peer(id: context.account.peerId)
-            )
+            ),
+            ForkLocalPremiumPreference.changed
         )
-        |> map { setting, peer -> Bool in
-            let isPremium = peer?.isPremium ?? false
-            return setting && isPremium
+        |> map { setting, peer, _ -> Bool in
+            return setting && forkEffectiveIsPremium(accountIsPremium: peer?.isPremium ?? false)
         }
         |> distinctUntilChanged
 
@@ -2141,12 +2141,12 @@ public func waitUntilStoryMediaPreloaded(context: any AccountContextProtocol, pe
            |> distinctUntilChanged,
            context.engine.data.subscribe(
                TelegramEngine.EngineData.Item.Peer.Peer(id: context.account.peerId)
-           )
-       )
-       |> map { setting, peer -> Bool in
-           let isPremium = peer?.isPremium ?? false
-           return setting && isPremium
-       }
+           ),
+            ForkLocalPremiumPreference.changed
+        )
+        |> map { setting, peer, _ -> Bool in
+            return setting && forkEffectiveIsPremium(accountIsPremium: peer?.isPremium ?? false)
+        }
        |> distinctUntilChanged
        
 

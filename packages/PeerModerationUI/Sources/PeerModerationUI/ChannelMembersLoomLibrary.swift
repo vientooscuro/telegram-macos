@@ -70,7 +70,7 @@ enum ChannelMembersLoomLibrary {
             store.loadMore = control
             let removing = ValuePromise<PeerId?>(store.removing, ignoreRepeated: false)
             store.refresh = { removing.set(store.removing) }
-            let disposable = (combineLatest(context.account.viewTracker.peerView(peerId), peers.get(), contacts.get(), removing.get()) |> deliverOnMainQueue).start(next: { view, participants, contacts, removingId in
+            let disposable = (combineLatest(context.account.viewTracker.peerView(peerId), peers.get(), contacts.get(), removing.get(), ForkBlockedPeersFilter.updates) |> deliverOnMainQueue).start(next: { view, participants, contacts, removingId, _ in
                 guard let participants, let contacts else {
                     update(.record(["ready": .bool(false), "isChannel": .bool(true), "canAdd": .bool(false), "hideMembers": .null, "contacts": .list([]), "others": .list([])]))
                     return
@@ -79,11 +79,15 @@ enum ChannelMembersLoomLibrary {
                     update(.record(["ready": .bool(true), "isChannel": .bool(true), "canAdd": .bool(false), "hideMembers": .null, "contacts": .list([]), "others": .list([])]))
                     return
                 }
-                let others = participants.filter { value in !contacts.contains(where: { $0.peer.id == value.peer.id }) }
-                for participant in contacts + others {
+                let blocked = ForkBlockedPeersFilter.snapshot(accountPeerId: context.peerId).peerIds
+                let visibleContacts = contacts.filter { $0.peer.id == context.peerId || !blocked.contains($0.peer.id) }
+                let others = participants.filter { value in
+                    (value.peer.id == context.peerId || !blocked.contains(value.peer.id)) && !visibleContacts.contains(where: { $0.peer.id == value.peer.id })
+                }
+                for participant in visibleContacts + others {
                     store.participants[participant.peer.id] = participant
                 }
-                images.update((contacts + others).map { $0.peer._asPeer() })
+                images.update((visibleContacts + others).map { $0.peer._asPeer() })
                 var hideMembers: Value = .null
                 let configuration = ChannelMembersConfiguration.with(appConfiguration: context.appConfiguration)
                 if channel.groupAccess.canAddMembers, !channel.isChannel, let cachedData = view.cachedData as? CachedChannelData, let value = cachedData.membersHidden.knownValue?.value {
@@ -99,7 +103,7 @@ enum ChannelMembersLoomLibrary {
                     "isChannel": .bool(channel.isChannel),
                     "canAdd": .bool(channel.hasPermission(.inviteMembers)),
                     "hideMembers": hideMembers,
-                    "contacts": .list(contacts.sorted(by: <).map(row)),
+                    "contacts": .list(visibleContacts.sorted(by: <).map(row)),
                     "others": .list(others.sorted(by: <).map(row)),
                 ]))
             })

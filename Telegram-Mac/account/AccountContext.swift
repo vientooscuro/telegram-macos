@@ -319,6 +319,9 @@ final class AccountContext {
     let dockControl: DockControl
     private(set) var reactionSettings: ReactionSettings = ReactionSettings.default
     private let reactionSettingsDisposable = MetaDisposable()
+    private let blockedFilterSettingsDisposable = MetaDisposable()
+    private let blockedFilterStateDisposable = MetaDisposable()
+    private var blockedFilterContext: BlockedPeersContext?
     private var chatInterfaceTempState:[PeerId : ChatInterfaceTempState] = [:]
     
     
@@ -940,6 +943,27 @@ final class AccountContext {
         }))
 
         #if !SHARE
+        let accountPeerId = account.peerId
+        let hiddenBlocked = ForkChatDiagnosticPreference.changed
+        |> map { $0.contains(.hideBlockedMessages) }
+        |> distinctUntilChanged
+        |> deliverOnMainQueue
+        blockedFilterSettingsDisposable.set(hiddenBlocked.start(next: { [weak self] enabled in
+            guard let self else { return }
+            if enabled {
+                guard self.blockedFilterContext == nil else { return }
+                let blocked = BlockedPeersContext(account: self.account, subject: .blocked)
+                self.blockedFilterContext = blocked
+                self.blockedFilterStateDisposable.set((blocked.state |> deliverOnMainQueue).start(next: { [weak blocked] state in
+                    ForkBlockedPeersFilter.update(accountPeerId: accountPeerId, peerIds: Set(state.peers.map(\.peerId)))
+                    if state.canLoadMore && !state.isLoadingMore { blocked?.loadMore() }
+                }))
+            } else {
+                self.blockedFilterStateDisposable.set(nil)
+                self.blockedFilterContext = nil
+                ForkBlockedPeersFilter.update(accountPeerId: accountPeerId, peerIds: [])
+            }
+        }))
         delay(2.0, closure: { [weak self] in
             self?.deferredStartup()
         })
@@ -1113,6 +1137,9 @@ final class AccountContext {
         _chatThemes.set(.single([]))
         _cloudThemes.set(.single([]))
         reactionSettingsDisposable.dispose()
+        blockedFilterSettingsDisposable.dispose()
+        blockedFilterStateDisposable.dispose()
+        blockedFilterContext = nil
         dockControl.clear()
         captureExclusionManager.cleanup()
         #endif

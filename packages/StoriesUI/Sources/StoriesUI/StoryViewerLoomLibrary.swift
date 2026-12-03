@@ -561,7 +561,7 @@ private func storyReactionsValues(context: any AccountContextProtocol, peerId: P
             }
         }
         return topReactionsItems.filter { value in
-            if context.isPremium {
+            if forkEffectiveIsPremium(accountIsPremium: context.isPremium) {
                 return true
             } else {
                 if case .custom = value.content {
@@ -2611,7 +2611,7 @@ public enum StoryViewerLoomLibrary {
                 case .builtin:
                     self?.stageControl.stageView.like(reaction)
                 case let .custom(_, file):
-                    if let file = file, file.isPremiumEmoji, !context.isPremium {
+                    if let file = file, file.isPremiumEmoji, !forkEffectiveIsPremium(accountIsPremium: context.isPremium) {
                         showModalText(for: context.window, text: L.emojiPack.premiumAlert, callback: { _ in
                             AppActions.perform(.featureShowPremiumBoarding, context, (context.window, .premiumStickers, false, darkAppearance, nil))
                         })
@@ -2634,7 +2634,7 @@ public enum StoryViewerLoomLibrary {
                         self?.stageControl.stageView.playReaction(reaction)
                     case let .custom(fileId, file):
                         if let file = file, let text = file.customEmojiText {
-                            if file.isPremiumEmoji, !context.isPremium {
+                            if file.isPremiumEmoji, !forkEffectiveIsPremium(accountIsPremium: context.isPremium) {
                                 let premiumAction = interactions?.captureReplyAction()
                                 let premiumPresentation = analyticsContext.beginPresentation()
                                 showModalText(for: context.window, text: L.emojiPack.premiumAlert, callback: { _ in
@@ -2854,7 +2854,7 @@ public enum StoryViewerLoomLibrary {
                         }
 
                         if presentation.mediaCall == nil {
-                            if context.isPremium {
+                            if forkEffectiveIsPremium(accountIsPremium: context.isPremium) {
                                 let hq = self?.stageControl.stageView.storyContext?.stateValue?.slice?.additionalPeerData.preferHighQualityStories ?? false
                                 menu.addItem(ContextMenuItem(hq ? L.story.contextLowerQuality : L.story.contextIncreaseQuality, handler: {
                                     _ = updateBaseAppSettingsInteractively(accountManager: context.sharedContext.accountManager) {
@@ -2887,7 +2887,7 @@ public enum StoryViewerLoomLibrary {
 
                             if let resource = resource {
                                 menu.addItem(ContextMenuItem(L.story.myInputSaveMedia, handler: {
-                                    if context.isPremium {
+                                    if forkEffectiveIsPremium(accountIsPremium: context.isPremium) {
                                         saveAs(resource, account: context.account)
                                     } else {
                                         saveGalleryPremium()

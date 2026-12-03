@@ -1172,7 +1172,7 @@ public class ChatListController<Context: AccountContextProtocol> : PeersListCont
         
         
         let loomPreparation = loomRows?.preparation
-        let list: Signal<Void, NoError> = combineLatest(queue: prepareQueue, chatHistoryView, appearanceSignal, stateUpdater |> map(ChatListStateProjection.init) |> distinctUntilChanged, appNotificationSettings(accountManager: context.sharedContext.accountManager), additionalSettings(accountManager: context.sharedContext.accountManager), storyState, suspiciousSession, suggestions, birthdays, myBirthday, subState, appConfiguration, context.giftAuctionsManager.state, PendingChatRemovals.get(context).hiddenPeerIds) |> mapToQueue { [weak loomPreparation] value, appearance, state, inAppSettings, additionalSettings, storyState, suspiciousSession, suggestionsAndCrashReport, birthdays, myBirthday, missingBalanceState, appConfiguration, activeAuctions, pendingRemovals -> Signal<Void, NoError> in
+        let list: Signal<Void, NoError> = combineLatest(queue: prepareQueue, chatHistoryView, appearanceSignal, stateUpdater |> map(ChatListStateProjection.init) |> distinctUntilChanged, appNotificationSettings(accountManager: context.sharedContext.accountManager), additionalSettings(accountManager: context.sharedContext.accountManager), storyState, suspiciousSession, suggestions, birthdays, myBirthday, subState, appConfiguration, context.giftAuctionsManager.state, PendingChatRemovals.get(context).hiddenPeerIds, BannedChatRetention.changed) |> mapToQueue { [weak loomPreparation] value, appearance, state, inAppSettings, additionalSettings, storyState, suspiciousSession, suggestionsAndCrashReport, birthdays, myBirthday, missingBalanceState, appConfiguration, activeAuctions, pendingRemovals, keepsBannedChats -> Signal<Void, NoError> in
             let (suggestions, crashReportCard, aiAssistant, aiChats) = suggestionsAndCrashReport
                                 
             let filterData = value.1
@@ -1215,6 +1215,12 @@ public class ChatListController<Context: AccountContextProtocol> : PeersListCont
                     }
                     return false
                 })
+            }
+            if !keepsBannedChats, !state.mode.isSavedMessages {
+                prepare.removeAll { item, _ in
+                    guard case .chatList = item.id else { return false }
+                    return BannedChatRetention.isBanned(item.renderedPeer.chatMainPeer?._asPeer())
+                }
             }
             var mapped: [UIChatListEntry] = prepare.map { item in
                 let space: PeerActivitySpace

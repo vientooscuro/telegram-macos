@@ -8,6 +8,7 @@ public enum ForkMediaPreference: String, CaseIterable {
     case removeLinkPreviews
     case infiniteRecentStickers
     case keepStickerCache
+    case localPremium
     case roundVideoCountdown
     case roundVideoRecordAt60FPS
     case roundVideoMaximumQuality
@@ -19,8 +20,12 @@ public enum ForkMediaPreference: String, CaseIterable {
     private var key: String { "ForkMediaPreference." + rawValue }
 
     public var isEnabled: Bool {
-        get { UserDefaults.standard.bool(forKey: key) }
+        get { self == .localPremium ? ForkLocalPremiumPreference.isEnabled : UserDefaults.standard.bool(forKey: key) }
         nonmutating set {
+            if self == .localPremium {
+                ForkLocalPremiumPreference.isEnabled = newValue
+                return
+            }
             UserDefaults.standard.set(newValue, forKey: key)
             Self.apply()
         }
@@ -28,6 +33,7 @@ public enum ForkMediaPreference: String, CaseIterable {
 
     public static func apply() {
         ForkKeepStickerCacheSettings.enabled = Self.keepStickerCache.isEnabled
+        ForkKeepBannedChatsSettings.enabled = ForkChatDiagnosticPreference.keepBannedChats.isEnabled
         var state = ForkExtrasHotFlags.current
         state.hidePaidReactions = ForkChatDiagnosticPreference.hidePaidReactions.isEnabled
         state.hidePremiumStatuses = ForkChatDiagnosticPreference.hidePremiumStatuses.isEnabled

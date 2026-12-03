@@ -36,6 +36,7 @@ state chat = ["restriction": "", "canSchedule": true] from stickerPanel.chat()
 state released = false from stickerPanel.released()
 state topSection = "" from stickerPanel.topSection(offset)
 state isPremium = false from account.isPremium()
+state effectivePremium = false from stickerPanel.effectivePremium()
 
 func request() = category != nil ? category.request : lower(trim(query))
 func searching() = request() != ""
@@ -56,7 +57,7 @@ func tabIcon(tab) = tab.kind == "saved" ? (activeTab() == "saved" ? "icon.sticke
     : tab.kind == "recent" ? (activeTab() == "recent" ? "icon.stickerPanelRecentActive" : "icon.stickerPanelRecent")
     : featured.unread ? "icon.stickerPanelFeaturedUnread" : "icon.stickerPanelFeatured"
 func tabLabel(tab) = tab.kind == "saved" ? l10n("Stickers.Favorite") : tab.kind == "recent" ? l10n("Stickers.Recent") : tab.label
-func cellMenu(section, item) = mode != "common" || (item.premium && !isPremium) ? [] :
+func cellMenu(section, item) = mode != "common" || (item.premium && !effectivePremium) ? [] :
     ((section.kind == "saved" || section.kind == "recent") && item.set ? [["id": "viewSet", "title": l10n("Context.ViewStickerSet"), "icon": "menu_view_sticker_set"]] : [])
     + (section.installed && isFavorite(item.id)
         ? [["id": "unfavorite", "title": l10n("Chat.Context.RemoveFavoriteSticker"), "icon": "menu_remove_from_favorites", "destructive": true]]
@@ -182,7 +183,7 @@ on tapCell(section, item) {
 }
 
 on send(item, silent, schedule) {
-    if item.premium && !isPremium {
+    if item.premium && !effectivePremium {
         stickerPanel.premiumPreview(item.media)
     } else {
         stickerPanel.send(item.media, silent, schedule)
@@ -278,7 +279,7 @@ component StickerCell(section, item, column) {
         .onTap { emit("tapCell", section, item) }
         .onMenu { emit("cellMenu", section, item) }
         .onLongPress { stickerPanel.peek() }
-        .onDrag { if !item.premium || isPremium { stickerPanel.drag(item.media, ended) } }
+        .onDrag { if !item.premium || effectivePremium { stickerPanel.drag(item.media, ended) } }
 }
 
 component CreateTile(cell) {

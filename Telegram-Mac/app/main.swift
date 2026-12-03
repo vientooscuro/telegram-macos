@@ -41,6 +41,7 @@ if let profile = ApiEnvironment.isolatedTestProfile, let defaults = UserDefaults
 }
 #endif
 ForkMediaPreference.apply()
+ForkLocalPremiumPreference.apply()
 ForkAudioPreference.applyPlaybackFlags()
 _ = macOutgoingMessageProtection.swap { account, destination, messages in
     guard let check = RecentLoginCodeProtection.check(account: account, destination: destination, messages: messages) else { return nil }

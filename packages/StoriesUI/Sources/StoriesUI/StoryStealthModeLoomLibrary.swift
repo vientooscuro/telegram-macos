@@ -1,3 +1,4 @@
+import InAppSettings
 import InputDataUI
 import LoomCore
 import LoomTelegram
@@ -15,9 +16,9 @@ enum StoryStealthModeLoomLibrary {
             guard let context else { return {} }
             let configuration = context.engine.data.subscribe(TelegramEngine.EngineData.Item.Configuration.StoryConfigurationState())
             let accountPeer = getPeerView(peerId: context.peerId, postbox: context.account.postbox)
-            let disposable = combineLatest(queue: .mainQueue(), configuration, accountPeer).start(next: { [weak context] configuration, peer in
+            let disposable = combineLatest(queue: .mainQueue(), configuration, accountPeer, ForkLocalPremiumPreference.changed).start(next: { [weak context] configuration, peer, _ in
                 guard let context else { return }
-                let isPremium: Bool = peer?.isPremium ?? context.isPremium
+                let isPremium = forkEffectiveIsPremium(accountIsPremium: peer?.isPremium ?? context.isPremium)
                 let cooldownUntil: Value = configuration.stealthModeState.cooldownUntilTimestamp.map { .int(Int($0)) } ?? .null
                 update(.record(["isPremium": .bool(isPremium), "cooldownUntil": cooldownUntil, "timeDifference": .double(context.timeDifference)]))
             })

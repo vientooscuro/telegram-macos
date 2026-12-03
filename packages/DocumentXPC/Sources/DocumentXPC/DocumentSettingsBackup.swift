@@ -75,6 +75,7 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case removeLinkPreviews
     case infiniteRecentStickers
     case keepStickerCache
+    case localPremium
     case roundVideoCountdown
     case roundVideoRecordAt60FPS
     case roundVideoMaximumQuality
@@ -111,6 +112,9 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case hidePremiumStatuses
     case hideVerification
     case hidePrivateChatActivities
+    case hideBlockedMessages
+    case hidePhoneNumberInChatTitle
+    case keepBannedChats
     case exactLastSeen
     case relativeLastSeen
     case showsOfflineDot

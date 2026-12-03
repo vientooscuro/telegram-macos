@@ -3,6 +3,7 @@ import LoomTelegram
 import LoomUI
 import TGUIKit
 import Postbox
+import PhoneNumberUtils
 import TelegramCore
 import TelegramMedia
 import SwiftSignalKit
@@ -392,15 +393,21 @@ final class ChatHeaderBubblesView: View, InteractionContentViewProtocol {
 
     private var inputActivitiesWidth: CGFloat?
     private let activityVisibility = MetaDisposable()
+    private let blockedActivityVisibility = MetaDisposable()
     private var hidesPrivateChatActivities = ForkChatDiagnosticPreference.hidePrivateChatActivities.isEnabled
 
     private func updateInputActivities(width: CGFloat) {
         let supportsActivities = chatInteraction.mode != .scheduled && chatInteraction.mode != .pinned
         inputActivitiesWidth = inputActivities != nil && supportsActivities ? width : nil
-        if let inputActivities, supportsActivities,
-           PrivateChatActivityVisibility.showsIndicators(in: inputActivities.0, hidesPrivateChats: hidesPrivateChatActivities) {
+        let accountPeerId = chatInteraction.interactionContext.peerId
+        let visibleActivities = inputActivities.flatMap { peerId, entries -> (PeerId, [(Peer, PeerInputActivity)])? in
+            let visible = entries.filter { !BlockedPeerVisibility.hides($0.0.id, accountPeerId: accountPeerId) }
+            return visible.isEmpty ? nil : (peerId, visible)
+        }
+        if let visibleActivities, supportsActivities,
+           PrivateChatActivityVisibility.showsIndicators(in: visibleActivities.0, hidesPrivateChats: hidesPrivateChatActivities) {
             let textColor = theme.colors.accent
-            activities.update(with: inputActivities, for: width, theme: theme.activity(key: 4, foregroundColor: textColor, backgroundColor: .clear), layout: { [weak self] show in
+            activities.update(with: visibleActivities, for: width, theme: theme.activity(key: 4, foregroundColor: textColor, backgroundColor: .clear), layout: { [weak self] show in
                 guard let self else { return }
                 self.showActivities = show
                 if let view = self.activities.view {
@@ -518,6 +525,10 @@ final class ChatHeaderBubblesView: View, InteractionContentViewProtocol {
             self.needsLayout = true
         }))
 
+        blockedActivityVisibility.set((BlockedPeerVisibility.changed(accountPeerId: chatInteraction.interactionContext.peerId) |> deliverOnMainQueue).start(next: { [weak self] _ in
+            guard let self else { return }
+            self.updateInputActivities(width: self.inputActivitiesWidth ?? 0)
+        }))
         activityVisibility.set((PrivateChatActivityVisibility.changed |> deliverOnMainQueue).start(next: { [weak self] hidden in
             guard let self, self.hidesPrivateChatActivities != hidden else { return }
             self.hidesPrivateChatActivities = hidden
@@ -565,7 +576,8 @@ final class ChatHeaderBubblesView: View, InteractionContentViewProtocol {
             guard let self else { return }
             self.updateStatusText(presentation: self.chatInteraction.presentation)
         })
-        presenceFormatDisposable.set((ForkPresenceDisplay.changed |> deliverOnMainQueue).start(next: { [weak self] _ in
+        let phoneTitle = ForkChatDiagnosticPreference.changed |> map { $0.contains(.hidePhoneNumberInChatTitle) } |> distinctUntilChanged
+        presenceFormatDisposable.set((combineLatest(ForkPresenceDisplay.changed, phoneTitle) |> deliverOnMainQueue).start(next: { [weak self] _, _ in
             guard let self else { return }
             self.updateStatusText(presentation: self.chatInteraction.presentation)
         }))
@@ -1064,6 +1076,17 @@ final class ChatHeaderBubblesView: View, InteractionContentViewProtocol {
 
         var result = stringStatus(for: peerView, context: chatInteraction.interactionContext, theme: PeerStatusStringTheme(titleFont: .medium(.title), statusColor: theme.colors.grayText, highlightColor: theme.colors.accent), onlineMemberCount: counters.online, ignoreActivity: presentation.chatMode.isSavedMessagesThread || presentation.chatMode.customChatLink != nil || presentation.isMonoforum)
 
+        if chatInteraction.mode == .history,
+           let user = peerView.peers[peerView.peerId] as? TelegramUser,
+           user.id != chatInteraction.interactionContext.peerId, !user.id.isAnonymousSavedMessages,
+           let phone = ChatHeaderPhoneTitle.override(phone: user.phone,
+                                                     hasName: [user.firstName, user.lastName].contains { $0?.isEmpty == false },
+                                                     isContact: peerView.peerIsContact, isSupport: user.flags.contains(.isSupport),
+                                                     isBot: user.botInfo != nil,
+                                                     hidesPhone: ForkChatDiagnosticPreference.hidePhoneNumberInChatTitle.isEnabled) {
+            result = result.withUpdatedTitle(phone.isEmpty ? "" : formatPhoneNumber(context: chatInteraction.interactionContext, number: phone))
+        }
+
         if presentation.isMonoforum {
             if !presentation.monoforumTopics.isEmpty, presentation.chatLocation.threadId == nil {
                 result = result.withUpdatedStatus(L.chat.titleChats(presentation.monoforumTopics.count))
@@ -1265,6 +1288,7 @@ final class ChatHeaderBubblesView: View, InteractionContentViewProtocol {
     deinit {
         badgeVisibility.dispose()
         activityVisibility.dispose()
+        blockedActivityVisibility.dispose()
         presenceFormatDisposable.dispose()
         titleScramble?.ticker.invalidate()
         statusScramble?.ticker.invalidate()

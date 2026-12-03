@@ -1,4 +1,5 @@
 import Cocoa
+import InAppSettings
 import TGUIKit
 import Postbox
 import TelegramCore
@@ -27,6 +28,13 @@ func showEntertainmentSlowModeTooltip(_ slowMode: SlowMode, for view: NSView) {
 public enum StickerPackPreviewLoomLibrary {
     public static func make(context: any AccountContextProtocol, peerId: PeerId?, references: [StickerPackPreviewSource], source: StickerPackPreviewModalSource, analyticsContext: AnalyticsContext?, loadedPacks: [LoadedStickerPack]? = nil) -> (state: [String: Value], libraries: LoomLibraries, layers: LoomHostedLayerFactory) {
         let libraries = LoomLibraries([LoomTelegramLibraries.stickerPreview])
+        libraries.implementSource("stickerPreview.effectivePremium") { _, _, update in
+            let peer = getPeerView(peerId: context.peerId, postbox: context.account.postbox)
+            let disposable = (combineLatest(peer, ForkLocalPremiumPreference.changed) |> deliverOnMainQueue).start(next: { peer, _ in
+                update(.bool(forkEffectiveIsPremium(accountIsPremium: peer?.isPremium ?? context.isPremium)))
+            })
+            return { disposable.dispose() }
+        }
         let emoji = references.first.map {
             if case .emoji = $0 { return true }
             return false
@@ -83,7 +91,7 @@ public enum StickerPackPreviewLoomLibrary {
         }
         libraries.implementAction("stickerPreview.send") { args, call in
             guard let file = session.file(pack: args[1], id: args[2]), file.maskData == nil,
-                  !file.isPremiumSticker || context.isPremium,
+                  !file.isPremiumSticker || forkEffectiveIsPremium(accountIsPremium: context.isPremium),
                   let chat = AppActions.perform(.entertainmentCurrentChatInteraction, context) ?? nil else {
                 call.send(args[0].text, [.bool(false)])
                 return
@@ -108,7 +116,7 @@ public enum StickerPackPreviewLoomLibrary {
             startModalPreviewHandle(preview, window: window, context: context)
         }
         libraries.implementAction("stickerPreview.insertEmoji") { args, call in
-            guard let file = session.file(pack: args[1], id: args[2]), context.isPremium,
+            guard let file = session.file(pack: args[1], id: args[2]), forkEffectiveIsPremium(accountIsPremium: context.isPremium),
                   let chat = AppActions.perform(.entertainmentCurrentChatInteraction, context) ?? nil, chat.presentationIsNormalState else {
                 call.send(args[0].text, [.bool(false)])
                 return

@@ -6,12 +6,17 @@ struct ChatHistoryMessageFilter {
     enum Reason {
         case service
         case regex
+        case blocked
     }
 
     let hidesServiceMessages: Bool
     private let expressions: [NSRegularExpression]
+    private let blockedPeerIds: Set<PeerId>
+    private let accountPeerId: PeerId?
 
-    init(hidesServiceMessages: Bool, filtersIncomingMessages: Bool, ignoresCase: Bool, patterns: [String]) {
+    init(hidesServiceMessages: Bool, filtersIncomingMessages: Bool, ignoresCase: Bool, patterns: [String], blockedPeerIds: Set<PeerId> = [], accountPeerId: PeerId? = nil) {
+        self.blockedPeerIds = blockedPeerIds
+        self.accountPeerId = accountPeerId
         self.hidesServiceMessages = hidesServiceMessages
         let options: NSRegularExpression.Options = ignoresCase ? [.caseInsensitive] : []
         if filtersIncomingMessages {
@@ -25,11 +30,12 @@ struct ChatHistoryMessageFilter {
     }
 
     var isActive: Bool {
-        return hidesServiceMessages || !expressions.isEmpty
+        return hidesServiceMessages || !expressions.isEmpty || !blockedPeerIds.isEmpty
     }
 
     func reason(for original: Message) -> Reason? {
         let message = original.withAppliedEphemeralReplacementMessage()
+        if let authorId = message.author?.id, authorId != accountPeerId, blockedPeerIds.contains(authorId) { return .blocked }
         if hidesServiceMessages, message.media.contains(where: { media in
             guard let action = media as? TelegramMediaAction else { return false }
             return forkIsHideableServiceAction(action.action)

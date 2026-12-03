@@ -170,6 +170,7 @@ enum PeerMediaGroupMembersLoomLibrary {
                 showMore = limitPreview && (channel.isAdmin || !(data.membersHidden.knownValue?.value ?? false))
             }
 
+            rows.removeAll { BlockedPeerVisibility.hides($0.peer.id, accountPeerId: context.peerId) }
             images.update(rows.map(\.peer))
             var nextMembers: [PeerId: Member] = [:]
             nextMembers.reserveCapacity(rows.count)
@@ -569,7 +570,7 @@ enum PeerMediaGroupMembersLoomLibrary {
         libraries.implementSource("groupMembers.state") { _, _, update in
             let input = fixture ?? session.watch(editing: editing, profileTheme: profileTheme)
             let rankDisplay = ForkChatDiagnosticPreference.changed |> map { $0.contains(.showHiddenAdminBadges) } |> distinctUntilChanged
-            let disposable = (combineLatest(input, session.removal.get(), appearanceSignal, rankDisplay, ForkPresenceDisplay.changed) |> deliverOnMainQueue).start(next: { input, removing, appearance, _, _ in
+            let disposable = (combineLatest(input, session.removal.get(), appearanceSignal, rankDisplay, ForkPresenceDisplay.changed, BlockedPeerVisibility.changed(accountPeerId: context.peerId)) |> deliverOnMainQueue).start(next: { input, removing, appearance, _, _, _ in
                 update(session.record(input, removing: removing.union(fixtureRemoving), appearance: appearance))
             })
             return { disposable.dispose() }

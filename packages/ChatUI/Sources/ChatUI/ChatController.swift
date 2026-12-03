@@ -2204,9 +2204,9 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
             return hiddenChatsContext.visibility |> map { !$0.isPrivate && $0.isVisible(peerId) }
         }
         |> distinctUntilChanged
-        let historyFilters = LocalMessageFilterPreferences.changed
+        let historyFilters = combineLatest(LocalMessageFilterPreferences.changed, BlockedPeerVisibility.changed(accountPeerId: context.peerId))
         |> deliverOn(queue)
-        |> map { settings in
+        |> map { settings, blockedPeerIds in
             let allowsServiceFilter: Bool
             switch mode {
             case .history, .thread, .preview: allowsServiceFilter = true
@@ -2216,11 +2216,13 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
                 hidesServiceMessages: allowsServiceFilter && settings.hidesServiceMessages,
                 filtersIncomingMessages: settings.filtersIncomingMessages,
                 ignoresCase: settings.ignoresCase,
-                patterns: settings.patterns
+                patterns: settings.patterns,
+                blockedPeerIds: blockedPeerIds,
+                accountPeerId: context.peerId
             )
         }
         let diagnosticPreferences = ForkChatDiagnosticPreference.changed |> map {
-            $0.subtracting([.showGroupJoinDate, .exactLastSeen, .relativeLastSeen, .showsOfflineDot])
+            $0.subtracting([.showGroupJoinDate, .exactLastSeen, .relativeLastSeen, .showsOfflineDot, .hidePhoneNumberInChatTitle, .keepBannedChats])
         } |> distinctUntilChanged
         let historyTheme = coalescedOnMainTurn(combineLatest(queue: .mainQueue(), appearanceSignal, historyUiState, showsLocallyDeletedMessages, historyFilters, diagnosticPreferences))
         let historyOverlay: Signal<HistoryOverlay, NoError> = stateValue.get() |> filter { $0.presentationResolved } |> map { HistoryOverlay($0) } |> distinctUntilChanged
@@ -8085,7 +8087,15 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
             guard let `self` = self else {return}
             self.genericView.bubblesView.update(titlePeerView, story: uiState.storyState, counters: uiState.answersAndOnline, animated: animated)
             let peerView = postboxView as? PeerView
+            let previousPeerView = self.currentPeerView
             self.currentPeerView = peerView
+            if BannedChatRetention.shouldClose(previous: previousPeerView.flatMap { $0.peers[$0.peerId] },
+                                               current: peerView.flatMap { $0.peers[$0.peerId] },
+                                               keepsBannedChats: ForkChatDiagnosticPreference.keepBannedChats.isEnabled),
+               let navigationController = self.navigationController {
+                navigationController.removeImmediately(self)
+                return
+            }
             if firstTime, let peerView, let cachedData = peerView.cachedData as? CachedChannelData, cachedData.isNotAccessible {
                 context.account.viewTracker.forceUpdateCachedPeerData(peerId: peerView.peerId)
             }

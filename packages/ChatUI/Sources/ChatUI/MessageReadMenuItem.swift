@@ -1,5 +1,6 @@
 import ImageDecodeXPC
 import Foundation
+import InAppSettings
 import AppAnalytics
 import TelegramCore
 import SwiftSignalKit
@@ -152,7 +153,7 @@ public enum MessageReadMenuState {
         }
     }
     
-    public func photos(_ message: Message) -> [Peer] {
+    public func photos(_ message: Message, accountPeerId: PeerId) -> [Peer] {
         switch self {
         case .loading:
             return []
@@ -162,12 +163,12 @@ public enum MessageReadMenuState {
                 return []
             }
             if let reactions = reactions {
-                photos = Array(reactions.items.map { $0.peer._asPeer() }.prefix(3))
+                photos = Array(reactions.items.map { $0.peer._asPeer() }.filter { !BlockedPeerVisibility.hides($0.id, accountPeerId: accountPeerId) }.prefix(3))
             }
             if photos.isEmpty {
                 if photos.count < 3, let read = read {
                     let read = read.filter { read in
-                        return !photos.contains(where: { $0.id == read.id })
+                        return !BlockedPeerVisibility.hides(read.id, accountPeerId: accountPeerId) && !photos.contains(where: { $0.id == read.id })
                     }
                     photos += Array(read.prefix(3 - photos.count))
                 }
@@ -184,7 +185,7 @@ public enum MessageReadMenuState {
         }
     }
     
-    public var peers:[(Peer, MessageReaction.Reaction?, Int32?)] {
+    public func peers(accountPeerId: PeerId) -> [(Peer, MessageReaction.Reaction?, Int32?)] {
         switch self {
         case let .stats(read, readTimestamps, reactions, _):
             let readPeers = read ?? []
@@ -194,7 +195,7 @@ public enum MessageReadMenuState {
                     $0.0.id == value.0.id
                 })
             })
-            return reactionPeers + read
+            return (reactionPeers + read).filter { !BlockedPeerVisibility.hides($0.0.id, accountPeerId: accountPeerId) }
         default:
             return []
         }
@@ -319,7 +320,7 @@ public final class MessageReadMenuItem : ContextMenuItem {
         let isPrivate = message.id.peerId.namespace == Namespaces.Peer.CloudUser
         var accessoryWidth: CGFloat = 0
         if !isPrivate {
-            let ids: [PeerId]? = isLoading ? nil : (readState.isEmpty ? [] : readState.photos(message).map { $0.id })
+            let ids: [PeerId]? = isLoading ? nil : (readState.isEmpty ? [] : readState.photos(message, accountPeerId: self.context.peerId).map { $0.id })
             updateAvatars(ids, isLoading: isLoading)
             if let avatars, ids?.isEmpty != true {
                 let size = avatars.backingSize
@@ -382,7 +383,7 @@ public final class MessageReadMenuItem : ContextMenuItem {
             avatarsDisposable.set(nil)
             return
         }
-        let peers = readState.photos(message)
+        let peers = readState.photos(message, accountPeerId: self.context.peerId)
         guard !peers.isEmpty else {
             avatars = nil
             avatarsDisposable.set(nil)
@@ -447,7 +448,7 @@ public final class MessageReadMenuItem : ContextMenuItem {
                     return .stats(read: readStats?.peers.map { $0._asPeer() }, readTimestamps: readStats?.readTimestamps ?? [:], reactions: reactions, customFiles: customFiles)
                 }
             }
-        disposable.set(readStats.start(next: { [weak self] state in
+        disposable.set(combineLatest(readStats, BlockedPeerVisibility.changed(accountPeerId: context.peerId)).start(next: { [weak self] state, _ in
             self?.updateState(state)
         }))
     }
@@ -483,11 +484,12 @@ public final class MessageReadMenuItem : ContextMenuItem {
                 chatInteraction?.openInfo(peer.0.id, false, nil, nil)
             }, peer: peer.0, context: context, reaction: reaction, readTimestamp: peer.2, message: message, reactionValue: peer.1)
         }
-        var items = readState.peers.map {
+        let visiblePeers = readState.peers(accountPeerId: context.peerId)
+        var items = visiblePeers.map {
             makeItem($0)
         }
-        let hasReactions = readState.peers.contains(where: { $0.1 != nil })
-        let hasRead = readState.peers.contains(where: { $0.2 != nil })
+        let hasReactions = visiblePeers.contains(where: { $0.1 != nil })
+        let hasRead = visiblePeers.contains(where: { $0.2 != nil })
         if items.count > 1 || hasReactions || hasRead, message.id.peerId.namespace != Namespaces.Peer.CloudUser {
             let references: [StickerPackReference] = readState.emojiReferences.uniqueElements
             if !references.isEmpty {

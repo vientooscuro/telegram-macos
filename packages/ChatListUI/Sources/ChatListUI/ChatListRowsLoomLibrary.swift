@@ -681,7 +681,12 @@ enum ChatListLoomRows {
     }
 
     static func previewMediaItem(for name: String, account: Account, messages: (String) -> [Message]?) -> LoomMediaImages.Item? {
-        guard let match = matchingPreviewMedia(for: name, messages: messages) else { return nil }
+        guard let match = matchingPreviewMedia(for: name, messages: { row in
+            messages(row)?.filter { message in
+                guard message.flags.contains(.Incoming), let author = message.author?.id else { return true }
+                return !BlockedPeerVisibility.hides(author, accountPeerId: account.peerId)
+            }
+        }) else { return nil }
         return chatListMediaPreviewItem(account: account, message: match.message, media: match.media)
     }
 
@@ -720,7 +725,11 @@ enum ChatListLoomRows {
         if !isTopic, let stats = item.storyStats, stats.totalCount > 0, peer.id != context.peerId {
             ring = "chatlist-ring:\(stats.totalCount):\(stats.unseenCount):\(stats.hasUnseenCloseFriends ? 1 : 0)\(TelegramUtilsHooks.shared.peerIsForum(peer) ? "f" : "")\(live ? "l" : "")"
         }
-        let messages = item.messages.map { $0._asMessage() }
+        let rawMessages = item.messages.map { $0._asMessage() }
+        let messages = rawMessages.filter { message in
+            guard message.flags.contains(.Incoming), let author = message.author?.id else { return true }
+            return !BlockedPeerVisibility.hides(author, accountPeerId: context.peerId)
+        }
         let message = messages.first
         let isSecret = renderedPeer.peers[renderedPeer.peerId]?._asPeer() is TelegramSecretChat
         let colors = theme.colors
@@ -759,7 +768,7 @@ enum ChatListLoomRows {
         }
 
         var date = ""
-        if let message {
+        if let message = rawMessages.first {
             let timestamp = Int32(clamping: Int64(TimeInterval(message.timestamp) - context.timeDifference))
             date = dates?.format(timestamp) ?? DateUtils.string(forMessageListDate: timestamp)
         }
@@ -768,11 +777,11 @@ enum ChatListLoomRows {
         let closed = draft == nil && message != nil && closedTopic
         let state = closed ? "" : outgoingState(item: item, message: message, draft: draft, peer: peer, threadData: thread?.data, context: context)
 
-        let hasGram = chatListHasUnreadIncomingGramTransfer(messages, readState: item.readCounters, accountPeerId: context.peerId)
+        let hasGram = chatListHasUnreadIncomingGramTransfer(rawMessages, readState: item.readCounters, accountPeerId: context.peerId)
         let mention = item.hasUnseenMentions && !hasGram
         let reaction = item.hasUnseenReactions && !hasGram
         let poll = item.hasUnseenPollVotes && !hasGram
-        let badge = badgeText(item, messages: messages, context: context)
+        let badge = badgeText(item, messages: rawMessages, context: context)
         let badgeWidth = legacyBadgeWidth(badge)
         let miniApp = !isTopic && peer.botInfo?.flags.contains(.hasWebApp) == true && (item.readCounters?.count ?? 0) == 0 && !hasGram && context.layout != .minimisize
         let miniAppCaption = miniApp ? ChatListMiniAppCaption() : nil
@@ -932,7 +941,7 @@ enum ChatListLoomRows {
             tags = tagRecords(folderTags, availableWidth: tagWidthBudget, context: context)
         }
 
-        let visibleActivities = item.topForumTopicItems.isEmpty ? activities : []
+        let visibleActivities = item.topForumTopicItems.isEmpty ? activities.filter { !BlockedPeerVisibility.hides($0.peer.peer.id, accountPeerId: context.peerId) } : []
         let activity = activityRecord(visibleActivities, peerId: renderedPeer.peerId, colors: colors)
 
         var fields = LoomRecord(shape: chatRecordShape, values: [
@@ -1027,14 +1036,18 @@ enum ChatListLoomRows {
 
     static func peerlessRecord(_ entry: UIChatListEntry, key: String, groupId: EngineChatList.Group, context: any AccountContextProtocol) -> Value? {
         guard case let .chat(item, _, _, _, _, _, appearMode, hideContent, _, _, _, _) = entry else { return nil }
-        let messages = item.messages.map { $0._asMessage() }
+        let rawMessages = item.messages.map { $0._asMessage() }
+        let messages = rawMessages.filter { message in
+            guard message.flags.contains(.Incoming), let author = message.author?.id else { return true }
+            return !BlockedPeerVisibility.hides(author, accountPeerId: context.peerId)
+        }
         let message = messages.first
         var date = ""
-        if let message {
+        if let message = rawMessages.first {
             date = DateUtils.string(forMessageListDate: Int32(clamping: Int64(TimeInterval(message.timestamp) - context.timeDifference)))
         }
         let text = chatListText(account: context.account, for: message, messagesCount: messages.count, renderedPeer: item.renderedPeer, draft: item.draft, folder: false, applyUserName: false, isPremium: context.isPremium).previewPrefix(lines: 2).trimmed
-        let badge = badgeText(item, messages: messages, context: context)
+        let badge = badgeText(item, messages: rawMessages, context: context)
         let swipes = ChatListChromeLoomLibrary.swipeOptions(entry: entry, groupId: groupId, context: context)
         return .record([
             "id": .string(key), "kind": .string("chat"), "next": .string(""), "peerId": .string(String(item.renderedPeer.peerId.toInt64())), "avatar": .string(""),

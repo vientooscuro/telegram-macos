@@ -22,6 +22,9 @@ public enum ForkChatDiagnosticPreference: String, CaseIterable {
     case hidePremiumStatuses
     case hideVerification
     case hidePrivateChatActivities
+    case hideBlockedMessages
+    case hidePhoneNumberInChatTitle
+    case keepBannedChats
     case exactLastSeen
     case relativeLastSeen
     case showsOfflineDot
@@ -33,10 +36,12 @@ public enum ForkChatDiagnosticPreference: String, CaseIterable {
     private var key: String { "ForkChatDiagnosticPreference." + rawValue }
 
     public var isEnabled: Bool {
-        get { (UserDefaults.standard.object(forKey: key) as? Bool) ?? (self == .saveMedia) }
+        get { (UserDefaults.standard.object(forKey: key) as? Bool) ?? (self == .saveMedia || self == .keepBannedChats) }
         nonmutating set {
             UserDefaults.standard.set(newValue, forKey: key)
-            if self == .hidePaidReactions || self == .hidePremiumStatuses || self == .hideVerification { ForkMediaPreference.apply() }
+            if self == .hidePaidReactions || self == .hidePremiumStatuses || self == .hideVerification || self == .keepBannedChats {
+                ForkMediaPreference.apply()
+            }
             Self.enabledPreferences.set(Set(Self.allCases.filter(\.isEnabled)))
         }
     }

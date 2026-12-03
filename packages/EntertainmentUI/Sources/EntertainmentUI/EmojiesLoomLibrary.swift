@@ -369,6 +369,7 @@ final class EmojiesLoomSession {
         var isSelfChat: Bool = false
         var filterRevision: Int = 0
         var themeRevision: Int = 0
+        var localPremium: Bool = false
         var unicodeSegments: [EmojiSegment: [String]]? = nil
 
         static func ==(lhs: Snapshot, rhs: Snapshot) -> Bool {
@@ -410,6 +411,7 @@ final class EmojiesLoomSession {
                 && lhs.isSelfChat == rhs.isSelfChat
                 && lhs.filterRevision == rhs.filterRevision
                 && lhs.themeRevision == rhs.themeRevision
+                && lhs.localPremium == rhs.localPremium
                 && (lhs.unicodeSegments == nil) == (rhs.unicodeSegments == nil)
         }
 
@@ -429,6 +431,7 @@ final class EmojiesLoomSession {
             next.isSelfChat = isSelfChat
             next.filterRevision = filterRevision
             next.themeRevision = themeRevision
+            next.localPremium = localPremium
             next.unicodeSegments = unicodeSegments
             return next
         }
@@ -477,6 +480,7 @@ final class EmojiesLoomSession {
     private let dataDisposable = MetaDisposable()
     private let publishDisposable = MetaDisposable()
     private let themeDisposable = MetaDisposable()
+    private let localPremiumDisposable = MetaDisposable()
     private let emojiStatusAction = EmojiStatusMenuAction()
     private let scrollToOnNextTransaction = Atomic<StickerPackCollectionInfo?>(value: nil)
     private let scrollToOnNextAppear = Atomic<StickerPackCollectionInfo?>(value: nil)
@@ -544,6 +548,7 @@ final class EmojiesLoomSession {
         dataDisposable.dispose()
         publishDisposable.dispose()
         themeDisposable.dispose()
+        localPremiumDisposable.dispose()
         dataLifecycle.invalidate()
         emojiStatusAction.reset()
     }
@@ -782,7 +787,7 @@ final class EmojiesLoomSession {
         let phase: EntertainmentStickerDrag = ended ? .ended(point) : .moved(point)
         if kind == "unicode" {
             drag(.emoji(itemId), nil, phase)
-        } else if let item = lookupItem(itemId), context.isPremium || !item.isPremium {
+        } else if let item = lookupItem(itemId), forkEffectiveIsPremium(accountIsPremium: context.isPremium) || !item.isPremium {
             if let file = fileResolver.file(for: item) {
                 drag(.file(file), nil, phase)
             } else {
@@ -1314,6 +1319,13 @@ final class EmojiesLoomSession {
                 return current
             }
         }))
+        localPremiumDisposable.set((ForkLocalPremiumPreference.changed |> deliverOnMainQueue).start(next: { [weak self] enabled in
+            self?.mutateState { current in
+                var current = current
+                current.localPremium = enabled
+                return current
+            }
+        }))
         let disposable = (statePromise.get() |> deliverOnMainQueue).start(next: { [weak self] state in
             guard let self else { return }
             let value = self.buildOrPatchValue(from: state)
@@ -1334,6 +1346,7 @@ final class EmojiesLoomSession {
             self?.publishDisposable.set(nil)
             self?.dataDisposable.set(nil)
             self?.themeDisposable.set(nil)
+            self?.localPremiumDisposable.set(nil)
         }
     }
 
@@ -1509,7 +1522,7 @@ final class EmojiesLoomSession {
                         let resolve = recentResolver.resolve(postbox: postbox, namespace: namespace, ids: hasAnimatedRecent ? recent.animated : [], installed: skeleton.installed.map(\.id), lazyDelay: 1.0)
                         var initial: Signal<(token: Int, slices: [EmojiPanelFetchedSlice]), NoError> = .single((token: 0, slices: []))
                         if firstEmission.swap(false) {
-                            let refs = Self.initialWindowRefs(skeleton.installed, mode: mode, userPremium: context.isPremium, ignorePremium: ignorePremium)
+                            let refs = Self.initialWindowRefs(skeleton.installed, mode: mode, userPremium: forkEffectiveIsPremium(accountIsPremium: context.isPremium), ignorePremium: ignorePremium)
                             if !refs.isEmpty {
                                 let token = EmojiPanelWindowData.nextVersion()
                                 initial = store.initialFetch(refs, timeout: 0.3) |> map { (token: token, slices: $0) }
@@ -1783,7 +1796,7 @@ final class EmojiesLoomSession {
             guard let section = packLookup[packId], let total = section.count, let token = section.windowToken else { continue }
             let revealed = state.revealed[packId] == true
             let isPremium = (section.hasPremium ?? section.items.contains(where: { $0.isPremium })) && mode != .channelReactions && !section.groupEmojiPack && !ignorePremium
-            let collapsible = (isPremium && !context.isPremium) || !section.installed
+            let collapsible = (isPremium && !forkEffectiveIsPremium(accountIsPremium: context.isPremium)) || !section.installed
             let want = total > 1000 ? nil : EmojiPanelRowGeometry.wantedPrefix(count: total, perLine: perLine, collapsible: collapsible, revealed: revealed)
             let ref = EmojiPanelWindowRef(id: section.info.id, source: section.windowSource, token: token, want: want, count: total)
             if let last = refs.last, last.id == ref.id, !groups.isEmpty {
@@ -2050,8 +2063,8 @@ final class EmojiesLoomSession {
         let blackChrome = mode.isTransparent || state.isGlass
         let blackTag = blackChrome ? "black" : "plain"
         let themeTag = "\(state.themeRevision):\(theme.colors.isDark ? "d" : "l")"
-        let isPremium = state.peer?.peer.isPremium == true || ignorePremium
-        let userIsPremium = context.isPremium
+        let isPremium = forkEffectiveIsPremium(accountIsPremium: state.peer?.peer.isPremium == true) || ignorePremium
+        let userIsPremium = forkEffectiveIsPremium(accountIsPremium: context.isPremium)
 
         itemLookup.removeAll(keepingCapacity: true)
         itemColors.removeAll(keepingCapacity: true)
@@ -2547,7 +2560,7 @@ final class EmojiesLoomSession {
     private func buildReactionBuckets(state: Snapshot) -> (popular: [StickerPackItem], recent: [StickerPackItem], containsCustom: Bool) {
         let perline = 8
         let top = state.topReactionsItems.filter { value in
-            if context.isPremium || ignorePremium || mode == .defaultTags {
+            if forkEffectiveIsPremium(accountIsPremium: context.isPremium) || ignorePremium || mode == .defaultTags {
                 return true
             }
             return !value.content.reaction.emojiString.isEmpty

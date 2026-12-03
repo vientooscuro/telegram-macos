@@ -383,12 +383,14 @@ enum L {
         static var forceTouchReact: String { Localization.translate(key: "GeneralSettings.ForceTouch.React", hash: 0xda44358950c54ee7) }
         static var forceTouchReply: String { Localization.translate(key: "GeneralSettings.ForceTouch.Reply", hash: 0x70ee17a473ba6030) }
         static var hideAIButton: String { Localization.translate(key: "GeneralSettings.HideAIButton", hash: 0xeaee891ba08f037e) }
+        static var hideBlockedMessages: String { Localization.translate(key: "GeneralSettings.HideBlockedMessages", hash: 0xf75d6c17f9635be0) }
         static var hideChannelBottomButton: String { Localization.translate(key: "GeneralSettings.HideChannelBottomButton", hash: 0xd6b55603df898814) }
         static var hideEmptyReplyDrafts: String { Localization.translate(key: "GeneralSettings.HideEmptyReplyDrafts", hash: 0xe1793c477bede2ec) }
         static var hideFolderUnreadCount: String { Localization.translate(key: "GeneralSettings.HideFolderUnreadCount", hash: 0x8d342578a9ec829c) }
         static var hideGiftButton: String { Localization.translate(key: "GeneralSettings.HideGiftButton", hash: 0x550cfdb58fbb9be7) }
         static var hideGreetingSticker: String { Localization.translate(key: "GeneralSettings.HideGreetingSticker", hash: 0x6141dd3c490d1643) }
         static var hidePaidReactions: String { Localization.translate(key: "GeneralSettings.HidePaidReactions", hash: 0x2ab4b4285208af23) }
+        static var hidePhoneNumberInChatTitle: String { Localization.translate(key: "GeneralSettings.HidePhoneNumberInChatTitle", hash: 0xab6a38000b5a1d56) }
         static var hidePremiumStatuses: String { Localization.translate(key: "GeneralSettings.HidePremiumStatuses", hash: 0x94bea33e5e5c49ae) }
         static var hidePrivateChatActivities: String { Localization.translate(key: "GeneralSettings.HidePrivateChatActivities", hash: 0x01add0b75d18fb2b) }
         static var hideRichTextEditor: String { Localization.translate(key: "GeneralSettings.HideRichTextEditor", hash: 0x23ff8bad102be3d3) }
@@ -400,9 +402,12 @@ enum L {
         static var inputSettings: String { Localization.translate(key: "GeneralSettings.InputSettings", hash: 0x995df200177f685c) }
         static var interfaceHeader: String { Localization.translate(key: "GeneralSettings.InterfaceHeader", hash: 0xc4d9c8ae1f2da7a1) }
         static var jumpToStartInChatMenu: String { Localization.translate(key: "GeneralSettings.JumpToStartInChatMenu", hash: 0x3bc005ffe2ab65f3) }
+        static var keepBannedChats: String { Localization.translate(key: "GeneralSettings.KeepBannedChats", hash: 0x972a824f8fdb77af) }
         static var keepStickerCache: String { Localization.translate(key: "GeneralSettings.KeepStickerCache", hash: 0x1978f1e0dcbc5ef6) }
         static var keepStickerCacheInfo: String { Localization.translate(key: "GeneralSettings.KeepStickerCache.Info", hash: 0x082e16b4238d5ded) }
         static var liteMode: String { Localization.translate(key: "GeneralSettings.LiteMode", hash: 0x813d985a800468e9) }
+        static var localPremium: String { Localization.translate(key: "GeneralSettings.LocalPremium", hash: 0x2991598b2b2ac276) }
+        static var localPremiumInfo: String { Localization.translate(key: "GeneralSettings.LocalPremium.Info", hash: 0x88786cb22a625fea) }
         static var mentionAvatars: String { Localization.translate(key: "GeneralSettings.MentionAvatars", hash: 0xb7c8c53c167973d2) }
         static var messageBookmarks: String { Localization.translate(key: "GeneralSettings.MessageBookmarks", hash: 0x64f34f8ad49d1281) }
         static var parallelDownloads: String { Localization.translate(key: "GeneralSettings.ParallelDownloads", hash: 0x272c8fadce536e4e) }
