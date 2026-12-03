@@ -200,6 +200,8 @@ enum L {
         static var confirmReportSpamGroup: String { Localization.translate(key: "Chat.Confirm.ReportSpam.Group", hash: 0xe2536e260c2b2da3) }
         static var confirmReportSpamHeader: String { Localization.translate(key: "Chat.Confirm.ReportSpam.Header", hash: 0x3899544aca96051d) }
         static var confirmReportSpamUser: String { Localization.translate(key: "Chat.Confirm.ReportSpamUser", hash: 0xe1c10e89fed2cb6c) }
+        static var confirmUnjoinedReaction: String { Localization.translate(key: "Chat.ConfirmUnjoinedReaction", hash: 0xe344a837c54da414) }
+        static var confirmUnjoinedReactionAction: String { Localization.translate(key: "Chat.ConfirmUnjoinedReactionAction", hash: 0xf6d271f0b16770f8) }
         static var confirmUnpin: String { Localization.translate(key: "Chat.Confirm.Unpin", hash: 0xba0f7e913e4f14b6) }
         static var confirmUnpinHeader: String { Localization.translate(key: "Chat.Confirm.Unpin.Header", hash: 0xf5634bbebf2f1287) }
         static var confirmUnpinOK: String { Localization.translate(key: "Chat.Confirm.Unpin.OK", hash: 0x8bb9d81012309045) }

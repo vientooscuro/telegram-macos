@@ -11227,6 +11227,11 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
             return takeTableItem?(msgId)
         })
         super.init(context)
+        self.chatInteraction.reactionContextIsVisible = { [weak self] messageId in
+            guard let self, self.isAnalyticsVisible, self.isLoaded(), self.navigationController?.controller === self,
+                  self.window?.isVisible == true else { return false }
+            return self.historyView?.originalView?.entries.contains(where: { $0.message.id == messageId }) == true
+        }
         if let peerId = chatInteraction.alwaysUseAIEditorPeerId {
             alwaysUseAISettingsDisposable.set((ChatAIEditorSettings.observe(engine: context.engine, peerId: peerId)
                 |> deliverOnMainQueue).start(next: { [weak self] settings in

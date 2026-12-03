@@ -67,7 +67,14 @@ enum ChatCompactReactions {
                                    renderType: isList ? .list : .bubble, currentTag: currentTag, isIncoming: isIncoming, isOutOfBounds: isOutOfBounds,
                                    hasWallpaper: presentation.hasWallpaper,
                                    stateOverlayTextColor: stateOverlayTextColor ?? (isList ? presentation.colors.grayText : presentation.chat.grayText(isIncoming, true)),
-                                   canSendReactions: permission, sendStars: {
+                                   canSendReactions: permission, confirmReaction: { [weak chatInteraction] value, isRemoving, send in
+            guard let chatInteraction else { return true }
+            return ChatHistoryRowActions.confirmUnjoinedReactionIfNeeded(message: message, reaction: value, isRemoving: isRemoving, interaction: chatInteraction, send: { [weak chatInteraction] current in
+                guard let chatInteraction else { return }
+                chatInteraction.readOnGhostInteraction()
+                send(current)
+            })
+        }, sendStars: {
             reactionMessageAction { current in
                 context.reactions.sendStarsReaction(current.id, count: 1)
             }

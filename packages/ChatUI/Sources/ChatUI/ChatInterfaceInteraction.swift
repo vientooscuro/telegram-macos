@@ -66,6 +66,8 @@ public struct ChatPresentationUpdate: Equatable {
 public final class ChatInteraction: NSObject {
 
     public var hidesCustomHeaderActions = false
+    var reactionConfirmationToken: UUID?
+    var reactionContextIsVisible: (MessageId) -> Bool = { _ in false }
     public var assistantLayout = false
     public var hiddenChatsFloor: Int32?
 

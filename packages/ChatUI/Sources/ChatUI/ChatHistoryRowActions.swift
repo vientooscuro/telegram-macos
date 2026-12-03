@@ -264,6 +264,12 @@ extension ChatHistoryRowActions {
             if context.isFrozen {
                 AppActions.perform(.chatInterfaceFreezeAlert, context)
             } else {
+                if confirmUnjoinedReactionIfNeeded(message: message, reaction: reaction, isRemoving: isRemoving, interaction: chatInteraction, send: { [weak chatInteraction] current in
+                    guard let chatInteraction else { return }
+                    chatInteraction.readOnGhostInteraction()
+                    chatAnalyticsReact(reaction, message: current, isTags: false, via: .click)
+                    context.reactions.react(current.id, reaction: reaction, values: ChatHistoryUIHooks.shared.messageNewReactions(current, reaction.toUpdate(), false))
+                }) { return false }
                 chatInteraction.readOnGhostInteraction()
                 chatAnalyticsReact(reaction, message: message, isTags: context.peerId == message.id.peerId, via: .click)
                 context.reactions.react(messageId, reaction: reaction, values: ChatHistoryUIHooks.shared.messageNewReactions(message, reaction.toUpdate(), context.peerId == message.id.peerId))
@@ -469,6 +475,12 @@ extension ChatHistoryRowActions {
                     guard let current = messages.first else { return }
                     let isRemoving = value.reaction != .stars && current.effectiveReactions(isTags: isTags)?.contains(where: { $0.value == value.reaction && $0.isSelected }) == true
                     guard isTags || isRemoving || reactionPermission() else { return }
+                    if confirmUnjoinedReactionIfNeeded(message: current, reaction: value.reaction, isRemoving: isRemoving, interaction: chatInteraction, send: { [weak chatInteraction] confirmed in
+                        guard let chatInteraction else { return }
+                        chatInteraction.readOnGhostInteraction()
+                        let updated = ChatHistoryUIHooks.shared.messageNewReactions(confirmed, value, false)
+                        context.reactions.react(messageId, reaction: value.reaction, values: updated, fromRect: fromRect, storeAsRecentlyUsed: true, isLarge: isLarge)
+                    }) { return }
                     if !isTags { chatInteraction.readOnGhostInteraction() }
                     let updated = ChatHistoryUIHooks.shared.messageNewReactions(current, value, isTags)
                     context.reactions.react(messageId, reaction: value.reaction, values: updated, fromRect: fromRect, storeAsRecentlyUsed: true, isLarge: isLarge)

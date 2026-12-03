@@ -77,6 +77,7 @@ enum L {
     }
 
     enum appearance {
+        static var confirmReactionsInUnjoinedChats: String { Localization.translate(key: "GeneralSettings.ConfirmReactionsInUnjoinedChats", hash: 0xbb2b076e93d42f97) }
         static var confirmRemoveOK: String { Localization.translate(key: "Appearance.Confirm.RemoveOK", hash: 0x5aea9878ed6790c6) }
         static var confirmRemoveText: String { Localization.translate(key: "Appearance.Confirm.RemoveText", hash: 0x9332b0aba750169d) }
         static var confirmRemoveTitle: String { Localization.translate(key: "Appearance.Confirm.RemoveTitle", hash: 0x17d25a035d418523) }
