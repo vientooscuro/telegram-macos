@@ -422,6 +422,21 @@ final class DocumentSession: NSObject, DocumentServiceXPC {
         }
     }
 
+    func parseSavedMessagesFile(_ file: FileHandle, offset: Int64, expected: Data?, request: Int64, reply: @escaping (Data?) -> Void) {
+        guard expected == nil || expected!.count <= 2048 else { reply(nil); return }
+        let identity = expected.flatMap { DocumentWire.decode(DocumentStickerJSONLIdentity.self, data: $0) }
+        guard expected == nil || identity != nil else { reply(nil); return }
+        perform(request: request, reply: reply) { [self, file] in
+            let result = try? DocumentSavedMessagesFileParser.parse(fd: file.fileDescriptor, offset: offset, expected: identity, cancelled: {
+                self.lock.lock()
+                defer { self.lock.unlock() }
+                return self.cancelled || self.invalidated || self.active != request
+            })
+            guard let result, let bytes = DocumentWire.encode(result), bytes.count <= DocumentSavedMessagesFileLimits.maximumReplyBytes else { return nil }
+            return bytes
+        }
+    }
+
     func parseStickerJSONL(_ file: FileHandle, offset: Int64, expected: Data?, request: Int64, reply: @escaping (Data?) -> Void) {
         guard expected == nil || expected!.count <= 2048 else { reply(nil); return }
         let identity = expected.flatMap { DocumentWire.decode(DocumentStickerJSONLIdentity.self, data: $0) }

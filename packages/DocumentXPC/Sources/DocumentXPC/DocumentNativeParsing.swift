@@ -19,6 +19,7 @@ public enum DocumentNativeKind: Int32 {
     case stickerShardPart
     case stickerPageManifest
     case relayProvisioning
+    case savedMessagesBackup
 }
 
 public struct DocumentContact: Codable {

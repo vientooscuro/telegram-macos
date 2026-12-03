@@ -1,0 +1,114 @@
+@testable import DocumentServer
+import DocumentXPC
+import Foundation
+import XCTest
+
+final class DocumentSavedMessagesBackupTests: XCTestCase {
+    private func parse(_ records: [[String: Any]]) throws -> DocumentSavedMessagesBackup? {
+        let data = try JSONSerialization.data(withJSONObject: records)
+        guard let output = DocumentNativeParser.parse(data: data, kind: DocumentNativeKind.savedMessagesBackup.rawValue, surface: nil) else { return nil }
+        return try JSONDecoder().decode(DocumentSavedMessagesBackup.self, from: output)
+    }
+
+    private func record(_ id: String, account: Int64, kind: String) -> [String: Any] {
+        ["id": id, "accountPeerId": account, "peerId": Int64(-123), "messageId": 42, "namespace": 0, "date": 1000, "authorName": "Маша", "text": "Текст", "kind": kind, "savedAt": 1100, "topicId": 0]
+    }
+
+    func testPreservesAccountsVersionsAndAttachmentMetadata() throws {
+        var deleted = record("a", account: 7, kind: "deleted")
+        deleted["mediaPath"] = "/var/mobile/Containers/Data/Application/id/Saved Attachments/a.png"
+        deleted["mediaKind"] = "photo"
+        deleted["mediaWidth"] = 1920
+        deleted["mediaHeight"] = 1080
+        deleted["mediaDuration"] = 2.5
+        let edited = record("b", account: 9, kind: "edited")
+        let result = try XCTUnwrap(parse([deleted, edited]))
+        XCTAssertTrue(result.isValid)
+        XCTAssertEqual(result.records.map(\.accountPeerId), [7, 9])
+        XCTAssertEqual(result.records.map(\.kind), [.deleted, .edited])
+        XCTAssertEqual(result.records[0].attachmentName, "a.png")
+        XCTAssertEqual(result.records[0].mediaKind, .photo)
+        XCTAssertEqual(result.records[0].mediaWidth, 1920)
+        XCTAssertEqual(result.records[0].mediaDuration, 2.5)
+        XCTAssertNil(result.records[1].attachmentName)
+    }
+
+    func testRejectsInvalidOrAmbiguousAttachmentPaths() throws {
+        for path in ["..", "/folder/..", "/folder/", "x\\y", "/folder/hi\u{0}.png", "/folder/."] {
+            var value = record("a", account: 7, kind: "deleted")
+            value["mediaPath"] = path
+            XCTAssertNil(try parse([value]), path)
+        }
+    }
+
+    func testRejectsMalformedRecordWithoutDroppingIt() throws {
+        var value = record("a", account: 7, kind: "deleted")
+        value["kind"] = "unknown"
+        XCTAssertNil(try parse([record("b", account: 7, kind: "edited"), value]))
+        value["kind"] = "deleted"
+        value["text"] = String(repeating: "x", count: DocumentSavedMessagesBackup.maximumTextBytes + 1)
+        XCTAssertNil(try parse([value]))
+    }
+
+    func testRejectsInvalidReplyAndOversizedInput() throws {
+        let data = Data(repeating: 32, count: DocumentSavedMessagesBackup.maximumInputBytes + 1)
+        XCTAssertNil(DocumentNativeParser.parse(data: data, kind: DocumentNativeKind.savedMessagesBackup.rawValue, surface: nil))
+        var value = record("a", account: 7, kind: "deleted")
+        value["mediaPath"] = "/folder/safe.png"
+        let backup = try XCTUnwrap(parse([value]))
+        let encoded = try JSONEncoder().encode(backup)
+        let forged = Data(String(decoding: encoded, as: UTF8.self).replacingOccurrences(of: "safe.png", with: "../unsafe").utf8)
+        let decoded = try JSONDecoder().decode(DocumentSavedMessagesBackup.self, from: forged)
+        XCTAssertFalse(decoded.isValid)
+    }
+    func testFilePagesPreserveEveryRecordAndRejectChanges() throws {
+        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString)
+        XCTAssertTrue(FileManager.default.createFile(atPath: url.path, contents: nil))
+        let file = try FileHandle(forUpdating: url)
+        defer { try? file.close(); try? FileManager.default.removeItem(at: url) }
+        var value = record("a", account: 7, kind: "deleted")
+        value["text"] = String(repeating: "x", count: 24_000)
+        let encoded = try JSONSerialization.data(withJSONObject: value)
+        file.write(Data("[".utf8))
+        for index in 0..<300 {
+            if index > 0 { file.write(Data(",".utf8)) }
+            file.write(encoded)
+        }
+        file.write(Data("]".utf8))
+        let size = try file.seekToEnd()
+        var offset: Int64 = 0
+        var identity: DocumentStickerJSONLIdentity?
+        var count = 0
+        var first: DocumentSavedMessagesFilePage?
+        repeat {
+            let page = try DocumentSavedMessagesFileParser.parse(fd: file.fileDescriptor, offset: offset, expected: identity, cancelled: { false })
+            if first == nil { first = page }
+            XCTAssertTrue(page.isValid)
+            XCTAssertGreaterThan(page.nextOffset, offset)
+            identity = page.identity
+            count += page.records.count
+            offset = page.nextOffset
+            if page.complete { break }
+        } while true
+        XCTAssertEqual(count, 300)
+        XCTAssertEqual(offset, Int64(size))
+        let firstPage = try XCTUnwrap(first)
+        XCTAssertFalse(firstPage.complete)
+        file.write(Data("x".utf8))
+        XCTAssertThrowsError(try DocumentSavedMessagesFileParser.parse(fd: file.fileDescriptor, offset: firstPage.nextOffset, expected: firstPage.identity, cancelled: { false }))
+    }
+
+    func testFileRejectsTrailingCommaAndRequiresIdentityForContinuation() throws {
+        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString)
+        let encoded = try JSONSerialization.data(withJSONObject: record("a", account: 7, kind: "edited"))
+        var data = Data("[".utf8)
+        data.append(encoded)
+        data.append(Data(",]".utf8))
+        try data.write(to: url)
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close(); try? FileManager.default.removeItem(at: url) }
+        XCTAssertThrowsError(try DocumentSavedMessagesFileParser.parse(fd: file.fileDescriptor, offset: 0, expected: nil, cancelled: { false }))
+        XCTAssertThrowsError(try DocumentSavedMessagesFileParser.parse(fd: file.fileDescriptor, offset: 1, expected: nil, cancelled: { false }))
+    }
+
+}
