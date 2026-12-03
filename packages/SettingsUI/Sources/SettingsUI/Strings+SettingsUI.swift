@@ -428,6 +428,7 @@ enum L {
         static var hideAIButton: String { Localization.translate(key: "GeneralSettings.HideAIButton", hash: 0xeaee891ba08f037e) }
         static var hideAllChats: String { Localization.translate(key: "GeneralSettings.HideAllChats", hash: 0x4762d5dff5d4335e) }
         static var hideArchive: String { Localization.translate(key: "GeneralSettings.HideArchive", hash: 0x9be302cdc5d7c501) }
+        static var hideBirthdayNotifications: String { Localization.translate(key: "GeneralSettings.HideBirthdayNotifications", hash: 0xe8f00dc14681e93b) }
         static var hideBlockedMessages: String { Localization.translate(key: "GeneralSettings.HideBlockedMessages", hash: 0xf75d6c17f9635be0) }
         static var hideBotAutomation: String { Localization.translate(key: "GeneralSettings.HideBotAutomation", hash: 0x9e9c62058c2223ae) }
         static var hideChannelBottomButton: String { Localization.translate(key: "GeneralSettings.HideChannelBottomButton", hash: 0xd6b55603df898814) }

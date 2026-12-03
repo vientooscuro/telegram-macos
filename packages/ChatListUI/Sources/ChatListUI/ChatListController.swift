@@ -1165,6 +1165,8 @@ public class ChatListController<Context: AccountContextProtocol> : PeersListCont
             }
         }
         
+        let birthdayState = combineLatest(birthdays, ForkChatDiagnosticPreference.changed |> map { $0.contains(.hideBirthdayNotifications) } |> distinctUntilChanged)
+
         let myBirthday = context.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.Birthday(id: context.peerId))
         
         let subState: Signal<StarsSubscriptionsContext.State?, NoError>
@@ -1182,8 +1184,9 @@ public class ChatListController<Context: AccountContextProtocol> : PeersListCont
         
         
         let loomPreparation = loomRows?.preparation
-        let list: Signal<Void, NoError> = combineLatest(queue: prepareQueue, chatHistoryView, appearanceSignal, stateUpdater |> map(ChatListStateProjection.init) |> distinctUntilChanged, appNotificationSettings(accountManager: context.sharedContext.accountManager), additionalSettings(accountManager: context.sharedContext.accountManager), storyState, suspiciousSession, suggestions, birthdays, myBirthday, subState, appConfiguration, context.giftAuctionsManager.state, PendingChatRemovals.get(context).hiddenPeerIds, BannedChatRetention.changed) |> mapToQueue { [weak loomPreparation] value, appearance, state, inAppSettings, additionalSettings, storyState, suspiciousSession, suggestionsAndCrashReport, birthdays, myBirthday, missingBalanceState, appConfiguration, activeAuctions, pendingRemovals, keepsBannedChats -> Signal<Void, NoError> in
+        let list: Signal<Void, NoError> = combineLatest(queue: prepareQueue, chatHistoryView, appearanceSignal, stateUpdater |> map(ChatListStateProjection.init) |> distinctUntilChanged, appNotificationSettings(accountManager: context.sharedContext.accountManager), additionalSettings(accountManager: context.sharedContext.accountManager), storyState, suspiciousSession, suggestions, birthdayState, myBirthday, subState, appConfiguration, context.giftAuctionsManager.state, PendingChatRemovals.get(context).hiddenPeerIds, BannedChatRetention.changed) |> mapToQueue { [weak loomPreparation] value, appearance, state, inAppSettings, additionalSettings, storyState, suspiciousSession, suggestionsAndCrashReport, birthdayState, myBirthday, missingBalanceState, appConfiguration, activeAuctions, pendingRemovals, keepsBannedChats -> Signal<Void, NoError> in
             let (suggestions, crashReportCard, aiAssistant, aiChats) = suggestionsAndCrashReport
+            let (birthdays, hideBirthdayNotifications) = birthdayState
                                 
             let filterData = value.1
             guard filterData.filter == state.filterData.filter else { return .complete() }
@@ -1349,7 +1352,7 @@ public class ChatListController<Context: AccountContextProtocol> : PeersListCont
                 }
             }
                         
-            if state.mode == .plain, !update.list.hasLater, state.splitState != .minimisize, state.filterData.filter == .allChats, state.forumPeer == nil {
+            if state.mode == .plain, !update.list.hasLater, state.splitState != .minimisize, state.filterData.filter == .allChats, state.forumPeer == nil, BirthdayNoticePolicy.show(hidden: hideBirthdayNotifications, setupSuggested: suggestions.contains(.setupBirthday), hasOwnBirthday: myBirthday != nil, hasContactBirthdays: !birthdays.isEmpty) {
                 if suggestions.contains(.setupBirthday), myBirthday == nil {
                     additionItems.append(.birthdays([]))
                 } else {
