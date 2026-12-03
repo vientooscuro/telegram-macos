@@ -45,4 +45,24 @@ blockedReader.start { result in
     blocked.signal()
 }
 precondition(blocked.wait(timeout: .now() + 5) == .success)
+let requested = DispatchSemaphore(value: 0)
+let cancelled = DispatchSemaphore(value: 0)
+var lateReply: ((DocumentSavedMessagesFilePage?) -> Void)?
+var cancellationCallbacks = 0
+let cancelledReader = LocalMessageArchiveReader(stage: LocalMessageRestoreStage(account: 1), file: .standardInput, callbackQueue: callbackQueue, isAllowed: { true }, parse: { _, _, _, _, reply in
+    lateReply = reply
+    requested.signal()
+    return DocumentCancellation()
+})
+cancelledReader.start { result in
+    if case .failure(LocalMessageArchiveReader.Failure.cancelled) = result {} else { fatalError("cancellation was not reported") }
+    cancellationCallbacks += 1
+    cancelled.signal()
+}
+precondition(requested.wait(timeout: .now() + 5) == .success)
+cancelledReader.cancel()
+precondition(cancelled.wait(timeout: .now() + 5) == .success)
+lateReply?(page)
+callbackQueue.sync {}
+precondition(cancellationCallbacks == 1)
 print("local message archive adapter tests passed")
