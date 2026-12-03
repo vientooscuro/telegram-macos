@@ -79,6 +79,7 @@ let package = Package(
             dependencies: [
                 "SettingsUI",
                 "AccountResetSupport",
+                .product(name: "DocumentXPC", package: "DocumentXPC"),
                 .product(name: "SharedCore", package: "SharedCore"),
                 .product(name: "TelegramContext", package: "TelegramContext"),
                 .product(name: "AppAnalytics", package: "AppAnalytics"),
