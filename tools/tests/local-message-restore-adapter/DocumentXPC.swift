@@ -4,7 +4,7 @@ public enum DocumentSavedMessageMediaKind: String { case photo, sticker, animate
 public enum DocumentSavedMessagesCursorState: Int32 { case start, firstRecordOrEnd, record, afterRecord, trailing }
 public struct DocumentStickerJSONLIdentity {
     public let device: UInt64 = 1, inode: UInt64 = 2, size: Int64 = 42, modifiedSeconds: Int64 = 3, modifiedNanoseconds: Int64 = 4, changedSeconds: Int64 = 5, changedNanoseconds: Int64 = 6
-    public init() {}
+    public init(device: UInt64 = 1, inode: UInt64 = 2, size: Int64 = 42, modifiedSeconds: Int64 = 3, modifiedNanoseconds: Int64 = 4, changedSeconds: Int64 = 5, changedNanoseconds: Int64 = 6) {}
 }
 public struct Record {
     public let id: String = "event", accountPeerId: Int64, peerId: Int64 = 7, messageId: Int32 = 8, namespace: Int32 = 9, date: Int32 = 10, authorId: Int64? = 11, authorName: String = "author", text: String = "text", kind: DocumentSavedMessageKind = .edited, savedAt: Int32 = 12, topicId: Int64 = 13, attachmentName: String? = "asset.jpg", mediaKind: DocumentSavedMessageMediaKind? = .photo, mediaMimeType: String? = "image/jpeg", mediaEmoji: String? = "e", mediaWidth: Int32? = 14, mediaHeight: Int32? = 15, mediaDuration: Double? = 16, isSyntheticText: Bool

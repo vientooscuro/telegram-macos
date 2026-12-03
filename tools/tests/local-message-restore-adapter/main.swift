@@ -38,6 +38,37 @@ reader.start { result in
     finished.signal()
 }
 precondition(finished.wait(timeout: .now() + 5) == .success && calls == 2)
+let resumedFinished = DispatchSemaphore(value: 0)
+let resumedStage = LocalMessageRestoreStage(account: 1)
+resumedStage.resumeOffset = 20
+let resumedReader = LocalMessageArchiveReader(stage: resumedStage, file: .standardInput, callbackQueue: callbackQueue, isAllowed: { true }, parse: { _, offset, identity, continuation, reply in
+    precondition(offset == 20 && identity?.inode == 2 && continuation == .record)
+    reply(page)
+    return DocumentCancellation()
+})
+resumedReader.start { result in
+    if case .success = result {} else { fatalError("resume failed") }
+    resumedFinished.signal()
+}
+precondition(resumedFinished.wait(timeout: .now() + 5) == .success)
+let retainedRequested = DispatchSemaphore(value: 0)
+let retainedFinished = DispatchSemaphore(value: 0)
+var retainedReply: ((DocumentSavedMessagesFilePage?) -> Void)?
+var retainedReader: LocalMessageArchiveReader? = LocalMessageArchiveReader(stage: LocalMessageRestoreStage(account: 1), file: .standardInput, callbackQueue: callbackQueue, isAllowed: { true }, parse: { _, _, _, _, reply in
+    retainedReply = reply
+    retainedRequested.signal()
+    return DocumentCancellation()
+})
+weak var weakReader = retainedReader
+retainedReader!.start { result in
+    if case .success = result {} else { fatalError("retained reader failed") }
+    retainedFinished.signal()
+}
+precondition(retainedRequested.wait(timeout: .now() + 5) == .success)
+retainedReader = nil
+precondition(weakReader != nil)
+retainedReply?(page)
+precondition(retainedFinished.wait(timeout: .now() + 5) == .success)
 let blocked = DispatchSemaphore(value: 0)
 let blockedReader = LocalMessageArchiveReader(stage: LocalMessageRestoreStage(account: 1), file: .standardInput, callbackQueue: callbackQueue, isAllowed: { false }, parse: { _, _, _, _, _ in fatalError("unexpected parser call") })
 blockedReader.start { result in

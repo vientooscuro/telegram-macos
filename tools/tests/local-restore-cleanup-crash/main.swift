@@ -101,4 +101,27 @@ try Data(unknownStage.lastPathComponent.utf8).write(to: unknownStage.appendingPa
 try foreign.write(to: unknownStage.appendingPathComponent("unexpected"))
 try check(LocalMessageRestoreRecovery.recover(stageDirectory: unknownStage, stagingRoot: root, targetDirectory: target, deleted: journal) == .conflict)
 try check(Data(contentsOf: unknownStage.appendingPathComponent("unexpected")) == foreign)
+let inputForRace = root.appendingPathComponent("race-input.json")
+try Data("[]".utf8).write(to: inputForRace)
+let sourceForRace = try FileHandle(forReadingFrom: inputForRace)
+let recoveryStarted = DispatchSemaphore(value: 0)
+let recoveryFinished = DispatchSemaphore(value: 0)
+var sawBusy = false
+LocalMessageRestoreStage.beforeStageLock = { stage in
+    DispatchQueue.global().async {
+        recoveryStarted.signal()
+        do {
+            _ = try LocalMessageRestoreRecovery.recover(stageDirectory: stage, stagingRoot: root, targetDirectory: target, deleted: journal)
+        } catch LocalMessageRestoreStage.Failure.busy {
+            sawBusy = true
+        } catch {}
+        recoveryFinished.signal()
+    }
+    precondition(recoveryStarted.wait(timeout: .now() + 5) == .success)
+    precondition(recoveryFinished.wait(timeout: .now() + 0.1) == .timedOut)
+}
+let activeStage = try LocalMessageRestoreStage(directory: root, account: 1, source: sourceForRace)
+LocalMessageRestoreStage.beforeStageLock = nil
+try check(recoveryFinished.wait(timeout: .now() + 5) == .success && sawBusy)
+try check(FileManager.default.fileExists(atPath: activeStage.directory.path))
 print("restore interrupted copy recovery tests passed")

@@ -55,6 +55,8 @@ public enum LocalMessageRestoreRecovery {
         let rootFD = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
         guard rootFD >= 0 else { throw LocalMessageRestoreStage.Failure.storage }
         defer { close(rootFD) }
+        guard flock(rootFD, LOCK_EX) == 0 else { throw LocalMessageRestoreStage.Failure.storage }
+        defer { flock(rootFD, LOCK_UN) }
         let stageFD = openat(rootFD, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
         guard stageFD >= 0 else { throw LocalMessageRestoreStage.Failure.storage }
         defer { close(stageFD) }
@@ -65,6 +67,7 @@ public enum LocalMessageRestoreRecovery {
         guard fstat(lock, &lockInfo) == 0, (lockInfo.st_mode & S_IFMT) == S_IFREG else { throw LocalMessageRestoreStage.Failure.storage }
         guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { throw LocalMessageRestoreStage.Failure.busy }
         defer { flock(lock, LOCK_UN) }
+        guard flock(rootFD, LOCK_UN) == 0 else { throw LocalMessageRestoreStage.Failure.storage }
         let ready = try LocalMessageRestoreStage.markerValid("stage.ready", in: stage)
         let owner = try LocalMessageRestoreStage.markerValid("stage.owner", in: stage)
         if !ready {

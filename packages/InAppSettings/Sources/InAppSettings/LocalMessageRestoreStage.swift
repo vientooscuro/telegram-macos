@@ -57,6 +57,14 @@ public final class LocalMessageRestoreStage {
         public let otherAccounts: Int64
     }
 
+    public struct Progress {
+        public let identity: SourceIdentity
+        public let offset: Int64
+        public let continuation: CursorState
+        public let complete: Bool
+        public let counts: Counts
+    }
+
     public struct AttachmentLimits {
         public let maximumFileBytes: Int64
         public let maximumTotalBytes: Int64
@@ -83,19 +91,28 @@ public final class LocalMessageRestoreStage {
     private var complete = false
     private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
+    #if DEBUG
+    static var beforeStageLock: ((URL) -> Void)?
+    #endif
+
     public init(directory parent: URL, account: Int64, source: FileHandle) throws {
         self.source = source
         self.account = account
         self.sourceIdentity = try Self.identity(source.fileDescriptor)
         self.directory = parent.appendingPathComponent("message-restore-\(UUID().uuidString)", isDirectory: true)
+        let parentFD = open(parent.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard parentFD >= 0 else { throw Failure.storage }
+        defer { close(parentFD) }
+        guard flock(parentFD, LOCK_EX) == 0 else { throw Failure.storage }
+        defer { flock(parentFD, LOCK_UN) }
         guard mkdir(self.directory.path, S_IRWXU) == 0 else { throw Failure.storage }
         do {
-            let parentFD = open(parent.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
-            guard parentFD >= 0 else { throw Failure.storage }
-            let synced = fcntl(parentFD, F_FULLFSYNC) == 0
-            close(parentFD)
-            guard synced else { throw Failure.storage }
+            guard fcntl(parentFD, F_FULLFSYNC) == 0 else { throw Failure.storage }
+            #if DEBUG
+            Self.beforeStageLock?(self.directory)
+            #endif
             lifecycleLock = try Self.acquireLock(in: self.directory)
+            guard flock(parentFD, LOCK_UN) == 0 else { throw Failure.storage }
             try Self.writeMarker("stage.owner", in: self.directory)
             let path = self.directory.appendingPathComponent("stage.sqlite3").path
             guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else { throw Failure.storage }
@@ -125,7 +142,13 @@ public final class LocalMessageRestoreStage {
 
     public init(reopening directory: URL, source: FileHandle) throws {
         let currentIdentity = try Self.identity(source.fileDescriptor)
+        let parentFD = open(directory.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard parentFD >= 0 else { throw Failure.storage }
+        defer { close(parentFD) }
+        guard flock(parentFD, LOCK_EX) == 0 else { throw Failure.storage }
+        defer { flock(parentFD, LOCK_UN) }
         let lock = try Self.acquireLock(in: directory)
+        guard flock(parentFD, LOCK_UN) == 0 else { close(lock); throw Failure.storage }
         var keepLock = false
         defer { if !keepLock { close(lock) } }
         guard try Self.markerValid("stage.owner", in: directory), try Self.markerValid("stage.ready", in: directory) else { throw Failure.storage }
@@ -195,6 +218,16 @@ public final class LocalMessageRestoreStage {
             guard let query = try? prepare("select complete from stage_state") else { return false }
             defer { sqlite3_finalize(query) }
             return sqlite3_step(query) == SQLITE_ROW && sqlite3_column_int(query, 0) == 1
+        }
+    }
+
+    public func progress(source requestedSource: FileHandle) throws -> Progress {
+        try queue.sync {
+            try withStageLock {
+                try reloadState()
+                guard try Self.identity(source.fileDescriptor) == sourceIdentity, try Self.identity(requestedSource.fileDescriptor) == sourceIdentity else { throw Failure.sourceChanged }
+                return Progress(identity: sourceIdentity, offset: nextOffset, continuation: cursorState, complete: complete, counts: Counts(selected: selected, otherAccounts: otherAccounts))
+            }
         }
     }
 
@@ -400,6 +433,18 @@ public final class LocalMessageRestoreStage {
             guard session.hasPrefix("message-restore-"), UUID(uuidString: String(session.dropFirst("message-restore-".count))) != nil else { throw Failure.storage }
             return try body(directory.appendingPathComponent("stage.sqlite3"), account, session, { try self.validatePreparedLocked(isAllowed: isAllowed) })
           }
+        }
+    }
+
+    func withCompleteStage<T>(isAllowed: () -> Bool, _ body: (URL, Int64) throws -> T) throws -> T {
+        try queue.sync {
+            try withStageLock {
+                try reloadState()
+                guard complete else { throw Failure.incomplete }
+                guard isAllowed() else { throw Failure.accessChanged }
+                guard try Self.identity(source.fileDescriptor) == sourceIdentity else { throw Failure.sourceChanged }
+                return try body(directory.appendingPathComponent("stage.sqlite3"), account)
+            }
         }
     }
 

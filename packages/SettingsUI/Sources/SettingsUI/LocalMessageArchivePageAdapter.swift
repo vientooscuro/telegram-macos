@@ -48,6 +48,7 @@ final class LocalMessageArchiveReader {
     private var continuation: DocumentSavedMessagesCursorState = .start
     private var started = false
     private var finished = false
+    private var keepAlive: LocalMessageArchiveReader?
 
     init(stage: LocalMessageRestoreStage, file: FileHandle, client: DocumentClient = .fast, callbackQueue: DispatchQueue = .main, isAllowed: @escaping () -> Bool) {
         self.stage = stage
@@ -76,7 +77,21 @@ final class LocalMessageArchiveReader {
                 return
             }
             self.completion = completion
-            self.readNext()
+            self.keepAlive = self
+            do {
+                let progress = try self.stage.progress(source: self.file)
+                guard let continuation = DocumentSavedMessagesCursorState(rawValue: progress.continuation.rawValue) else { throw Failure.invalidArchive }
+                self.offset = progress.offset
+                self.continuation = continuation
+                if progress.offset > 0 {
+                    let source = progress.identity
+                    self.identity = DocumentStickerJSONLIdentity(device: source.device, inode: source.inode, size: source.size, modifiedSeconds: source.modifiedSeconds, modifiedNanoseconds: source.modifiedNanoseconds, changedSeconds: source.changedSeconds, changedNanoseconds: source.changedNanoseconds)
+                }
+                guard self.isAllowed() else { throw Failure.accessChanged }
+                if progress.complete { self.finish(.success(progress.counts)) } else { self.readNext() }
+            } catch {
+                self.finish(.failure(error))
+            }
         }
     }
 
@@ -119,6 +134,7 @@ final class LocalMessageArchiveReader {
         request = nil
         let callback = completion
         completion = nil
+        keepAlive = nil
         callbackQueue.async { callback?(result) }
     }
 }

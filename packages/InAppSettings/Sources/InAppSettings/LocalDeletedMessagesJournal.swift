@@ -282,6 +282,17 @@ public final class LocalDeletedMessagesJournal {
         }
     }
 
+    public func preflightRestore(stage: LocalMessageRestoreStage, checkpoint: RestoreCheckpoint, mode: RestoreMode, gate: LocalMessageRestoreAccessGate, isPeerAllowed: @escaping (Int64) -> Bool, isAllowed: @escaping () -> Bool) throws {
+        let securedAllowed = { gate.isValid && isAllowed() }
+        try stage.withCompleteStage(isAllowed: securedAllowed) { stageURL, account in
+            guard account == checkpoint.account else { throw RestoreError.invalidStage }
+            try queue.sync {
+                guard let database, !failed, operations.isEmpty else { throw RestoreError.unavailable }
+                try database.preflightRestore(stageURL: stageURL, checkpoint: checkpoint, currentRevision: revisionNumber, currentConnection: databaseConnection, mode: mode, isPeerAllowed: isPeerAllowed, isAllowed: securedAllowed)
+            }
+        }
+    }
+
     public func applyRestore(stage: LocalMessageRestoreStage, checkpoint: RestoreCheckpoint, mode: RestoreMode, edits: LocalEditHistoryJournal, targetDirectory: URL, gate: LocalMessageRestoreAccessGate, isPeerAllowed: @escaping (Int64) -> Bool, isAllowed: @escaping () -> Bool) throws -> RestoreOutcome {
         let result: RestoreOutcome
         do {

@@ -126,6 +126,12 @@ let interruptedDirectory = interrupted!.directory
 _ = try interrupted!.append(.init(identity: interrupted!.sourceIdentity, fromOffset: 0, nextOffset: 50, fromState: .start, nextState: .afterRecord, complete: false, records: [selected]))
 interrupted = nil
 let resumed = try LocalMessageRestoreStage(reopening: interruptedDirectory, source: resumeHandle)
+let progress = try resumed.progress(source: resumeHandle)
+precondition(progress.offset == 50 && progress.continuation == .afterRecord && !progress.complete && progress.counts.selected == 1)
+do {
+    _ = try resumed.progress(source: handle)
+    fatalError("different source accepted for resume")
+} catch LocalMessageRestoreStage.Failure.sourceChanged {}
 let resumedCounts = try resumed.append(.init(identity: resumed.sourceIdentity, fromOffset: 50, nextOffset: 100, fromState: .afterRecord, nextState: .trailing, complete: true, records: [edited]))
 precondition(resumedCounts.selected == 2 && resumed.isComplete)
 do {

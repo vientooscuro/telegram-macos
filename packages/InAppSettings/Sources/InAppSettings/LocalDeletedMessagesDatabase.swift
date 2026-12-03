@@ -278,6 +278,44 @@ final class LocalDeletedMessagesDatabase {
         return (deleted, edits)
     }
 
+    func preflightRestore(stageURL: URL, checkpoint: LocalDeletedMessagesJournal.RestoreCheckpoint, currentRevision: Int, currentConnection: UUID, mode: LocalDeletedMessagesJournal.RestoreMode, isPeerAllowed: (Int64) -> Bool, isAllowed: () -> Bool) throws {
+        guard isAllowed() else { throw LocalDeletedMessagesJournal.RestoreError.accessChanged }
+        guard checkpoint.revision == currentRevision, checkpoint.connection == currentConnection, checkpoint.databaseId == identity,
+              try dataVersion() == checkpoint.dataVersion else { throw LocalDeletedMessagesJournal.RestoreError.changed }
+        let fingerprints = try restoreFingerprints()
+        guard fingerprints.deleted == checkpoint.deletedFingerprint, fingerprints.edits == checkpoint.editsFingerprint else { throw LocalDeletedMessagesJournal.RestoreError.changed }
+        let attach = try statement("attach database ? as restore_stage")
+        guard sqlite3_bind_text(attach, 1, stageURL.path, -1, transient) == SQLITE_OK, sqlite3_step(attach) == SQLITE_DONE else { sqlite3_finalize(attach); throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+        sqlite3_finalize(attach)
+        defer { try? execute("detach database restore_stage") }
+        let state = try statement("select account, complete, cancelled, selected from restore_stage.stage_state")
+        guard sqlite3_step(state) == SQLITE_ROW, sqlite3_column_int64(state, 0) == checkpoint.account,
+              sqlite3_column_int(state, 1) == 1, sqlite3_column_int(state, 2) == 0 else { sqlite3_finalize(state); throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+        let selected = sqlite3_column_int64(state, 3)
+        sqlite3_finalize(state)
+        if mode == .replace { try checkRestoreAccountAccess(checkpoint.account, isPeerAllowed: isPeerAllowed, isAllowed: isAllowed) }
+        let records = try statement("select payload from restore_stage.stage_records order by rowid")
+        defer { sqlite3_finalize(records) }
+        var count: Int64 = 0
+        while true {
+            guard isAllowed() else { throw LocalDeletedMessagesJournal.RestoreError.accessChanged }
+            let status = sqlite3_step(records)
+            if status == SQLITE_DONE { break }
+            guard status == SQLITE_ROW else { throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+            let size = Int(sqlite3_column_bytes(records, 0))
+            guard size > 0, size <= 1024 * 1024, let bytes = sqlite3_column_blob(records, 0) else { throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+            let record = try JSONDecoder().decode(MessageSavingRecord.self, from: Data(bytes: bytes, count: size))
+            guard record.accountPeerId == checkpoint.account else { throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+            guard isPeerAllowed(record.peerId) else { throw LocalDeletedMessagesJournal.RestoreError.accessChanged }
+            if mode == .merge { try checkRestoreConflict(record) }
+            count += 1
+        }
+        guard count == selected else { throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+        let final = try restoreFingerprints()
+        guard final.deleted == checkpoint.deletedFingerprint, final.edits == checkpoint.editsFingerprint,
+              try dataVersion() == checkpoint.dataVersion else { throw LocalDeletedMessagesJournal.RestoreError.changed }
+    }
+
     func applyRestore(stageURL: URL, session: String, checkpoint: LocalDeletedMessagesJournal.RestoreCheckpoint, currentRevision: Int, currentConnection: UUID, mode: LocalDeletedMessagesJournal.RestoreMode, gate: LocalMessageRestoreAccessGate, verify: () throws -> Void, isPeerAllowed: (Int64) -> Bool, isAllowed: () -> Bool) throws -> LocalDeletedMessagesJournal.RestoreOutcome {
         let syncQuery = try statement("pragma fullfsync")
         guard sqlite3_step(syncQuery) == SQLITE_ROW else { sqlite3_finalize(syncQuery); throw Failure.sqlite }
@@ -383,6 +421,9 @@ final class LocalDeletedMessagesDatabase {
         if status == SQLITE_ROW {
             let existing = try decode(query, payload: 0, media: 1)
             guard existing.withMediaPath(nil) == record.withMediaPath(nil) else { throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+            if record.mediaPath != nil && (existing.mediaPath != nil || record.kind == .edited) {
+                throw LocalDeletedMessagesJournal.RestoreError.invalidStage
+            }
         }
     }
 

@@ -525,6 +525,29 @@ let restoreMediaTarget = restoreDirectory.appendingPathComponent("target-media")
 try FileManager.default.createDirectory(at: restoreMediaRoot, withIntermediateDirectories: true)
 try FileManager.default.createDirectory(at: restoreMediaTarget, withIntermediateDirectories: true)
 try Data("attachment".utf8).write(to: restoreMediaRoot.appendingPathComponent("photo.jpg"))
+let duplicateMediaDeleted = MessageSavingRecord(id: "duplicate-media-deleted", accountPeerId: 1, peerId: 1, messageId: 201, date: 201, text: "old media", mediaPath: "/missing/old.jpg")
+let duplicateMediaEdit = MessageSavingRecord(id: "duplicate-media-edit", accountPeerId: 1, peerId: 1, messageId: 202, date: 202, text: "old edit", kind: .edited)
+restoreDeleted.append(duplicateMediaDeleted)
+restoreEdits.append(duplicateMediaEdit)
+try check(restoreDeleted.flush() && restoreEdits.flush())
+for existing in [duplicateMediaDeleted, duplicateMediaEdit] {
+    let duplicateStage = try LocalMessageRestoreStage(directory: restoreDirectory, account: 1, source: restoreHandle)
+    _ = try duplicateStage.append(.init(identity: duplicateStage.sourceIdentity, fromOffset: 0, nextOffset: 4, fromState: .start, nextState: .trailing, complete: true, records: [existing.withMediaPath("photo.jpg")]))
+    let duplicateCheckpoint = try restoreDeleted.restoreCheckpoint(account: 1, edits: restoreEdits)
+    do {
+        try restoreDeleted.preflightRestore(stage: duplicateStage, checkpoint: duplicateCheckpoint, mode: .merge, gate: LocalMessageRestoreAccessGate(), isPeerAllowed: { _ in true }, isAllowed: { true })
+        throw TestFailure.failed
+    } catch LocalDeletedMessagesJournal.RestoreError.invalidStage {}
+    try check(try FileManager.default.contentsOfDirectory(atPath: restoreMediaTarget.path).isEmpty)
+    _ = try duplicateStage.prepareAttachments(from: restoreMediaRoot, to: restoreMediaTarget, isAllowed: { true })
+    do {
+        _ = try restoreDeleted.applyRestore(stage: duplicateStage, checkpoint: duplicateCheckpoint, mode: .merge, edits: restoreEdits, targetDirectory: restoreMediaTarget, gate: LocalMessageRestoreAccessGate(), isPeerAllowed: { _ in true }, isAllowed: { true })
+        throw TestFailure.failed
+    } catch LocalDeletedMessagesJournal.RestoreError.invalidStage {}
+    try check(try FileManager.default.contentsOfDirectory(atPath: restoreMediaTarget.path).isEmpty)
+}
+try check(try restoreDeleted.records(account: 1, peer: 1).get().first { $0.id == duplicateMediaDeleted.id }?.mediaPath == "/missing/old.jpg")
+try check(restoreEdits.edits(account: 1, peer: 1, namespace: 0, message: 202).first?.mediaPath == nil)
 let mediaStage = try LocalMessageRestoreStage(directory: restoreDirectory, account: 1, source: restoreHandle)
 _ = try mediaStage.append(.init(identity: mediaStage.sourceIdentity, fromOffset: 0, nextOffset: 4, fromState: .start, nextState: .trailing, complete: true, records: [.init(id: "media-deleted", accountPeerId: 1, peerId: 1, messageId: 6, date: 6, text: "photo", mediaPath: "photo.jpg")]))
 _ = try mediaStage.prepareAttachments(from: restoreMediaRoot, to: restoreMediaTarget, isAllowed: { true })
