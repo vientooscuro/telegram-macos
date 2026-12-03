@@ -155,6 +155,7 @@ enum StickersPanelLoomLibrary {
         libraries.implementAction("stickerPanel.search") { args, call in
             let event = args[0].text
             let generation = args[1]
+            if args[3].text.isEmpty && PanelStickerSemanticSearch.supports(query: args[2].text) { session.semanticSearchOwner()?.retryIndex() }
             session.search(query: args[2].text, category: session.categories[args[3].text], reply: { value in
                 call.send(event, [generation, value])
             })
@@ -166,6 +167,75 @@ enum StickersPanelLoomLibrary {
 
         libraries.implementAction("stickerPanel.importSemanticIndex") { _, _ in
             session.importSemanticIndex()
+        }
+
+        func recoveryChoices(_ names: [String]) -> [Value] {
+            let root = URL(fileURLWithPath: session.context.account.basePath, isDirectory: true).appendingPathComponent("sticker-semantic-index-shards", isDirectory: true)
+            let formatter = DateFormatter()
+            formatter.dateStyle = .short
+            formatter.timeStyle = .medium
+            let dated = names.map { name in
+                let attributes = try? FileManager.default.attributesOfItem(atPath: root.appendingPathComponent(name).path)
+                return (name, attributes?[.creationDate] as? Date)
+            }.sorted { ($0.1 ?? .distantPast, $0.0) > ($1.1 ?? .distantPast, $1.0) }
+            return dated.map { name, date in
+                let identifier = date.map { "\(formatter.string(from: $0)) · \(name)" } ?? name
+                let title = name == "import-backup" ? "\(L.stickers.semanticRestoreImport) · \(identifier)" : L.stickers.semanticRestoreVersion(identifier)
+                return .record(["id": .string(name), "title": .string(title)])
+            }
+        }
+        func listRecovery(_ args: [Value], _ call: LoomCall, removableOnly: Bool) {
+            let event = args[0].text
+            guard let owner = session.semanticSearchOwner() else {
+                showModalText(for: session.context.window, text: L.stickers.semanticRestoreFailed)
+                return
+            }
+            let deliver: (Result<[String], Error>) -> Void = { result in
+                guard case let .success(names) = result else {
+                    showModalText(for: session.context.window, text: L.stickers.semanticRestoreFailed)
+                    return
+                }
+                call.send(event, [.list(recoveryChoices(names))])
+            }
+            if removableOnly { owner.removableRecoveryNames(completion: deliver) }
+            else { owner.recoveryNames(completion: deliver) }
+        }
+        libraries.implementAction("stickerPanel.semanticRecoveryNames") { args, call in
+            listRecovery(args, call, removableOnly: false)
+        }
+        libraries.implementAction("stickerPanel.semanticRecoveryDeleteNames") { args, call in
+            listRecovery(args, call, removableOnly: true)
+        }
+
+        libraries.implementAction("stickerPanel.restoreSemanticIndex") { args, _ in
+            session.restoreSemanticIndex(args[0].text)
+        }
+
+        libraries.implementAction("stickerPanel.deleteSemanticRecovery") { args, _ in
+            session.deleteSemanticRecovery(args[0].text)
+        }
+
+        libraries.implementAction("stickerPanel.rebuildSemanticIndex") { _, _ in
+            session.rebuildSemanticIndex()
+        }
+
+        libraries.implementAction("stickerPanel.exportSemanticFrames") { _, _ in
+            session.exportSemanticFrames()
+        }
+
+        libraries.implementAction("stickerPanel.cancelSemanticExport") { _, _ in
+            session.semanticSearchOwner()?.cancelFrameExport()
+        }
+
+        libraries.implementSource("stickerPanel.semanticExportProgress") { _, _, update in
+            guard let owner = session.semanticSearchOwner() else {
+                update(.record(["running": .bool(false), "rendered": .int(0), "missing": .int(0), "total": .int(0)]))
+                return {}
+            }
+            let disposable = (owner.frameExportProgress |> deliverOnMainQueue).start(next: { state in
+                update(.record(["running": .bool(state.running), "rendered": .int(state.rendered), "missing": .int(state.missing), "total": .int(state.total)]))
+            })
+            return { disposable.dispose() }
         }
 
         libraries.implement("stickerPanel.rows") { args in
@@ -696,6 +766,8 @@ enum StickersPanelLoomLibrary {
         let related: [FoundStickerItem]
         let premium: [TelegramMediaFile]
         var semantic: [TelegramMediaFile] = []
+        var semanticConflict = false
+        var semanticFailed = false
     }
 
     static func buildSearch(_ data: SearchData, mode: EntertainmentViewControllerMode) -> (value: Value, files: [Int64: TelegramMediaFile], references: [String: StickerPackReference], found: [ItemCollectionId]) {
@@ -704,7 +776,7 @@ enum StickersPanelLoomLibrary {
         var references: [String: StickerPackReference] = [:]
         var found: [ItemCollectionId] = []
         guard !data.loading else {
-            return (.record(["loading": .bool(true), "sections": .list([])]), files, references, found)
+            return (.record(["loading": .bool(true), "sections": .list([]), "semanticConflict": .bool(data.semanticConflict), "semanticFailed": .bool(data.semanticFailed)]), files, references, found)
         }
         var seen = Set<MediaId>()
         let semantic = data.semantic.filter { seen.insert($0.fileId).inserted }
@@ -752,7 +824,7 @@ enum StickersPanelLoomLibrary {
                 sections.append(.record(["id": .string("premium"), "kind": .string("premium"), "title": .string(""), "subtitle": .string(""), "packId": .string(""), "installed": .bool(false), "create": .bool(false), "items": .list(premium.map { item($0, section: "premium") })]))
             }
         }
-        return (.record(["loading": .bool(false), "sections": .list(sections)]), files, references, found)
+        return (.record(["loading": .bool(false), "sections": .list(sections), "semanticConflict": .bool(data.semanticConflict), "semanticFailed": .bool(data.semanticFailed)]), files, references, found)
     }
 
     private final class WeakView {
@@ -769,7 +841,7 @@ enum StickersPanelLoomLibrary {
         let onStage = ValuePromise<Bool>(true, ignoreRepeated: true)
         let peerId = ValuePromise<PeerId>(PeerId(0), ignoreRepeated: true)
         let searchDisposable = MetaDisposable()
-        private let semanticSearch: PanelStickerSemanticSearch
+        private let semanticSearch = Atomic<PanelStickerSemanticSearch?>(value: nil)
         let avatars: LoomPeerAvatars
         private let preloadDisposable = DisposableSet()
         private var preloaded = Set<ItemCollectionId>()
@@ -805,7 +877,6 @@ enum StickersPanelLoomLibrary {
             self.context = context
             self.chat = chat
             self.mode = mode
-            self.semanticSearch = PanelStickerSemanticSearch(account: context.account)
             let postbox = context.account.postbox
             self.window = InstalledStickerWindow { $0.load(postbox) }
             self.avatars = LoomPeerAvatars(account: context.account)
@@ -1036,11 +1107,11 @@ enum StickersPanelLoomLibrary {
                 }
             }
             let relatedResults = Signal<([FoundStickerItem], Bool), NoError>.single(([], false)) |> then(related |> delay(0.15, queue: prepareQueue))
-            let semantic: Signal<[TelegramMediaFile], NoError>
+            let semantic: Signal<([TelegramMediaFile], Bool, Bool), NoError>
             if category == nil, !searchText.isSingleEmoji, searchText != "premium" {
-                semantic = semanticSearch.search(searchText, languageCode: appCurrentLanguage.languageCode, premiumIsBlocked: context.premiumIsBlocked)
+                semantic = semanticSearchSignal(searchText, languageCode: appCurrentLanguage.languageCode, premiumIsBlocked: context.premiumIsBlocked)
             } else {
-                semantic = .single([])
+                semantic = .single(([], false, false))
             }
 
             let signal = combineLatest(queue: prepareQueue, searchLocal, searchRemote, relatedResults, premiumStickers, semantic) |> map { local, remote, related, premium, semantic in
@@ -1048,8 +1119,8 @@ enum StickersPanelLoomLibrary {
                 if let local { sets = sets.merge(with: local) }
                 if let remote { sets = sets.merge(with: remote) }
                 let pending = isCategory ? !related.1 : remote == nil || !related.1
-                let loading = pending && sets.entries.isEmpty && related.0.isEmpty && premium.isEmpty && semantic.isEmpty
-                return buildSearch(SearchData(sets: sets, loading: loading, related: related.0, premium: premium, semantic: semantic), mode: mode)
+                let loading = pending && sets.entries.isEmpty && related.0.isEmpty && premium.isEmpty && semantic.0.isEmpty
+                return buildSearch(SearchData(sets: sets, loading: loading, related: related.0, premium: premium, semantic: semantic.0, semanticConflict: semantic.1, semanticFailed: semantic.2), mode: mode)
             } |> deliverOnMainQueue
 
             searchDisposable.set(signal.start(next: { [weak self] built in
@@ -1068,9 +1139,83 @@ enum StickersPanelLoomLibrary {
             let window = context.window
             selectFolder(for: window) { [weak self] path in
                 guard let self else { return }
+                guard let semanticSearch = self.semanticSearchOwner() else {
+                    showModalText(for: window, text: L.stickers.semanticImportFailed)
+                    return
+                }
                 semanticSearch.importDirectory(URL(fileURLWithPath: path, isDirectory: true)) { imported in
                     showModalText(for: window, text: imported ? L.stickers.semanticImported : L.stickers.semanticImportFailed)
                 }
+            }
+        }
+
+        func restoreSemanticIndex(_ name: String) {
+            guard let semanticSearch = semanticSearchOwner() else {
+                showModalText(for: context.window, text: L.stickers.semanticRestoreFailed)
+                return
+            }
+            semanticSearch.restoreRecovery(name: name) { restored in
+                showModalText(for: self.context.window, text: restored ? L.stickers.semanticRestored : L.stickers.semanticRestoreFailed)
+            }
+        }
+
+        func deleteSemanticRecovery(_ name: String) {
+            guard let semanticSearch = semanticSearchOwner() else {
+                showModalText(for: context.window, text: L.stickers.semanticDeleteRecoveryFailed)
+                return
+            }
+            semanticSearch.deleteRecovery(name: name) { removed in
+                showModalText(for: self.context.window, text: removed ? L.stickers.semanticDeleteRecoveryDone : L.stickers.semanticDeleteRecoveryFailed)
+            }
+        }
+
+        func rebuildSemanticIndex() {
+            guard let owner = semanticSearchOwner() else {
+                showModalText(for: context.window, text: L.stickers.semanticRebuildFailed)
+                return
+            }
+            let window = context.window
+            owner.rebuild { result in
+                let text: String
+                switch result {
+                case .success: text = L.stickers.semanticRebuildStarted
+                case .backupLimit: text = L.stickers.semanticRebuildBackupLimit
+                case .failure: text = L.stickers.semanticRebuildFailed
+                }
+                showModalText(for: window, text: text)
+            }
+        }
+
+        func exportSemanticFrames() {
+            let window = context.window
+            selectFolder(for: window) { [weak self] path in
+                guard let self, let owner = self.semanticSearchOwner() else {
+                    showModalText(for: window, text: L.stickers.semanticExportFailed)
+                    return
+                }
+                owner.exportFrames(to: URL(fileURLWithPath: path, isDirectory: true)) { success, state, directory in
+                    guard !state.cancelled else { return }
+                    let text = success ? L.stickers.semanticExportComplete("\(state.rendered)", "\(state.missing)", directory.path) : (state.storageLimitReached ? L.stickers.semanticExportLimit : (state.externalConflict ? L.stickers.semanticExportConflict : L.stickers.semanticExportFailed))
+                    showModalText(for: window, text: text)
+                }
+            }
+        }
+
+        func semanticSearchOwner() -> PanelStickerSemanticSearch? {
+            return semanticSearch.modify { current in
+                let account = context.account
+                if let current, current.owns(account: account) { return current }
+                return PanelStickerSemanticSearch.shared(account: account)
+            }
+        }
+
+        private func semanticSearchSignal(_ query: String, languageCode: String, premiumIsBlocked: Bool) -> Signal<([TelegramMediaFile], Bool, Bool), NoError> {
+            guard PanelStickerSemanticSearch.supports(query: query) else { return .single(([], false, false)) }
+            return PanelStickerOwnerAvailability.observe(queue: prepareQueue, retryDelay: 1, acquire: { [weak self] in
+                self?.semanticSearchOwner()
+            }) |> mapToSignal { owner -> Signal<([TelegramMediaFile], Bool, Bool), NoError> in
+                guard let owner else { return .single(([], true, false)) }
+                return owner.search(query, languageCode: languageCode, premiumIsBlocked: premiumIsBlocked) |> map { ($0.files, false, $0.failed) }
             }
         }
 

@@ -1251,13 +1251,15 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSUserNotificationCenterD
                         NotificationCenter.default.removeObserver(observer)
                     }
                 }
-                _ = combineLatest(sharedContext.activeAccounts, deviceModel).start(next: { accounts, deviceModel in
+                let stickerIndexCoordinator = StickerIndexAccountsCoordinator()
+                _ = combineLatest(sharedContext.activeAccounts, deviceModel, languageSignal).start(next: { accounts, deviceModel, language in
                     #if DEBUG || LOOM_BENCH
                     LaunchTimeline.mark("sharedContext.activeAccounts")
                     #endif
                     for (_, account, _) in accounts.accounts {
                         updateDeviceModel(account.network, deviceModel)
                     }
+                    stickerIndexCoordinator.update(accounts: accounts.accounts.map { $0.1 }, primary: accounts.primary, language: language.languageCode)
                     if let auth = accounts.currentAuth {
                         updateDeviceModel(auth.network, deviceModel)
                     }

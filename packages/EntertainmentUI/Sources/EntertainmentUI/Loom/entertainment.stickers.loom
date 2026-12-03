@@ -28,6 +28,7 @@ state generation = 0
 state selected = ""
 state picked = nil
 state pickedPack = ""
+state semanticRecoveryToDelete = ""
 state favReached = false
 state packs = ["sections": [], "tabs": [], "savedIds": [], "favLimit": 0, "favPremiumLimit": 0] from stickerPanel.packs(live)
 state featured = ["show": false, "unread": false] from stickerPanel.featured(live)
@@ -37,6 +38,7 @@ state released = false from stickerPanel.released()
 state topSection = "" from stickerPanel.topSection(offset)
 state isPremium = false from account.isPremium()
 state effectivePremium = false from stickerPanel.effectivePremium()
+state semanticExport = ["running": false, "rendered": 0, "missing": 0, "total": 0] from stickerPanel.semanticExportProgress()
 
 func request() = category != nil ? category.request : lower(trim(query))
 func searching() = request() != ""
@@ -74,7 +76,7 @@ on change(name) {
             live = false
             stickerPanel.cancelSearch()
             if search != nil {
-                search = ["request": search.request, "loading": true, "sections": []]
+                search = ["request": search.request, "loading": true, "sections": [], "semanticConflict": false, "semanticFailed": false]
             }
         } else if !live {
             live = true
@@ -97,7 +99,7 @@ on runSearch() {
         if request() == "" {
             search = nil
         } else {
-            search = ["request": request(), "loading": true, "sections": []]
+            search = ["request": request(), "loading": true, "sections": [], "semanticConflict": false, "semanticFailed": false]
             stickerPanel.search("searched", generation, request(), category != nil ? category.id : "")
         }
         stickerPanel.scrollToTop()
@@ -106,12 +108,21 @@ on runSearch() {
 
 on searched(requested, result) {
     if requested == generation && search != nil {
-        search = ["request": search.request, "loading": result.loading, "sections": result.sections]
+        search = ["request": search.request, "loading": result.loading, "sections": result.sections, "semanticConflict": result.semanticConflict, "semanticFailed": result.semanticFailed]
     }
 }
 
 on queryChanged(text) {
     emit("runSearch")
+}
+
+on retrySemanticSearch() {
+    if search != nil {
+        stickerPanel.cancelSearch()
+        generation += 1
+        search = ["request": search.request, "loading": true, "sections": [], "semanticConflict": false, "semanticFailed": false]
+        stickerPanel.search("searched", generation, search.request, category != nil ? category.id : "")
+    }
 }
 
 on selectCategory(id) {
@@ -171,6 +182,54 @@ on tabMenu(packId) {
 on tabMenuPicked(action) {
     if action == "remove" {
         stickerPanel.archivePack(pickedPack)
+    }
+}
+
+on semanticOptionsPicked(action) {
+    if action == "import" {
+        stickerPanel.importSemanticIndex()
+    } else if action == "restore" {
+        stickerPanel.semanticRecoveryNames("semanticRecoveryLoaded")
+    } else if action == "deleteRecovery" {
+        stickerPanel.semanticRecoveryDeleteNames("semanticRecoveryDeleteLoaded")
+    } else if action == "rebuild" {
+        ui.confirm("semanticRebuildConfirmed", l10n("Stickers.Semantic.RebuildTitle"), l10n("Stickers.Semantic.RebuildText"), l10n("Stickers.Semantic.Rebuild"))
+    } else if action == "export" {
+        stickerPanel.exportSemanticFrames()
+    } else if action == "cancelExport" {
+        stickerPanel.cancelSemanticExport()
+    }
+}
+
+on semanticRebuildConfirmed() {
+    stickerPanel.rebuildSemanticIndex()
+}
+
+on semanticRecoveryLoaded(choices) {
+    ui.menu("semanticRecoveryPicked", count(choices) > 0 ? choices : [["id": "", "title": l10n("Stickers.Semantic.NoRecovery")]])
+}
+
+on semanticRecoveryPicked(name) {
+    if name != "" {
+        stickerPanel.restoreSemanticIndex(name)
+    }
+}
+
+on semanticRecoveryDeleteLoaded(choices) {
+    ui.menu("semanticRecoveryDeletePicked", count(choices) > 0 ? choices : [["id": "", "title": l10n("Stickers.Semantic.NoRecovery")]])
+}
+
+on semanticRecoveryDeletePicked(name) {
+    if name != "" {
+        semanticRecoveryToDelete = name
+        ui.confirm("semanticRecoveryDeleteConfirmed", l10n("Stickers.Semantic.DeleteRecoveryTitle"), l10n("Stickers.Semantic.DeleteRecoveryText"), l10n("Stickers.Semantic.DeleteRecovery"))
+    }
+}
+
+on semanticRecoveryDeleteConfirmed() {
+    if semanticRecoveryToDelete != "" {
+        stickerPanel.deleteSemanticRecovery(semanticRecoveryToDelete)
+        semanticRecoveryToDelete = ""
     }
 }
 
@@ -423,8 +482,8 @@ component SearchBand() {
                 }
                 if mode == "common" && category == nil {
                     ImageButton(image: "icon.chatActionsActive", width: 26, height: 26)
-                        .id("stickerSearchOptions").accessibility(l10n("Stickers.Semantic.ImportIndex"), role: "button")
-                        .onTap { stickerPanel.importSemanticIndex() }
+                        .id("stickerSearchOptions").accessibility(l10n("Stickers.Semantic.Options"), role: "button")
+                        .onTap { ui.menu("semanticOptionsPicked", [["id": "import", "title": l10n("Stickers.Semantic.ImportIndex")], ["id": "restore", "title": l10n("Stickers.Semantic.Restore")], ["id": "deleteRecovery", "title": l10n("Stickers.Semantic.DeleteRecovery")], ["id": "rebuild", "title": l10n("Stickers.Semantic.Rebuild")]] + (semanticExport.running ? [["id": "cancelExport", "title": l10n("Stickers.Semantic.CancelExport")]] : [["id": "export", "title": l10n("Stickers.Semantic.ExportFrames")]])) }
                 }
             }.frame(height: 30).fillWidth().background(menuPanel ? "clear" : "surface").cornerRadius(15).clip()
         }.frame(height: 30).fillWidth().margin(leading: 8, top: 8, trailing: 8)
@@ -461,7 +520,7 @@ ZStack(alignment: .topLeading) {
     VStack(spacing: 0) {
         Spacer().frame(height: searching() ? 0 : 46).animation(duration: 0.2, curve: "easeOut")
         ScrollView {
-            Spacer().frame(height: 46).fillWidth()
+            Spacer().frame(height: search != nil && (search.semanticConflict || search.semanticFailed) ? 78 : 46).fillWidth()
             if live {
                 List(spacing: 0) {
                     for row in stickerPanel.rows(sections(), width) key row.id {
@@ -475,6 +534,15 @@ ZStack(alignment: .topLeading) {
     SearchBand().margin(top: bandY()).opacity(bandAlpha())
     if search != nil && count(search.sections) == 0 {
         SearchStatus().padding(top: 46, bottom: 56).fillWidth().fillHeight()
+    }
+    if search != nil && search.semanticConflict {
+        Text(l10n("Stickers.Semantic.AccountBusy")).font(size: 12).color(.secondary).textAlign(.center).lineLimit(2).padding(h: 8, top: 4, bottom: 4).fillWidth().background(.card).margin(top: 46).id("semanticAccountBusy")
+    }
+    if search != nil && search.semanticFailed {
+        Text(l10n("Stickers.Semantic.SearchFailed")).font(size: 12).color(.secondary).textAlign(.center).lineLimit(2).padding(h: 8, top: 4, bottom: 4).fillWidth().background(.card).margin(top: 46).id("semanticSearchFailed").accessibility(l10n("Stickers.Semantic.SearchFailed"), role: "button").onTap { emit("retrySemanticSearch") }
+    }
+    if semanticExport.running {
+        Text(l10n("Stickers.Semantic.ExportProgress", semanticExport.rendered, semanticExport.missing, semanticExport.total)).font(size: 12).color(.secondary).textAlign(.center).lineLimit(2).padding(h: 8, top: 4, bottom: 4).fillWidth().background(.card).margin(top: 46).id("semanticExportProgress")
     }
     Tabs().margin(top: searching() ? -46 : 0).animation(duration: 0.2, curve: "easeOut")
     if chat.restriction != "" {

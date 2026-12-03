@@ -35,6 +35,7 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case confirmVoiceSend
     case jumpToStartInChatMenu
     case messageBookmarks
+    case smartStickerSearch
     case pinBeyondLimit
     case recentChatsMenu
     case showChatCreationDate

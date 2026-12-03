@@ -516,6 +516,8 @@ enum L {
         static var showProfilePhotoDatacenter: String { Localization.translate(key: "GeneralSettings.ShowProfilePhotoDatacenter", hash: 0x05237c254e145205) }
         static var showSessionAPIIDs: String { Localization.translate(key: "GeneralSettings.ShowSessionAPIIDs", hash: 0x8f0a9549036acfa1) }
         static var showsOfflineDot: String { Localization.translate(key: "GeneralSettings.ShowsOfflineDot", hash: 0xa2f17855e06d6125) }
+        static var smartStickerSearch: String { Localization.translate(key: "GeneralSettings.SmartStickerSearch", hash: 0x38d5b5b517a5936b) }
+        static var smartStickerSearchInfo: String { Localization.translate(key: "GeneralSettings.SmartStickerSearch.Info", hash: 0x8979070a820f1f45) }
         static var spellingCheckGrammarSpelling: String { Localization.translate(key: "GeneralSettings.Spelling.CheckGrammarSpelling", hash: 0xc38f37218979957d) }
         static var spellingCheckSpellingAutomatically: String { Localization.translate(key: "GeneralSettings.Spelling.CheckSpellingAutomatically", hash: 0xbff98b8164562d9e) }
         static var spellingCheckWhileTyping: String { Localization.translate(key: "GeneralSettings.Spelling.CheckWhileTyping", hash: 0x37c87621dc985e57) }
@@ -1301,6 +1303,28 @@ enum L {
         static var videoChat: String { Localization.translate(key: "ShortcutsController.VideoChat", hash: 0xfc052272924a7a40) }
         static var videoChatToggleCamera: String { Localization.translate(key: "ShortcutsController.VideoChat.ToggleCamera", hash: 0x17af839c32de93fb) }
         static var videoChatToggleScreencast: String { Localization.translate(key: "ShortcutsController.VideoChat.ToggleScreencast", hash: 0xe6e83585faaa7ed5) }
+    }
+
+    enum smartStickerIndex {
+        static var accountBusy: String { Localization.translate(key: "SmartStickerIndex.AccountBusy", hash: 0x3eb6d9d785291fee) }
+        static var background: String { Localization.translate(key: "SmartStickerIndex.Background", hash: 0x1bf25027615fdba3) }
+        static var cacheBusy: String { Localization.translate(key: "SmartStickerIndex.CacheBusy", hash: 0x93a580052ae7b899) }
+        static var externalPower: String { Localization.translate(key: "SmartStickerIndex.ExternalPower", hash: 0x91b025fb5a4e521d) }
+        static func failed(_ p1: Int) -> String { Localization.translate(key: "SmartStickerIndex.Failed", hash: 0xd1511cfe6da7144a, [p1]) }
+        static var incompatibleModel: String { Localization.translate(key: "SmartStickerIndex.IncompatibleModel", hash: 0x1143e73b91664327) }
+        static var languageMismatch: String { Localization.translate(key: "SmartStickerIndex.LanguageMismatch", hash: 0x95bc23ae30c0346e) }
+        static var loading: String { Localization.translate(key: "SmartStickerIndex.Loading", hash: 0x1da8f756a66b2328) }
+        static var lowPower: String { Localization.translate(key: "SmartStickerIndex.LowPower", hash: 0xe6f5bb3d8a74f383) }
+        static var off: String { Localization.translate(key: "SmartStickerIndex.Off", hash: 0x9ed93ececa60ef0a) }
+        static var persistence: String { Localization.translate(key: "SmartStickerIndex.Persistence", hash: 0x05e6222bec68eb94) }
+        static func progress(_ p1: Int, _ p2: Int) -> String { Localization.translate(key: "SmartStickerIndex.Progress", hash: 0x980b0d0ae9f0139f, [p1, p2]) }
+        static var quota: String { Localization.translate(key: "SmartStickerIndex.Quota", hash: 0x41b0e5f1e7ae5279) }
+        static var ready: String { Localization.translate(key: "SmartStickerIndex.Ready", hash: 0xd5eb9be345a72dc9) }
+        static var status: String { Localization.translate(key: "SmartStickerIndex.Status", hash: 0xf7d3fd4aff43e9ad) }
+        static var thermal: String { Localization.translate(key: "SmartStickerIndex.Thermal", hash: 0xb8cd012879aaf4bc) }
+        static var tooMany: String { Localization.translate(key: "SmartStickerIndex.TooMany", hash: 0x0ea26590f3a78c19) }
+        static var unavailable: String { Localization.translate(key: "SmartStickerIndex.Unavailable", hash: 0x5be0b2802c2458a4) }
+        static var unreadable: String { Localization.translate(key: "SmartStickerIndex.Unreadable", hash: 0x7dcc6911314358ac) }
     }
 
     enum star {

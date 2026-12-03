@@ -12,10 +12,24 @@ public struct DocumentStickerIndex: Codable {
         public let captionEnglish: String
         public let tags: [String]
         public let hasText: Bool?
+        public let primaryLanguage: String?
         public let revision: Int32
         public let timestamp: Int32?
         public let primaryRow: Int32
         public let englishRow: Int32
+
+        public init(copying value: Record, primaryRow: Int32, englishRow: Int32) {
+            fileId = value.fileId
+            captionPrimary = value.captionPrimary
+            captionEnglish = value.captionEnglish
+            tags = value.tags
+            hasText = value.hasText
+            primaryLanguage = value.primaryLanguage
+            revision = value.revision
+            timestamp = value.timestamp
+            self.primaryRow = primaryRow
+            self.englishRow = englishRow
+        }
 
         public init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -24,6 +38,13 @@ public struct DocumentStickerIndex: Codable {
             captionEnglish = try values.decode(String.self, forKey: .captionEnglish)
             tags = try values.decode([String].self, forKey: .tags)
             hasText = try? values.decode(Bool.self, forKey: .hasText)
+            if let language = try? values.decode(String.self, forKey: .primaryLanguage),
+               !language.isEmpty, language.utf8.count <= 64,
+               language.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95 }) {
+                primaryLanguage = language
+            } else {
+                primaryLanguage = nil
+            }
             revision = try values.decode(Int32.self, forKey: .revision)
             timestamp = try? values.decode(Int32.self, forKey: .timestamp)
             primaryRow = try values.decode(Int32.self, forKey: .primaryRow)

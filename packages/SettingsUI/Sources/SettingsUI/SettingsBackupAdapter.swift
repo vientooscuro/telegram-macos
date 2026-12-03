@@ -30,6 +30,7 @@ enum SettingsBackupAdapter {
         Flag(field: .confirmVoiceSend, read: { FastSettings.previewRecordingBeforeSend }, write: { FastSettings.previewRecordingBeforeSend = $0 }),
         Flag(field: .jumpToStartInChatMenu, read: { FastSettings.jumpToStartInChatMenu }, write: { FastSettings.jumpToStartInChatMenu = $0 }),
         Flag(field: .messageBookmarks, read: { FastSettings.messageBookmarks }, write: { FastSettings.messageBookmarks = $0 }),
+        Flag(field: .smartStickerSearch, read: { FastSettings.smartStickerSearch }, write: { FastSettings.smartStickerSearch = $0 }),
         Flag(field: .pinBeyondLimit, read: { FastSettings.pinBeyondLimit }, write: { FastSettings.pinBeyondLimit = $0 }),
         Flag(field: .recentChatsMenu, read: { FastSettings.recentChatsMenu }, write: { FastSettings.recentChatsMenu = $0 }),
         Flag(field: .showChatCreationDate, read: { FastSettings.showChatCreationDate }, write: { FastSettings.showChatCreationDate = $0 }),

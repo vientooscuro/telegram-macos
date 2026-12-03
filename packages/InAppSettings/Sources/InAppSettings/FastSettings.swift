@@ -303,6 +303,17 @@ public class FastSettings {
         return OutgoingPhotoQualityPolicy.resolve(level: state.level, hd: state.hd, thermallyStressed: lowPower || hot, shareExtension: shareExtension)
     }
 
+    public static let smartStickerSearchDidChange = Notification.Name("org.telegram.smartStickerSearchDidChange")
+
+    public static var smartStickerSearch: Bool {
+        get { UserDefaults.standard.bool(forKey: "smartStickerSearch") }
+        set {
+            guard newValue != smartStickerSearch else { return }
+            UserDefaults.standard.set(newValue, forKey: "smartStickerSearch")
+            NotificationCenter.default.post(name: smartStickerSearchDidChange, object: nil)
+        }
+    }
+
     public static var photoDimension: CGFloat {
         return CGFloat(outgoingPhotoEncoding.dimension)
     }

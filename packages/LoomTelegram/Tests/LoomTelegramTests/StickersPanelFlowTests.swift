@@ -33,7 +33,39 @@ final class StickersPanelFlowTests: XCTestCase {
     func testImportIndexButtonOpensThePicker() throws {
         let flow = try Flow()
         try flow.tap("stickerSearchOptions")
+        XCTAssertEqual(flow.menuIds(), ["import", "restore", "deleteRecovery", "rebuild", "export"])
+        flow.pick("import")
         XCTAssertEqual(flow.stub.calls.filter { $0 == "importSemanticIndex" }, ["importSemanticIndex"])
+    }
+
+    func testRestoreIndexChoosesGeneration() throws {
+        let flow = try Flow()
+        try flow.tap("stickerSearchOptions")
+        flow.pick("restore")
+        XCTAssertEqual(flow.menuIds(), ["import-backup"])
+        flow.pick("import-backup")
+        XCTAssertTrue(flow.stub.calls.contains("restoreSemanticIndex import-backup"))
+    }
+
+    func testDeleteRecoveryConfirmsSelectedGeneration() throws {
+        let flow = try Flow()
+        try flow.tap("stickerSearchOptions")
+        flow.pick("deleteRecovery")
+        XCTAssertEqual(flow.menuIds(), [".rebuild-47C79FD1-B1D8-4612-86CF-AD1992DF7784"])
+        flow.pick(".rebuild-47C79FD1-B1D8-4612-86CF-AD1992DF7784")
+        XCTAssertTrue(flow.stub.calls.contains { $0.hasPrefix("confirm ") })
+        XCTAssertTrue(flow.stub.calls.contains("deleteSemanticRecovery .rebuild-47C79FD1-B1D8-4612-86CF-AD1992DF7784"))
+    }
+
+    func testSemanticSearchFailureCanRetry() throws {
+        let flow = try Flow()
+        flow.query("cats")
+        flow.replySearch(0, sections: [], semanticFailed: true)
+        XCTAssertNotNil(flow.find("semanticSearchFailed"))
+        try flow.tap("semanticSearchFailed")
+        XCTAssertEqual(flow.stub.searches.last, "2|cats|")
+        flow.replySearch(1, sections: [])
+        XCTAssertNil(flow.find("semanticSearchFailed"))
     }
 
     func testSectionsAndTabs() throws {
@@ -569,6 +601,14 @@ final class StickersPanelFlowTests: XCTestCase {
             libraries.implementAction("stickerPanel.favoriteLimitNotice") { _, _ in stub.calls.append("favoriteLimitNotice") }
             libraries.implementAction("stickerPanel.createSticker") { _, _ in stub.calls.append("createSticker") }
             libraries.implementAction("stickerPanel.importSemanticIndex") { _, _ in stub.calls.append("importSemanticIndex") }
+            libraries.implementAction("stickerPanel.semanticRecoveryNames") { args, call in
+                call.send(args[0].text, [.list([.record(["id": .string("import-backup"), "title": .string("Last import")])])])
+            }
+            libraries.implementAction("stickerPanel.semanticRecoveryDeleteNames") { args, call in
+                call.send(args[0].text, [.list([.record(["id": .string(".rebuild-47C79FD1-B1D8-4612-86CF-AD1992DF7784"), "title": .string("Backup")])])])
+            }
+            libraries.implementAction("stickerPanel.restoreSemanticIndex") { args, _ in stub.calls.append("restoreSemanticIndex \(args[0].text)") }
+            libraries.implementAction("stickerPanel.deleteSemanticRecovery") { args, _ in stub.calls.append("deleteSemanticRecovery \(args[0].text)") }
             libraries.implementAction("stickerPanel.drag") { args, _ in stub.calls.append("drag \(args[0].text) \(args[1].isTruthy)") }
             libraries.implementAction("stickerPanel.peek") { _, _ in stub.calls.append("peek") }
             libraries.implementAction("ui.pass") { _, _ in stub.calls.append("pass") }
@@ -637,8 +677,8 @@ final class StickersPanelFlowTests: XCTestCase {
             drain()
         }
 
-        func replySearch(_ index: Int, sections: [Value], loading: Bool = false) {
-            stub.searchReplies[index](.record(["loading": .bool(loading), "sections": .list(sections)]))
+        func replySearch(_ index: Int, sections: [Value], loading: Bool = false, semanticFailed: Bool = false) {
+            stub.searchReplies[index](.record(["loading": .bool(loading), "sections": .list(sections), "semanticConflict": .bool(false), "semanticFailed": .bool(semanticFailed)]))
             drain()
         }
 

@@ -28,6 +28,38 @@ enum GeneralSettingsLoomLibrary {
         }
     }
 
+    static func smartStickerRecord(_ smartStatus: SmartStickerIndexStatus) -> Value {
+        let smartState: String
+        var smartDone = 0
+        var smartTotal = 0
+        switch smartStatus {
+        case .off: smartState = "off"
+        case .loading: smartState = "loading"
+        case .unavailable: smartState = "unavailable"
+        case .background: smartState = "background"
+        case .thermal: smartState = "thermal"
+        case .lowPower: smartState = "lowPower"
+        case .externalPower: smartState = "externalPower"
+        case .quota: smartState = "quota"
+        case .cacheBusy: smartState = "cacheBusy"
+        case .tooManyStickers: smartState = "tooManyStickers"
+        case .incompatibleModel: smartState = "incompatibleModel"
+        case .languageMismatch: smartState = "languageMismatch"
+        case .unreadableCache: smartState = "unreadableCache"
+        case .persistence: smartState = "persistence"
+        case .accountBusy: smartState = "accountBusy"
+        case let .indexing(done, total): smartState = "indexing"; smartDone = done; smartTotal = total
+        case let .failed(skipped): smartState = "failed"; smartDone = skipped
+        case .ready: smartState = "ready"
+        }
+        return .record([
+            "enabled": .bool(FastSettings.smartStickerSearch),
+            "status": .string(smartState),
+            "done": .int(smartDone),
+            "total": .int(smartTotal),
+        ])
+    }
+
     static func record(base: BaseApplicationSettings, additional: AdditionalSettings, showAssistant: Bool) -> Value {
         var fields: [String: Value] = [
             "ready": .bool(true),
@@ -150,6 +182,17 @@ enum GeneralSettingsLoomLibrary {
             })
             return { disposable.dispose() }
         }
+        libraries.implementSource("generalSettings.smartStickerState") { _, _, update in
+            let publish = { update(smartStickerRecord(SmartStickerIndexStatuses.status(account: context.account.id.int64))) }
+            let center = NotificationCenter.default
+            let status = center.addObserver(forName: SmartStickerIndexStatuses.didChange, object: nil, queue: .main) { _ in publish() }
+            let preference = center.addObserver(forName: FastSettings.smartStickerSearchDidChange, object: nil, queue: .main) { _ in publish() }
+            publish()
+            return {
+                center.removeObserver(status)
+                center.removeObserver(preference)
+            }
+        }
         libraries.implementSource("generalSettings.deletedMessageMark") { _, _, update in
             let disposable = (MessageMarkerPreferences.changed |> deliverOnMainQueue).start(next: { update(.string($0.deleted)) })
             return { disposable.dispose() }
@@ -266,6 +309,8 @@ enum GeneralSettingsLoomLibrary {
                 FastSettings.saveEditHistoryForBots = !FastSettings.saveEditHistoryForBots
             case "messageBookmarks":
                 FastSettings.messageBookmarks = !FastSettings.messageBookmarks
+            case "smartStickerSearch":
+                FastSettings.smartStickerSearch = !FastSettings.smartStickerSearch
             case "recentChatsMenu":
                 FastSettings.recentChatsMenu = !FastSettings.recentChatsMenu
             case "chooseFolderAfterJoin":

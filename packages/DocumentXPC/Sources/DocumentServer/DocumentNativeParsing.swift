@@ -46,6 +46,15 @@ public enum DocumentNativeParser {
         case .stickerIndex:
             guard surface == nil else { return nil }
             return DocumentStickerIndexParser.parse(data)
+        case .stickerShardIndex:
+            guard surface == nil else { return nil }
+            return DocumentStickerShardParser.parse(data)
+        case .stickerShardPart:
+            guard surface == nil else { return nil }
+            return DocumentStickerShardParser.parsePart(data)
+        case .stickerPageManifest:
+            guard surface == nil else { return nil }
+            return DocumentStickerPageManifestParser.parse(data)
         case .regexFilterList:
             guard surface == nil else { return nil }
             return DocumentRegexFilterParser.parse(data)

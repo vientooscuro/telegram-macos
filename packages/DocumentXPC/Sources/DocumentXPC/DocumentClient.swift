@@ -2,6 +2,7 @@ import Foundation
 import AppKit
 import IOSurface
 import CommonCrypto
+import Darwin
 
 public final class DocumentCancellation {
     public init() {}
@@ -168,6 +169,8 @@ public final class DocumentClient {
         case vision(CGImage, DocumentRecognitionMode)
         case subject(CGImage, CGPoint?, CGColorSpace, Data)
         case native(Data, Int32, CGImage?)
+        case stickerPage(FileHandle, Int, Data)
+        case stickerImport(FileHandle, FileHandle, FileHandle, Bool)
     }
 
     private final class Request {
@@ -675,6 +678,40 @@ public final class DocumentClient {
         }
     }
 
+    @discardableResult
+    public func parseStickerPage(file: FileHandle, length: Int, digest: Data, completion: @escaping (DocumentStickerIndex?) -> Void) -> DocumentCancellation {
+        guard (5...DocumentStickerPageLimits.maximumBytes).contains(length), digest.count == 32 else { return reject { completion(nil) } }
+        let descriptor = dup(file.fileDescriptor)
+        guard descriptor >= 0 else { return reject { completion(nil) } }
+        let ownedFile = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        return submit(.stickerPage(ownedFile, length, digest), cost: length) { reply, _, _ in
+            guard let reply else { return (true, { completion(nil) }) }
+            guard let index = DocumentWire.decode(DocumentStickerIndex.self, data: reply), index.isValid else { return (false, { completion(nil) }) }
+            return (true, { completion(index) })
+        }
+    }
+
+    @discardableResult
+    public func parseStickerImport(metadata: FileHandle, vectors: FileHandle?, completion: @escaping (DocumentStickerImportOutput?) -> Void) -> DocumentCancellation {
+        let first = dup(metadata.fileDescriptor)
+        guard first >= 0 else { return reject { completion(nil) } }
+        let metadataFile = FileHandle(fileDescriptor: first, closeOnDealloc: true)
+        let second = dup((vectors ?? metadata).fileDescriptor)
+        guard second >= 0 else { return reject { completion(nil) } }
+        let vectorFile = FileHandle(fileDescriptor: second, closeOnDealloc: true)
+        var template = Array(URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("telegram-sticker-output-XXXXXX").path.utf8CString)
+        let descriptor = mkstemp(&template)
+        guard descriptor >= 0 else { return reject { completion(nil) } }
+        guard unlink(&template) == 0, fchmod(descriptor, S_IRUSR | S_IWUSR) == 0 else { close(descriptor); return reject { completion(nil) } }
+        let output = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        return submit(.stickerImport(metadataFile, vectorFile, output, vectors == nil), cost: DocumentStickerPageLimits.maximumBytes) { reply, _, _ in
+            guard let reply else { return (true, { completion(nil) }) }
+            guard let manifest = DocumentWire.decode(DocumentStickerPageManifest.self, data: reply),
+                  let result = DocumentStickerImportOutput(file: output, manifest: manifest) else { return (false, { completion(nil) }) }
+            return (true, { completion(result) })
+        }
+    }
+
     private func reject(_ completion: @escaping () -> Void) -> DocumentCancellation {
         let cancellation = DocumentCancellation()
         callbacks.async { if !cancellation.isCancelled { completion() } }
@@ -953,6 +990,14 @@ public final class DocumentClient {
             } else {
                 request.digest = bytesDigest
             }
+        case let .stickerPage(_, _, digest):
+            request.digest = digest.withUnsafeBytes { inputDigest(prefix: "sticker-page", bytes: $0) }
+        case let .stickerImport(metadata, vectors, _, monolithic):
+            var first = stat()
+            var second = stat()
+            guard fstat(metadata.fileDescriptor, &first) == 0, fstat(vectors.fileDescriptor, &second) == 0 else { return false }
+            let identity = Data("\(first.st_dev):\(first.st_ino):\(first.st_size):\(first.st_mtimespec.tv_sec):\(first.st_mtimespec.tv_nsec):\(second.st_dev):\(second.st_ino):\(second.st_size):\(second.st_mtimespec.tv_sec):\(second.st_mtimespec.tv_nsec):\(monolithic)".utf8)
+            request.digest = identity.withUnsafeBytes { inputDigest(prefix: "sticker-import", bytes: $0) }
         case let .vision(image, _):
             guard let digest = pixelDigest(image: image, prefix: "vision:\(image.width):\(image.height)", pixels: pixels, context: request.pixelDigestContext) else { return false }
             request.digest = digest
@@ -1022,7 +1067,7 @@ public final class DocumentClient {
                 return !failurePolicy.hasAnyPoison || identify(request)
             }
             image = value
-        case .receivedPDF, .pdfNatural, .text: image = nil
+        case .receivedPDF, .pdfNatural, .text, .stickerPage, .stickerImport: image = nil
         }
         if let image {
             let bgra: Bool
@@ -1143,6 +1188,12 @@ public final class DocumentClient {
                     proxy.importText(data, request: request.id, format: format.rawValue, reply: reply)
                 }
             case let .native(data, kind, _): proxy.parseNative(data, request: request.id, kind: kind, surface: request.surface, reply: reply)
+            case let .stickerPage(file, length, digest):
+                guard let parse = proxy.parseStickerPage else { reply(nil); break }
+                parse(file, Int64(length), digest, request.id, reply)
+            case let .stickerImport(metadata, vectors, output, monolithic):
+                guard let parse = proxy.parseStickerImport else { reply(nil); break }
+                parse(metadata, vectors, output, monolithic, request.id, reply)
             case let .subject(_, point, _, colorSpace):
                 guard let lift = proxy.liftSubject, let surface = request.surface else { reply(nil); break }
                 request.surface = nil

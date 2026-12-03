@@ -400,6 +400,28 @@ final class DocumentSession: NSObject, DocumentServiceXPC {
         }
     }
 
+    func parseStickerPage(_ file: FileHandle, length: Int64, digest: Data, request: Int64, reply: @escaping (Data?) -> Void) {
+        guard length >= 5, length <= Int64(DocumentStickerPageLimits.maximumBytes), digest.count == 32 else { reply(nil); return }
+        perform(request: request, reply: reply) { [self, file] in
+            guard let result = DocumentStickerPageFileParser.parse(descriptor: file.fileDescriptor, length: Int(length), digest: digest, cancelled: {
+                self.lock.lock()
+                defer { self.lock.unlock() }
+                return self.cancelled || self.invalidated || self.active != request
+            }) else { return nil }
+            return DocumentWire.encode(result)
+        }
+    }
+
+    func parseStickerImport(_ metadata: FileHandle, vectors: FileHandle, output: FileHandle, monolithic: Bool, request: Int64, reply: @escaping (Data?) -> Void) {
+        perform(request: request, reply: reply) { [self, metadata, vectors, output] in
+            DocumentStickerImportFileParser.parse(metadata: metadata.fileDescriptor, vectors: vectors.fileDescriptor, output: output.fileDescriptor, monolithic: monolithic, cancelled: {
+                self.lock.lock()
+                defer { self.lock.unlock() }
+                return self.cancelled || self.invalidated || self.active != request
+            })
+        }
+    }
+
     func recognize(_ surface: IOSurface, request: Int64, mode: Int32, reportProgress: Bool, reply: @escaping (Data?) -> Void) {
         guard #available(macOS 10.15, *), DocumentLimits.validSurface(surface), let mode = DocumentRecognitionMode(rawValue: mode) else { reply(nil); return }
         recognize(request: request, reportProgress: reportProgress, reply: reply) { progress, register in

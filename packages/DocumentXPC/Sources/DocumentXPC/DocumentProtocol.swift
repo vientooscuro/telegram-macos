@@ -24,6 +24,8 @@ import IOSurface
     @objc optional func recognizePixels(_ pixels: NSData, offset: Int32, request: Int64, width: Int32, height: Int32, bytesPerRow: Int32, bgra: Bool, mode: Int32, reportProgress: Bool, reply: @escaping (Data?) -> Void)
     @objc optional func liftSubject(_ surface: IOSurface, request: Int64, colorSpace: Data, x: Double, y: Double, reply: @escaping (Data?, IOSurface?) -> Void)
     func parseNative(_ data: Data, request: Int64, kind: Int32, surface: IOSurface?, reply: @escaping (Data?) -> Void)
+    @objc optional func parseStickerPage(_ file: FileHandle, length: Int64, digest: Data, request: Int64, reply: @escaping (Data?) -> Void)
+    @objc optional func parseStickerImport(_ metadata: FileHandle, vectors: FileHandle, output: FileHandle, monolithic: Bool, request: Int64, reply: @escaping (Data?) -> Void)
     func cancel(_ request: Int64)
 }
 

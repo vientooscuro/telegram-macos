@@ -21,6 +21,11 @@ check(index.records[0].timestamp == 123, "timestamp is lost")
 let legacy = parse(record: base)!
 check(legacy.records[0].hasText == nil, "legacy hasText should be unknown")
 check(legacy.records[0].timestamp == nil, "legacy timestamp should be unknown")
+check(legacy.records[0].primaryLanguage == nil, "legacy language should be unknown")
+let language = parse(record: base + ",\"primaryLanguage\":\"ru\"")!
+check(language.records[0].primaryLanguage == "ru", "primary language was lost")
+let badLanguage = parse(record: base + ",\"primaryLanguage\":{\"invalid\":true}")!
+check(badLanguage.records[0].primaryLanguage == nil, "invalid optional language should be unknown")
 check(parse(record: base, version: 2) == nil, "unknown versions must fail")
 let mixed = parse(record: base + ",\"hasText\":true,\"timestamp\":\"invalid\"")!
 check(mixed.records[0].hasText == true && mixed.records[0].timestamp == nil, "invalid timestamp must not discard a valid flag")

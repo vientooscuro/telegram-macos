@@ -38,6 +38,16 @@ final class DocumentStickerIndexTests: XCTestCase {
         XCTAssertNil(decoded.records.first?.timestamp)
     }
 
+    func testPreservesOptionalPrimaryLanguage() throws {
+        let metadata = Data("""
+        {"version":1,"dimension":1,"modelRevision":1,"rowCount":1,"records":[{"fileId":{"namespace":5,"id":17},"captionPrimary":"кот","captionEnglish":"cat","tags":[],"hasText":false,"primaryLanguage":"ru","timestamp":12,"revision":1,"primaryRow":0,"englishRow":-1}]}
+        """.utf8)
+        let input = try XCTUnwrap(DocumentStickerIndexWire.request(metadata: metadata, vectors: vector(1)))
+        let reply = try XCTUnwrap(DocumentNativeParser.parse(data: input, kind: DocumentNativeKind.stickerIndex.rawValue, surface: nil))
+        let decoded = try XCTUnwrap(DocumentWire.decode(DocumentStickerIndex.self, data: reply))
+        XCTAssertEqual(decoded.records.first?.primaryLanguage, "ru")
+    }
+
     func testRejectsOutOfRangeTruncatedAndNonFiniteVectors() {
         XCTAssertNil(parse(row: 1, vectors: vector(1)))
         XCTAssertNil(parse(row: 0, vectors: Data()))

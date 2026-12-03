@@ -157,9 +157,36 @@ enum L {
         static var recent: String { Localization.translate(key: "Stickers.Recent", hash: 0x50e7c0dddd8ce8a8) }
         static var searchAdd: String { Localization.translate(key: "Stickers.SearchAdd", hash: 0xe616e8ab7b4f5c64) }
         static var searchAdded: String { Localization.translate(key: "Stickers.SearchAdded", hash: 0xa420e8dfc1ccd73d) }
+        static var semanticAccountBusy: String { Localization.translate(key: "Stickers.Semantic.AccountBusy", hash: 0xd244cca3735a6b58) }
+        static var semanticCancelExport: String { Localization.translate(key: "Stickers.Semantic.CancelExport", hash: 0xcf686dbe234a5820) }
+        static var semanticDeleteRecovery: String { Localization.translate(key: "Stickers.Semantic.DeleteRecovery", hash: 0xfbdf665f528b7792) }
+        static var semanticDeleteRecoveryDone: String { Localization.translate(key: "Stickers.Semantic.DeleteRecoveryDone", hash: 0xc21db1b73969cb85) }
+        static var semanticDeleteRecoveryFailed: String { Localization.translate(key: "Stickers.Semantic.DeleteRecoveryFailed", hash: 0x34620b1aa69efda6) }
+        static var semanticDeleteRecoveryText: String { Localization.translate(key: "Stickers.Semantic.DeleteRecoveryText", hash: 0xfcbe8e83ba6b5c01) }
+        static var semanticDeleteRecoveryTitle: String { Localization.translate(key: "Stickers.Semantic.DeleteRecoveryTitle", hash: 0xf3a740825399c955) }
+        static func semanticExportComplete(_ p1: String, _ p2: String, _ p3: String) -> String { Localization.translate(key: "Stickers.Semantic.ExportComplete", hash: 0x2d7eefd3c3afc7dd, [p1, p2, p3]) }
+        static var semanticExportConflict: String { Localization.translate(key: "Stickers.Semantic.ExportConflict", hash: 0xd10dfb0339f6d2cd) }
+        static var semanticExportFailed: String { Localization.translate(key: "Stickers.Semantic.ExportFailed", hash: 0xdfe6ecd601735d43) }
+        static var semanticExportFrames: String { Localization.translate(key: "Stickers.Semantic.ExportFrames", hash: 0x2bb0c52392022313) }
+        static var semanticExportLimit: String { Localization.translate(key: "Stickers.Semantic.ExportLimit", hash: 0x6f0b93ae8bba568e) }
+        static func semanticExportProgress(_ p1: Int, _ p2: Int, _ p3: Int) -> String { Localization.translate(key: "Stickers.Semantic.ExportProgress", hash: 0x77a191d509c921fa, [p1, p2, p3]) }
         static var semanticImportFailed: String { Localization.translate(key: "Stickers.Semantic.ImportFailed", hash: 0x9397fff74d300b0a) }
         static var semanticImportIndex: String { Localization.translate(key: "Stickers.Semantic.ImportIndex", hash: 0xce6d027517512740) }
         static var semanticImported: String { Localization.translate(key: "Stickers.Semantic.Imported", hash: 0xc5bd94dc8a8f046d) }
+        static var semanticNoRecovery: String { Localization.translate(key: "Stickers.Semantic.NoRecovery", hash: 0x08d1eb929952d253) }
+        static var semanticOptions: String { Localization.translate(key: "Stickers.Semantic.Options", hash: 0x3fbaa238d839aba4) }
+        static var semanticRebuild: String { Localization.translate(key: "Stickers.Semantic.Rebuild", hash: 0xaebf34ede7191091) }
+        static var semanticRebuildBackupLimit: String { Localization.translate(key: "Stickers.Semantic.RebuildBackupLimit", hash: 0x7b2df2f8b816e869) }
+        static var semanticRebuildFailed: String { Localization.translate(key: "Stickers.Semantic.RebuildFailed", hash: 0xb33a23bbea5f6833) }
+        static var semanticRebuildStarted: String { Localization.translate(key: "Stickers.Semantic.RebuildStarted", hash: 0x5cf362b61569fd75) }
+        static var semanticRebuildText: String { Localization.translate(key: "Stickers.Semantic.RebuildText", hash: 0x6ac16b80c204981e) }
+        static var semanticRebuildTitle: String { Localization.translate(key: "Stickers.Semantic.RebuildTitle", hash: 0x9bcb34bcb9b81cc5) }
+        static var semanticRestore: String { Localization.translate(key: "Stickers.Semantic.Restore", hash: 0x57fd12a8ba2a2e03) }
+        static var semanticRestoreFailed: String { Localization.translate(key: "Stickers.Semantic.RestoreFailed", hash: 0x2b8ee18b3d8ff7a1) }
+        static var semanticRestoreImport: String { Localization.translate(key: "Stickers.Semantic.RestoreImport", hash: 0x358d7ab641b04429) }
+        static func semanticRestoreVersion(_ p1: String) -> String { Localization.translate(key: "Stickers.Semantic.RestoreVersion", hash: 0xe9b261de0f9619f1, [p1]) }
+        static var semanticRestored: String { Localization.translate(key: "Stickers.Semantic.Restored", hash: 0x7224cae27a682d13) }
+        static var semanticSearchFailed: String { Localization.translate(key: "Stickers.Semantic.SearchFailed", hash: 0xcac52bf1feef86f6) }
         static var trending: String { Localization.translate(key: "Stickers.Trending", hash: 0x3c55689ab337a4e0) }
         static var viewControllerCreateSticker: String { Localization.translate(key: "Stickers.ViewController.CreateSticker", hash: 0xa8c995cc0e6c759d) }
     }
