@@ -417,8 +417,8 @@ final class ChatCompactTextItem: HostedRowItem, ChatFloatingAvatarRow, ChatCompa
 
         let time = TimeInterval(message.timestamp) - context.timeDifference
         let stamp = ChatCompactChrome.primaryEdit(message, interaction: interaction)?.time
-            ?? ChatCompactChrome.botPrefix(message) + ChatCompactTextItem.repeatPrefix(message) + DateSelectorUtil.chatDateFormatter.string(from: Date(timeIntervalSince1970: time))
-        let dateText = isNewsPreview || !ChatCompactTextItem.showsDate(interaction) ? nil : NSAttributedString.initialize(string: ChatCompactChrome.markingDeletedMessage(message, time: stamp),
+            ?? ChatCompactChrome.botPrefix(message) + ChatCompactTextItem.repeatPrefix(message) + ChatCompactChrome.timestampClock(Date(timeIntervalSince1970: time))
+        let dateText = isNewsPreview || !ChatCompactTextItem.showsDate(interaction) ? nil : NSAttributedString.initialize(string: ChatCompactChrome.annotatedStamp(message, time: stamp),
                                     color: isList ? presentation.colors.grayText : chat.grayText(isIncoming, true), font: isList ? .normal(.short) : .normal(.small))
         self.dateText = typingDraft || hidesTimestamp || thinking ? nil : dateText
         self.hiddenDateWidth = typingDraft ? dateText.map {

@@ -3,6 +3,7 @@ import AlertsUI
 import AvatarUI
 import ChatHistoryModel
 import Cocoa
+import InAppSettings
 import InputDataUI
 import Localization
 import LoomCore
@@ -254,13 +255,14 @@ enum PeerMediaGroupMembersLoomLibrary {
                 )
                 member.canEditTag = (peer.id == accountId && channel.hasPermission(.editRank)) || channel.hasPermission(.manageRanks)
                 member.deletable = channel.canRemoveParticipant(participant.participant, accountId: accountId)
+                let revealHidden = ForkChatDiagnosticPreference.showHiddenAdminBadges.isEnabled
                 switch participant.participant {
                 case let .creator(_, _, rank):
-                    if channel.groupAccess.highlightAdmins { member.role = .creator(rank: rank ?? L.chat.ownerBadge) }
+                    if channel.groupAccess.highlightAdmins { member.role = .creator(rank: visibleAdminTitle(rank, revealHidden: revealHidden) ?? L.chat.ownerBadge) }
                 case let .member(_, _, admin, _, rank, _):
                     if channel.groupAccess.highlightAdmins {
                         if admin != nil {
-                            member.role = .admin(rank: rank ?? L.chat.adminBadge)
+                            member.role = .admin(rank: visibleAdminTitle(rank, revealHidden: revealHidden) ?? L.chat.adminBadge)
                         } else if let rank, !rank.isEmpty {
                             member.role = .memberTag(rank: rank)
                         }
@@ -566,7 +568,7 @@ enum PeerMediaGroupMembersLoomLibrary {
         let libraries = LoomTelegramLibraries.registry()
         libraries.implementSource("groupMembers.state") { _, _, update in
             let input = fixture ?? session.watch(editing: editing, profileTheme: profileTheme)
-            let disposable = (combineLatest(input, session.removal.get(), appearanceSignal) |> deliverOnMainQueue).start(next: { input, removing, appearance in
+            let disposable = (combineLatest(input, session.removal.get(), appearanceSignal, ForkChatDiagnosticPreference.changed |> map { $0.contains(.showHiddenAdminBadges) } |> distinctUntilChanged) |> deliverOnMainQueue).start(next: { input, removing, appearance, _ in
                 update(session.record(input, removing: removing.union(fixtureRemoving), appearance: appearance))
             })
             return { disposable.dispose() }

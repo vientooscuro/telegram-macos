@@ -1,4 +1,5 @@
 import Foundation
+import InAppSettings
 import AppAnalytics
 import TGUIKit
 import TelegramCore
@@ -325,7 +326,7 @@ public final class ChatReactionsLayout {
 
                     } else {
                         if recentPeers.isEmpty, mode != .tag {
-                            self.text = .init(.initialize(string: Int(value.count).prettyNumber, color: value.isSelected ? presentation.textSelectedColor : presentation.textColor, font: .normal(.text)))
+                            self.text = .init(.initialize(string: ForkChatDiagnosticPreference.count(Int(value.count), abbreviated: Int(value.count).prettyNumber), color: value.isSelected ? presentation.textSelectedColor : presentation.textColor, font: .normal(.text)))
                             self.text?.measure(width: .greatestFiniteMagnitude)
                         } else {
                             self.text = nil

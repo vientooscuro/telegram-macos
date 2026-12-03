@@ -1,4 +1,5 @@
 import Cocoa
+import InAppSettings
 import InputDataUI
 import LoomCore
 import LoomUI
@@ -49,7 +50,7 @@ final class ChatNavigateLoomContent {
             ChatHeaderClusterButton(id: "icon", image: icon, label: "", value: ""),
             ChatHeaderClusterButton(id: "active", image: active, label: "", value: ""),
         ])
-        let badge = count > 0 ? Int(count).prettyNumber : ""
+        let badge = count > 0 ? ForkChatDiagnosticPreference.count(Int(count), abbreviated: Int(count).prettyNumber) : ""
         let size = badge.isEmpty ? (badge: NSSize.zero, x: CGFloat(0)) : ChatNavigateLoom.badgeSize(badge)
         return .record([
             "icon": .string(names[0]),

@@ -1,4 +1,5 @@
 import AppAnalytics
+import InAppSettings
 import Foundation
 import InputDataUI
 import Localization
@@ -117,7 +118,7 @@ enum SimilarChannelsLoomLibrary {
         let id = String(peer.id.toInt64())
         let count = Int(channel.subscribers)
         let status = L.peerMedia.statusSubscribers(count)
-            .replacingOccurrences(of: String(count), with: count.prettyNumber)
+            .replacingOccurrences(of: String(count), with: ForkChatDiagnosticPreference.count(count, abbreviated: count.prettyNumber))
         let markWidth = PremiumStatusControl.controlSize(peer, false, left: false)?.width
         let leftMark = PremiumStatusControl.hasControl(peer, left: true)
         return .record([

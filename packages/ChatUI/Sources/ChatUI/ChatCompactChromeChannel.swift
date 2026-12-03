@@ -1,4 +1,5 @@
 import Cocoa
+import InAppSettings
 import Localization
 import MessageUtils
 import Postbox
@@ -43,7 +44,7 @@ extension ChatCompactChrome {
         guard let viewCount = message.attributes.compactMap({ $0 as? ViewCountMessageAttribute }).first?.count else { return nil }
         let gray = isList ? presentation.colors.grayText : overlay ? (interactiveMedia ? NSColor.white : presentation.chatServiceItemTextColor) : presentation.chat.grayText(isIncoming, true)
         let font: NSFont = isList ? .normal(.short) : .normal(.small)
-        let viewsString = NSAttributedString.initialize(string: max(1, max(0, viewCount)).prettyNumber, color: gray, font: font)
+        let viewsString = NSAttributedString.initialize(string: ForkChatDiagnosticPreference.count(max(1, max(0, viewCount)), abbreviated: max(1, max(0, viewCount)).prettyNumber), color: gray, font: font)
         guard let views = line(viewsString, interactions: TextViewInteractions()), views.layoutSize.width <= metadataWidth else { return nil }
         let signatureName = message.attributes.compactMap { $0 as? AuthorSignatureMessageAttribute }.first?.signature
         let signatureValue = profiles ? nil : signatureName

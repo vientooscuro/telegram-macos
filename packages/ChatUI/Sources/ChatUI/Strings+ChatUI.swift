@@ -1652,6 +1652,7 @@ enum L {
     }
 
     enum protection {
+        static var fakeSupportWarning: String { Localization.translate(key: "Protection.FakeSupportWarning", hash: 0x7aa32fd5a009d7e5) }
         static var loginCodeBlocked: String { Localization.translate(key: "Protection.LoginCodeBlocked", hash: 0x44a9de56b741d24d) }
         static var phoneSharingBlocked: String { Localization.translate(key: "Protection.PhoneSharingBlocked", hash: 0x4a30c5ed59bb9cf7) }
         static var richLoginCodeUnchecked: String { Localization.translate(key: "Protection.RichLoginCodeUnchecked", hash: 0x2a643297ce80d1b8) }

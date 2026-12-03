@@ -74,6 +74,8 @@ enum L {
     }
 
     enum protection {
+        static func miniAppWarning(_ p1: String) -> String { Localization.translate(key: "Protection.MiniAppWarning", hash: 0x74a5961ec28ced01, [p1]) }
+        static var miniAppWarningTitle: String { Localization.translate(key: "Protection.MiniAppWarningTitle", hash: 0xfeb9b342a161a9d3) }
         static var phoneSharingBlocked: String { Localization.translate(key: "Protection.PhoneSharingBlocked", hash: 0x4a30c5ed59bb9cf7) }
     }
 

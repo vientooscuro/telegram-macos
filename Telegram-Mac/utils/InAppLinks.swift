@@ -156,7 +156,7 @@ var globalLinkExecutor:TextViewInteractions {
                 case .requestSecureId:
                     break // never execute from inapp
                 default:
-                    execute(inapp:link)
+                    execute(inapp: link, userGenerated: true)
                 }
             }
         }, isDomainLink: { value, origin in
@@ -875,6 +875,147 @@ private func confirmExternalLink(window: Window, information: String, origin: In
     }
 }
 
+private func isTelegramUserLink(_ link: String) -> Bool {
+    if link.hasPrefix("@") { return true }
+    guard let components = URLComponents(string: link.contains("://") ? link : "https://" + link) else { return false }
+    switch components.scheme?.lowercased() {
+    case "tg", "telegram":
+        return true
+    case "http", "https":
+        return components.host.map(isTelegramLinkHost) ?? false
+    default:
+        return false
+    }
+}
+
+private final class PreparedMessageRecipientPicker: ShareObject {
+    private let openDraft: (PeerId, Int64?) -> Void
+
+    init(context: AccountContext, openDraft: @escaping (PeerId, Int64?) -> Void) {
+        self.openDraft = openDraft
+        super.init(context, limit: 1)
+    }
+
+    override var multipleSelection: Bool { false }
+    override var mutableSelection: Bool { false }
+    override var hasCaptionView: Bool { false }
+    override var blockCaptionView: Bool { true }
+
+    override func perform(to peerIds: [PeerId], threadId: Int64?, comment: ChatTextInputState?, sendPaidMessageStars: [PeerId: StarsAmount]) -> Signal<Never, String> {
+        if let peerId = peerIds.first {
+            DispatchQueue.main.async {
+                self.openDraft(peerId, threadId)
+            }
+        }
+        return .complete()
+    }
+}
+
+private func openPreparedMessage(_ payload: PreparedMessageLink, context: AccountContext, window: Window, origin: InAppLinkOrigin, useLoomCaption: Bool, afterComplete: @escaping (Bool) -> Void) {
+    let url = payload.url.flatMap { $0.isEmpty ? nil : $0 }
+    let text = payload.text.flatMap { $0.isEmpty ? nil : $0 }
+    let recipient = payload.recipient.flatMap { $0.isEmpty ? nil : $0 }
+    let draft = [url, text].compactMap { $0 }.joined(separator: "\n")
+    let start = url.map { $0.utf16.count + 1 } ?? 0
+    let selectionRange = url != nil && text != nil ? start..<draft.utf16.count : draft.utf16.count..<draft.utf16.count
+
+    let openDraft: (PeerId, Int64?) -> Void = { [weak context] peerId, threadId in
+        guard let context, context.isCurrent else { return }
+        confirmLockdownChatNavigation(context: context, peerId: peerId) {
+            guard context.isCurrent, appDelegate?.isPasscodeLockedValue() != true else { return }
+            let action: ChatInitialAction? = draft.isEmpty ? nil : .inputText(
+                text: ChatTextInputState(inputText: draft, selectionRange: selectionRange, attributes: []),
+                behavior: .automatic
+            )
+            let navigation = context.bindings.rootNavigation()
+            if let threadId {
+                _ = ForumUI.openTopic(threadId, peerId: peerId, context: context, animated: true, addition: true, initialAction: action).start()
+            } else if let current = navigation.controller as? ChatController, current.chatLocation == .peer(peerId) {
+                if let action {
+                    current.chatInteraction.invokeInitialAction(action: action)
+                }
+            } else {
+                navigation.push(ChatAdditionController(context: context, chatLocation: .peer(peerId), initialAction: action))
+            }
+        }
+    }
+    let proceed: () -> Void = {
+        guard context.isCurrent, appDelegate?.isPasscodeLockedValue() != true,
+              LockdownMode.effectiveRule(for: .links) != .never else {
+            afterComplete(false)
+            return
+        }
+        if let recipient {
+            let signal: Signal<EnginePeer?, NoError>
+            if recipient.hasPrefix("@") {
+                signal = context.engine.peers.resolvePeerByName(name: String(recipient.dropFirst()), referrer: nil) |> filter { $0 != .progress } |> map { $0.result }
+            } else {
+                signal = context.engine.peers.resolvePeerByPhone(phone: recipient)
+            }
+            let resolution = showModalProgress(signal: signal |> take(1) |> deliverOnMainQueue, for: window)
+            _ = origin.preserving(resolution).start(next: { peer in
+                guard context.isCurrent else {
+                    afterComplete(false)
+                    return
+                }
+                if let peer {
+                    openDraft(peer.id, nil)
+                    afterComplete(true)
+                } else {
+                    showModalText(for: window, text: L.alert.userDoesntExists)
+                    afterComplete(false)
+                }
+            })
+        } else {
+            let selection: ShareObject
+            if let url, !url.hasPrefix("@") {
+                selection = ShareLinkObject(context, link: url, text: text, preservePercentEncoding: true)
+            } else if text != nil {
+                selection = PreparedMessageRecipientPicker(context: context, openDraft: openDraft)
+            } else {
+                afterComplete(false)
+                return
+            }
+            guard let modal = ShareModalController(selection) else {
+                afterComplete(false)
+                return
+            }
+            showModal(with: modal, for: window)
+            afterComplete(true)
+        }
+    }
+
+    guard FastSettings.confirmShareLinks else {
+        proceed()
+        return
+    }
+    func preview(_ value: String) -> String {
+        return value.count > 400 ? String(value.prefix(400)) + "…" : value
+    }
+    var lines = [L.protection.shareLinkWarning]
+    if let recipient { lines.append(L.protection.shareLinkTo(preview(recipient))) }
+    if let url { lines.append(L.protection.shareLinkURL(preview(url))) }
+    if let text { lines.append(L.protection.shareLinkText(preview(text))) }
+    let information = lines.joined(separator: "\n\n")
+    let decision = InAppLinkDecision(origin: origin)
+    let complete: (Bool) -> Void = { confirmed in
+        decision.resolve {
+            if confirmed { proceed() } else { afterComplete(false) }
+        }
+    }
+    if LockdownMode.effectiveRule(for: .links) != .allow {
+        confirmLockdownCategory(for: window, category: .links, title: L.protection.openShareLink, information: information, action: L.inApp.linksOpenLink, blockedInformation: L.lockdown.blockedLinks, useLoomCaption: useLoomCaption, completion: complete)
+    } else {
+        verifyAlert_button(for: window, header: L.protection.openShareLink, information: information, ok: L.inApp.linksOpenLink, successHandler: { _ in
+            complete(true)
+        }, cancelHandler: {
+            complete(false)
+        }, onDeinit: {
+            decision.dismissed()
+        })
+    }
+}
+
 private func executeInviteLink(hash: String, context: AccountContext, window: Window, origin inheritedOrigin: InAppLinkOrigin, interaction: @escaping (PeerId, Bool, MessageId?, ChatInitialAction?) -> Void) {
     let origin = InAppLinkOrigin(inheritedOrigin.context ?? Analytics.shared.unresolvedContext()).restricting(context: context, peerId: context.peerId)
     let openPeer: (Peer, ChatInitialAction?) -> Void = { peer, action in
@@ -988,7 +1129,7 @@ private func analyticsLinkContext(_ inapp: inAppLink, inherited: AnalyticsContex
          let .topic(_, _, context, _, _),
          let .inviteBotToGroup(_, _, context, _, _, _, _),
          let .botInvite(_, _, context, _),
-         let .shareUrl(_, context, _, _),
+         let .shareUrl(_, context, _),
          let .joinchat(_, _, context, _),
          let .confirmPhone(_, context, _, _),
          let .socks(_, _, context, _),
@@ -1090,11 +1231,11 @@ func executeTrackedFeedMessageLink(_ value: Any, report: @escaping (EngineFeedAc
     }
 }
 
-func execute(inapp:inAppLink, window: Window? = nil, isExternal: Bool = false, afterComplete: @escaping(Bool)->Void = { _ in }) {
-    execute(inapp: inapp, window: window, isExternal: isExternal, afterComplete: afterComplete, analyticsContext: nil)
+func execute(inapp:inAppLink, window: Window? = nil, isExternal: Bool = false, userGenerated: Bool = false, afterComplete: @escaping(Bool)->Void = { _ in }) {
+    execute(inapp: inapp, window: window, isExternal: isExternal, userGenerated: userGenerated, afterComplete: afterComplete, analyticsContext: nil)
 }
 
-func execute(inapp:inAppLink, window: Window? = nil, isExternal: Bool = false, afterComplete: @escaping(Bool)->Void = { _ in }, analyticsContext: AnalyticsContext?) {
+func execute(inapp:inAppLink, window: Window? = nil, isExternal: Bool = false, userGenerated: Bool = false, afterComplete: @escaping(Bool)->Void = { _ in }, analyticsContext: AnalyticsContext?) {
     if case .qrDeviceLogin = inapp {
         if FastSettings.blockQRDeviceLogin,
            let window = window ?? (NSApp.keyWindow as? Window) ?? (NSApp.mainWindow as? Window) ?? mw {
@@ -1103,20 +1244,27 @@ func execute(inapp:inAppLink, window: Window? = nil, isExternal: Bool = false, a
         afterComplete(false)
         return
     }
+    let perform = {
+        executeConfirmedLink(inapp, window: window, isExternal: isExternal, userGenerated: userGenerated, afterComplete: afterComplete, analyticsContext: analyticsContext)
+    }
     let linksRule = LockdownMode.effectiveRule(for: .links)
+    if case .shareUrl = inapp, FastSettings.confirmShareLinks {
+        perform()
+        return
+    }
     if linksRule != .allow {
         switch inapp {
         case .external, .nothing, .botCommand, .hashtag, .code, .logout, .tonsite:
             break
         case let .urlAuth(link, _):
-            execute(inapp: .external(link: link, true), window: window, isExternal: isExternal, afterComplete: afterComplete, analyticsContext: analyticsContext)
+            execute(inapp: .external(link: link, true), window: window, isExternal: isExternal, userGenerated: userGenerated, afterComplete: afterComplete, analyticsContext: analyticsContext)
             return
         default:
             let link = inapp.link
             if URLComponents(string: link)?.scheme != nil || link.lowercased().hasPrefix("t.me/") || link.hasPrefix("@") {
                 confirmLockdownCategory(for: window ?? mainWindow, category: .links, title: L.inApp.linksOpenLinkTitle, information: link, action: L.inApp.linksOpenLink, blockedInformation: L.lockdown.blockedLinks, useLoomCaption: isExternal) { confirmed in
                     if confirmed {
-                        executeConfirmedLink(inapp, window: window, isExternal: isExternal, afterComplete: afterComplete, analyticsContext: analyticsContext)
+                        perform()
                     } else {
                         afterComplete(false)
                     }
@@ -1125,10 +1273,25 @@ func execute(inapp:inAppLink, window: Window? = nil, isExternal: Bool = false, a
             }
         }
     }
-    executeConfirmedLink(inapp, window: window, isExternal: isExternal, afterComplete: afterComplete, analyticsContext: analyticsContext)
+    if userGenerated, FastSettings.confirmTelegramLinks, isTelegramUserLink(inapp.link) {
+        switch inapp {
+        case .external, .nothing, .botCommand, .hashtag, .code, .logout, .urlAuth:
+            break
+        default:
+            verifyAlert_button(for: window ?? mainWindow, header: L.inApp.linksOpenLinkTitle, information: inapp.link, ok: L.inApp.linksOpenLink, successHandler: { _ in
+                if LockdownMode.effectiveRule(for: .links) == .never {
+                    afterComplete(false)
+                } else {
+                    perform()
+                }
+            }, cancelHandler: { afterComplete(false) })
+            return
+        }
+    }
+    perform()
 }
 
-private func executeConfirmedLink(_ inapp: inAppLink, window: Window?, isExternal: Bool, afterComplete: @escaping (Bool) -> Void, analyticsContext: AnalyticsContext?) {
+private func executeConfirmedLink(_ inapp: inAppLink, window: Window?, isExternal: Bool, userGenerated: Bool, afterComplete: @escaping (Bool) -> Void, analyticsContext: AnalyticsContext?) {
     let analyticsContext: AnalyticsContext? = analyticsLinkContext(inapp, inherited: analyticsContext)
     let presentation = analyticsContext?.beginPresentation()
     defer { presentation?.end() }
@@ -1183,7 +1346,13 @@ private func executeConfirmedLink(_ inapp: inAppLink, window: Window?, isExterna
         if let urlQueryAllowed = Optional(escaped) {
             if let url = URL(string: urlQueryAllowed) ?? URL(string: urlValue) {
                 let lockdown = LockdownMode.effectiveRule(for: .links) == .ask
-                var needConfirm = needConfirm || lockdown || url.host != URL(string: urlValue)?.host
+                let scheme = url.scheme?.lowercased()
+                let isWebsite = scheme == "http" || scheme == "https"
+                let telegramHost = url.host.map(isTelegramLinkHost) ?? false
+                let hasLoginPart = isWebsite && (url.user != nil || url.password != nil)
+                let protected = hasLoginPart || (isWebsite && userGenerated &&
+                    (telegramHost ? FastSettings.confirmTelegramLinks : FastSettings.confirmExternalLinks))
+                var needConfirm = protected || needConfirm || lockdown || url.host != URL(string: urlValue)?.host
 
                 var idnWarning: String? = nil
                 if let host = url.host {
@@ -1196,7 +1365,7 @@ private func executeConfirmedLink(_ inapp: inAppLink, window: Window?, isExterna
                     }
                 }
 
-                if needConfirm {
+                if needConfirm && !protected {
                     let allowed = appDelegate?.allowedDomains ?? []
                     if let url = URL(string: urlValue) {
                         if !lockdown, let host = url.host, allowed.contains(host) {
@@ -1206,12 +1375,7 @@ private func executeConfirmedLink(_ inapp: inAppLink, window: Window?, isExterna
                     }
                 }
 
-                if !lockdown, let withToken = appDelegate?.tryApplyAutologinToken(url.absoluteString), let url = URL(string: withToken) {
-                    afterComplete(NSWorkspace.shared.open(url))
-                    return
-                }
-
-                let removePecentEncoding = url.host == URL(string: urlValue)?.host
+                let removePercentEncoding = url.host == URL(string: urlValue)?.host
                 let success:()->Void = {
                     guard LockdownMode.effectiveRule(for: .links) != .never else {
                         showModalText(for: window ?? mainWindow, text: L.lockdown.blockedLinks)
@@ -1220,6 +1384,13 @@ private func executeConfirmedLink(_ inapp: inAppLink, window: Window?, isExterna
                     }
                     let delivery = analyticsContext?.beginPresentation()
                     defer { delivery?.end() }
+
+                    if LockdownMode.effectiveRule(for: .links) == .allow,
+                       let withToken = appDelegate?.tryApplyAutologinToken(url.absoluteString),
+                       let urlWithToken = URL(string: withToken) {
+                        afterComplete(NSWorkspace.shared.open(urlWithToken))
+                        return
+                    }
 
                     var path = url.absoluteString
                     let supportSchemes:[String] = ["itunes.apple.com"]
@@ -1242,7 +1413,16 @@ private func executeConfirmedLink(_ inapp: inAppLink, window: Window?, isExterna
                     afterComplete(NSWorkspace.shared.open(url))
                 }
                 if needConfirm {
-                    let displayUrl = removePecentEncoding ? (url.absoluteString.removingPercentEncoding ?? url.absoluteString) : escaped
+                    let displayUrl: String
+                    if hasLoginPart, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                        components.user = nil
+                        components.password = nil
+                        displayUrl = components.string ?? url.host ?? ""
+                    } else if removePercentEncoding && !protected {
+                        displayUrl = url.absoluteString.removingPercentEncoding ?? url.absoluteString
+                    } else {
+                        displayUrl = url.absoluteString
+                    }
                     var information = L.inAppLinks.confirmOpenExternalNew(displayUrl)
                     if let idnWarning = idnWarning {
                         information += "\n\n" + idnWarning
@@ -1672,13 +1852,8 @@ private func executeConfirmedLink(_ inapp: inAppLink, window: Window?, isExterna
     case let .logout(interaction):
         interaction()
         afterComplete(true)
-    case let .shareUrl(_, context, url, text):
-        if !url.hasPrefix("@") {
-            if let modal = ShareModalController(ShareLinkObject(context, link: url, text: text)) {
-                showModal(with: modal, for: getWindow(context))
-            }
-        }
-        afterComplete(true)
+    case let .shareUrl(_, context, payload):
+        openPreparedMessage(payload, context: context, window: getWindow(context), origin: InAppLinkOrigin(analyticsContext), useLoomCaption: isExternal, afterComplete: afterComplete)
     case let .wallpaper(_, context, preview):
         switch preview {
         case let .gradient(id, colors, settings):
@@ -2772,7 +2947,7 @@ enum inAppLink {
     case callback(String, (String)->Void)
     case code(String, (String)->Void)
     case hashtag(String, (String)->Void)
-    case shareUrl(link: String, AccountContext, String, String?)
+    case shareUrl(link: String, AccountContext, PreparedMessageLink)
     case joinchat(link: String, String, context: AccountContext, callback:(PeerId, Bool, MessageId?, ChatInitialAction?)->Void)
     case logout(()->Void)
     case stickerPack(link: String, StickerPackPreviewSource, context: AccountContext, peerId:PeerId?)
@@ -2833,7 +3008,7 @@ enum inAppLink {
             return link
         case let .botCommand(link, _), let .callback(link, _), let .code(link, _), let .hashtag(link, _):
             return link
-        case let .shareUrl(link, _, _, _):
+        case let .shareUrl(link, _, _):
             return link
         case let .joinchat(link, _, _, _):
             return link
@@ -3010,6 +3185,9 @@ func inApp(for url:NSString, context: AccountContext? = nil, peerId:PeerId? = ni
 
     let source = normalizedTelegramLinkQuery(url as String)
     if isQRDeviceLoginLink(source) { return .qrDeviceLogin }
+    if let context, let preparedMessage = PreparedMessageLink(source) {
+        return .shareUrl(link: source, context, preparedMessage)
+    }
     if let filterLink = AyuMessageFilterLink(source) {
         guard filterLink != .unsupported, let context else { return .nothing }
         return .callback(source, { [weak context] _ in
@@ -3076,7 +3254,7 @@ func inApp(for url:NSString, context: AccountContext? = nil, peerId:PeerId? = ni
         return .hashtag(value, hashtag)
     case let .shareUrl(link, url, text):
         guard let context else { return .nothing }
-        return .shareUrl(link: link, context, url, text)
+        return .shareUrl(link: link, context, PreparedMessageLink(url: url, text: text))
     case let .joinchat(link, invite):
         guard let context, let openInfo else { return .nothing }
         return .joinchat(link: link, invite, context: context, callback: openInfo)

@@ -1,4 +1,5 @@
 import Cocoa
+import InAppSettings
 import InputDataUI
 import TGUIKit
 import TelegramCore
@@ -137,7 +138,7 @@ public class ChatNavigationScroller: ImageButton {
         case .scroller:
             return count == 1 ? L.voiceOver.chatUnreadMessagesOne(Int(count)) : L.voiceOver.chatUnreadMessages(Int(count))
         default:
-            return Int(count).prettyNumber
+            return ForkChatDiagnosticPreference.count(Int(count), abbreviated: Int(count).prettyNumber)
         }
     }
 

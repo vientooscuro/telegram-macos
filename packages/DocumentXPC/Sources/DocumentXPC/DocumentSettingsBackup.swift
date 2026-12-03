@@ -81,6 +81,11 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case stopAfterRoundVideo
     case forceBuiltInMic
     case saveStickerToPhotos
+    case showMessageSeconds
+    case showMessageId
+    case showGroupJoinDate
+    case showHiddenAdminBadges
+    case exactCounts
 
     public func accepts(_ value: DocumentSettingsBackupValue) -> Bool {
         switch self {

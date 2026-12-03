@@ -863,6 +863,15 @@ private final class WebpageModalSession: NSObject, WKNavigationDelegate, WKUIDel
         guard let current else { return }
         acceptsLocationRequests = true
 
+        if requestData != nil, FastSettings.warnMiniApps {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self, weak current] in
+                guard let self, let current, self.window === current, current.isVisible, !current.isMiniaturized,
+                      FastSettings.warnMiniApps, let bot = self.bot,
+                      ForkSecurityWarnings.claimMiniAppWarning(account: self.context.account.id.int64, bot: bot.id.toInt64()) else { return }
+                showModalText(for: current, text: L.protection.miniAppWarning(bot.displayTitle), title: L.protection.miniAppWarningTitle)
+            }
+        }
+
         if browser == nil {
             current.onToggleFullScreen = { [weak self] fullscreen in
                 self?.fullscreenChanged(fullscreen)

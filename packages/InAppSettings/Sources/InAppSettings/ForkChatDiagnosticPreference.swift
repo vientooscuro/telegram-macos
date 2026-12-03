@@ -1,0 +1,34 @@
+import Foundation
+import SwiftSignalKit
+
+public enum ForkChatDiagnosticPreference: String, CaseIterable {
+    case showMessageSeconds
+    case showMessageId
+    case showGroupJoinDate
+    case showHiddenAdminBadges
+    case exactCounts
+
+    private static let enabledPreferences = ValuePromise(Set(ForkChatDiagnosticPreference.allCases.filter(\.isEnabled)), ignoreRepeated: true)
+
+    private var key: String { "ForkChatDiagnosticPreference." + rawValue }
+
+    public var isEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: key) }
+        nonmutating set {
+            UserDefaults.standard.set(newValue, forKey: key)
+            Self.enabledPreferences.set(Set(Self.allCases.filter(\.isEnabled)))
+        }
+    }
+
+    public static var changed: Signal<Set<Self>, NoError> { enabledPreferences.get() }
+
+    public static func count<T: BinaryInteger>(_ value: T, abbreviated: @autoclosure () -> String) -> String {
+        guard exactCounts.isEnabled else { return abbreviated() }
+        var reversed = ""
+        for (index, digit) in String(value.magnitude).reversed().enumerated() {
+            if index != 0 && index.isMultiple(of: 3) { reversed.append("\u{2009}") }
+            reversed.append(digit)
+        }
+        return (value < 0 ? "-" : "") + String(reversed.reversed())
+    }
+}

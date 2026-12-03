@@ -1,4 +1,5 @@
 import Cocoa
+import InAppSettings
 import TelegramCore
 import TelegramTheme
 import TelegramUtils
@@ -18,7 +19,7 @@ public extension StatsValue {
     var attributedString: NSAttributedString {
         
         let deltaValue = self.current - self.previous
-        let deltaCompact = abs(Int(deltaValue)).prettyNumber
+        let deltaCompact = ForkChatDiagnosticPreference.count(abs(Int(deltaValue)), abbreviated: abs(Int(deltaValue)).prettyNumber)
         var delta = deltaValue == 0 ? "" : deltaValue > 0 ? " +\(deltaCompact)" : " -\(deltaCompact)"
         var deltaPercentage = 0.0
         if self.previous > 0.0, deltaValue != 0 {
@@ -28,7 +29,7 @@ public extension StatsValue {
         
         let attr = NSMutableAttributedString()
         
-        _ = attr.append(string: Int(self.current).prettyNumber, color: theme.colors.text, font: .medium(.header))
+        _ = attr.append(string: ForkChatDiagnosticPreference.count(Int(self.current), abbreviated: Int(self.current).prettyNumber), color: theme.colors.text, font: .medium(.header))
         if !delta.isEmpty {
             _ = attr.append(string: delta, color: deltaValue < 0 ? theme.colors.redUI : theme.colors.greenUI, font: .normal(.small))
         }

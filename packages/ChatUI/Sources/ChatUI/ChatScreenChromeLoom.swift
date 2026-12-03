@@ -1,4 +1,5 @@
 import Cocoa
+import InAppSettings
 import TGUIKit
 import TelegramContext
 import TelegramTheme
@@ -161,7 +162,7 @@ final class ChatScreenChromeHost {
             ChatHeaderClusterButton(id: button.id.rawValue + ".icon", image: button.icon, label: "", value: ""),
             ChatHeaderClusterButton(id: button.id.rawValue + ".active", image: button.active, label: "", value: ""),
         ])
-        let badge = button.count > 0 ? Int(button.count).prettyNumber : ""
+        let badge = button.count > 0 ? ForkChatDiagnosticPreference.count(Int(button.count), abbreviated: Int(button.count).prettyNumber) : ""
         let metrics = badge.isEmpty ? (badge: NSSize.zero, x: CGFloat(0)) : ChatNavigateLoom.badgeSize(badge)
         return .record(LoomRecord([
             "id": .string(button.id.rawValue),

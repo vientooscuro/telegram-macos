@@ -353,9 +353,11 @@ enum L {
         static var deleteGroup: String { Localization.translate(key: "PeerInfo.DeleteGroup", hash: 0x06a6846c0aa4da45) }
         static var descriptionPlaceholder: String { Localization.translate(key: "PeerInfo.Description.Placeholder", hash: 0xd213d583629913f9) }
         static var diagnosticsCreated: String { Localization.translate(key: "PeerInfo.Diagnostics.Created", hash: 0xcfe02386485b234e) }
+        static var diagnosticsJoined: String { Localization.translate(key: "PeerInfo.Diagnostics.Joined", hash: 0x4d647263b85a492b) }
         static var diagnosticsMutualContact: String { Localization.translate(key: "PeerInfo.Diagnostics.MutualContact", hash: 0x6ddcab20f8b30a58) }
         static var diagnosticsNo: String { Localization.translate(key: "PeerInfo.Diagnostics.No", hash: 0xecbc25a0368b4909) }
         static var diagnosticsPhotoDatacenter: String { Localization.translate(key: "PeerInfo.Diagnostics.PhotoDatacenter", hash: 0x763e2673ef252cc9) }
+        static var diagnosticsRegistered: String { Localization.translate(key: "PeerInfo.Diagnostics.Registered", hash: 0x5874feddebdd84c0) }
         static var diagnosticsYes: String { Localization.translate(key: "PeerInfo.Diagnostics.Yes", hash: 0xb2b91e0b6375b5d0) }
         static var directMessagesOff: String { Localization.translate(key: "PeerInfo.DirectMessages.Off", hash: 0x4bfea732d99d6584) }
         static var directMessagesOn: String { Localization.translate(key: "PeerInfo.DirectMessages.On", hash: 0x408d764df6a1083e) }

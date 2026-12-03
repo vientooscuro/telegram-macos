@@ -1,4 +1,5 @@
 import Cocoa
+import InAppSettings
 import InputDataUI
 import Localization
 import LoomCore
@@ -370,7 +371,7 @@ final class StoryMediaGrid {
             "duration": .string(file.map { String.durationTransformed(elapsed: Int($0.videoDuration)) } ?? ""),
             "streamable": .bool(file?.isStreamable == true),
             "live": .bool(file == nil && image?.video != nil),
-            "views": .string(story.views.map { $0.seenCount.prettyNumber } ?? ""),
+            "views": .string(story.views.map { ForkChatDiagnosticPreference.count($0.seenCount, abbreviated: $0.seenCount.prettyNumber) } ?? ""),
             "privacy": privacy,
             "tl": .double(tl),
             "tr": .double(tr),

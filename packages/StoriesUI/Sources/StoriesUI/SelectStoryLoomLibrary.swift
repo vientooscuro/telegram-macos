@@ -1,4 +1,5 @@
 import AppKit
+import InAppSettings
 import AppAnalytics
 import Localization
 import LoomCore
@@ -268,7 +269,7 @@ enum SelectStoryLoomLibrary {
                 "streamable": .bool(file?.isStreamable == true),
                 "date": .string(stringForFullDate(timestamp: story.timestamp)),
                 "live": .bool(image?.video != nil),
-                "views": .string(story.views.map { $0.seenCount.prettyNumber } ?? ""),
+                "views": .string(story.views.map { ForkChatDiagnosticPreference.count($0.seenCount, abbreviated: $0.seenCount.prettyNumber) } ?? ""),
                 "accessibilityDetails": .string(StoryMediaGrid.accessibilityValue(story)),
                 "selected": .bool(state.selected(story)),
             ])

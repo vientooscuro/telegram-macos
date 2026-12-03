@@ -3187,7 +3187,7 @@ func userInfoEntries<Context: AccountContextProtocol>(view: PeerView, arguments:
                     diagnostics.append(.peerId(sectionId: diagnosticSectionId, value: PeerInfoProfileID.text(user.id), viewType: .singleItem))
                 }
                 if arguments.peerId.namespace != Namespaces.Peer.SecretChat {
-                    diagnostics.append(contentsOf: PeerInfoProfileDiagnostic.values(for: user, accountPeerID: arguments.context.peerId).map {
+                    diagnostics.append(contentsOf: PeerInfoProfileDiagnostic.values(for: user, cachedData: view.cachedData, accountPeerID: arguments.context.peerId).map {
                         .profileDiagnostic(sectionId: diagnosticSectionId, value: $0, viewType: .singleItem)
                     })
                 }

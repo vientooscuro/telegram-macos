@@ -150,8 +150,8 @@ public class ShareChatContextResult: ShareObject, ShareDeliveryProviding {
 public class ShareLinkObject: ShareObject, ShareDeliveryProviding {
     public let link: String
     public let text: String?
-    public init(_ context: any AccountContextProtocol, link: String, text: String? = nil, defaultSelectedIds: Set<PeerId> = []) {
-        self.link = link.removingPercentEncoding ?? link
+    public init(_ context: any AccountContextProtocol, link: String, text: String? = nil, defaultSelectedIds: Set<PeerId> = [], preservePercentEncoding: Bool = false) {
+        self.link = preservePercentEncoding ? link : (link.removingPercentEncoding ?? link)
         self.text = text
         super.init(context, defaultSelectedIds: defaultSelectedIds)
     }

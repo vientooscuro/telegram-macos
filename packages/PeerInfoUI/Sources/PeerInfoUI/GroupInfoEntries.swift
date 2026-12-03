@@ -2124,7 +2124,7 @@ func groupInfoEntries<Context: AccountContextProtocol>(view: PeerView, arguments
                 aboutBlock.append(GroupInfoEntry<Context>.peerId(section: GroupInfoSection.desc.rawValue, value: PeerInfoProfileID.text(group.id), viewType: .singleItem))
             }
 
-            aboutBlock.append(contentsOf: PeerInfoProfileDiagnostic.values(for: group, accountPeerID: arguments.context.peerId).map {
+            aboutBlock.append(contentsOf: PeerInfoProfileDiagnostic.values(for: group, cachedData: view.cachedData, accountPeerID: arguments.context.peerId).map {
                 .profileDiagnostic(section: GroupInfoSection.desc.rawValue, value: $0, viewType: .singleItem)
             })
             loomBlock = applyBlock(aboutBlock)

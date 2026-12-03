@@ -423,8 +423,13 @@ enum L {
 
     enum protection {
         static var loginCodeBlocked: String { Localization.translate(key: "Protection.LoginCodeBlocked", hash: 0x44a9de56b741d24d) }
+        static var openShareLink: String { Localization.translate(key: "Protection.OpenShareLink", hash: 0x5657d17fe3a916aa) }
         static var qrDeviceLoginBlocked: String { Localization.translate(key: "Protection.QRDeviceLoginBlocked", hash: 0xf2dd021face9a4fd) }
         static var richLoginCodeUnchecked: String { Localization.translate(key: "Protection.RichLoginCodeUnchecked", hash: 0x2a643297ce80d1b8) }
+        static func shareLinkText(_ p1: String) -> String { Localization.translate(key: "Protection.ShareLinkText", hash: 0x58b49aa548e884d3, [p1]) }
+        static func shareLinkTo(_ p1: String) -> String { Localization.translate(key: "Protection.ShareLinkTo", hash: 0x9fd67b0e2814696b, [p1]) }
+        static func shareLinkURL(_ p1: String) -> String { Localization.translate(key: "Protection.ShareLinkURL", hash: 0x8155992115a58391, [p1]) }
+        static var shareLinkWarning: String { Localization.translate(key: "Protection.ShareLinkWarning", hash: 0x1ef60691096684e5) }
     }
 
     enum recentSessions {

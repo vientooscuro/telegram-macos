@@ -1,4 +1,5 @@
 import AppKit
+import InAppSettings
 import AppAnalytics
 import FoundationUtils
 import InputDataUI
@@ -68,7 +69,7 @@ public enum StoryFoundListLoomLibrary {
                         "streamable": .bool(file?.isStreamable ?? false),
                         "durationSpeech": .string(duration.map(spokenDuration) ?? ""),
                         "views": seen.map(Value.int) ?? .null,
-                        "viewsText": seen.map { .string($0.prettyNumber) } ?? .null,
+                        "viewsText": seen.map { .string(ForkChatDiagnosticPreference.count($0, abbreviated: $0.prettyNumber)) } ?? .null,
                         "privacy": peer.id == context.peerId ? privacyIcon(item.storyItem.privacy) : .null,
                         "livePhoto": .bool(image?.video != nil),
                     ])

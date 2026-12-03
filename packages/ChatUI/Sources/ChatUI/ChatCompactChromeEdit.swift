@@ -1,4 +1,5 @@
 import Cocoa
+import InAppSettings
 import TelegramUtils
 import DateUtils
 import Localization
@@ -42,9 +43,9 @@ extension ChatCompactChrome {
               primaryEditedDate(context) else { return nil }
         let date = Date(timeIntervalSince1970: TimeInterval(attribute.date))
         if Calendar.current.isDateInToday(date) {
-            return (L.chatRow.edited("\(L.time.today) \(L.time.at)"), DateSelectorUtil.chatDateFormatter.string(from: date))
+            return (L.chatRow.edited("\(L.time.today) \(L.time.at)"), timestampClock(date))
         } else if Calendar.current.isDateInYesterday(date) {
-            return (L.chatRow.edited("\(L.time.yesterday) \(L.time.at)"), DateSelectorUtil.chatDateFormatter.string(from: date))
+            return (L.chatRow.edited("\(L.time.yesterday) \(L.time.at)"), timestampClock(date))
         }
         return (L.chat.messageEdited, DateUtils.string(forLastSeen: attribute.date))
     }
@@ -59,8 +60,29 @@ extension ChatCompactChrome {
     static func stampTime(_ message: Message, group: [Message] = [], interaction: ChatInteraction, date: Date) -> String {
         if message.timestamp == scheduleWhenOnlineTimestamp { return L.chat.dateScheduledUntilOnline }
         let time = primaryEdit(message, interaction: interaction, group: group)?.time
-            ?? ChatCompactTextItem.repeatPrefix(message) + (interaction.mode == .scheduled ? botPrefix(message) : "") + DateSelectorUtil.chatDateFormatter.string(from: date)
-        return markingDeletedMessage(message, time: time, group: group)
+            ?? ChatCompactTextItem.repeatPrefix(message) + (interaction.mode == .scheduled ? botPrefix(message) : "") + timestampClock(date)
+        return annotatedStamp(message, time: time, group: group)
+    }
+
+    private static let messageSecondsFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = DateSelectorUtil.chatDateFormatter.locale
+        formatter.timeStyle = .medium
+        formatter.dateStyle = .none
+        formatter.timeZone = DateSelectorUtil.chatDateFormatter.timeZone
+        return formatter
+    }()
+
+    static func timestampClock(_ date: Date) -> String {
+        let formatter = ForkChatDiagnosticPreference.showMessageSeconds.isEnabled ? messageSecondsFormatter : DateSelectorUtil.chatDateFormatter
+        return formatter.string(from: date)
+    }
+
+    static func annotatedStamp(_ message: Message, time: String, group: [Message] = []) -> String {
+        let dialog = message.peers[message.id.peerId]
+        let isGroupOrChannel = dialog is TelegramGroup || dialog is TelegramChannel
+        let showID = ForkChatDiagnosticPreference.showMessageId.isEnabled && message.id.namespace == Namespaces.Message.Cloud && isGroupOrChannel
+        return markingDeletedMessage(message, time: showID ? "#\(message.id.id) " + time : time, group: group)
     }
 
     static func markingDeletedMessage(_ message: Message, time: String, group: [Message] = []) -> String {

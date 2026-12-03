@@ -52,6 +52,11 @@ enum GeneralSettingsLoomLibrary {
             "blockQRDeviceLogin": .bool(FastSettings.blockQRDeviceLogin),
             "guardRecentLoginCodes": .bool(FastSettings.guardRecentLoginCodes),
             "blockPhoneSharing": .bool(FastSettings.blockPhoneSharing),
+            "warnMiniApps": .bool(FastSettings.warnMiniApps),
+            "flagFakeSupport": .bool(FastSettings.flagFakeSupport),
+            "confirmExternalLinks": .bool(FastSettings.confirmExternalLinks),
+            "confirmTelegramLinks": .bool(FastSettings.confirmTelegramLinks),
+            "confirmShareLinks": .bool(FastSettings.confirmShareLinks),
             "showMutualContact": .bool(FastSettings.showMutualContact),
             "showChatCreationDate": .bool(FastSettings.showChatCreationDate),
             "showProfilePhotoDatacenter": .bool(FastSettings.showProfilePhotoDatacenter),
@@ -72,6 +77,9 @@ enum GeneralSettingsLoomLibrary {
             fields[option.rawValue] = .bool(option.isEnabled)
         }
         for option in ForkAudioPreference.allCases {
+            fields[option.rawValue] = .bool(option.isEnabled)
+        }
+        for option in ForkChatDiagnosticPreference.allCases {
             fields[option.rawValue] = .bool(option.isEnabled)
         }
         for (field, key) in spellingKeys {
@@ -143,6 +151,16 @@ enum GeneralSettingsLoomLibrary {
                 FastSettings.guardRecentLoginCodes = !FastSettings.guardRecentLoginCodes
             case "blockPhoneSharing":
                 FastSettings.blockPhoneSharing = !FastSettings.blockPhoneSharing
+            case "warnMiniApps":
+                FastSettings.warnMiniApps = !FastSettings.warnMiniApps
+            case "flagFakeSupport":
+                FastSettings.flagFakeSupport = !FastSettings.flagFakeSupport
+            case "confirmExternalLinks":
+                FastSettings.confirmExternalLinks = !FastSettings.confirmExternalLinks
+            case "confirmTelegramLinks":
+                FastSettings.confirmTelegramLinks = !FastSettings.confirmTelegramLinks
+            case "confirmShareLinks":
+                FastSettings.confirmShareLinks = !FastSettings.confirmShareLinks
             case "showMutualContact":
                 FastSettings.showMutualContact = !FastSettings.showMutualContact
             case "showChatCreationDate":
@@ -175,6 +193,8 @@ enum GeneralSettingsLoomLibrary {
                 if let option = ForkMediaPreference(rawValue: field) {
                     option.isEnabled.toggle()
                 } else if let option = ForkAudioPreference(rawValue: field) {
+                    option.isEnabled.toggle()
+                } else if let option = ForkChatDiagnosticPreference(rawValue: field) {
                     option.isEnabled.toggle()
                 } else {
                     return

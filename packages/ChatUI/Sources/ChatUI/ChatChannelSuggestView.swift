@@ -1,4 +1,5 @@
 import Cocoa
+import InAppSettings
 import Foundation
 import TGUIKit
 import TelegramCore
@@ -41,7 +42,7 @@ public final class ChannelSuggestData {
             } else {
                 nameText = channel.peer._asPeer().displayTitle
                 color = presentation.colors.text
-                subscribersText = Int(channel.subscribers).prettyNumber
+                subscribersText = ForkChatDiagnosticPreference.count(Int(channel.subscribers), abbreviated: Int(channel.subscribers).prettyNumber)
             }
             
             attr.append(string: nameText, color: color, font: .normal(.short))

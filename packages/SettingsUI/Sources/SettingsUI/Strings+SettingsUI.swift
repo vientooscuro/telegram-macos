@@ -371,6 +371,7 @@ enum L {
         static var emojiPrediction: String { Localization.translate(key: "GeneralSettings.EmojiPrediction", hash: 0x01950b880fd59d92) }
         static var emojiReplacements: String { Localization.translate(key: "GeneralSettings.EmojiReplacements", hash: 0x6361ffcbb4cbfea0) }
         static var energySaving: String { Localization.translate(key: "GeneralSettings.EnergySaving", hash: 0x86f554221996f3bb) }
+        static var exactCounts: String { Localization.translate(key: "GeneralSettings.ExactCounts", hash: 0x968f60dffbe5243d) }
         static var forceBuiltInMic: String { Localization.translate(key: "GeneralSettings.ForceBuiltInMic", hash: 0x7ca370c4bf0008e1) }
         static var forceBuiltInMicInfo: String { Localization.translate(key: "GeneralSettings.ForceBuiltInMic.Info", hash: 0x9ab520b899111658) }
         static var forceTouchEdit: String { Localization.translate(key: "GeneralSettings.ForceTouch.Edit", hash: 0xf63e88af688a030c) }
@@ -407,6 +408,10 @@ enum L {
         static var showContactsTab: String { Localization.translate(key: "GeneralSettings.ShowContactsTab", hash: 0xbcd866e7415f04d6) }
         static var showDeletedMessages: String { Localization.translate(key: "GeneralSettings.ShowDeletedMessages", hash: 0xbda5e2f0a97a7cf5) }
         static var showDeletedMessagesInfo: String { Localization.translate(key: "GeneralSettings.ShowDeletedMessages.Info", hash: 0x18b76adabcbee7c1) }
+        static var showGroupJoinDate: String { Localization.translate(key: "GeneralSettings.ShowGroupJoinDate", hash: 0x121757b65cd6e035) }
+        static var showHiddenAdminBadges: String { Localization.translate(key: "GeneralSettings.ShowHiddenAdminBadges", hash: 0x642b2857a61d5a3f) }
+        static var showMessageId: String { Localization.translate(key: "GeneralSettings.ShowMessageId", hash: 0x6404b62898c197ac) }
+        static var showMessageSeconds: String { Localization.translate(key: "GeneralSettings.ShowMessageSeconds", hash: 0x6d7aca6236eb546d) }
         static var showMutualContact: String { Localization.translate(key: "GeneralSettings.ShowMutualContact", hash: 0xa02db1061f2eb2c6) }
         static var showOriginalForwardDate: String { Localization.translate(key: "GeneralSettings.ShowOriginalForwardDate", hash: 0x3e4460ece8f04ea3) }
         static var showProfileIdText: String { Localization.translate(key: "GeneralSettings.ShowProfileId.Text", hash: 0x7df58598b6d1e475) }
@@ -1018,7 +1023,12 @@ enum L {
     enum protection {
         static var blockPhoneSharing: String { Localization.translate(key: "Protection.BlockPhoneSharing", hash: 0x739bfdd978cfdee1) }
         static var blockQRDeviceLogin: String { Localization.translate(key: "Protection.BlockQRDeviceLogin", hash: 0x2130ddb054da2f83) }
+        static var confirmExternalLinks: String { Localization.translate(key: "Protection.ConfirmExternalLinks", hash: 0x9bf2a6cc6652e9f9) }
+        static var confirmShareLinks: String { Localization.translate(key: "Protection.ConfirmShareLinks", hash: 0x745163c1ec0ad764) }
+        static var confirmTelegramLinks: String { Localization.translate(key: "Protection.ConfirmTelegramLinks", hash: 0x7cdbea4571b43c02) }
+        static var flagFakeSupport: String { Localization.translate(key: "Protection.FlagFakeSupport", hash: 0xe62fc580664efbf5) }
         static var guardLoginCodes: String { Localization.translate(key: "Protection.GuardLoginCodes", hash: 0x1ced283c9ffdbf41) }
+        static var warnMiniApps: String { Localization.translate(key: "Protection.WarnMiniApps", hash: 0x34d7f64336300f73) }
     }
 
     enum proxySettings {

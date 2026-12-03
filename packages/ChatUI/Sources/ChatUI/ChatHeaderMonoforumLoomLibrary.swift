@@ -1,4 +1,5 @@
 import Cocoa
+import InAppSettings
 import InputDataUI
 import InlineStickerLayer
 import Localization
@@ -64,7 +65,7 @@ enum ChatHeaderMonoforumLoom {
 
     static func unreadBadge(count: Int, muted: Bool) -> CGImage {
         let textColor: NSColor = muted && !theme.colors.parent.isMonochrome ? .white : theme.colors.underSelectedColor
-        let attributedString = NSAttributedString.initialize(string: "\(count.prettyNumber)", color: textColor, font: .medium(.short))
+        let attributedString = NSAttributedString.initialize(string: "\(ForkChatDiagnosticPreference.count(count, abbreviated: count.prettyNumber))", color: textColor, font: .medium(.short))
         let textLayout = TextNode.layoutText(maybeNode: nil, attributedString, nil, 1, .start, NSMakeSize(CGFloat.greatestFiniteMagnitude, CGFloat.greatestFiniteMagnitude), nil, false, .center)
         var size = NSMakeSize(textLayout.0.size.width + 8, textLayout.0.size.height + 5)
         size = NSMakeSize(max(size.height, size.width), size.height)

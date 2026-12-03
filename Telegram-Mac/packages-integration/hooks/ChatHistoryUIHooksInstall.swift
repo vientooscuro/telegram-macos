@@ -232,7 +232,7 @@ func installChatHistoryUIHooks() {
         if case let .external(url, _) = link as! inAppLink {
             ChatAgentHooks.shared.observe?(nil, "", .linkOpened(url: url))
         }
-        execute(inapp: link as! inAppLink)
+        execute(inapp: link as! inAppLink, userGenerated: true)
     }, detectLinks: { string, type, onlyInApp, context, color, openInfo, hashtag, command, applyProxy, dotInMention in
         string.detectLinks(type: type, onlyInApp: onlyInApp, context: context as? AccountContext, color: color, openInfo: openInfo, hashtag: hashtag, command: command, applyProxy: applyProxy, dotInMention: dotInMention)
     }, copyContextText: { type in
@@ -365,7 +365,7 @@ func installChatHistoryUIHooks() {
         if case let .external(url, _) = link as! inAppLink {
             ChatAgentHooks.shared.observe?(nil, "", .linkOpened(url: url))
         }
-        execute(inapp: link as! inAppLink, analyticsContext: analyticsContext)
+        execute(inapp: link as! inAppLink, userGenerated: true, analyticsContext: analyticsContext)
     }
     hooks.executeTrackedMessageLink = { value, report in
         executeTrackedFeedMessageLink(value, report: report)

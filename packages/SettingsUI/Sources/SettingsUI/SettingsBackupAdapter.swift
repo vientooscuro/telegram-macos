@@ -53,6 +53,9 @@ enum SettingsBackupAdapter {
     } + ForkAudioPreference.allCases.compactMap { option in
         guard let field = Field(rawValue: option.rawValue) else { return nil }
         return Flag(field: field, read: { option.isEnabled }, write: { option.isEnabled = $0 })
+    } + ForkChatDiagnosticPreference.allCases.compactMap { option in
+        guard let field = Field(rawValue: option.rawValue) else { return nil }
+        return Flag(field: field, read: { option.isEnabled }, write: { option.isEnabled = $0 })
     }
 
     private static let ghostFlags: [Field: GhostModeOption] = [

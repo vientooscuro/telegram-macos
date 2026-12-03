@@ -557,6 +557,31 @@ public class FastSettings {
         set { UserDefaults.standard.set(newValue, forKey: "kBlockPhoneSharing") }
     }
 
+    public static var warnMiniApps: Bool {
+        get { UserDefaults.standard.object(forKey: "kWarnMiniApps") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "kWarnMiniApps") }
+    }
+
+    public static var flagFakeSupport: Bool {
+        get { UserDefaults.standard.object(forKey: "kFlagFakeSupport") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "kFlagFakeSupport") }
+    }
+
+    public static var confirmExternalLinks: Bool {
+        get { UserDefaults.standard.object(forKey: "kConfirmExternalLinks") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "kConfirmExternalLinks") }
+    }
+
+    public static var confirmTelegramLinks: Bool {
+        get { UserDefaults.standard.bool(forKey: "kConfirmTelegramLinks") }
+        set { UserDefaults.standard.set(newValue, forKey: "kConfirmTelegramLinks") }
+    }
+
+    public static var confirmShareLinks: Bool {
+        get { UserDefaults.standard.object(forKey: "kConfirmShareLinks") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "kConfirmShareLinks") }
+    }
+
     public static var hideAIButton: Bool {
         get { UserDefaults.standard.bool(forKey: "kHideAIButton") }
         set { UserDefaults.standard.set(newValue, forKey: "kHideAIButton") }

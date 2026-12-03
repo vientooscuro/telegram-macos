@@ -134,7 +134,7 @@ func installChatInterfaceUIHooks() {
     installChatInterfaceHooks(ChatInterfaceHooks(executeUrl: { chatInteraction, url in
         execute(inapp: inApp(for: url.nsstring, context: chatInteraction.context, openInfo: chatInteraction.openInfo, hashtag: chatInteraction.modalSearch, command: chatInteraction.sendPlainText, applyProxy: chatInteraction.applyProxy))
     }, executeConfirmedUrl: { chatInteraction, url in
-        execute(inapp: inApp(for: url.nsstring, context: chatInteraction.context, openInfo: chatInteraction.openInfo, hashtag: chatInteraction.modalSearch, command: chatInteraction.sendPlainText, applyProxy: chatInteraction.applyProxy, confirm: true))
+        execute(inapp: inApp(for: url.nsstring, context: chatInteraction.context, openInfo: chatInteraction.openInfo, hashtag: chatInteraction.modalSearch, command: chatInteraction.sendPlainText, applyProxy: chatInteraction.applyProxy, confirm: true), userGenerated: true)
     }, makeNewPollController: { chatInteraction, isQuiz in
         return NewPollController(chatInteraction: chatInteraction, isQuiz: isQuiz)
     }, makeTopicIconFile: { title, iconColor, isGeneral in

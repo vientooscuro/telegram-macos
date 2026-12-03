@@ -1,4 +1,5 @@
 import Cocoa
+import InAppSettings
 import CoreGraphics
 import TGUIKit
 import Postbox
@@ -216,10 +217,10 @@ struct StoryInputChannelModel: Equatable {
         if story.storyItem.myReaction != nil, reacted == 0 {
             reacted = 1
         }
-        model.views = (views?.seenCount ?? 0).prettyNumber
+        model.views = ForkChatDiagnosticPreference.count((views?.seenCount ?? 0), abbreviated: (views?.seenCount ?? 0).prettyNumber)
         model.sharable = story.sharable
-        model.likeCount = reacted > 0 ? reacted.prettyNumber : ""
-        model.shareCount = story.sharable && forwarded > 0 ? forwarded.prettyNumber : ""
+        model.likeCount = reacted > 0 ? ForkChatDiagnosticPreference.count(reacted, abbreviated: reacted.prettyNumber) : ""
+        model.shareCount = story.sharable && forwarded > 0 ? ForkChatDiagnosticPreference.count(forwarded, abbreviated: forwarded.prettyNumber) : ""
         return model
     }
 }
