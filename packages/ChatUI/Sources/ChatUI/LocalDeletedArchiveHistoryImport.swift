@@ -60,7 +60,7 @@ enum LocalDeletedArchiveHistoryImport {
                     guard isAllowed() else { return false }
                     let id = MessageId(peerId: peerId, namespace: record.namespace, id: record.messageId)
                     let text: String
-                    if media != nil, let kind = record.mediaKind, LocalDeletedArchiveMedia.isPlaceholderText(record.text, for: kind) {
+                    if media != nil && record.isSyntheticText {
                         text = ""
                     } else {
                         text = record.text
@@ -91,8 +91,8 @@ enum LocalDeletedArchiveHistoryImport {
                             } else {
                                 resolvedText = current.text
                             }
-                            let resolvesPlaceholder = hadPlaceholder && ((!text.isEmpty && canReplaceText) || hasNewMedia)
-                            let updateProvenance = newerLocal || (hadPlaceholder && !text.isEmpty) || resolvesPlaceholder
+                            let resolvesPlaceholder = hadPlaceholder && ((!text.isEmpty && !record.isSyntheticText && canReplaceText) || hasNewMedia)
+                            let updateProvenance = newerLocal || (hadPlaceholder && !text.isEmpty && !record.isSyntheticText) || resolvesPlaceholder
                             let attributes = current.attributes.map { attribute -> MessageAttribute in
                                 guard updateProvenance, let deleted = attribute as? DeletedMessageAttribute else { return attribute }
                                 return DeletedMessageAttribute(date: deleted.date, mediaPath: deleted.mediaPath,
@@ -111,11 +111,11 @@ enum LocalDeletedArchiveHistoryImport {
                         continue
                     }
                     let author = record.authorId.map(PeerId.init)
-                    let placeholder = text.isEmpty && media == nil
+                    let placeholder = media == nil && (text.isEmpty || record.isSyntheticText)
                     messages.append(StoreMessage(id: id, customStableId: nil, globallyUniqueId: nil, groupingKey: nil,
                         threadId: record.topicId == 0 ? nil : record.topicId, timestamp: record.date,
                         flags: author == accountPeerId ? [] : [.Incoming], tags: [], globalTags: [], localTags: [],
-                        forwardInfo: nil, authorId: author, text: placeholder ? L.chat.bookmarksUnavailable : text,
+                        forwardInfo: nil, authorId: author, text: text.isEmpty && placeholder ? L.chat.bookmarksUnavailable : text,
                         attributes: [DeletedMessageAttribute(date: record.savedAt, isSafeForMacHistory: true, isArchivePlaceholder: placeholder,
                             localArchiveDatabaseId: databaseId, localArchiveSequence: sequence, localArchiveEventTime: eventTime, localArchiveSourceRank: sourceRank)],
                         media: media.map { [$0] } ?? []))
