@@ -10,6 +10,10 @@ public extension LocalMessageRestoreStage {
 }
 
 public enum LocalMessageRestoreRecovery {
+    public static func stagingRoot(in container: URL) -> URL {
+        container.appendingPathComponent("local-message-restore", isDirectory: true)
+    }
+
     public enum Outcome { case discarded, committed, conflict }
     public struct ScanResult {
         public var discarded = 0
