@@ -12,7 +12,7 @@ import TelegramCore
 import TGUIKit
 
 enum PasscodeSettingsLoomLibrary {
-    static func record(hasPasscode: Bool, timeout: Int32?, biometric: Bool, useTouchId: Bool, walletAvailable: Bool, walletProtection: PasscodeWalletProtection?, walletBiometricsAvailable: Bool) -> Value {
+    static func record(hasPasscode: Bool, timeout: Int32?, biometric: Bool, useTouchId: Bool, instantPasscodeLock: Bool, walletAvailable: Bool, walletProtection: PasscodeWalletProtection?, walletBiometricsAvailable: Bool) -> Value {
         let protectionEnabled = walletProtection?.enabled == true
         let biometricsEnabled = walletProtection?.biometricsEnabled == true
         return .record([
@@ -21,6 +21,7 @@ enum PasscodeSettingsLoomLibrary {
             "timeout": .int(timeout.map { Int($0) } ?? -1),
             "biometric": .bool(biometric),
             "useTouchId": .bool(useTouchId),
+            "instantPasscodeLock": .bool(instantPasscodeLock),
             "walletAvailable": .bool(walletAvailable),
             "walletEditable": .bool(walletProtection != nil),
             "walletProtection": .bool(protectionEnabled),
@@ -35,15 +36,24 @@ enum PasscodeSettingsLoomLibrary {
         let walletAvailable = context.appConfiguration.getBoolValue("wallet_available", orElse: false)
 
         libraries.implementSource("passcodeSettings.state") { _, _, update in
-            let signal = combineLatest(accountManager.accessChallengeData(), passcodeSettingsView(accountManager), additionalSettings(accountManager: accountManager), PasscodeCredentialHooks.shared.walletProtection())
-            let disposable = (signal |> deliverOnMainQueue).start(next: { passcode, settings, additional, walletProtection in
+            let instantLock = Signal<Bool, NoError> { subscriber in
+                let token = NotificationCenter.default.addObserver(forName: FastSettings.instantPasscodeLockDidChange, object: nil, queue: .main) { _ in
+                    subscriber.putNext(FastSettings.instantPasscodeLock)
+                }
+                subscriber.putNext(FastSettings.instantPasscodeLock)
+                return ActionDisposable { NotificationCenter.default.removeObserver(token) }
+            }
+            let settings = combineLatest(accountManager.accessChallengeData(), passcodeSettingsView(accountManager), additionalSettings(accountManager: accountManager), PasscodeCredentialHooks.shared.walletProtection())
+            let signal = combineLatest(settings, instantLock)
+            let disposable = (signal |> deliverOnMainQueue).start(next: { values, instant in
+                let (passcode, settings, additional, walletProtection) = values
                 let hasPasscode: Bool
                 switch passcode.data {
                 case .none: hasPasscode = false
                 default: hasPasscode = true
                 }
                 let laContext = LAContext()
-                update(record(hasPasscode: hasPasscode, timeout: settings.timeout, biometric: laContext.canUseBiometric, useTouchId: additional.useTouchId, walletAvailable: walletAvailable, walletProtection: walletProtection, walletBiometricsAvailable: laContext.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)))
+                update(record(hasPasscode: hasPasscode, timeout: settings.timeout, biometric: laContext.canUseBiometric, useTouchId: additional.useTouchId, instantPasscodeLock: instant, walletAvailable: walletAvailable, walletProtection: walletProtection, walletBiometricsAvailable: laContext.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)))
             })
             return { disposable.dispose() }
         }
@@ -79,6 +89,9 @@ enum PasscodeSettingsLoomLibrary {
         libraries.implementAction("passcodeSettings.setTouchId") { args, _ in
             let enabled = args.first?.isTruthy ?? false
             _ = updateAdditionalSettingsInteractively(accountManager: accountManager, { $0.withUpdatedTouchId(enabled) }).start()
+        }
+        libraries.implementAction("passcodeSettings.setInstantLock") { args, _ in
+            FastSettings.instantPasscodeLock = args.first?.isTruthy ?? false
         }
         return libraries
     }

@@ -869,6 +869,7 @@ public enum LoomTelegramLibraries {
         LoomFunction("open", ["mode", "enabled"], optional: 1, kind: .action, access: .app, summary: "Pushes the passcode screen for mode: install, change, disable, walletProtection or walletBiometrics (the last two with enabled, the state to switch to)."),
         LoomFunction("setTimeout", ["seconds"], kind: .action, access: .app, summary: "Sets the auto-lock timeout in seconds; -1 disables auto-lock."),
         LoomFunction("setTouchId", ["on"], kind: .action, access: .app, summary: "Turns unlocking with Touch ID on or off."),
+        LoomFunction("setInstantLock", ["on"], kind: .action, access: .app, summary: "Turns instant locking on or off when Telegram is hidden."),
     ])
 
     public static let passcode = LoomLibrary(name: "passcode", summary: "The local passcode that locks the app (a per-screen library: PasscodeLoomLibrary.make()).", sensitive: .security, functions: [

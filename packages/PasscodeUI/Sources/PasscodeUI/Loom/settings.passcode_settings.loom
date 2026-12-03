@@ -7,7 +7,7 @@ meta swipeBackUsesDistanceThreshold = true
 import passcodeSettings
 import ui
 
-state data = ["ready": false, "hasPasscode": false, "timeout": -1, "biometric": false, "useTouchId": false, "walletAvailable": false, "walletEditable": false, "walletProtection": false, "walletBiometrics": false, "showWalletBiometrics": false] from passcodeSettings.state()
+state data = ["ready": false, "hasPasscode": false, "timeout": -1, "biometric": false, "useTouchId": false, "instantPasscodeLock": false, "walletAvailable": false, "walletEditable": false, "walletProtection": false, "walletBiometrics": false, "showWalletBiometrics": false] from passcodeSettings.state()
 
 func duration(t) = t < 60 ? l10n("Timer.Seconds_other", t) : t < 3600 ? l10n("Timer.Minutes_other", floor(t / 60)) : t < 86400 ? l10n("Timer.Hours_other", floor(t / 3600)) : l10n("Timer.Days_other", floor(t / 86400))
 func autoLock(t) = t < 0 ? l10n("Passcode.AutoLock.Disabled") : l10n("Passcode.AutoLock.IfAway", duration(t))
@@ -42,6 +42,8 @@ SettingsScreen {
                     Spacer()
                     RowValue(text: autoLock(data.timeout)).lineLimit(1).padding(leading: 16)
                 }.onTap { ui.menu("timeoutPicked", autoLockMenu()) }
+                RowSeparator()
+                SwitchRow(title: l10n("Passcode.InstantLock"), on: data.instantPasscodeLock, id: "instantPasscodeLock").onTap { passcodeSettings.setInstantLock(!data.instantPasscodeLock) }
                 if data.biometric {
                     RowSeparator()
                     SwitchRow(title: l10n("Passcode.UseTouchId"), on: data.useTouchId, id: "touchId").onTap { passcodeSettings.setTouchId(!data.useTouchId) }

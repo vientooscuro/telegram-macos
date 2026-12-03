@@ -153,6 +153,7 @@ final class SharedNotificationBindings {
 
 
 final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelegate {
+    static let applicationWindowsChanged = Notification.Name("Telegram.InstantPasscodeWindowsChanged")
 
     private let screenLocked:Promise<LockNotificationsData> = Promise(LockNotificationsData())
     private(set) var _lockedValue:LockNotificationsData = LockNotificationsData() {
@@ -165,6 +166,7 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
     
     private let passlockTrigger = PasscodeLockTrigger()
     private let passcodeLockDeferral = PasscodeLockDeferral()
+    private let instantPasscodeWindowGate = InstantPasscodeWindowGate()
     private var hasPasscodeState = false
     private var passcodeEnabled: Bool?
     private var appliedAgentAccess: LocalAgentAccessLock?
@@ -188,6 +190,9 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
         }
         screenLocked.set(.single(_lockedValue))
         passcodeLockDeferral.updateLocked(_lockedValue.passcodeLock)
+        if !_lockedValue.passcodeLock {
+            instantPasscodeWindowGate.unlocked()
+        }
     }
 
     private func agentAccess(for value: LockNotificationsData) -> LocalAgentAccessLock {
@@ -224,6 +229,17 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
         return passcodeLockDeferral.deferWhileLocked(action)
     }
 
+    func presentWindowAfterPasscodeUnlock(_ action: @escaping () -> Void) {
+        instantPasscodeWindowGate.perform(locked: _lockedValue.passcodeLock) { [weak self] in
+            guard let self else { return }
+            if self._lockedValue.passcodeLock {
+                self.presentWindowAfterPasscodeUnlock(action)
+            } else {
+                action()
+            }
+        }
+    }
+
     var isPasscodeLocked: Signal<Bool, NoError> {
         return screenLocked.get() |> map { $0.passcodeLock } |> distinctUntilChanged
     }
@@ -234,6 +250,8 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
     private let accountPrivacyDisposable = MetaDisposable()
     private let archivePrivacyDisposables = DisposableDict<AccountRecordId>()
     private let lockTimeoutDisposable = MetaDisposable()
+    private let instantPasscodeVisibilityDisposable = MetaDisposable()
+    private var instantPasscodeActivationObserver: NSObjectProtocol?
     let accountManager: AccountManager<TelegramAccountManagerTypes>
     var resignTimestamp:Int32? = nil
     
@@ -291,6 +309,22 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
         passcodeEnabledDisposable.set((accountManager.accessChallengeData() |> map { $0.data.isLockable } |> distinctUntilChanged |> deliverOnMainQueue).start(next: { [weak self] enabled in
             self?.passcodeEnabled = enabled
             self?.updateAgentAccess()
+        }))
+        var instantVisibility = InstantPasscodeVisibility()
+        if NSApp.isActive { instantVisibility.becameActive() }
+        instantPasscodeActivationObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] notification in
+            guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            if app.processIdentifier == ProcessInfo.processInfo.processIdentifier {
+                instantVisibility.becameActive()
+                return
+            }
+            let systemUI = InstantPasscodeVisibility.isSystemUI(bundleIdentifier: app.bundleIdentifier)
+            guard instantVisibility.activatedOther(isInteractive: app.activationPolicy != .prohibited, isSystemUI: systemUI, enabled: FastSettings.instantPasscodeLock) else { return }
+            self?.requestInstantPasscodeLock()
+        }
+        instantPasscodeVisibilityDisposable.set((Self.instantApplicationVisibility() |> deliverOnMainQueue).start(next: { [weak self] visible in
+            guard instantVisibility.update(visible: visible, enabled: FastSettings.instantPasscodeLock) else { return }
+            self?.requestInstantPasscodeLock()
         }))
         agentLockPolicyObserver = NotificationCenter.default.addObserver(forName: LocalAgentLockPolicy.didChange, object: nil, queue: .main, using: { [weak self] _ in
             self?.updateAgentAccess()
@@ -352,6 +386,7 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
                 self.updateLocked { previous -> LockNotificationsData in
                     return previous.withUpdatedPasscodeLock(lock)
                 }
+                self.instantPasscodeWindowGate.published(locked: lock)
             })
         
         _ = (activeAccounts |> deliverOnMainQueue).start(next: { accounts in
@@ -380,6 +415,43 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
         passlockTrigger.installIdleTrigger(self.passlockCheck(idleTicks, cachedLockTimeout: cachedLockTimeout))
         passlockTrigger.trigger(self.passlockCheck(.single(Void()), cachedLockTimeout: cachedLockTimeout))
 
+    }
+
+    deinit {
+        instantPasscodeVisibilityDisposable.dispose()
+        if let instantPasscodeActivationObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(instantPasscodeActivationObserver)
+        }
+    }
+
+    private func requestInstantPasscodeLock() {
+        updatePasslock(accountManager.transaction { transaction in
+            FastSettings.instantPasscodeLock && transaction.getAccessChallengeData().isLockable
+        })
+    }
+
+    private static func instantApplicationVisibility() -> Signal<Bool, NoError> {
+        return Signal { subscriber in
+            let center = NotificationCenter.default
+            let update = {
+                var windows: [NSWindow] = []
+                appDelegate?.enumerateAccountContexts { windows.append($0.window) }
+                appDelegate?.enumerateExternalChatContexts { windows.append($0.window) }
+                subscriber.putNext(!NSApp.isHidden && windows.contains { $0.isVisible && !$0.isMiniaturized })
+            }
+            let names: [Notification.Name] = [NSApplication.didHideNotification, NSApplication.didUnhideNotification, NSApplication.didBecomeActiveNotification, NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification, NSWindow.didBecomeKeyNotification, NSWindow.willCloseNotification, applicationWindowsChanged]
+            let tokens = names.map { name in
+                center.addObserver(forName: name, object: nil, queue: .main) { _ in
+                    if name == NSWindow.willCloseNotification {
+                        DispatchQueue.main.async(execute: update)
+                    } else {
+                        update()
+                    }
+                }
+            }
+            DispatchQueue.main.async(execute: update)
+            return ActionDisposable { tokens.forEach { center.removeObserver($0) } }
+        } |> distinctUntilChanged
     }
 
     private func passlockCheck(_ ticks: Signal<Void, NoError>, cachedLockTimeout: Atomic<Int32??>) -> Signal<Bool, NoError> {
@@ -415,10 +487,22 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
     }
     
     func updatePasslock(_ signal: Signal<Bool, NoError>) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in
+                self?.updatePasslock(signal)
+            }
+            return
+        }
         guard !_lockedValue.passcodeLock else {
             return
         }
-        passlockTrigger.trigger(signal)
+        let request = instantPasscodeWindowGate.beginRequest()
+        passlockTrigger.trigger(signal |> deliverOnMainQueue |> map { [weak self] accepted in
+            if let self {
+                self.instantPasscodeWindowGate.resolve(request, accepted: accepted, locked: self._lockedValue.passcodeLock)
+            }
+            return accepted
+        })
     }
     
     func find(_ id: AccountRecordId?) -> AccountContext? {
@@ -499,9 +583,13 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
     }
     
     @objc func screenIsLocked() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.screenIsLocked() }
+            return
+        }
         
         if !_lockedValue.passcodeLock {
-            passlockTrigger.trigger(accountManager.transaction { transaction -> Bool in
+            updatePasslock(accountManager.transaction { transaction -> Bool in
                 switch transaction.getAccessChallengeData() {
                 case .none:
                     return false
@@ -532,6 +620,10 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
     }
 
     @objc func screenIsUnlocked() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.screenIsUnlocked() }
+            return
+        }
         updateLocked { (previous) -> LockNotificationsData in
             return previous.withUpdatedScreenLock(false)
         }

@@ -69,6 +69,18 @@ final class SupportAccountContext {
 
     
     private var externalChats: [ExternalChat.Key : ExternalChat] = [:]
+
+    private func present(_ window: Window) {
+        weak var accountOwner = contexts.first { $0.context.window === window }
+        weak var chatOwner = externalChats.values.first { $0.navigation.window === window }
+        applicationContext.notificationManager.presentWindowAfterPasscodeUnlock { [weak self, weak window] in
+            guard let self, let window else { return }
+            let isOwned = self.contexts.contains { $0 === accountOwner } || self.externalChats.values.contains { $0 === chatOwner }
+            guard isOwned else { return }
+            window.makeKeyAndOrderFront(nil)
+            window.deminiaturize(nil)
+        }
+    }
     
     func getExternalContext(peerId: PeerId, accountId: AccountRecordId) -> AccountContext? {
         return self.externalChats[.init(peerId: peerId, accountId: accountId)]?.context
@@ -76,7 +88,7 @@ final class SupportAccountContext {
     
     func openChat(peerId: PeerId, parent: AccountContext) {
         if let external = externalChats[.init(peerId: peerId, accountId: parent.account.id)] {
-            external.navigation.window?.makeKeyAndOrderFront(nil)
+            if let window = external.navigation.window { present(window) }
             return
         }
         confirmLockdownChatNavigation(context: parent, peerId: peerId) { [weak self] in
@@ -87,7 +99,7 @@ final class SupportAccountContext {
     private func openAuthorizedChat(peerId: PeerId, parent: AccountContext) {
         
         if let external = externalChats[.init(peerId: peerId, accountId: parent.account.id)] {
-            external.navigation.window?.makeKeyAndOrderFront(nil)
+            if let window = external.navigation.window { present(window) }
             return
         }
         
@@ -165,8 +177,9 @@ final class SupportAccountContext {
         self.chatThemeDisposable.set((themeSignal |> deliverOnMainQueue).start(next: { [weak windowControls] theme in
             windowControls?.updateTheme(theme)
         }), forKey: .init(peerId: peerId, accountId: accountId))
-        self.chatReadyDisposable.set(chatController.ready.get().start(next: { [weak window] _ in
-            window?.makeKeyAndOrderFront(self)
+        self.chatReadyDisposable.set((chatController.ready.get() |> deliverOnMainQueue).start(next: { [weak self, weak window] _ in
+            guard let self, let window else { return }
+            self.present(window)
         }), forKey: .init(peerId: peerId, accountId: accountId))
         
         window.closeInterceptor = { [weak self] in
@@ -221,8 +234,7 @@ final class SupportAccountContext {
         
         _ = data.start(next: { [self] folders, initialData in
             if let value = self.contexts.first(where: { $0.context.account.id == account.id }) {
-                value.context.window.makeKeyAndOrderFront(nil)
-                value.context.window.deminiaturize(nil)
+                self.present(value.context.window)
                 return
             }
             
@@ -265,8 +277,10 @@ final class SupportAccountContext {
             }), forKey: account.id)
             
             window.contentView?.addSubview(applicationContext.rootView, positioned: .below, relativeTo: window.contentView?.subviews.first)
-            _ = applicationContext.ready.start(next: { [weak window] _ in
-                window?.makeKeyAndOrderFront(self)
+            self.contexts.append(applicationContext)
+            _ = (applicationContext.ready |> deliverOnMainQueue).start(next: { [weak self, weak window] _ in
+                guard let self, let window else { return }
+                self.present(window)
             })
             
             window.closeInterceptor = { [weak self] in
@@ -276,7 +290,6 @@ final class SupportAccountContext {
 
             telegramUpdateTheme(theme, window: window, animated: false)
             applicationContext.applyNewTheme()
-            self.contexts.append(applicationContext)
         })
         
     }
@@ -292,6 +305,7 @@ final class SupportAccountContext {
             window.removeAllHandlers(for: external.navigation)
         }
         external?.navigation.window?.orderOut(nil)
+        NotificationCenter.default.post(name: SharedNotificationManager.applicationWindowsChanged, object: nil)
         external?.navigation.window?.contentView?.removeAllSubviews()
     }
     
@@ -303,6 +317,7 @@ final class SupportAccountContext {
         value.context.window.closeInterceptor = nil
         self.windows.append(value.context.window)
         value.context.window.orderOut(nil)
+        NotificationCenter.default.post(name: SharedNotificationManager.applicationWindowsChanged, object: nil)
         value.context.window.contentView?.removeAllSubviews()
     }
 

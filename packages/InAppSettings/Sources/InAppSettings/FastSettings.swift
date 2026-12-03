@@ -305,6 +305,17 @@ public class FastSettings {
 
     public static let smartStickerSearchDidChange = Notification.Name("org.telegram.smartStickerSearchDidChange")
 
+    public static let instantPasscodeLockDidChange = Notification.Name("org.telegram.instantPasscodeLockDidChange")
+
+    public static var instantPasscodeLock: Bool {
+        get { UserDefaults.standard.bool(forKey: "instantPasscodeLock") }
+        set {
+            guard newValue != instantPasscodeLock else { return }
+            UserDefaults.standard.set(newValue, forKey: "instantPasscodeLock")
+            NotificationCenter.default.post(name: instantPasscodeLockDidChange, object: nil)
+        }
+    }
+
     public static var smartStickerSearch: Bool {
         get { UserDefaults.standard.bool(forKey: "smartStickerSearch") }
         set {

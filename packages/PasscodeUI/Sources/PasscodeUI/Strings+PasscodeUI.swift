@@ -54,6 +54,7 @@ enum L {
         static var controllersWalletResetConsequence: String { Localization.translate(key: "Passcode.Controllers.WalletResetConsequence", hash: 0x3c42875100538c78) }
         static var controllersWalletResetHeader: String { Localization.translate(key: "Passcode.Controllers.WalletResetHeader", hash: 0x69b75d9186546a16) }
         static var enterPasscodePlaceholder: String { Localization.translate(key: "Passcode.EnterPasscodePlaceholder", hash: 0xcd5a43490eba4231) }
+        static var instantLock: String { Localization.translate(key: "Passcode.InstantLock", hash: 0x9100524902ac5bbb) }
         static var lockControllerCheckingPasscode: String { Localization.translate(key: "Passcode.LockController.CheckingPasscode", hash: 0xbdfb489f7c1a3658) }
         static var lockControllerEncryptionKeyDamaged: String { Localization.translate(key: "Passcode.LockController.EncryptionKeyDamaged", hash: 0x6a57c562fc7c255c) }
         static var lockControllerEraseConfirmation: String { Localization.translate(key: "Passcode.LockController.EraseConfirmation", hash: 0xa12136e016ea7d29) }
