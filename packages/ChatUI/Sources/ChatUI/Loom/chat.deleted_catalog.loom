@@ -49,9 +49,9 @@ Screen {
                             Text(row.title).font(.row).color(.text).lineLimit(1)
                             Text(row.count).font(.body).color(.secondary).lineLimit(1)
                             if row.preview != "" { Text(row.preview).font(.body).color(.secondary).lineLimit(2) }
-                        }.padding(h: 14, v: 10).fillWidth().onTap { if row.available { deletedCatalog.open(row.id) } }
+                        }.padding(h: 14, v: 10).fillWidth().onTap { if row.available { deletedCatalog.open(row.peer) } }
                             ActionRow(title: l10n("Chat.DeletedCatalog.ClearChat"), id: "clear:" + row.id, color: "red").onTap {
-                                deletedCatalog.prepareClear(row.id)
+                                deletedCatalog.prepareClear(row.peer)
                                 ui.confirm("clearConfirmed", l10n("Chat.DeletedCatalog.ClearChat"), l10n("Chat.DeletedCatalog.ClearDescription"), l10n("Chat.DeletedCatalog.ClearAction"), true)
                             }
                     }

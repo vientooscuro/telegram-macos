@@ -79,7 +79,7 @@ public final class LocalDeletedMessagesJournal {
 
         public mutating func append(_ records: [MessageSavingRecord]) {
             for record in records {
-                let matches = search.isEmpty || record.text.localizedCaseInsensitiveContains(search) || record.authorName.localizedCaseInsensitiveContains(search)
+                let matches = Self.matches(record: record, search: search)
                 if let old = entries[record.peerId] {
                     let latest = record.date > old.latest.date || (record.date == old.latest.date && record.messageId > old.latest.messageId) ? record : old.latest
                     entries[record.peerId] = CatalogEntry(peer: record.peerId, count: old.count + 1, latest: latest, matchesSearch: old.matchesSearch || matches)
@@ -87,6 +87,15 @@ public final class LocalDeletedMessagesJournal {
                     entries[record.peerId] = CatalogEntry(peer: record.peerId, count: 1, latest: record, matchesSearch: matches)
                 }
             }
+        }
+
+        public static func matches(record: MessageSavingRecord, search: String) -> Bool {
+            func words(_ value: String) -> [String] {
+                value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+                    .components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+            }
+            let text = words(record.text + " " + record.authorName)
+            return words(search).allSatisfy { word in text.contains { $0.hasPrefix(word) } }
         }
 
         public var result: [CatalogEntry] { entries.values.sorted { $0.latest.date > $1.latest.date } }
@@ -112,6 +121,58 @@ public final class LocalDeletedMessagesJournal {
         } while cursor != nil
         guard !isCancelled() else { return nil }
         return .success(accumulator.result)
+    }
+
+    public static func scanMatches(search: String, allowedPeers: Set<Int64>, through snapshot: Int64, databaseId: String, fetch: (Int64?, Int64?) -> Result<CatalogPage, StorageError>, isCancelled: () -> Bool) -> Result<[MessageSavingRecord], StorageError>? {
+        let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .success([]) }
+        func older(_ lhs: MessageSavingRecord, _ rhs: MessageSavingRecord) -> Bool {
+            if lhs.date != rhs.date { return lhs.date < rhs.date }
+            if lhs.messageId != rhs.messageId { return lhs.messageId < rhs.messageId }
+            if lhs.namespace != rhs.namespace { return lhs.namespace < rhs.namespace }
+            if lhs.peerId != rhs.peerId { return lhs.peerId < rhs.peerId }
+            return lhs.id < rhs.id
+        }
+        var heap: [MessageSavingRecord] = []
+        func insert(_ record: MessageSavingRecord) {
+            if heap.count < 200 {
+                heap.append(record)
+                var index = heap.count - 1
+                while index > 0 {
+                    let parent = (index - 1) / 2
+                    guard older(heap[index], heap[parent]) else { break }
+                    heap.swapAt(index, parent)
+                    index = parent
+                }
+            } else if older(heap[0], record) {
+                heap[0] = record
+                var index = 0
+                while index * 2 + 1 < heap.count {
+                    let left = index * 2 + 1
+                    let right = left + 1
+                    let child = right < heap.count && older(heap[right], heap[left]) ? right : left
+                    guard older(heap[child], heap[index]) else { break }
+                    heap.swapAt(index, child)
+                    index = child
+                }
+            }
+        }
+        var cursor: Int64?
+        repeat {
+            guard !isCancelled() else { return nil }
+            switch fetch(cursor, snapshot) {
+            case .failure:
+                return .failure(.unavailable)
+            case let .success(page):
+                guard page.databaseId == databaseId, page.through == snapshot else { return .failure(.changed) }
+                for record in page.records where allowedPeers.contains(record.peerId) && CatalogAccumulator.matches(record: record, search: trimmed) {
+                    insert(record)
+                }
+                cursor = page.nextCursor
+            }
+        } while cursor != nil
+        guard !isCancelled() else { return nil }
+        return .success(heap.sorted { older($1, $0) })
     }
 
     private enum Operation {
@@ -237,6 +298,19 @@ public final class LocalDeletedMessagesJournal {
             } catch {
                 markFailed()
                 return false
+            }
+        }
+    }
+
+    public func searchPage(account: Int64, after cursor: Int64?, through: Int64?) -> Result<CatalogPage, StorageError> {
+        queue.sync {
+            do {
+                guard let database, !failed else { throw StorageError.unavailable }
+                let page = try database.backupPage(account: account, after: cursor ?? 0, through: through, limit: 128)
+                return .success(.init(records: page.records, nextCursor: page.nextCursor, through: page.through, databaseId: page.databaseId))
+            } catch {
+                markFailed()
+                return .failure(.unavailable)
             }
         }
     }

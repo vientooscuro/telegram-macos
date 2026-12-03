@@ -119,12 +119,14 @@ enum DeletedCatalogLoomLibrary {
             cancellation = cancelled
             let work = DispatchWorkItem { [weak self] in
                 var snapshot: Int64?
+                var databaseId: String?
                 guard let result = LocalDeletedMessagesJournal.scanCatalog(search: query, fetch: { cursor, through in
                     let page = LocalDeletedMessagesJournal.shared.catalogPage(account: account, after: cursor, through: through)
-                    if case let .success(value) = page { snapshot = value.through }
+                    if case let .success(value) = page { snapshot = value.through; databaseId = value.databaseId }
                     return page
                 }, isCancelled: { cancelled.with { $0 } }) else { return }
                 let through = snapshot
+                let identity = databaseId
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.epoch == request, self.allowed() else { return }
                     switch result {
@@ -139,40 +141,84 @@ enum DeletedCatalogLoomLibrary {
                         }
                         _ = (signal |> deliverOnMainQueue).startStandalone(next: { [weak self] peers in
                             guard let self, self.epoch == request, self.allowed() else { return }
-                            self.catalogThrough = through
-                            var rows: [Value] = []
-                            for entry in entries {
-                                let id = PeerId(entry.peer)
-                                guard self.allowed(id) else { continue }
-                                guard let peer = peers[id] else {
-                                    let identifier = String(entry.peer)
-                                    let title = entry.latest.authorName.isEmpty ? L.chat.deletedCatalogUnavailable + " " + identifier : entry.latest.authorName
-                                    guard entry.matchesSearch || title.localizedCaseInsensitiveContains(query.trimmingCharacters(in: .whitespacesAndNewlines)) || identifier.localizedCaseInsensitiveContains(query.trimmingCharacters(in: .whitespacesAndNewlines)) else { continue }
-                                    self.visiblePeers.insert(id)
-                                    self.peers.insert(id)
-                                    rows.append(.record(["id": .string(identifier), "title": .string(title), "count": .string(String(entry.count)), "preview": .string(entry.latest.text), "available": .bool(true)]))
-                                    continue
-                                }
-                                guard peer.restrictionText(self.context.contentSettings) == nil else {
-                                    let identifier = String(entry.peer)
-                                    guard query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || identifier.localizedCaseInsensitiveContains(query.trimmingCharacters(in: .whitespacesAndNewlines)) else { continue }
-                                    self.visiblePeers.insert(id)
-                                    rows.append(.record(["id": .string(identifier), "title": .string(L.chat.deletedCatalogUnavailable + " " + identifier), "count": .string(String(entry.count)), "preview": .string(""), "available": .bool(false)]))
-                                    continue
-                                }
-                                let title = peer.displayTitle
-                                guard entry.matchesSearch || title.localizedCaseInsensitiveContains(query.trimmingCharacters(in: .whitespacesAndNewlines)) else { continue }
-                                self.visiblePeers.insert(id)
-                                self.peers.insert(id)
-                                rows.append(.record(["id": .string(String(entry.peer)), "title": .string(title), "count": .string(String(entry.count)), "preview": .string(entry.latest.text), "available": .bool(true)]))
+                            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !trimmed.isEmpty, let through, let identity else {
+                                self.render(entries: entries, knownPeers: peers, matches: [], query: query, through: through, request: request)
+                                return
                             }
-                            self.state.set(.record(["ready": .bool(true), "failed": .bool(false), "rows": .list(rows)]))
+                            let allowedPeers = Set(ids.filter { id in
+                                self.allowed(id) && (peers[id].map { $0.restrictionText(self.context.contentSettings) == nil } ?? true)
+                            }.map { $0.toInt64() })
+                            DispatchQueue.global(qos: .utility).async { [weak self] in
+                                guard let matches = LocalDeletedMessagesJournal.scanMatches(search: query, allowedPeers: allowedPeers, through: through, databaseId: identity, fetch: { cursor, upper in
+                                    LocalDeletedMessagesJournal.shared.searchPage(account: account, after: cursor, through: upper)
+                                }, isCancelled: { cancelled.with { $0 } }) else { return }
+                                DispatchQueue.main.async { [weak self] in
+                                    guard let self, self.epoch == request, self.allowed() else { return }
+                                    switch matches {
+                                    case .failure:
+                                        self.state.set(.record(["ready": .bool(true), "failed": .bool(true), "rows": .list([])]))
+                                    case let .success(records):
+                                        let latest = self.context.account.postbox.transaction { transaction -> [PeerId: Peer] in
+                                            var result: [PeerId: Peer] = [:]
+                                            for id in ids { result[id] = transaction.getPeer(id) }
+                                            return result
+                                        }
+                                        _ = (latest |> deliverOnMainQueue).startStandalone(next: { [weak self] currentPeers in
+                                            guard let self, self.epoch == request, self.allowed() else { return }
+                                            self.render(entries: entries, knownPeers: currentPeers, matches: records, query: query, through: through, request: request)
+                                        })
+                                    }
+                                }
+                            }
                         })
                     }
                 }
             }
             pending = work
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.2, execute: work)
+        }
+
+        private func render(entries: [LocalDeletedMessagesJournal.CatalogEntry], knownPeers: [PeerId: Peer], matches: [MessageSavingRecord], query: String, through: Int64?, request: UInt64) {
+            guard epoch == request, allowed() else { return }
+            catalogThrough = through
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            let entriesById = Dictionary(uniqueKeysWithValues: entries.map { ($0.peer, $0) })
+            var rows: [Value] = []
+            for entry in entries {
+                let id = PeerId(entry.peer)
+                guard allowed(id) else { continue }
+                let identifier = String(entry.peer)
+                if let peer = knownPeers[id], peer.restrictionText(context.contentSettings) != nil {
+                    guard trimmed.isEmpty || identifier.localizedCaseInsensitiveContains(trimmed) else { continue }
+                    visiblePeers.insert(id)
+                    rows.append(.record(["id": .string(identifier), "peer": .string(identifier), "title": .string(L.chat.deletedCatalogUnavailable + " " + identifier), "count": .string(String(entry.count)), "preview": .string(""), "available": .bool(false)]))
+                    continue
+                }
+                let title = knownPeers[id]?.displayTitle ?? (entry.latest.authorName.isEmpty ? L.chat.deletedCatalogUnavailable + " " + identifier : entry.latest.authorName)
+                guard trimmed.isEmpty || title.localizedCaseInsensitiveContains(trimmed) || identifier.localizedCaseInsensitiveContains(trimmed) else { continue }
+                visiblePeers.insert(id)
+                peers.insert(id)
+                rows.append(.record(["id": .string(identifier), "peer": .string(identifier), "title": .string(title), "count": .string(String(entry.count)), "preview": .string(entry.latest.text), "available": .bool(true)]))
+            }
+            let formatter = DateFormatter()
+            formatter.dateStyle = .medium
+            formatter.timeStyle = .short
+            for record in matches {
+                let id = PeerId(record.peerId)
+                guard allowed(id), let entry = entriesById[record.peerId] else { continue }
+                if let peer = knownPeers[id], peer.restrictionText(context.contentSettings) != nil { continue }
+                let identifier = String(record.peerId)
+                let title = knownPeers[id]?.displayTitle ?? (entry.latest.authorName.isEmpty ? L.chat.deletedCatalogUnavailable + " " + identifier : entry.latest.authorName)
+                var detail = record.authorName
+                if !detail.isEmpty { detail += " · " }
+                detail += formatter.string(from: Date(timeIntervalSince1970: TimeInterval(record.date)))
+                let rowId = "match:\(record.peerId):\(record.namespace):\(record.messageId):\(record.id)"
+                visiblePeers.insert(id)
+                peers.insert(id)
+                rows.append(.record(["id": .string(rowId), "peer": .string(identifier), "title": .string(title), "count": .string(detail), "preview": .string(record.text), "available": .bool(true)]))
+            }
+            state.set(.record(["ready": .bool(true), "failed": .bool(false), "rows": .list(rows)]))
         }
 
         func open(_ peer: PeerId) {

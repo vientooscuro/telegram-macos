@@ -459,4 +459,16 @@ do {
     _ = try store.append(.init(id: "pending-arrival", accountPeerId: 1, peerId: 3, messageId: 4, date: 4, text: "pending"))
     try check(try store.preview(account: 1, peer: 3, limit: 10).first?.mediaPath == "new-pending")
 }
+let historicalSearchPage = try backup.searchPage(account: 1, after: nil, through: nil).get()
+try check(historicalSearchPage.records.contains { $0.id == "one" } && historicalSearchPage.records.contains { $0.id == "two" })
+let searchRows = (1...230).map { n in MessageSavingRecord(id: "r\(n)", accountPeerId: 7, peerId: n <= 210 ? 99 : 42, messageId: Int32(n), date: Int32(n), text: "Café brilliant voyage", authorName: "Marina") }
+let searchPage = LocalDeletedMessagesJournal.CatalogPage(records: searchRows, nextCursor: nil, through: 230, databaseId: "fixture")
+let search = LocalDeletedMessagesJournal.scanMatches(search: "cafe br", allowedPeers: [42], through: 230, databaseId: "fixture", fetch: { _, _ in .success(searchPage) }, isCancelled: { false })
+if case let .success(records)? = search { try check(records.count == 20 && records.first?.id == "r230" && records.allSatisfy { $0.peerId == 42 }) } else { throw TestFailure.failed }
+let allMatches = LocalDeletedMessagesJournal.scanMatches(search: "mari voy", allowedPeers: [42, 99], through: 230, databaseId: "fixture", fetch: { _, _ in .success(searchPage) }, isCancelled: { false })
+if case let .success(records)? = allMatches { try check(records.count == 200 && records.first?.id == "r230" && records.last?.id == "r31") } else { throw TestFailure.failed }
+let changedSearch = LocalDeletedMessagesJournal.scanMatches(search: "cafe", allowedPeers: [42], through: 230, databaseId: "wrong", fetch: { _, _ in .success(searchPage) }, isCancelled: { false })
+if case .success? = changedSearch { throw TestFailure.failed }
+let cancelledSearch = LocalDeletedMessagesJournal.scanMatches(search: "cafe", allowedPeers: [42], through: 230, databaseId: "fixture", fetch: { _, _ in .success(searchPage) }, isCancelled: { true })
+try check(cancelledSearch == nil)
 print("local deleted store synthetic tests passed")
