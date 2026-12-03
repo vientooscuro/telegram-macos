@@ -370,8 +370,9 @@ private final class ShareModalSession {
             guard let (range, _, _) = textInputStateContextQueryRangeAndType(textInputState, includeContext: false) else { return }
             let inputText = textInputState.inputText
             let name = peer.addressName ?? peer.compactDisplayTitle
-            let distance = inputText.distance(from: range.lowerBound, to: range.upperBound)
-            let replacementText = name + " "
+            let distance = inputText[range].utf16.count
+            let suffix = MentionSuffixPolicy.suffix(addComma: ForkChatDiagnosticPreference.commaAfterMention.isEnabled, isBot: (peer as? TelegramUser)?.botInfo != nil)
+            let replacementText = name + suffix
             let atLength = peer.addressName != nil ? 0 : 1
             let start = max(0, textInputState.selectionRange.lowerBound - distance - atLength)
             let end = min(inputText.utf16.count, textInputState.selectionRange.upperBound)
@@ -381,7 +382,7 @@ private final class ShareModalSession {
             let insertedRange = start ..< (start + replacementText.utf16.count)
             var attributes = textInputState.attributes.filter { $0.range.upperBound <= start }
             if peer.addressName == nil {
-                attributes.append(.uid(insertedRange.lowerBound ..< max(insertedRange.lowerBound, insertedRange.upperBound - 1), peer.id.id._internalGetInt64Value()))
+                attributes.append(.uid(MentionSuffixPolicy.entityRange(inserted: insertedRange, suffix: suffix), peer.id.id._internalGetInt64Value()))
             }
             let updatedState = ChatTextInputState(inputText: updatedText, selectionRange: insertedRange.upperBound ..< insertedRange.upperBound, attributes: attributes)
             self.currentCommentState = updatedState

@@ -1420,14 +1420,15 @@ private final class PreviewSenderSession: NSObject {
             if let (range, _, _) = textInputStateContextQueryRangeAndType(textInputState, includeContext: false) {
                 let inputText = textInputState.inputText
                 let name = peer.addressName ?? peer.compactDisplayTitle
-                let distance = inputText.distance(from: range.lowerBound, to: range.upperBound)
-                let replacementText = name + " "
+                let distance = inputText[range].utf16.count
+                let suffix = MentionSuffixPolicy.suffix(addComma: ForkChatDiagnosticPreference.commaAfterMention.isEnabled, isBot: (peer as? TelegramUser)?.botInfo != nil)
+                let replacementText = name + suffix
                 let atLength = peer.addressName != nil ? 0 : 1
                 let appended = self.contextChatInteraction.appendText(replacementText, selectedRange: textInputState.selectionRange.lowerBound - distance - atLength ..< textInputState.selectionRange.upperBound)
                 if peer.addressName == nil {
                     let state = self.contextChatInteraction.presentation.effectiveInput
                     var attributes = state.attributes
-                    attributes.append(.uid(appended.lowerBound ..< appended.upperBound - 1, peer.id.id._internalGetInt64Value()))
+                    attributes.append(.uid(MentionSuffixPolicy.entityRange(inserted: appended, suffix: suffix), peer.id.id._internalGetInt64Value()))
                     let updatedState = ChatTextInputState(inputText: state.inputText, selectionRange: state.selectionRange, attributes: attributes)
                     self.contextChatInteraction.update { $0.withUpdatedEffectiveInputState(updatedState) }
                 }

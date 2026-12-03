@@ -30,6 +30,7 @@ public enum ForkChatDiagnosticPreference: String, CaseIterable {
     case hideGreetingSticker
     case mentionAvatars
     case avatarLongPressMention
+    case commaAfterMention
     case hidePremiumStatuses
     case hideVerification
     case hidePrivateChatActivities

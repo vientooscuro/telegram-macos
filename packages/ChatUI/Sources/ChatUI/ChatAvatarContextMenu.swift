@@ -21,8 +21,9 @@ import TelegramUtils
 enum ChatAvatarContextMenu {
     static func mention(_ peer: Peer, in interaction: ChatInteraction, preferFullName: Bool) {
         let text = NSMutableAttributedString()
+        let suffix = MentionSuffixPolicy.suffix(addComma: ForkChatDiagnosticPreference.commaAfterMention.isEnabled, isBot: (peer as? TelegramUser)?.botInfo != nil)
         if !preferFullName, let address = peer.addressName {
-            text.append(string: "@\(address) ", font: .normal(theme.fontSize))
+            text.append(string: "@\(address)\(suffix)", font: .normal(theme.fontSize))
         } else {
             let name = preferFullName ? peer.displayTitle : peer.compactDisplayTitle
             guard !name.isEmpty else { return }
@@ -30,7 +31,7 @@ enum ChatAvatarContextMenu {
             if peer is TelegramUser {
                 text.addAttribute(TextInputAttributes.textMention, value: ChatTextInputTextMentionAttribute(peerId: peer.id), range: text.range)
             }
-            text.append(string: " ", font: .normal(theme.fontSize))
+            text.append(string: suffix, font: .normal(theme.fontSize))
         }
         interaction.appendText(text)
         if preferFullName { interaction.focusInputField() }

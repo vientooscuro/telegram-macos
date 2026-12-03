@@ -4855,8 +4855,9 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
                     
                     let name:String = peer.addressName ?? peer.compactDisplayTitle
                     
-                    let distance = inputText.distance(from: range.lowerBound, to: range.upperBound)
-                    let replacementText = name + " "
+                    let distance = inputText[range].utf16.count
+                    let suffix = MentionSuffixPolicy.suffix(addComma: ForkChatDiagnosticPreference.commaAfterMention.isEnabled, isBot: (peer as? TelegramUser)?.botInfo != nil)
+                    let replacementText = name + suffix
                     
                     let atLength = peer.addressName != nil ? 0 : 1
                     
@@ -4865,7 +4866,7 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
                     if peer.addressName == nil, range.upperBound > range.lowerBound {
                         let state = strongSelf.chatInteraction.presentation.effectiveInput
                         var attributes = state.attributes
-                        attributes.append(.uid(range.lowerBound ..< range.upperBound - 1, peer.id.id._internalGetInt64Value()))
+                        attributes.append(.uid(MentionSuffixPolicy.entityRange(inserted: range, suffix: suffix), peer.id.id._internalGetInt64Value()))
                         let updatedState = ChatTextInputState(inputText: state.inputText, selectionRange: state.selectionRange, attributes: attributes)
                         strongSelf.chatInteraction.update({$0.withUpdatedEffectiveInputState(updatedState)})
                     }
