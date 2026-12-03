@@ -342,6 +342,7 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
     }
 
     private let historyDisposable:MetaDisposable = MetaDisposable()
+    private let automaticArchiveDisposable = MetaDisposable()
     private let presentationUpdatesDisposable = MetaDisposable()
     private let peerDisposable:MetaDisposable = MetaDisposable()
     private let titleUpdateDisposable:MetaDisposable = MetaDisposable()
@@ -10420,6 +10421,7 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
     }
 
     deinit {
+        automaticArchiveDisposable.dispose()
         inputSaveStateDisposable.dispose()
         if let floor = chatInteraction.hiddenChatsFloor {
             HiddenChatsContext.context(for: context.account).endMainSession(peerId: chatInteraction.peerId, floor: floor, now: context.timestamp)
@@ -10465,6 +10467,7 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
     }
 
     public override func viewWillDisappear(_ animated: Bool) {
+        automaticArchiveDisposable.set(nil)
         setImageDecodeVisible(false)
         chatInteraction.mediaSendFlight?.cancel()
         cancelAlwaysUseAIRequest()
@@ -10556,6 +10559,9 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
     
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        if mode == .history {
+            automaticArchiveDisposable.set(DeletedArchiveLoomLibrary.beginAutomatic(context: context, peerId: chatLocation.peerId))
+        }
         recordRecentChat()
         (genericView.history as? ChatLoomHistoryModel)?.historyDidAppear()
         setImageDecodeVisible(true)

@@ -19,26 +19,36 @@ public enum DocumentRelayArchivePeer: Equatable {
 }
 
 enum DocumentRelayArchiveRequest {
-    static func make(origin: URL, token: String, accountId: Int64, peer: DocumentRelayArchivePeer, limit: Int, offset: Int) -> URLRequest? {
+    static func make(origin: URL, token: String, accountId: Int64, peer: DocumentRelayArchivePeer, limit: Int, offset: Int, useKeyset: Bool = false, cursor: DocumentRelayArchiveCursor? = nil) -> URLRequest? {
         guard accountId > 0, let peerId = peer.markedId,
               (1 ... DocumentRelayArchiveWire.maximumMessages).contains(limit),
-              (0 ... DocumentRelayArchiveWire.maximumOffset - limit).contains(offset) else { return nil }
-        return make(origin: origin, token: token, path: "/v1/archive-messages", query: [
+              (0 ... DocumentRelayArchiveWire.maximumOffset - limit).contains(offset),
+              cursor == nil || (useKeyset && cursor?.isValid == true && cursor?.accountId == accountId && cursor?.peerId == peerId),
+              !useKeyset || (offset == 0) == (cursor == nil) else { return nil }
+        var query: [URLQueryItem] = [
             URLQueryItem(name: "peer", value: String(peerId)),
             URLQueryItem(name: "tg_user_id", value: String(accountId)),
             URLQueryItem(name: "limit", value: String(limit)),
             URLQueryItem(name: "offset", value: String(offset)),
             URLQueryItem(name: "deleted_only", value: "1"),
-        ])
+            URLQueryItem(name: "media_revisions", value: "1"),
+        ]
+        if useKeyset {
+            query.append(URLQueryItem(name: "paging", value: "keyset"))
+            if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor.token)) }
+        }
+        return make(origin: origin, token: token, path: "/v1/archive-messages", query: query)
     }
 
-    static func makeMedia(origin: URL, token: String, accountId: Int64, peer: DocumentRelayArchivePeer, messageId: Int32) -> URLRequest? {
-        guard accountId > 0, let peerId = peer.markedId, messageId > 0,
-              var request = make(origin: origin, token: token, path: "/v1/archive-media", query: [
+    static func makeMedia(origin: URL, token: String, accountId: Int64, peer: DocumentRelayArchivePeer, messageId: Int32, revision: String? = nil) -> URLRequest? {
+        guard accountId > 0, let peerId = peer.markedId, messageId > 0, revision.map(DocumentRelayArchiveMedia.validRevision) != false else { return nil }
+        var query = [
                   URLQueryItem(name: "peer", value: String(peerId)),
                   URLQueryItem(name: "tg_user_id", value: String(accountId)),
                   URLQueryItem(name: "message_id", value: String(messageId))
-              ]) else { return nil }
+        ]
+        if let revision { query.append(URLQueryItem(name: "revision", value: revision)) }
+        guard var request = make(origin: origin, token: token, path: "/v1/archive-media", query: query) else { return nil }
         request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         return request

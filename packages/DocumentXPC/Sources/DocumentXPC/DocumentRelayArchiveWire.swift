@@ -18,15 +18,48 @@ public struct DocumentRelayArchiveMessage: Equatable {
     }
 }
 
+public struct DocumentRelayArchiveCursor: Equatable {
+    public let token: String
+    public let accountId: Int64
+    public let peerId: Int64
+    public let timestampMicros: Int64
+    public let messageId: Int64
+
+    public init(token: String, accountId: Int64, peerId: Int64, timestampMicros: Int64, messageId: Int64) {
+        self.token = token
+        self.accountId = accountId
+        self.peerId = peerId
+        self.timestampMicros = timestampMicros
+        self.messageId = messageId
+    }
+
+    var isValid: Bool {
+        !token.isEmpty && token.utf8.count <= 256 && token.utf8.allSatisfy {
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
+        } && accountId > 0 && peerId != 0 && messageId > 0 &&
+        (-62_135_596_800_000_000...253_402_300_799_999_999).contains(timestampMicros)
+    }
+
+    func precedes(_ other: DocumentRelayArchiveCursor) -> Bool {
+        timestampMicros < other.timestampMicros || (timestampMicros == other.timestampMicros && messageId < other.messageId)
+    }
+}
+
 public struct DocumentRelayArchivePage: Equatable {
     public let messages: [DocumentRelayArchiveMessage]
     public let hasMore: Bool
     public let nextOffset: Int
+    public let paginationVersion: Int?
+    public let scannedCount: Int?
+    public let nextCursor: DocumentRelayArchiveCursor?
 
-    public init(messages: [DocumentRelayArchiveMessage], hasMore: Bool, nextOffset: Int) {
+    public init(messages: [DocumentRelayArchiveMessage], hasMore: Bool, nextOffset: Int, paginationVersion: Int? = nil, nextCursor: DocumentRelayArchiveCursor? = nil, scannedCount: Int? = nil) {
         self.messages = messages
         self.hasMore = hasMore
         self.nextOffset = nextOffset
+        self.paginationVersion = paginationVersion
+        self.scannedCount = scannedCount
+        self.nextCursor = nextCursor
     }
 
     func acceptsCursor(offset: Int, limit: Int) -> Bool {
@@ -35,6 +68,18 @@ public struct DocumentRelayArchivePage: Equatable {
               nextOffset >= offset, nextOffset <= DocumentRelayArchiveWire.maximumOffset else { return false }
         let scanned = nextOffset - offset
         return messages.count <= scanned && scanned <= limit && (hasMore ? scanned == limit : scanned < limit)
+    }
+
+    func acceptsCursor(offset: Int, limit: Int, useKeyset: Bool, previous: DocumentRelayArchiveCursor?, accountId: Int64, peerId: Int64?) -> Bool {
+        guard acceptsCursor(offset: offset, limit: limit) else { return false }
+        if paginationVersion == 1 {
+            guard useKeyset, scannedCount == nextOffset - offset else { return false }
+            if let cursor = nextCursor {
+                return cursor.accountId == accountId && cursor.peerId == peerId && (previous.map { cursor.precedes($0) } ?? true)
+            }
+            return !hasMore
+        }
+        return paginationVersion == nil && previous == nil
     }
 }
 
@@ -46,14 +91,36 @@ public enum DocumentRelayArchiveWire {
     public static let maximumOffset = Int(Int32.max)
     private static let legacyMagic = Data([68, 79, 67, 65, 82, 67, 72, 1])
     private static let mediaMagic = Data([68, 79, 67, 65, 82, 67, 72, 2])
+    private static let keysetMagic = Data([68, 79, 67, 65, 82, 67, 72, 3])
+    private static let revisionMagic = Data([68, 79, 67, 65, 82, 67, 72, 4])
+    private static let revisionKeysetMagic = Data([68, 79, 67, 65, 82, 67, 72, 5])
+    private static let provenanceMagic = Data([68, 79, 67, 65, 82, 67, 72, 6])
+    private static let provenanceKeysetMagic = Data([68, 79, 67, 65, 82, 67, 72, 7])
 
     public static func encode(_ page: DocumentRelayArchivePage) -> Data? {
         guard (0 ... maximumOffset).contains(page.nextOffset), page.messages.count <= maximumMessages else { return nil }
-        let containsMedia = page.messages.contains { $0.media != nil }
-        var writer = DocumentWireWriter(data: containsMedia ? mediaMagic : legacyMagic)
+        let keyset = page.paginationVersion == 1
+        guard page.paginationVersion == nil || keyset,
+              keyset ? (page.hasMore == (page.nextCursor != nil) && (page.nextCursor?.isValid ?? true) && (0...maximumMessages).contains(page.scannedCount ?? -1)) : (page.nextCursor == nil && page.scannedCount == nil) else { return nil }
+        let hasRevisions = page.messages.contains { $0.media?.revision != nil }
+        let hasProvenance = page.messages.contains { $0.media?.source != nil || $0.media?.generation != nil }
+        let containsMedia = keyset || page.messages.contains { $0.media != nil }
+        let magic = hasProvenance ? (keyset ? provenanceKeysetMagic : provenanceMagic) : (hasRevisions ? (keyset ? revisionKeysetMagic : revisionMagic) : (keyset ? keysetMagic : (containsMedia ? mediaMagic : legacyMagic)))
+        var writer = DocumentWireWriter(data: magic)
         writer.integer(page.nextOffset)
         writer.integer(page.hasMore ? 1 : 0)
         writer.integer(page.messages.count)
+        if keyset {
+            writer.integer(page.scannedCount!)
+            writer.integer(page.nextCursor == nil ? 0 : 1)
+            if let cursor = page.nextCursor {
+                writer.string(cursor.token)
+                writer.string(String(cursor.accountId))
+                writer.string(String(cursor.peerId))
+                writer.string(String(cursor.timestampMicros))
+                writer.string(String(cursor.messageId))
+            }
+        }
         var ids = Set<Int32>()
         for message in page.messages {
             guard message.messageId > 0, message.date > 0, message.senderId != 0,
@@ -76,6 +143,11 @@ public enum DocumentRelayArchiveWire {
                     writer.integer(Int(media.height ?? 0))
                     writer.number(media.duration ?? -1)
                     writer.string(media.emoji ?? "")
+                    if hasRevisions { writer.string(media.revision ?? "") }
+                    if hasProvenance {
+                        writer.string(media.source ?? "")
+                        writer.string(media.generation.map(String.init) ?? "")
+                    }
                 } else {
                     writer.integer(0)
                 }
@@ -85,7 +157,10 @@ public enum DocumentRelayArchiveWire {
     }
 
     static func decode(_ data: Data) -> DocumentRelayArchivePage? {
-        let containsMedia = data.starts(with: mediaMagic)
+        let hasProvenance = data.starts(with: provenanceMagic) || data.starts(with: provenanceKeysetMagic)
+        let hasRevisions = hasProvenance || data.starts(with: revisionMagic) || data.starts(with: revisionKeysetMagic)
+        let keyset = data.starts(with: keysetMagic) || data.starts(with: revisionKeysetMagic) || data.starts(with: provenanceKeysetMagic)
+        let containsMedia = hasRevisions || keyset || data.starts(with: mediaMagic)
         guard data.count <= maximumReplyBytes, containsMedia || data.starts(with: legacyMagic) else { return nil }
         return try? data.withUnsafeBytes { bytes in
             var reader = DocumentWireReader(data: data, bytes: bytes)
@@ -93,6 +168,24 @@ public enum DocumentRelayArchiveWire {
             let hasMore = try reader.integer()
             let count = try reader.integer()
             guard nextOffset <= maximumOffset, hasMore <= 1, count <= maximumMessages else { throw DocumentWireError.invalid }
+            var cursor: DocumentRelayArchiveCursor?
+            var scannedCount: Int?
+            if keyset {
+                let scanned = try reader.integer()
+                guard scanned <= maximumMessages else { throw DocumentWireError.invalid }
+                scannedCount = scanned
+                let present = try reader.integer()
+                guard present <= 1 else { throw DocumentWireError.invalid }
+                if present == 1 {
+                    let token = try reader.string(limit: 256)
+                    guard let account = Int64(try reader.string(limit: 20)), let peer = Int64(try reader.string(limit: 20)),
+                          let timestamp = Int64(try reader.string(limit: 20)), let id = Int64(try reader.string(limit: 20)) else { throw DocumentWireError.invalid }
+                    let value = DocumentRelayArchiveCursor(token: token, accountId: account, peerId: peer, timestampMicros: timestamp, messageId: id)
+                    guard value.isValid else { throw DocumentWireError.invalid }
+                    cursor = value
+                }
+                guard (hasMore == 1) == (cursor != nil) else { throw DocumentWireError.invalid }
+            }
             var messages: [DocumentRelayArchiveMessage] = []
             var ids = Set<Int32>()
             for _ in 0..<count {
@@ -105,15 +198,15 @@ public enum DocumentRelayArchiveWire {
                 let outgoing = try reader.integer()
                 guard outgoing <= 1 else { throw DocumentWireError.invalid }
                 let text = try reader.string(limit: maximumTextBytes)
-                let media = containsMedia ? try decodeMedia(&reader) : nil
+                let media = containsMedia ? try decodeMedia(&reader, hasRevisions: hasRevisions, hasProvenance: hasProvenance) : nil
                 messages.append(.init(messageId: messageId, text: text, senderId: sender == 0 ? nil : sender, date: date, outgoing: outgoing == 1, media: media))
             }
             guard reader.offset == data.count else { throw DocumentWireError.invalid }
-            return DocumentRelayArchivePage(messages: messages, hasMore: hasMore == 1, nextOffset: nextOffset)
+            return DocumentRelayArchivePage(messages: messages, hasMore: hasMore == 1, nextOffset: nextOffset, paginationVersion: keyset ? 1 : nil, nextCursor: cursor, scannedCount: scannedCount)
         }
     }
 
-    private static func decodeMedia(_ reader: inout DocumentWireReader) throws -> DocumentRelayArchiveMedia? {
+    private static func decodeMedia(_ reader: inout DocumentWireReader, hasRevisions: Bool, hasProvenance: Bool) throws -> DocumentRelayArchiveMedia? {
         let present = try reader.integer()
         if present == 0 { return nil }
         guard present == 1,
@@ -125,9 +218,15 @@ public enum DocumentRelayArchiveWire {
         }
         let duration = try reader.number()
         let emoji = try reader.string(limit: DocumentRelayArchiveMedia.maximumEmojiBytes)
+        let revision = hasRevisions ? try reader.string(limit: 32) : ""
+        let source = hasProvenance ? try reader.string(limit: 32) : ""
+        let generationString = hasProvenance ? try reader.string(limit: 20) : ""
+        let generation = generationString.isEmpty ? nil : Int64(generationString)
+        guard generationString.isEmpty || generation != nil else { throw DocumentWireError.invalid }
         let media = DocumentRelayArchiveMedia(kind: kind, mimeType: mime, size: size,
             width: width == 0 ? nil : width, height: height == 0 ? nil : height,
-            duration: duration == -1 ? nil : duration, emoji: emoji.isEmpty ? nil : emoji)
+            duration: duration == -1 ? nil : duration, emoji: emoji.isEmpty ? nil : emoji,
+            revision: revision.isEmpty ? nil : revision, source: source.isEmpty ? nil : source, generation: generation)
         guard media.isValid else { throw DocumentWireError.invalid }
         return media
     }

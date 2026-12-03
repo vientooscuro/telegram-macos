@@ -31,7 +31,7 @@ public struct DeletedArchiveRelayClient {
             }
         }
         guard media.isValid,
-              let request = DocumentRelayArchiveRequest.makeMedia(origin: origin, token: token, accountId: accountId, peer: peer, messageId: messageId) else {
+              let request = DocumentRelayArchiveRequest.makeMedia(origin: origin, token: token, accountId: accountId, peer: peer, messageId: messageId, revision: media.revision) else {
             deliver(.failure(.invalidConfiguration))
             return cancellation
         }
@@ -40,7 +40,7 @@ public struct DeletedArchiveRelayClient {
     }
 
     @discardableResult
-    public func fetchPage(token: String, accountId: Int64, peer: DocumentRelayArchivePeer, limit: Int = 200, offset: Int, completion: @escaping (Result<DocumentRelayArchivePage, DocumentRelayArchiveFailure>) -> Void) -> DocumentCancellation {
+    public func fetchPage(token: String, accountId: Int64, peer: DocumentRelayArchivePeer, limit: Int = 200, offset: Int, useKeyset: Bool = false, cursor: DocumentRelayArchiveCursor? = nil, completion: @escaping (Result<DocumentRelayArchivePage, DocumentRelayArchiveFailure>) -> Void) -> DocumentCancellation {
         let cancellation = DocumentCancellation()
         let deliver: (Result<DocumentRelayArchivePage, DocumentRelayArchiveFailure>) -> Void = { result in
             callbackQueue.async {
@@ -49,7 +49,7 @@ public struct DeletedArchiveRelayClient {
                 }
             }
         }
-        guard let request = DocumentRelayArchiveRequest.make(origin: origin, token: token, accountId: accountId, peer: peer, limit: limit, offset: offset) else {
+        guard let request = DocumentRelayArchiveRequest.make(origin: origin, token: token, accountId: accountId, peer: peer, limit: limit, offset: offset, useKeyset: useKeyset, cursor: cursor) else {
             deliver(.failure(.invalidConfiguration))
             return cancellation
         }
@@ -62,7 +62,7 @@ public struct DeletedArchiveRelayClient {
                 let parse = documentClient.parseNative(data: data, kind: DocumentNativeKind.relayArchive.rawValue, validate: {
                     DocumentRelayArchiveWire.decode($0) != nil
                 }, completion: { reply in
-                    guard let page = reply.flatMap(DocumentRelayArchiveWire.decode), page.acceptsCursor(offset: offset, limit: limit) else {
+                    guard let page = reply.flatMap(DocumentRelayArchiveWire.decode), page.acceptsCursor(offset: offset, limit: limit, useKeyset: useKeyset, previous: cursor, accountId: accountId, peerId: peer.markedId) else {
                         deliver(.failure(.invalidResponse))
                         return
                     }

@@ -1,0 +1,15 @@
+import Foundation
+
+let a = ArchiveMediaProvenance(source: "a", generation: 1, revision: "r1")
+let b = ArchiveMediaProvenance(source: "a", generation: 2, revision: "r2")
+let foreign = ArchiveMediaProvenance(source: "b", generation: 20, revision: "r3")
+precondition(ArchiveMediaProvenance.decision(isArchived: false, hasMedia: true, current: a, incoming: b) == .skip)
+precondition(ArchiveMediaProvenance.decision(isArchived: true, hasMedia: false, current: nil, incoming: b) == .attach)
+precondition(ArchiveMediaProvenance.decision(isArchived: true, hasMedia: true, current: a, incoming: b) == .replace)
+precondition(ArchiveMediaProvenance.decision(isArchived: true, hasMedia: true, current: b, incoming: a) == .skip)
+precondition(ArchiveMediaProvenance.decision(isArchived: true, hasMedia: true, current: b, incoming: b) == .refresh)
+precondition(ArchiveMediaProvenance.decision(isArchived: true, hasMedia: true, current: a, incoming: foreign) == .conflict)
+precondition(ArchiveMediaProvenance.decision(isArchived: true, hasMedia: true, current: nil, incoming: b) == .conflict)
+precondition(ArchiveMediaProvenance.decision(isArchived: true, hasMedia: true, current: a, incoming: nil) == .conflict)
+precondition(ArchiveMediaProvenance.decision(isArchived: true, hasMedia: true, current: a, incoming: ArchiveMediaProvenance(source: "a", generation: 1, revision: "r2")) == .skip)
+print("archive media provenance tests passed")

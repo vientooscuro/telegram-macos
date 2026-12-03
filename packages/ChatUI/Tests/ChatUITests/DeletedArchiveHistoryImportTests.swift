@@ -6,6 +6,34 @@ import XCTest
 @testable import ChatUI
 
 extension ChatHistoryMediaModeTests {
+    func testArchiveImportStopsWhenAccessChangesBeforeMutation() throws {
+        let directory = try archiveFixtureDirectory()
+        let account = try openAccount(at: directory.appendingPathComponent("account").path).account
+        let peerId = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(42))
+        let messageId = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: 57)
+        let person = user(peerId, name: "Peer")
+        _ = archiveImportResult(account.postbox.transaction { transaction in
+            transaction.updatePeersInternal([person], update: { _, updated in updated })
+            transaction.updatePeerCachedData(peerIds: [peerId], update: { _, _ in
+                CachedUserData().withUpdatedAutoremoveTimeout(.known(nil))
+            })
+        })
+        let page = DocumentRelayArchivePage(messages: [
+            .init(messageId: messageId.id, text: "Archived", senderId: 42, date: 101, outgoing: false),
+        ], hasMore: false, nextOffset: 1)
+        var checks = 0
+        let result = archiveImportResult(DeletedArchiveHistoryImport.restoreFoundCount(page, into: account,
+            recordId: account.id, accountPeerId: account.peerId, peerId: peerId,
+            contentSettings: .default, isAllowed: {
+                checks += 1
+                return checks == 1
+            }))
+        XCTAssertNil(result ?? nil)
+        XCTAssertEqual(checks, 2)
+        let stored = archiveImportResult(account.postbox.transaction { $0.getMessage(messageId) != nil })
+        XCTAssertEqual(stored, false)
+    }
+
     func testArchivePlaceholderAttributePreservesLegacyEncoding() {
         let legacy = PostboxEncoder()
         legacy.encodeInt32(123, forKey: "d")
@@ -248,6 +276,45 @@ extension ChatHistoryMediaModeTests {
         XCTAssertEqual(messages?[4]?.text, DeletedArchiveHistoryImport.placeholderText)
         XCTAssertEqual(messages?[5]?.text, "[Photo]")
         XCTAssertTrue(messages?[5]?.media.first is TelegramMediaImage)
+    }
+
+    func testArchivedServerMediaOnlyAdvancesWithinTheSameSource() throws {
+        let directory = try archiveFixtureDirectory()
+        let account = try openAccount(at: directory.appendingPathComponent("account").path).account
+        let peerId = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(42))
+        let peer = user(peerId, name: "Peer")
+        let id = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: 70)
+        _ = archiveImportResult(account.postbox.transaction { transaction in
+            transaction.updatePeersInternal([peer], update: { _, updated in updated })
+        })
+        let first = DocumentRelayArchiveMedia(kind: .document, mimeType: "application/pdf", size: 10,
+            revision: String(repeating: "a", count: 32), source: String(repeating: "b", count: 32), generation: 1)
+        let second = DocumentRelayArchiveMedia(kind: .document, mimeType: "application/pdf", size: 10,
+            revision: String(repeating: "c", count: 32), source: String(repeating: "b", count: 32), generation: 2)
+        let foreign = DocumentRelayArchiveMedia(kind: .document, mimeType: "application/pdf", size: 10,
+            revision: String(repeating: "d", count: 32), source: String(repeating: "e", count: 32), generation: 3)
+        let page = DocumentRelayArchivePage(messages: [.init(messageId: id.id, text: "", senderId: 42, date: 101, outgoing: false, media: first)], hasMore: false, nextOffset: 1)
+        XCTAssertEqual(archiveImportResult(DeletedArchiveHistoryImport.restore(page, into: account, recordId: account.id,
+            accountPeerId: account.peerId, peerId: peerId, contentSettings: .default, isAllowed: { true })), true)
+        func attach(_ descriptor: DocumentRelayArchiveMedia) -> Bool? {
+            let resource = RemoteDeletedArchiveMedia.resource(for: id.id, account: account, peerId: peerId, size: descriptor.size, identitySuffix: descriptor.cacheIdentitySuffix)
+            let media = RemoteDeletedArchiveMedia.build(descriptor, resource: resource)
+            let message = DocumentRelayArchiveMessage(messageId: id.id, text: "", senderId: 42, date: 101, outgoing: false, media: descriptor)
+            return archiveImportResult(DeletedArchiveHistoryImport.restoreMedia(message, descriptor: descriptor, media: media,
+                resourceId: resource.id, into: account, recordId: account.id, accountPeerId: account.peerId,
+                peerId: peerId, contentSettings: .default, isAllowed: { true }))
+        }
+        XCTAssertEqual(attach(first), true)
+        XCTAssertEqual(attach(second), true)
+        XCTAssertEqual(attach(first), false)
+        XCTAssertEqual(attach(foreign), false)
+        let result = archiveImportResult(account.postbox.transaction { $0.getMessage(id) })
+        let marker = result??.attributes.compactMap { $0 as? DeletedMessageAttribute }.first
+        XCTAssertEqual(marker?.serverMediaSource, second.source)
+        XCTAssertEqual(marker?.serverMediaGeneration, second.generation)
+        XCTAssertEqual(marker?.serverMediaRevision, second.revision)
+        let resource = RemoteDeletedArchiveMedia.resource(for: id.id, account: account, peerId: peerId, size: second.size, identitySuffix: second.cacheIdentitySuffix)
+        XCTAssertTrue(result??.media.contains { ($0 as? TelegramMediaFile)?.resource.id == resource.id } == true)
     }
 
     func archiveImportResult<T>(_ signal: Signal<T, NoError>, file: StaticString = #filePath, line: UInt = #line) -> T? {

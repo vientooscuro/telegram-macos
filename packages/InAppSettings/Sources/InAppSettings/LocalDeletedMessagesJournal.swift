@@ -2,6 +2,20 @@ import Foundation
 import SwiftSignalKit
 import TelegramCore
 
+struct LocalDeletedMessagesPeer: Hashable {
+    let account: Int64
+    let peer: Int64
+}
+
+struct LocalDeletedMessagesChange: Equatable {
+    let revision: Int
+    let peers: Set<LocalDeletedMessagesPeer>?
+
+    func affects(account: Int64, peer: Int64) -> Bool {
+        return peers?.contains(LocalDeletedMessagesPeer(account: account, peer: peer)) ?? true
+    }
+}
+
 public final class LocalDeletedMessagesJournal {
     public static let shared = LocalDeletedMessagesJournal()
 
@@ -24,6 +38,7 @@ public final class LocalDeletedMessagesJournal {
 
     private let queue = DispatchQueue(label: "Telegram.LocalDeletedMessages", qos: .utility)
     private let revision = ValuePromise<Int>(0, ignoreRepeated: true)
+    private let scopedRevision = ValuePromise<LocalDeletedMessagesChange>(LocalDeletedMessagesChange(revision: 0, peers: nil), ignoreRepeated: true)
     private var revisionNumber = 0
     private var database: LocalDeletedMessagesDatabase?
     private var directory: URL?
@@ -33,6 +48,19 @@ public final class LocalDeletedMessagesJournal {
 
     public init() {}
     public var changes: Signal<Int, NoError> { revision.get() }
+
+    public func changes(account: Int64, peer: Int64) -> Signal<Int, NoError> {
+        var relevantRevision = 0
+        return scopedRevision.get()
+        |> deliverOnMainQueue
+        |> map { change in
+            if change.affects(account: account, peer: peer) {
+                relevantRevision = change.revision
+            }
+            return relevantRevision
+        }
+        |> distinctUntilChanged
+    }
 
     public func start(in directory: URL) {
         queue.async { [self] in
@@ -103,13 +131,19 @@ public final class LocalDeletedMessagesJournal {
             if database == nil { database = try LocalDeletedMessagesDatabase(directory: directory) }
             guard let database else { throw StorageError.unavailable }
             var count = 0
-            var changed = try database.refreshLegacy()
+            let legacyChanged = try database.refreshLegacy()
+            var changedPeers = Set<LocalDeletedMessagesPeer>()
             do {
                 for operation in operations {
                     switch operation {
-                    case let .append(record): changed = try database.append(record) || changed
+                    case let .append(record):
+                        if try database.append(record) {
+                            changedPeers.insert(LocalDeletedMessagesPeer(account: record.accountPeerId, peer: record.peerId))
+                        }
                     case let .media(account, peer, namespace, message, path):
-                        changed = try database.updateMediaPath(account: account, peer: peer, namespace: namespace, message: message, path: path) || changed
+                        if try database.updateMediaPath(account: account, peer: peer, namespace: namespace, message: message, path: path) {
+                            changedPeers.insert(LocalDeletedMessagesPeer(account: account, peer: peer))
+                        }
                     }
                     count += 1
                 }
@@ -120,7 +154,11 @@ public final class LocalDeletedMessagesJournal {
             if count > 0 { operations.removeFirst(count) }
             let recovered = failed
             failed = false
-            if recovered || changed || revisionNumber == 0 { publishChange() }
+            if recovered || legacyChanged || revisionNumber == 0 {
+                publishChange()
+            } else if !changedPeers.isEmpty {
+                publishChange(peers: changedPeers)
+            }
             scheduleRetry()
         } catch {
             database = nil
@@ -147,8 +185,9 @@ public final class LocalDeletedMessagesJournal {
         queue.asyncAfter(deadline: .now() + 5, execute: work)
     }
 
-    private func publishChange() {
+    private func publishChange(peers: Set<LocalDeletedMessagesPeer>? = nil) {
         revisionNumber &+= 1
         revision.set(revisionNumber)
+        scopedRevision.set(LocalDeletedMessagesChange(revision: revisionNumber, peers: peers))
     }
 }

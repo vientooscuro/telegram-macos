@@ -37,7 +37,7 @@ final class DocumentRelayArchiveMediaLoader: NSObject, URLSessionDataDelegate, @
         configuration.urlCredentialStorage = nil
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
-        configuration.timeoutIntervalForResource = 90
+        configuration.timeoutIntervalForResource = 1800
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
         let session = URLSession(configuration: configuration, delegate: loader, delegateQueue: queue)

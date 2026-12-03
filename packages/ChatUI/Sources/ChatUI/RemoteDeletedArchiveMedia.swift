@@ -18,8 +18,8 @@ enum RemoteDeletedArchiveMedia {
 
     private static let queue = Queue(name: "Telegram.RemoteDeletedArchiveMedia", qos: .utility)
 
-    static func resource(for messageId: Int32, account: Account, peerId: PeerId, size: Int64) -> LocalFileMediaResource {
-        let key = "relay-archive-\(account.id.int64)-\(account.peerId.toInt64())-\(peerId.toInt64())-\(messageId)"
+    static func resource(for messageId: Int32, account: Account, peerId: PeerId, size: Int64, identitySuffix: String = "") -> LocalFileMediaResource {
+        let key = "relay-archive-\(account.id.int64)-\(account.peerId.toInt64())-\(peerId.toInt64())-\(messageId)" + identitySuffix
         return LocalFileMediaResource(fileId: LocalDeletedArchiveMedia.stableId(key), size: size)
     }
 
@@ -81,10 +81,13 @@ enum RemoteDeletedArchiveMedia {
         case .document:
             return .single(Dimensions(width: nil, height: nil, duration: nil))
         case .photo, .sticker:
+            guard descriptor.size <= 64 * 1024 * 1024 else { return .single(nil) }
             return inspectImage(file)
         case .gif where descriptor.mimeType.lowercased() == "image/gif":
+            guard descriptor.size <= 64 * 1024 * 1024 else { return .single(nil) }
             return inspectImage(file)
         case .animatedSticker:
+            guard descriptor.size <= 8 * 1024 * 1024 else { return .single(nil) }
             return Signal { subscriber in
                 let data = try? Data(contentsOf: file.url, options: .mappedIfSafe)
                 let renderer = data.flatMap { LottieRenderHooks.shared.makeRendererFromData($0, nil, 8 * 1024 * 1024) }

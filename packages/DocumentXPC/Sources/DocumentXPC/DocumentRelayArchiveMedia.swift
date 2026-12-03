@@ -5,7 +5,7 @@ public enum DocumentRelayArchiveMediaKind: String, Equatable, Codable, CaseItera
 }
 
 public struct DocumentRelayArchiveMedia: Equatable, Codable {
-    public static let maximumSize: Int64 = 32 * 1024 * 1024
+    public static let maximumSize: Int64 = 512 * 1024 * 1024
     static let maximumMIMEBytes = 255
     static let maximumEmojiBytes = 256
 
@@ -16,8 +16,11 @@ public struct DocumentRelayArchiveMedia: Equatable, Codable {
     public let height: Int32?
     public let duration: Double?
     public let emoji: String?
+    public let revision: String?
+    public let source: String?
+    public let generation: Int64?
 
-    public init(kind: DocumentRelayArchiveMediaKind, mimeType: String, size: Int64, width: Int32? = nil, height: Int32? = nil, duration: Double? = nil, emoji: String? = nil) {
+    public init(kind: DocumentRelayArchiveMediaKind, mimeType: String, size: Int64, width: Int32? = nil, height: Int32? = nil, duration: Double? = nil, emoji: String? = nil, revision: String? = nil, source: String? = nil, generation: Int64? = nil) {
         self.kind = kind
         self.mimeType = mimeType
         self.size = size
@@ -25,7 +28,16 @@ public struct DocumentRelayArchiveMedia: Equatable, Codable {
         self.height = height
         self.duration = duration
         self.emoji = emoji
+        self.revision = revision
+        self.source = source
+        self.generation = generation
     }
+
+    public static func validRevision(_ value: String) -> Bool {
+        value.utf8.count == 32 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    public var cacheIdentitySuffix: String { (source.map { "-s" + $0 } ?? "") + (revision.map { "-v" + $0 } ?? "") }
 
     public var fileExtension: String {
         switch mimeType.lowercased() {
@@ -51,6 +63,9 @@ public struct DocumentRelayArchiveMedia: Equatable, Codable {
 
     public var isValid: Bool {
         guard (1...Self.maximumSize).contains(size), mimeType.utf8.count <= Self.maximumMIMEBytes,
+              revision.map(Self.validRevision) != false,
+              source.map(Self.validRevision) != false,
+              (source == nil && generation == nil) || (revision != nil && source != nil && (generation ?? 0) > 0),
               width.map({ (1...32768).contains($0) }) != false,
               height.map({ (1...32768).contains($0) }) != false,
               duration.map({ $0.isFinite && (0...Double(Int32.max)).contains($0) }) != false,

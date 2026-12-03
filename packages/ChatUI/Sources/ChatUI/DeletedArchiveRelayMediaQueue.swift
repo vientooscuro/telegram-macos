@@ -124,13 +124,13 @@ final class DeletedArchiveRelayMediaQueue {
         let peerId = self.peerId
         let id = job.message.messageId
         let descriptor = job.descriptor
-        let resource = RemoteDeletedArchiveMedia.resource(for: id, account: account, peerId: peerId, size: descriptor.size)
+        let resource = RemoteDeletedArchiveMedia.resource(for: id, account: account, peerId: peerId, size: descriptor.size, identitySuffix: descriptor.cacheIdentitySuffix)
 
         let permitted: () -> Bool = {
             !cancellation.with({ $0 }) && job.isAllowed()
         }
         let check: () -> Signal<DeletedArchiveHistoryImport.MediaDisposition, NoError> = {
-            DeletedArchiveHistoryImport.mediaDisposition(for: id, resourceId: resource.id, in: account,
+            DeletedArchiveHistoryImport.mediaDisposition(for: id, resourceId: resource.id, descriptor: descriptor, in: account,
                 recordId: recordId, accountPeerId: accountPeerId, peerId: peerId, contentSettings: job.contentSettings,
                 isAllowed: permitted) |> deliverOnMainQueue
         }
@@ -144,6 +144,7 @@ final class DeletedArchiveRelayMediaQueue {
         |> mapToSignal { disposition -> Signal<Bool, NoError> in
             guard permitted(), job.authorize() else { return .single(false) }
             if disposition == .blocked { return .single(false) }
+            if disposition == .conflict { return .single(false) }
             if disposition == .skip { return .single(true) }
             return (RemoteDeletedArchiveMedia.isStored(resource, in: account) |> deliverOnMainQueue)
             |> mapToSignal { stored -> Signal<Bool, NoError> in
@@ -162,6 +163,7 @@ final class DeletedArchiveRelayMediaQueue {
                     return check() |> mapToSignal { current -> Signal<Bool, NoError> in
                         guard permitted(), job.authorize() else { return .single(false) }
                         if current == .blocked { return .single(false) }
+                        if current == .conflict { return .single(false) }
                         if current == .skip { return .single(true) }
                         return (RemoteDeletedArchiveMedia.prepare(file: file, descriptor: descriptor, resource: resource, account: account, isAllowed: permitted)
                         |> deliverOnMainQueue)

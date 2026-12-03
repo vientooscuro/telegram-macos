@@ -2,12 +2,38 @@ import Foundation
 import SQLite3
 import TelegramCore
 
+let scopedChange = LocalDeletedMessagesChange(revision: 1, peers: [LocalDeletedMessagesPeer(account: 11, peer: 22)])
+precondition(scopedChange.affects(account: 11, peer: 22))
+precondition(!scopedChange.affects(account: 11, peer: 23))
+precondition(!scopedChange.affects(account: 12, peer: 22))
+precondition(LocalDeletedMessagesChange(revision: 2, peers: nil).affects(account: 12, peer: 23))
+
 enum TestFailure: Error { case failed }
 func check(_ condition: @autoclosure () throws -> Bool) throws {
     guard try condition() else { throw TestFailure.failed }
 }
 let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+let scopedDirectory = directory.appendingPathComponent("scoped")
+try FileManager.default.createDirectory(at: scopedDirectory, withIntermediateDirectories: true)
+let scopedJournal = LocalDeletedMessagesJournal()
+scopedJournal.start(in: scopedDirectory)
+try check(scopedJournal.flush())
+var scopedA: [Int] = []
+var scopedB: [Int] = []
+let scopedASubscription = scopedJournal.changes(account: 1, peer: 3).start { scopedA.append($0) }
+let scopedBSubscription = scopedJournal.changes(account: 2, peer: 3).start { scopedB.append($0) }
+scopedJournal.append(.init(id: "scoped-a", accountPeerId: 1, peerId: 3, messageId: 1, date: 1, text: "a"))
+try check(scopedJournal.flush())
+try check(scopedA.count == 2 && scopedB.count == 1)
+scopedJournal.append(.init(id: "scoped-b", accountPeerId: 2, peerId: 3, messageId: 2, date: 2, text: "b"))
+try check(scopedJournal.flush())
+try check(scopedA.count == 2 && scopedB.count == 2)
+scopedJournal.updateMediaPath(account: 1, peer: 3, namespace: 0, message: 1, path: "path")
+try check(scopedJournal.flush())
+try check(scopedA.count == 3 && scopedB.count == 2)
+scopedASubscription.dispose()
+scopedBSubscription.dispose()
 defer { try? FileManager.default.removeItem(at: directory) }
 let legacy = directory.appendingPathComponent("message-deleted-history-v1.json")
 let first = MessageSavingRecord(id: "a", accountPeerId: 1, peerId: 3, messageId: 1, date: 1, text: "")

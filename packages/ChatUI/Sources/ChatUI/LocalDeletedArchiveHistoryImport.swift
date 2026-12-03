@@ -98,7 +98,8 @@ enum LocalDeletedArchiveHistoryImport {
                                 return DeletedMessageAttribute(date: deleted.date, mediaPath: deleted.mediaPath,
                                     isSafeForMacHistory: deleted.isSafeForMacHistory,
                                     isArchivePlaceholder: resolvesPlaceholder ? false : deleted.isArchivePlaceholder,
-                                    localArchiveDatabaseId: databaseId, localArchiveSequence: sequence, localArchiveEventTime: eventTime, localArchiveSourceRank: sourceRank)
+                                    localArchiveDatabaseId: databaseId, localArchiveSequence: sequence, localArchiveEventTime: eventTime, localArchiveSourceRank: sourceRank,
+                                    serverMediaSource: deleted.serverMediaSource, serverMediaGeneration: deleted.serverMediaGeneration, serverMediaRevision: deleted.serverMediaRevision)
                             }
                             guard current.text != resolvedText || hasNewMedia || resolvesPlaceholder || newerLocal else { return .skip }
                             return .update(StoreMessage(id: current.id, customStableId: nil, globallyUniqueId: current.globallyUniqueId,
