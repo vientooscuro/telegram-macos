@@ -66,9 +66,7 @@ final class DeletedArchivePaginationTests: XCTestCase {
         XCTAssertFalse(run.retry())
         XCTAssertFalse(run.accepted(hasMore: true))
         XCTAssertTrue(run.start())
-        for _ in 0..<49 { XCTAssertTrue(run.accepted(hasMore: true)) }
-        XCTAssertFalse(run.accepted(hasMore: true))
-        XCTAssertTrue(run.start())
+        for _ in 0..<75 { XCTAssertTrue(run.accepted(hasMore: true)) }
         XCTAssertTrue(run.accepted(hasMore: true))
         XCTAssertFalse(run.accepted(hasMore: false))
     }

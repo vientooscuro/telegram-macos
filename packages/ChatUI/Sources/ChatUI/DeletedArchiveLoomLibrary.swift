@@ -30,13 +30,11 @@ enum DeletedArchiveLoomLibrary {
     struct RunControl {
         private(set) var running = false
         private(set) var retries = 0
-        private(set) var pagesRead = 0
 
         mutating func start() -> Bool {
             guard !running else { return false }
             running = true
             retries = 0
-            pagesRead = 0
             return true
         }
 
@@ -57,8 +55,7 @@ enum DeletedArchiveLoomLibrary {
         mutating func accepted(hasMore: Bool) -> Bool {
             guard running else { return false }
             retries = 0
-            pagesRead += 1
-            running = hasMore && pagesRead < 50
+            running = hasMore
             return running
         }
     }
