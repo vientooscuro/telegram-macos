@@ -255,16 +255,7 @@ public enum CommunityListLoomLibrary {
     }
 
     public static func openGlobalSearch(in screen: LoomScreenController, context: any AccountContextProtocol, query: String, peer: EnginePeer?, cached: CachedSearchMessages?, isSuperTag: Bool) {
-        let publicPosts: Bool
-        if let peer, !isSuperTag {
-            if case let .channel(channel) = peer, case .broadcast = channel.info {
-                publicPosts = !(channel.addressName ?? "").isEmpty
-            } else {
-                publicPosts = false
-            }
-        } else {
-            publicPosts = peer == nil
-        }
+        let publicPosts = HashtagSearchDefaultScope.opensPublicPosts(for: peer, isExplicit: isSuperTag)
         let open = { [weak screen] in
             guard let screen else { return }
             let session = screen.hostObject("communityListSession") { Session() }

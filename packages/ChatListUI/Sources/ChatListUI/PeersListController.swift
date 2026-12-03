@@ -2398,14 +2398,8 @@ open class PeersListController<Context: AccountContextProtocol>: TelegramGeneric
         } else {
             let invoke = { [weak self] in
                 if let peer {
-                    let mode: PeerListState.SelectedSearchTag
-                    if isSuperTag {
-                        mode = .hashtagThisChat
-                    } else if case let .channel(channel) = peer, case .broadcast = channel.info, !(channel.addressName ?? "").isEmpty {
-                        mode = .hashtagPublicPosts
-                    } else {
-                        mode = .hashtagThisChat
-                    }
+                    let publicPosts = HashtagSearchDefaultScope.opensPublicPosts(for: peer, isExplicit: isSuperTag)
+                    let mode: PeerListState.SelectedSearchTag = publicPosts ? .hashtagPublicPosts : .hashtagThisChat
                     self?.makeHashtag(.init(mode: mode, peer: peer, text: query), cached: cached)
                 } else {
                     self?.makeHashtag(.init(mode: .hashtagPublicPosts, peer: nil, text: query), cached: cached)

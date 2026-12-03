@@ -1,4 +1,5 @@
 import Foundation
+import InAppSettings
 import InputDataUI
 import Postbox
 import SwiftSignalKit
@@ -49,5 +50,14 @@ public enum MainSearchLoomLibrary {
         _ = peerSignal.startStandalone(next: { [weak searchHost] peer in
             searchHost?.globalSearch(query, peer: peer, cached: cached, isSuperTag: result != nil)
         })
+    }
+}
+
+enum HashtagSearchDefaultScope {
+    static func opensPublicPosts(for peer: EnginePeer?, isExplicit: Bool, prefersCurrentChat: Bool = ForkChatDiagnosticPreference.hashtagsPreferCurrentChat.isEnabled) -> Bool {
+        guard let peer else { return true }
+        guard !isExplicit, !prefersCurrentChat,
+              case let .channel(channel) = peer, case .broadcast = channel.info else { return false }
+        return !(channel.addressName ?? "").isEmpty
     }
 }

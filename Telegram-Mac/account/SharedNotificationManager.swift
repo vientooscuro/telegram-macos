@@ -581,6 +581,11 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
                 return nil
             }
         }
+        var isReaction: Bool {
+            if case .reaction = self { return true }
+            return false
+        }
+
         func key(for message: Message) -> String {
             switch self {
             case let .reaction(_, peer, value, timestamp, _, _):
@@ -595,6 +600,14 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
         let screenLocked = self.screenLocked
         var alreadyNotified:Set<String> = Set()
         var alreadyNotifiedOrder:[String] = []
+
+        func rememberNotification(_ key: String) {
+            guard alreadyNotified.insert(key).inserted else { return }
+            alreadyNotifiedOrder.append(key)
+            if alreadyNotifiedOrder.count > 1000 {
+                alreadyNotified.remove(alreadyNotifiedOrder.removeFirst())
+            }
+        }
         
         let engine = TelegramEngine(account: account)
         
@@ -778,11 +791,16 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
                 for source in sources {
                     loop: for message in source.messages {
                         
-                        if alreadyNotified.contains(source.key(for: message)) {
+                        let notificationKey = source.key(for: message)
+                        if alreadyNotified.contains(notificationKey) {
                             continue
                         }
 
                         if message.isImported {
+                            continue
+                        }
+                        if PinnedMessageNotificationVisibility.suppresses(media: message.media, isReaction: source.isReaction) {
+                            rememberNotification(notificationKey)
                             continue
                         }
                         let presentation = presentations[source.key(for: message)] ?? NotificationPresentation(muted: false, sound: .default, showPreview: true, hideSender: false)
@@ -799,13 +817,7 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
                         
                         if message.author?.id != account.peerId || message.wasScheduled {
                             if !self.shouldPresent(accountId: account.id, wasScheduled: message.wasScheduled) {
-                                let notifiedKey = source.key(for: message)
-                                if alreadyNotified.insert(notifiedKey).inserted {
-                                    alreadyNotifiedOrder.append(notifiedKey)
-                                    if alreadyNotifiedOrder.count > 1000 {
-                                        alreadyNotified.remove(alreadyNotifiedOrder.removeFirst())
-                                    }
-                                }
+                                rememberNotification(notificationKey)
                                 continue
                             }
                             var title:String = message.author?.displayTitle ?? ""
@@ -983,13 +995,7 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
                             dict["accountId"] = account.id.int64
                             dict["timestamp"] = Int32(Date().timeIntervalSince1970)
 
-                            let notifiedKey = source.key(for: message)
-                            if alreadyNotified.insert(notifiedKey).inserted {
-                                alreadyNotifiedOrder.append(notifiedKey)
-                                if alreadyNotifiedOrder.count > 1000 {
-                                    alreadyNotified.remove(alreadyNotifiedOrder.removeFirst())
-                                }
-                            }
+                            rememberNotification(notificationKey)
                             
                             notification.userInfo = dict
                             

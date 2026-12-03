@@ -382,6 +382,7 @@ enum L {
         static var forceTouchHeader: String { Localization.translate(key: "GeneralSettings.ForceTouchHeader", hash: 0x7b4390101637c832) }
         static var forceTouchReact: String { Localization.translate(key: "GeneralSettings.ForceTouch.React", hash: 0xda44358950c54ee7) }
         static var forceTouchReply: String { Localization.translate(key: "GeneralSettings.ForceTouch.Reply", hash: 0x70ee17a473ba6030) }
+        static var hashtagsPreferCurrentChat: String { Localization.translate(key: "GeneralSettings.HashtagsPreferCurrentChat", hash: 0x22f6c3812b7f2423) }
         static var hideAIButton: String { Localization.translate(key: "GeneralSettings.HideAIButton", hash: 0xeaee891ba08f037e) }
         static var hideBlockedMessages: String { Localization.translate(key: "GeneralSettings.HideBlockedMessages", hash: 0xf75d6c17f9635be0) }
         static var hideChannelBottomButton: String { Localization.translate(key: "GeneralSettings.HideChannelBottomButton", hash: 0xd6b55603df898814) }
@@ -391,6 +392,7 @@ enum L {
         static var hideGreetingSticker: String { Localization.translate(key: "GeneralSettings.HideGreetingSticker", hash: 0x6141dd3c490d1643) }
         static var hidePaidReactions: String { Localization.translate(key: "GeneralSettings.HidePaidReactions", hash: 0x2ab4b4285208af23) }
         static var hidePhoneNumberInChatTitle: String { Localization.translate(key: "GeneralSettings.HidePhoneNumberInChatTitle", hash: 0xab6a38000b5a1d56) }
+        static var hidePinnedNotifications: String { Localization.translate(key: "GeneralSettings.HidePinnedNotifications", hash: 0x5f92adbcfe10ee15) }
         static var hidePremiumStatuses: String { Localization.translate(key: "GeneralSettings.HidePremiumStatuses", hash: 0x94bea33e5e5c49ae) }
         static var hidePrivateChatActivities: String { Localization.translate(key: "GeneralSettings.HidePrivateChatActivities", hash: 0x01add0b75d18fb2b) }
         static var hideRichTextEditor: String { Localization.translate(key: "GeneralSettings.HideRichTextEditor", hash: 0x23ff8bad102be3d3) }

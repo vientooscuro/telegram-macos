@@ -118,6 +118,8 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case hideBlockedMessages
     case hidePhoneNumberInChatTitle
     case keepBannedChats
+    case hashtagsPreferCurrentChat
+    case hidePinnedNotifications
     case exactLastSeen
     case relativeLastSeen
     case showsOfflineDot

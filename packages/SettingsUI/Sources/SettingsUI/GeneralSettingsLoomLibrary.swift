@@ -69,6 +69,8 @@ enum GeneralSettingsLoomLibrary {
             "hideBlockedMessages": .bool(ForkChatDiagnosticPreference.hideBlockedMessages.isEnabled),
             "hidePhoneNumberInChatTitle": .bool(ForkChatDiagnosticPreference.hidePhoneNumberInChatTitle.isEnabled),
             "keepBannedChats": .bool(ForkChatDiagnosticPreference.keepBannedChats.isEnabled),
+            "hashtagsPreferCurrentChat": .bool(ForkChatDiagnosticPreference.hashtagsPreferCurrentChat.isEnabled),
+            "hidePinnedNotifications": .bool(ForkChatDiagnosticPreference.hidePinnedNotifications.isEnabled),
             "exactLastSeen": .bool(ForkChatDiagnosticPreference.exactLastSeen.isEnabled),
             "relativeLastSeen": .bool(ForkChatDiagnosticPreference.relativeLastSeen.isEnabled),
             "showsOfflineDot": .bool(ForkChatDiagnosticPreference.showsOfflineDot.isEnabled),
