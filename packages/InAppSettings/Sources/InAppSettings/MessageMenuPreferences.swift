@@ -6,6 +6,7 @@ public enum MessageMenuAction: String, CaseIterable {
     case copy
     case translate
     case saveMedia
+    case saveToFiles
     case viewReplies
     case edit
     case pin
@@ -13,7 +14,10 @@ public enum MessageMenuAction: String, CaseIterable {
     case saveGif
     case forward
     case mediaInfo
+    case saveToSavedMessages
     case bookmarks
+    case selectFromAuthor
+    case repeatMessage
     case summarize
     case messageJson
     case report
@@ -29,15 +33,22 @@ public struct MessageMenuPreferences: Equatable {
     public private(set) var order: [MessageMenuAction]
     public private(set) var showsMediaInfo: Bool
     public private(set) var showsMessageJSON: Bool
+    public private(set) var showsSaveToSavedMessages: Bool
+    public private(set) var showsSelectFromAuthor: Bool
+    public private(set) var showsRepeatMessage: Bool
 
     private static let key = "ForkMessageMenuPreferences.v1"
     private static let value = ValuePromise(current, ignoreRepeated: true)
 
-    public init(hidden: Set<MessageMenuAction> = [], order: [MessageMenuAction] = [], showsMediaInfo: Bool = false, showsMessageJSON: Bool = false) {
+    public init(hidden: Set<MessageMenuAction> = [], order: [MessageMenuAction] = [], showsMediaInfo: Bool = false, showsMessageJSON: Bool = false,
+                showsSaveToSavedMessages: Bool = true, showsSelectFromAuthor: Bool = true, showsRepeatMessage: Bool = false) {
         self.hidden = hidden
         self.order = order
         self.showsMediaInfo = showsMediaInfo
         self.showsMessageJSON = showsMessageJSON
+        self.showsSaveToSavedMessages = showsSaveToSavedMessages
+        self.showsSelectFromAuthor = showsSelectFromAuthor
+        self.showsRepeatMessage = showsRepeatMessage
     }
 
     public static var current: Self {
@@ -45,7 +56,11 @@ public struct MessageMenuPreferences: Equatable {
         func actions(_ key: String) -> [MessageMenuAction] {
             (saved?[key] as? [String] ?? []).compactMap(MessageMenuAction.init(rawValue:))
         }
-        return Self(hidden: Set(actions("hidden")), order: actions("order"), showsMediaInfo: saved?["mediaInfo"] as? Bool ?? false, showsMessageJSON: saved?["messageJson"] as? Bool ?? false)
+        return Self(hidden: Set(actions("hidden")), order: actions("order"),
+                    showsMediaInfo: saved?["mediaInfo"] as? Bool ?? false, showsMessageJSON: saved?["messageJson"] as? Bool ?? false,
+                    showsSaveToSavedMessages: saved?["saveToSavedMessages"] as? Bool ?? true,
+                    showsSelectFromAuthor: saved?["selectFromAuthor"] as? Bool ?? true,
+                    showsRepeatMessage: saved?["repeatMessage"] as? Bool ?? false)
     }
 
     public static var changed: Signal<Self, NoError> { value.get() }
@@ -59,6 +74,9 @@ public struct MessageMenuPreferences: Equatable {
         switch action {
         case .mediaInfo: return showsMediaInfo
         case .messageJson: return showsMessageJSON
+        case .saveToSavedMessages: return showsSaveToSavedMessages
+        case .selectFromAuthor: return showsSelectFromAuthor
+        case .repeatMessage: return showsRepeatMessage
         default: return !hidden.contains(action)
         }
     }
@@ -67,6 +85,9 @@ public struct MessageMenuPreferences: Equatable {
         switch action {
         case .mediaInfo: showsMediaInfo = shown
         case .messageJson: showsMessageJSON = shown
+        case .saveToSavedMessages: showsSaveToSavedMessages = shown
+        case .selectFromAuthor: showsSelectFromAuthor = shown
+        case .repeatMessage: showsRepeatMessage = shown
         default:
             if shown { hidden.remove(action) } else { hidden.insert(action) }
         }
@@ -109,7 +130,10 @@ public struct MessageMenuPreferences: Equatable {
             "hidden": hidden.map(\.rawValue).sorted(),
             "order": order.map(\.rawValue),
             "mediaInfo": showsMediaInfo,
-            "messageJson": showsMessageJSON
+            "messageJson": showsMessageJSON,
+            "saveToSavedMessages": showsSaveToSavedMessages,
+            "selectFromAuthor": showsSelectFromAuthor,
+            "repeatMessage": showsRepeatMessage
         ], forKey: Self.key)
         Self.value.set(self)
     }

@@ -1475,6 +1475,12 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                 forwardItem.submenu = forwardMenu
             }
             secondBlock.append(forwardItem.configurable(as: .forward))
+            if menuPreferences.showsSaveToSavedMessages, messageId.peerId != context.peerId,
+               messageId.namespace == Namespaces.Message.Cloud, forwardObject.possibilityPerformTo(data.accountPeer) {
+                secondBlock.append(ContextMenuItem(L.messageMenu.saveToSavedMessages, handler: {
+                    forwardingAction.forward(forwardObject, peerId: context.peerId, threadId: nil)
+                }, itemImage: MenuAnimation.menu_add_to_favorites.value).configurable(as: .saveToSavedMessages))
+            }
         }
         /*
          else if data.message.id.peerId.namespace == Namespaces.Peer.SecretChat, !data.message.containsSecretMedia {
@@ -1495,6 +1501,28 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                     $0.withSelectedMessages(targetIds)
                 })
             }, itemImage: MenuAnimation.menu_select_messages.value).configurable(as: .select))
+            if menuPreferences.showsSelectFromAuthor, !data.disableSelectAbility, data.message.author != nil,
+               messageId.namespace == Namespaces.Message.Cloud, let select = chatInteraction.selectLoadedMessagesFromAuthor {
+                secondBlock.append(ContextMenuItem(L.messageMenu.selectFromAuthor, handler: {
+                    select(data.message)
+                }, itemImage: MenuAnimation.menu_select_messages.value).configurable(as: .selectFromAuthor))
+            }
+        }
+
+        if menuPreferences.showsRepeatMessage, !isService, !fromAdPromo, isNotFailed {
+            let sources = useGroupIfNeeded ? data.groupped ?? [data.message] : [data.message]
+            if ChatRepeatMessage.canSend(sources, in: chatInteraction) {
+                let destination = data.chatLocation.peerId
+                let threadId = data.chatLocation.threadId
+                var variants: [(String, ChatRepeatMessageMode)] = [(L.messageMenu.`repeat`, .repeatMessage)]
+                if data.message.forwardInfo != nil { variants.append((L.messageMenu.repeatWithoutQuote, .withoutQuote)) }
+                if canForwardMessage(data.message, chatInteraction: chatInteraction) { variants.append((L.messageMenu.forwardWithoutAuthor, .withoutAuthor)) }
+                for (title, repeatMode) in variants where ChatRepeatMessage.prepare(sources, destination: destination, threadId: threadId, mode: repeatMode, albumKey: 1) != nil {
+                    secondBlock.append(ContextMenuItem(title, handler: {
+                        ChatRepeatMessage.send(sources.map(\.id), mode: repeatMode, interaction: chatInteraction)
+                    }, itemImage: MenuAnimation.menu_forward.value).configurable(as: .repeatMessage))
+                }
+            }
         }
         
         if let channel = data.message.peers[message.id.peerId] as? TelegramChannel, channel.isChannel, !isService {
@@ -1609,7 +1637,9 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                 }
 
                 if !data.isMediaStory, data.message.pendingProcessingAttribute == nil {
-                    thirdBlock.append(messageFileSaveMenuItem(file: file, context: context, message: message, title: L.chat.contextSaveMedia, keyEquivalent: .cmds).configurable(as: .saveMedia))
+                    let title = file.isMusic ? L.messageMenu.saveToFiles : L.chat.contextSaveMedia
+                    let action: MessageMenuAction = file.isMusic ? .saveToFiles : .saveMedia
+                    thirdBlock.append(messageFileSaveMenuItem(file: file, context: context, message: message, title: title, keyEquivalent: .cmds).configurable(as: action))
                 }
 
             } else if let image = data.image, !data.isMediaStory {

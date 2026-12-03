@@ -6,7 +6,7 @@ meta swipeBackUsesDistanceThreshold = true
 
 import generalSettings
 
-state data = ["ready": false, "liteMode": false, "spellWhileTyping": false, "spellGrammar": false, "spellAuto": false, "emojiReplacements": false, "predictEmoji": true, "bigEmoji": false, "showAssistant": false, "contactsTab": false, "callsTab": false, "statusBar": false, "previewChats": false, "rtf": false, "largePhotos": false, "forceTouch": "", "sending": "enter", "profileId": false, "botAPIProfileIDs": false, "showSessionAPIIDs": true, "stripTrackingParameters": true, "showDeletedMessages": false, "messageBookmarks": false, "recentChatsMenu": false, "pinBeyondLimit": true, "jumpToStartInChatMenu": true, "showOriginalForwardDate": false, "previewRecordingBeforeSend": false, "showMutualContact": false, "showChatCreationDate": false, "showProfilePhotoDatacenter": false] from generalSettings.state()
+state data = ["ready": false, "liteMode": false, "spellWhileTyping": false, "spellGrammar": false, "spellAuto": false, "emojiReplacements": false, "predictEmoji": true, "bigEmoji": false, "showAssistant": false, "contactsTab": false, "callsTab": false, "statusBar": false, "previewChats": false, "rtf": false, "largePhotos": false, "forceTouch": "", "sending": "enter", "profileId": false, "botAPIProfileIDs": false, "showSessionAPIIDs": true, "stripTrackingParameters": true, "showDeletedMessages": false, "messageBookmarks": false, "recentChatsMenu": false, "chooseFolderAfterJoin": false, "pinBeyondLimit": true, "jumpToStartInChatMenu": true, "showOriginalForwardDate": false, "previewRecordingBeforeSend": false, "showMutualContact": false, "showChatCreationDate": false, "showProfilePhotoDatacenter": false] from generalSettings.state()
 
 on toggle(id) { generalSettings.toggle(id) }
 
@@ -147,6 +147,8 @@ SettingsScreen {
             SwitchRow(title: l10n("GeneralSettings.MessageBookmarks"), on: data.messageBookmarks, id: "messageBookmarks")
             RowSeparator()
             SwitchRow(title: l10n("GeneralSettings.RecentChatsMenu"), on: data.recentChatsMenu, id: "recentChatsMenu")
+            RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.ChooseFolderAfterJoin"), on: data.chooseFolderAfterJoin, id: "chooseFolderAfterJoin")
             RowSeparator()
             SwitchRow(title: l10n("GeneralSettings.PinBeyondLimit"), on: data.pinBeyondLimit, id: "pinBeyondLimit")
             RowSeparator()

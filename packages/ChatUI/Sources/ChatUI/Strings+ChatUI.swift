@@ -1476,6 +1476,15 @@ enum L {
         static var videoCodec: String { Localization.translate(key: "MessageInfo.VideoCodec", hash: 0x064da3f346f5a342) }
     }
 
+    enum messageMenu {
+        static var `repeat`: String { Localization.translate(key: "MessageMenu.Repeat", hash: 0xe3ed8c1fe95f4ae5) }
+        static var forwardWithoutAuthor: String { Localization.translate(key: "MessageMenu.ForwardWithoutAuthor", hash: 0x81fe51edbde716cd) }
+        static var repeatWithoutQuote: String { Localization.translate(key: "MessageMenu.RepeatWithoutQuote", hash: 0xc2b071f154072a26) }
+        static var saveToFiles: String { Localization.translate(key: "MessageMenu.SaveToFiles", hash: 0xd9d8f4e764607d3f) }
+        static var saveToSavedMessages: String { Localization.translate(key: "MessageMenu.SaveToSavedMessages", hash: 0x56024901dd507bcc) }
+        static var selectFromAuthor: String { Localization.translate(key: "MessageMenu.SelectFromAuthor", hash: 0x061f384016a800b5) }
+    }
+
     enum messageTimer {
         static func shortDays(_ p1: String) -> String { Localization.translate(key: "MessageTimer.ShortDays", hash: 0x8c8385d554cd39ed, [p1]) }
     }

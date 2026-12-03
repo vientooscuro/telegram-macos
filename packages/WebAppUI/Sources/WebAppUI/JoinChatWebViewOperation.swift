@@ -148,10 +148,12 @@ final class JoinChatWebViewOperation {
             switch result {
             case .approved:
                 _ = origin.preservingPresentation(showModalSuccess(for: context.window, icon: theme.icons.successModalProgress, delay: 1.5)).start()
+                if let peerId { AppActions.perform(.offerFolderAfterJoin, context, peerId) }
             case .declined:
                 alert(for: context.window, info: L.unscoped.unknownError)
             case .queued:
                 showModalText(for: context.window, text: L.chat.sendJoinRequestInfo, title: L.chat.sendJoinRequestTitle)
+                if let peerId { AppActions.perform(.offerFolderAfterJoin, context, peerId) }
             case .webView:
                 break
             }

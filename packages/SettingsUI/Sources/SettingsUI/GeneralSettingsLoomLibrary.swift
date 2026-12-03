@@ -56,6 +56,7 @@ enum GeneralSettingsLoomLibrary {
             "showDeletedMessages": .bool(FastSettings.showDeletedMessages),
             "messageBookmarks": .bool(FastSettings.messageBookmarks),
             "recentChatsMenu": .bool(FastSettings.recentChatsMenu),
+            "chooseFolderAfterJoin": .bool(FastSettings.chooseFolderAfterJoin),
             "pinBeyondLimit": .bool(FastSettings.pinBeyondLimit),
             "jumpToStartInChatMenu": .bool(FastSettings.jumpToStartInChatMenu),
             "plugins": .bool(SettingsPluginHooks.showsInSettings),
@@ -139,6 +140,8 @@ enum GeneralSettingsLoomLibrary {
                 FastSettings.messageBookmarks = !FastSettings.messageBookmarks
             case "recentChatsMenu":
                 FastSettings.recentChatsMenu = !FastSettings.recentChatsMenu
+            case "chooseFolderAfterJoin":
+                FastSettings.chooseFolderAfterJoin = !FastSettings.chooseFolderAfterJoin
             case "pinBeyondLimit":
                 FastSettings.pinBeyondLimit = !FastSettings.pinBeyondLimit
             default:

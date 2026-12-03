@@ -601,10 +601,14 @@ final class ChatInputNewsChannelActions {
             case .joined:
                 _ = origin.analyticsContext.preservingPresentation(context.engine.peers.updatePeerMuteSetting(peerId: peerId, threadId: nil, muteInterval: Int32.max)).start()
                 showModalText(for: context.window, text: L.chat.inputStateContainersAddedToChatsConfirmation(title))
+                AppActions.perform(.offerFolderAfterJoin, context, peerId)
             case let .webView(webView):
                 ChatNavigationHooks.shared.openJoinChatBotWebViewObserved(context, webView.botPeer.id, webView.url, webView.queryId, peerId, analyticsContext: origin.analyticsContext)
             }
         }, error: { [weak self] error in
+            if case .inviteRequestSent = error {
+                AppActions.perform(.offerFolderAfterJoin, context, peerId)
+            }
             self?.presentJoinError(error, origin: origin)
         }))
     }

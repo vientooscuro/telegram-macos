@@ -47,6 +47,7 @@ enum MessageMenuSettingsLoomLibrary {
         case .copy: return L.context.copy
         case .translate: return L.chat.contextTranslate
         case .saveMedia: return L.chat.contextSaveMedia
+        case .saveToFiles: return L.messageMenu.saveToFiles
         case .viewReplies: return L.messageMenu.viewReplies
         case .edit: return L.message.contextEdit
         case .pin: return L.message.contextPin
@@ -54,7 +55,10 @@ enum MessageMenuSettingsLoomLibrary {
         case .saveGif: return L.message.contextSaveGif
         case .forward: return L.message.contextForward
         case .mediaInfo: return L.messageInfo.title
+        case .saveToSavedMessages: return L.messageMenu.saveToSavedMessages
         case .bookmarks: return L.chat.bookmarksTitle
+        case .selectFromAuthor: return L.messageMenu.selectFromAuthor
+        case .repeatMessage: return L.messageMenu.`repeat`
         case .summarize: return L.chat.contextSummarize
         case .messageJson: return L.messageInfo.json
         case .report: return L.message.contextReport

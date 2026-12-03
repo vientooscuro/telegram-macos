@@ -487,6 +487,7 @@ public final class ChatInteraction: NSObject {
     }
     
     public var withToggledSelectedMessage:((ChatPresentationInterfaceState)->ChatPresentationInterfaceState)->Void = { _ in }
+    var selectLoadedMessagesFromAuthor: ((Message) -> Void)?
     
     public enum AttachMediaType {
         case photo
@@ -1773,6 +1774,7 @@ public final class ChatInteraction: NSObject {
         forwardSelection.reset()
         quickForwardAction.reset()
         self.withToggledSelectedMessage = { _ in }
+        self.selectLoadedMessagesFromAuthor = nil
         self.setupReplyMessage = { _, _ in }
         self.deleteMessages = { _, _ in }
         self.forwardMessages = { _ in }

@@ -360,6 +360,7 @@ enum L {
         static var callSettingsHeader: String { Localization.translate(key: "GeneralSettings.CallSettings.Header", hash: 0x8cdd8660c6c132cb) }
         static var callSettingsText: String { Localization.translate(key: "GeneralSettings.CallSettings.Text", hash: 0x8668b9aa5c60962c) }
         static var chatBackground: String { Localization.translate(key: "GeneralSettings.ChatBackground", hash: 0xf7014d9fff4363d2) }
+        static var chooseFolderAfterJoin: String { Localization.translate(key: "GeneralSettings.ChooseFolderAfterJoin", hash: 0x6547e9ce074020c2) }
         static var copyRTF: String { Localization.translate(key: "GeneralSettings.CopyRTF", hash: 0xa5497b866701388b) }
         static var emoji: String { Localization.translate(key: "GeneralSettings.Emoji", hash: 0xd13cd79f7a98b077) }
         static var emojiPrediction: String { Localization.translate(key: "GeneralSettings.EmojiPrediction", hash: 0x01950b880fd59d92) }
@@ -693,10 +694,14 @@ enum L {
     }
 
     enum messageMenu {
+        static var `repeat`: String { Localization.translate(key: "MessageMenu.Repeat", hash: 0xe3ed8c1fe95f4ae5) }
         static var moveDown: String { Localization.translate(key: "MessageMenu.MoveDown", hash: 0x127b59331d31e033) }
         static var moveUp: String { Localization.translate(key: "MessageMenu.MoveUp", hash: 0xa30d57466136cb7d) }
         static var orderHint: String { Localization.translate(key: "MessageMenu.OrderHint", hash: 0x9e591a5900bf2b60) }
         static var reset: String { Localization.translate(key: "MessageMenu.Reset", hash: 0xb368669885dcc404) }
+        static var saveToFiles: String { Localization.translate(key: "MessageMenu.SaveToFiles", hash: 0xd9d8f4e764607d3f) }
+        static var saveToSavedMessages: String { Localization.translate(key: "MessageMenu.SaveToSavedMessages", hash: 0x56024901dd507bcc) }
+        static var selectFromAuthor: String { Localization.translate(key: "MessageMenu.SelectFromAuthor", hash: 0x061f384016a800b5) }
         static var title: String { Localization.translate(key: "MessageMenu.Title", hash: 0xc56731fe5f07b0f8) }
         static var viewReplies: String { Localization.translate(key: "MessageMenu.ViewReplies", hash: 0x5f8b4c3dbf6eed4f) }
     }

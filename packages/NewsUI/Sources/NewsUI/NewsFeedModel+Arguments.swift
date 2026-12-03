@@ -41,8 +41,14 @@ extension NewsFeedModel {
                 if case .joined = result {
                     _ = context.engine.peers.updatePeerMuteSetting(peerId: peer.id, threadId: nil, muteInterval: Int32.max).startStandalone()
                     showModalText(for: window, text: L.news.controllerAddedToChats(peer.displayTitle))
+                    AppActions.perform(.offerFolderAfterJoin, context, peer.id)
                 }
-            }, error: showJoinError)
+            }, error: { error in
+                showJoinError(error)
+                if case .inviteRequestSent = error {
+                    AppActions.perform(.offerFolderAfterJoin, context, peer.id)
+                }
+            })
         }, updateNews: { peer, added in
             if added {
                 _ = showModalProgress(signal: context.engine.peers.joinChannel(peerId: peer.id, hash: nil, forNews: true) |> deliverOnMainQueue, for: window).startStandalone(next: { result in

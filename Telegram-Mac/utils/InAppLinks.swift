@@ -899,7 +899,10 @@ private func executeInviteLink(hash: String, context: AccountContext, window: Wi
                     _ = origin.preserving(showModalProgress(signal: signal, for: window)).start(next: { outcome in
                         switch outcome {
                         case let .joined(peer):
-                            if let peer { openPeer(peer._asPeer(), nil) }
+                            if let peer {
+                                openPeer(peer._asPeer(), nil)
+                                AppActions.perform(.offerFolderAfterJoin, context, peer.id)
+                            }
                         case let .webView(webView):
                             openJoinChatBotWebView(context: context, botId: webView.botPeer.id, url: webView.url, queryId: webView.queryId, joinedPeerId: webView.peerId, analyticsContext: origin.context)
                         }
@@ -925,7 +928,10 @@ private func executeInviteLink(hash: String, context: AccountContext, window: Wi
                             guard let peerId else { return }
                             let destination = origin.restricting(context: context, peerId: peerId)
                             delay(1.0, closure: {
-                                destination.perform { interaction(peerId, true, nil, nil) }
+                                destination.perform {
+                                    interaction(peerId, true, nil, nil)
+                                    AppActions.perform(.offerFolderAfterJoin, context, peerId)
+                                }
                             })
                         }
                     }) {

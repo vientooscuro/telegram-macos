@@ -70,6 +70,7 @@ enum L {
         static var channelSearchEmptyTitle: String { Localization.translate(key: "ChatList.ChannelSearch.Empty.Title", hash: 0xfad2bd2a56932dd1) }
         static var channelsTag: String { Localization.translate(key: "ChatList.ChannelsTag", hash: 0x0384b396bdb39396) }
         static var chatsTag: String { Localization.translate(key: "ChatList.ChatsTag", hash: 0xcf3bcd0eaa516905) }
+        static var chooseFolderAfterJoin: String { Localization.translate(key: "ChatList.ChooseFolderAfterJoin", hash: 0x370a12c6c8fc5992) }
         static var contextClearHistory: String { Localization.translate(key: "ChatList.Context.ClearHistory", hash: 0xf943e17e1dbbab67) }
         static var contextDelete: String { Localization.translate(key: "ChatList.Context.Delete", hash: 0xfcb8261c09f653b4) }
         static var contextDeleteAndExit: String { Localization.translate(key: "ChatList.Context.DeleteAndExit", hash: 0x1ec5033ec8b09a25) }

@@ -148,6 +148,7 @@ func openInviteJoinDestination(_ result: JoinLinkResult, context: any AccountCon
         let presentation = origin.restricting(peerId: peer.id).beginPresentation()
         defer { presentation.end() }
         interaction(peer._asPeer())
+        AppActions.perform(.offerFolderAfterJoin, context, peer.id)
     case let .webView(webView):
         FeatureNavigationAppActions.openJoinChatBotWebViewObserved(context, webView.botPeer.id, webView.url, webView.queryId, webView.peerId, analyticsContext: origin)
     }

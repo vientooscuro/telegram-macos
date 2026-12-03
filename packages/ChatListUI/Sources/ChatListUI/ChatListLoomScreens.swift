@@ -1,9 +1,16 @@
 import Cocoa
 import InputDataUI
+import TelegramContext
 import TGUIKit
 
 public enum ChatListLoomScreens {
     public static func register() {
+        LoomScreenRegistry.registerScreen("chatlist.folder_after_join", bundle: .module, requiresAccount: true) { _, _ in
+            LoomScreenConfiguration()
+        }
+        AppActions.register(.offerFolderAfterJoin) { context, peerId in
+            FolderAfterJoinCoordinator.observe(context: context, peerId: peerId)
+        }
         LoomScreenRegistry.registerScreen("contacts.add", bundle: .module, requiresAccount: true) { _, arguments in
             guard let context = arguments.context else { return nil }
             return LoomScreenConfiguration(

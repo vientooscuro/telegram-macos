@@ -25,6 +25,7 @@ public func joinChannel(context: any AccountContextProtocol, peerId: PeerId, ana
         switch outcome {
         case .joined:
             _ = origin.preservingPresentation(showModalSuccess(for: context.window, icon: theme.icons.successModalProgress, delay: 1.5)).start()
+            AppActions.perform(.offerFolderAfterJoin, context, peerId)
         case let .webView(webView):
             ChatNavigationHooks.shared.openJoinChatBotWebViewObserved(context, webView.botPeer.id, webView.url, webView.queryId, peerId, analyticsContext: origin)
         }
@@ -40,6 +41,7 @@ public func joinChannel(context: any AccountContextProtocol, peerId: PeerId, ana
             text = L.group.usersTooMuchError
         case .inviteRequestSent:
             showModalText(for: context.window, text: L.chat.sendJoinRequestInfo, title: L.chat.sendJoinRequestTitle)
+            AppActions.perform(.offerFolderAfterJoin, context, peerId)
             return
         }
         alert(for: context.window, info: text)

@@ -1,0 +1,22 @@
+title "ChatList.ChooseFolderAfterJoin"
+meta presentation = "modal"
+meta closeButton = true
+meta width = 380
+meta height = 360
+meta analytics = "chatlist.folder_after_join"
+
+import ui
+
+state folders = []
+
+ScrollView {
+    List(spacing: 4) {
+        for folder in folders key folder.id {
+            Card {
+                Row(id: folder.id) {
+                    RowTitle(folder.title)
+                }.onTap { ui.done(folder.id) }
+            }
+        }
+    }.padding(v: 12)
+}.background(.background).fillHeight()

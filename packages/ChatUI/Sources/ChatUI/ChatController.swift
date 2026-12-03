@@ -7335,6 +7335,27 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
             }
         }
         
+        chatInteraction.selectLoadedMessagesFromAuthor = { [weak self] source in
+            guard let self, !self.chatInteraction.disableSelectAbility, let authorId = source.author?.id,
+                  self.context.isCurrent, let current = self.locationValue, self.historyView?.locationInput == current,
+                  source.id.peerId == self.chatLocation.peerId else { return }
+            var ids = Set<MessageId>()
+            self.genericView.history.enumerateItems { item in
+                if let row = item as? ChatHistoryMessageRow {
+                    for message in row.messages where message.author?.id == authorId && message.id.peerId == source.id.peerId
+                        && message.id.namespace == Namespaces.Message.Cloud && chatHistoryCanSelect(message) {
+                        ids.insert(message.id)
+                    }
+                }
+                return true
+            }
+            guard ids.contains(source.id) else { return }
+            self.chatInteraction.update { current in
+                let prepared = current.selectionState == nil ? current.withSelectedMessages([source.id]) : current
+                return prepared.withUpdatedSelectedMessages((prepared.selectionState?.selectedIds ?? []).union(ids))
+            }
+        }
+
         chatInteraction.getGradientOffsetRect = { [weak self] in
             guard let `self` = self else {
                 return .zero
