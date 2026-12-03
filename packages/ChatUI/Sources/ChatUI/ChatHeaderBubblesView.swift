@@ -331,6 +331,7 @@ final class ChatHeaderBubblesView: View, InteractionContentViewProtocol {
     private var inlineTopicPhotoLayer: InlineStickerItemLayer?
 
     private var presenceManager: PeerPresenceStatusManager?
+    private let presenceFormatDisposable = MetaDisposable()
 
     private var searchHidden: Bool = false
     var displaysInlineHeader: Bool = false
@@ -564,6 +565,10 @@ final class ChatHeaderBubblesView: View, InteractionContentViewProtocol {
             guard let self else { return }
             self.updateStatusText(presentation: self.chatInteraction.presentation)
         })
+        presenceFormatDisposable.set((ForkPresenceDisplay.changed |> deliverOnMainQueue).start(next: { [weak self] _ in
+            guard let self else { return }
+            self.updateStatusText(presentation: self.chatInteraction.presentation)
+        }))
 
         updateLocalizationAndTheme(theme: theme)
 
@@ -1260,6 +1265,7 @@ final class ChatHeaderBubblesView: View, InteractionContentViewProtocol {
     deinit {
         badgeVisibility.dispose()
         activityVisibility.dispose()
+        presenceFormatDisposable.dispose()
         titleScramble?.ticker.invalidate()
         statusScramble?.ticker.invalidate()
         statusDotsTimer?.invalidate()

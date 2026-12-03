@@ -55,13 +55,13 @@ _ = macOutgoingMessageProtection.swap { account, destination, messages in
     }
 }
 _ = combineLatest(FastSettings.showDeletedMessagesChanged, FastSettings.saveMessageEditHistoryChanged,
-                  FastSettings.saveEditHistoryForBotsChanged).startStandalone(next: { saveDeleted, saveEdits, saveForBots in
+                  FastSettings.saveEditHistoryForBotsChanged, ForkChatDiagnosticPreference.changed).startStandalone(next: { saveDeleted, saveEdits, saveForBots, preferences in
     _ = MessageSavingBridge.settings.swap(.init(
         saveDeleted: saveDeleted,
         saveEdits: saveEdits,
         saveForBots: saveForBots,
-        saveMedia: false,
-        proactiveSaveMedia: false
+        saveMedia: preferences.contains(.saveMedia),
+        proactiveSaveMedia: preferences.contains(.proactiveSaveMedia)
     ))
 })
 if LockdownMode.restrictImageFormats() { ImageDecodeImageIOPolicy.restrictFormats() }

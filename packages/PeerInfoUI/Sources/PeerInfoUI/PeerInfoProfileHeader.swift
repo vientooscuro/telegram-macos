@@ -868,6 +868,7 @@ class PeerInfoProfileHeader<Context: AccountContextProtocol>: PeerInfoRowItem, P
     
     private let fetchPeerAvatar = DisposableSet()
     private let onlineMemberCountDisposable = MetaDisposable()
+    private let presenceFormatDisposable = MetaDisposable()
     
     let editing: Bool
     fileprivate let updatingPhotoState:PeerInfoUpdatingPhotoState?
@@ -1027,7 +1028,17 @@ class PeerInfoProfileHeader<Context: AccountContextProtocol>: PeerInfoRowItem, P
                 }
             }
         }
-        var result = stringStatus(for: peerView, context: context, theme: PeerStatusStringTheme(titleFont: .medium(.huge), titleColor: PeerInfoProfileHeader.textColor(peer, threadId: threadId, context: context), statusFont: threadId != nil ? .medium(.text) : .normal(.text), statusColor: PeerInfoProfileHeader.grayTextColor(peer, threadId: threadId, context: context), highlightIfActivity: false), expanded: true)
+        let statusTheme = PeerStatusStringTheme(titleFont: .medium(.huge),
+                                                titleColor: PeerInfoProfileHeader.textColor(peer, threadId: threadId, context: context),
+                                                statusFont: threadId != nil ? .medium(.text) : .normal(.text),
+                                                statusColor: PeerInfoProfileHeader.grayTextColor(peer, threadId: threadId, context: context),
+                                                highlightIfActivity: false)
+        let hasPersonalPhoto = peerView.peerIsContact && (peer as? TelegramUser)?.photo.contains(where: { $0.isPersonal }) == true
+        func formatPresence() -> PeerStatusStringResult {
+            let result = stringStatus(for: peerView, context: context, theme: statusTheme, expanded: true)
+            return hasPersonalPhoto ? result.withUpdatedStatus(result.status.string + " \(L.unscoped.bullet) " + L.userInfo.setByYou) : result
+        }
+        var result = stringStatus(for: peerView, context: context, theme: statusTheme, expanded: true)
         
         
         
@@ -1045,7 +1056,7 @@ class PeerInfoProfileHeader<Context: AccountContextProtocol>: PeerInfoRowItem, P
                     .withUpdatedStatus(peer?.displayTitle ?? "")
             }
         }
-        if peerView.peerIsContact, let user = peer as? TelegramUser, user.photo.contains(where: { $0.isPersonal }) {
+        if hasPersonalPhoto {
             result = result.withUpdatedStatus(result.status.string + " \(L.unscoped.bullet) " + L.userInfo.setByYou)
         }
         
@@ -1055,7 +1066,19 @@ class PeerInfoProfileHeader<Context: AccountContextProtocol>: PeerInfoRowItem, P
         super.init(initialSize, stableId: stableId, viewType: viewType, inset: NSEdgeInsets(left: 8, right: 8, top: 8))
         
         _ = self.makeSize(initialSize.width, oldWidth: 0)
-        
+
+        if result.presence != nil, threadData == nil, !isAgent {
+            presenceFormatDisposable.set((ForkPresenceDisplay.changed |> deliverOnMainQueue).start(next: { [weak self] _ in
+                guard let self else { return }
+                let result = formatPresence()
+                guard result != self.result else { return }
+                self.result = result
+                _ = self.makeSize(self.width, oldWidth: 0)
+                self.noteHeightOfRow(animated: false)
+                (self.scrollHost?.peerInfoHostView.superview as? PeerInfoView<Context>)?.refreshProfileIdentity(for: self)
+            }))
+        }
+
         if let cachedData = peerView.cachedData as? CachedChannelData, threadData == nil, let peer = peer, peer.isGroup || peer.isSupergroup || peer.isGigagroup {
             let onlineMemberCount: Signal<(total: Int32?, recent: Int32)?, NoError>
             if (cachedData.participantsSummary.memberCount ?? 0) > 200 {
@@ -1189,6 +1212,7 @@ class PeerInfoProfileHeader<Context: AccountContextProtocol>: PeerInfoRowItem, P
     deinit {
         fetchPeerAvatar.dispose()
         onlineMemberCountDisposable.dispose()
+        presenceFormatDisposable.dispose()
     }
 
     override func viewClass() -> AnyClass {

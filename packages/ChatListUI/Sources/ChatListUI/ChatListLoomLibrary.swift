@@ -157,6 +157,16 @@ public enum ChatListLoomLibrary {
                 ctx.draw(read, in: NSMakeRect(4, 0, read.backingSize.width, read.backingSize.height))
             }).flatMap(upright)
         }
+        func offline(_ background: NSColor) -> CGImage? {
+            generateImage(NSSize(width: 12, height: 12), contextGenerator: { size, graphics in
+                let bounds = CGRect(origin: .zero, size: size)
+                graphics.clear(bounds)
+                graphics.setFillColor(background.cgColor)
+                graphics.fillEllipse(in: bounds)
+                graphics.setFillColor(NSColor.systemGray.cgColor)
+                graphics.fillEllipse(in: bounds.insetBy(dx: 2, dy: 2))
+            })
+        }
         return [
             "icon.chatListOpenApps": { upright(icons.chatlist_apps) },
             "icon.chatListPinnedActive": { upright(icons.pinnedImageSelected) },
@@ -203,6 +213,8 @@ public enum ChatListLoomLibrary {
             "icon.chatListTopicClosedActive": { upright(icons.chatlist_forum_closed_topic_active) },
             "icon.chatListOnline": { icons.hintPeerActive },
             "icon.chatListOnlineActive": { icons.hintPeerActiveSelected },
+            "icon.chatListOffline": { offline(theme.colors.background) },
+            "icon.chatListOfflineActive": { offline(theme.colors.listSelectionBackground) },
             "icon.chatListArchiveCollapsed": { TelegramThemeHooks.shared.image(.iconFilterArchive).precomposed(theme.colors.grayText) },
             "icon.chatListForumTopicTag": {
                 let fill = theme.colors.isDark ? NSColor(white: 1, alpha: 0.1) : theme.colors.grayBackground

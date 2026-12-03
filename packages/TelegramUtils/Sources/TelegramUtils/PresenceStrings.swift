@@ -4,6 +4,7 @@ import TelegramCore
 import DateUtils
 import TGUIKit
 import MapKit
+import InAppSettings
 import CalendarUtils
 import Strings
 import Cocoa
@@ -46,6 +47,7 @@ public func stringForUserPresence(day: UserPresenceDay, hours: Int32, minutes: I
 }
 
 public func userPresenceText(_ presence: TelegramUserPresence, timeDifference: TimeInterval, relativeTo timestamp: Int32, expanded: Bool = false, customTheme: UserPresenceColors? = nil) -> (String, Bool, NSColor) {
+    let expanded = ForkPresenceDisplay.current.expanded(expanded)
 
     switch presence.status {
     case .none:

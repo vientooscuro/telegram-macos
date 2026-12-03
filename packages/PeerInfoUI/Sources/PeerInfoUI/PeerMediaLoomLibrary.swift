@@ -1,3 +1,4 @@
+import InAppSettings
 import Cocoa
 import AppAnalytics
 import CaptureExclusion
@@ -875,7 +876,8 @@ final class PeerMediaLoomLibrary<Context: AccountContextProtocol> {
         } else {
             online = .single((nil, 0))
         }
-        onlineMemberCountDisposable.set((online |> deliverOnMainQueue).start(next: { [weak self] total, recent in
+        onlineMemberCountDisposable.set((combineLatest(online, ForkPresenceDisplay.changed) |> deliverOnMainQueue).start(next: { [weak self] count, _ in
+            let (total, recent) = count
             guard let self else { return }
             let status = stringStatus(for: peerView, context: context, theme: PeerStatusStringTheme(titleFont: .medium(.title)), onlineMemberCount: recent, memberCount: total)
             self.profileTitle = status.title

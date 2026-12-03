@@ -83,6 +83,8 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case signDownloadedMedia
     case saveMessagesHistory
     case saveForBots
+    case saveMedia
+    case proactiveSaveMedia
     case autoPauseMediaInBackground
     case stopAfterVoice
     case stopAfterRoundVideo
@@ -108,6 +110,9 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case hidePremiumStatuses
     case hideVerification
     case hidePrivateChatActivities
+    case exactLastSeen
+    case relativeLastSeen
+    case showsOfflineDot
     case hideAIButton
     case defaultSendFormatting
 

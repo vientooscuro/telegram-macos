@@ -2,6 +2,7 @@ import Cocoa
 import FoundationUtils
 import AvatarUI
 import HiddenChats
+import InAppSettings
 import InputDataUI
 import Localization
 import LoomCore
@@ -53,8 +54,8 @@ enum ContactsListLoomLibrary {
             let contacts = context.engine.data.subscribe(TelegramEngine.EngineData.Item.Contacts.List(includePresences: true))
             let owner = context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: context.peerId))
             let visibility = HiddenChatsContext.context(for: context.account).visibility
-            let rows = combineLatest(queue: prepareQueue, contacts, owner, sort, appearanceSignal, visibility)
-            |> map { list, owner, sort, _, visibility -> ([Contact], Value) in
+            let rows = combineLatest(queue: prepareQueue, contacts, owner, sort, appearanceSignal, visibility, ForkPresenceDisplay.changed)
+            |> map { list, owner, sort, _, visibility, _ -> ([Contact], Value) in
                 var seen: Set<PeerId> = [context.peerId]
                 let contacts: [Contact] = owner == nil ? [] : list.peers.compactMap { item in
                     let peer = item._asPeer()

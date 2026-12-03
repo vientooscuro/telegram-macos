@@ -36,7 +36,7 @@ enum DeletedArchiveLoomLibrary {
 
     static func isAvailable(context: any AccountContextProtocol, peer: Peer, cachedData: CachedPeerData?) -> Bool {
         return canUseArchive(context: context, peerId: peer.id)
-            && archivePeer(peer: peer, cachedData: cachedData, accountPeerId: context.peerId, contentSettings: context.contentSettings) != nil
+            && peer.restrictionText(context.contentSettings) == nil
     }
 
     static func make(context: any AccountContextProtocol, peerId: PeerId) -> LoomLibraries {
@@ -89,9 +89,13 @@ enum DeletedArchiveLoomLibrary {
     private final class Session {
         private let context: any AccountContextProtocol
         private let peerId: PeerId
-        private let state = ValuePromise<Value>(.record(["status": .string("blocked"), "rows": .list([]), "more": .bool(false)]), ignoreRepeated: true)
+        private let state = ValuePromise<Value>(.record(["status": .string("blocked"), "rows": .list([]), "more": .bool(false), "remote": .bool(false)]), ignoreRepeated: true)
         private let historyImport = MetaDisposable()
+        private let localHistoryImport = MetaDisposable()
         private var peer: DocumentRelayArchivePeer?
+        private var available = false
+        private var status = "blocked"
+        private var localRecords: [MessageSavingRecord] = []
         private var request: DocumentCancellation?
         private var requestId: UUID?
         private var pagination = Pagination()
@@ -109,21 +113,26 @@ enum DeletedArchiveLoomLibrary {
             |> map { $0.primary?.id }
             |> distinctUntilChanged
             let peerView = context.account.postbox.peerView(id: peerId)
-            let access = combineLatest(visibility, locked, activeAccount, peerView, FastSettings.showDeletedMessagesChanged)
+            let access = combineLatest(visibility, locked, activeAccount, peerView, FastSettings.showDeletedMessagesChanged, LocalDeletedMessagesJournal.shared.changes)
             |> deliverOnMainQueue
-            let accessDisposable = access.start(next: { [weak self] visibility, locked, activeAccount, view, enabled in
+            let accessDisposable = access.start(next: { [weak self] visibility, locked, activeAccount, view, enabled, _ in
                 guard let self else { return }
                 guard enabled, !locked, activeAccount == context.account.id, visibility.isVisible(peerId),
                       DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId),
                       let peer = view.peers[peerId],
-                      let allowed = DeletedArchiveLoomLibrary.archivePeer(peer: peer, cachedData: view.cachedData, accountPeerId: context.peerId, contentSettings: context.contentSettings) else {
+                      peer.restrictionText(context.contentSettings) == nil else {
                     clear()
                     return
                 }
-                let wasBlocked = self.peer == nil
-                self.peer = allowed
+                let wasBlocked = !available
+                available = true
+                self.peer = DeletedArchiveLoomLibrary.archivePeer(peer: peer, cachedData: view.cachedData, accountPeerId: context.peerId, contentSettings: context.contentSettings)
+                localRecords = LocalDeletedMessagesJournal.shared.records(account: context.peerId.toInt64(), peer: peerId.toInt64())
+                restoreLocal()
                 if wasBlocked {
                     publish(status: "idle")
+                } else {
+                    publish(status: status)
                 }
             })
             return { [weak self] in
@@ -131,6 +140,20 @@ enum DeletedArchiveLoomLibrary {
                 stateDisposable.dispose()
                 self?.clear()
             }
+        }
+
+        private func restoreLocal() {
+            let context = self.context
+            let visibility = HiddenChatsContext.context(for: context.account)
+            let peerId = self.peerId
+            let signal = LocalDeletedArchiveHistoryImport.restore(localRecords, into: context.account,
+                recordId: context.account.id, accountPeerId: context.peerId, peerId: peerId, isAllowed: {
+                    guard FastSettings.showDeletedMessages, context.isCurrent, !context.isFrozen, !context.isExternal,
+                          !context.isSupport, ChatUIHooks.shared.appIsLockedValue() == false,
+                          let current = visibility.currentIfLoaded else { return false }
+                    return current.isVisible(peerId)
+                })
+            localHistoryImport.set(signal.start())
         }
 
         func load() {
@@ -234,20 +257,33 @@ enum DeletedArchiveLoomLibrary {
 
         private func clear() {
             peer = nil
+            available = false
+            localRecords = []
+            localHistoryImport.set(nil)
             stopRequest()
             pagination.reset()
             publish(status: "blocked")
         }
 
         private func publish(status: String) {
-            let rows: [Value] = pagination.messages.map { message in
+            self.status = status
+            var localIds = Set<Int32>()
+            let localRows: [Value] = localRecords.compactMap { record in
+                guard localIds.insert(record.messageId).inserted else { return nil }
+                return .record([
+                    "id": .int(Int(record.messageId)),
+                    "date": .string(DateSelectorUtil.chatFullDateFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(record.date)))),
+                    "text": .string(record.text),
+                ])
+            }
+            let remoteRows: [Value] = pagination.messages.filter { !localIds.contains($0.messageId) }.map { message in
                 .record([
                     "id": .int(Int(message.messageId)),
                     "date": .string(DateSelectorUtil.chatFullDateFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(message.date)))),
                     "text": .string(message.text),
                 ])
             }
-            state.set(.record(["status": .string(status), "rows": .list(rows), "more": .bool(pagination.hasMore)]))
+            state.set(.record(["status": .string(status), "rows": .list(localRows + remoteRows), "more": .bool(pagination.hasMore), "remote": .bool(peer != nil)]))
         }
     }
 }

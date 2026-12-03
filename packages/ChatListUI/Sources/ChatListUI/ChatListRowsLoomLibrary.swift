@@ -689,14 +689,14 @@ enum ChatListLoomRows {
         "activity", "archived", "assistant", "avatar", "badge", "badgeMuted", "badgeWidth", "call", "canDrop", "canMove", "canPreview", "closed",
         "community", "compact", "date", "forum", "forumOpen", "gram", "hidden", "iconSize", "iconY",
         "id", "inset", "kind", "label", "live", "liveTop", "mark", "mediaPreviews", "mention", "miniApp", "miniAppButton", "miniAppTextWidth", "monoforum", "muted",
-        "next", "online", "peerId", "pinned", "poll", "reaction", "ring", "secret", "sender", "senderMax", "stack",
+        "next", "offline", "online", "peerId", "pinned", "poll", "reaction", "ring", "secret", "sender", "senderMax", "stack",
         "star", "state", "status", "statusWidth", "storyReply", "storyTap", "swipeLeading", "swipeTrailing", "tags", "text",
         "timer", "title", "titleAdornmentGap", "titleColor", "titleDateGap", "titleGap", "topic", "topicIcon", "topicMax", "topics", "typing",
     ])
 
     private static let archiveRecordShape = LoomShape.of(sorted: [
         "animate", "avatar", "badge", "badgeMuted", "call", "collapsed", "community", "compact", "date", "height",
-        "hidden", "id", "kind", "label", "live", "liveTop", "lottie", "next", "online", "peerId", "ring", "stack",
+        "hidden", "id", "kind", "label", "live", "liveTop", "lottie", "next", "offline", "online", "peerId", "ring", "stack",
         "star", "storyTap", "swipeLeading", "swipeTrailing", "text", "timer", "title", "topicIcon",
     ])
 
@@ -843,10 +843,14 @@ enum ChatListLoomRows {
         }
 
         var online = false
+        var offline = false
         if !live, let presence = item.presence?._asPresence(), context.peerId != renderedPeer.peerId, renderedPeer.peerId != servicePeerId {
             let timestamp = CFAbsoluteTimeGetCurrent() + NSTimeIntervalSince1970
             if case .online = relativeUserPresenceStatus(presence, timeDifference: context.timeDifference, relativeTo: Int32(clamping: Int64(timestamp))) {
                 online = true
+            } else if let user = peer as? TelegramUser, user.id != context.peerId, !isServicePeer(user), !user.flags.contains(.isSupport) {
+                offline = ForkPresenceDisplay.showsOfflineDot(enabled: ForkChatDiagnosticPreference.showsOfflineDot.isEnabled,
+                                                            online: online, hasTimer: item.autoremoveTimeout != nil, isSubscription: user.isSubscription)
             }
         }
 
@@ -968,6 +972,7 @@ enum ChatListLoomRows {
             monoforumCaption?.record ?? .null,
             .bool(muted),
             .string(""),
+            .bool(offline),
             .bool(online),
             .string(String(peer.id.toInt64())),
             .bool(pinned),
@@ -1039,7 +1044,7 @@ enum ChatListLoomRows {
             "badgeMuted": .bool(item.isMuted || (item.readCounters?.isMuted ?? false)), "mention": .bool(item.hasUnseenMentions), "gram": .bool(false),
             "reaction": .bool(item.hasUnseenReactions), "poll": .bool(false), "assistant": .bool(false), "archived": .bool(groupId != .root), "call": .bool(false),
             "live": .bool(false), "monoforum": .null, "liveTop": .double(0), "star": .bool(false), "community": .bool(false), "timer": .string(""),
-            "online": .bool(false), "compact": .bool(context.layout == .minimisize || hideContent), "ring": .string(""), "miniApp": .bool(false), "tags": .list([]),
+            "offline": .bool(false), "online": .bool(false), "compact": .bool(context.layout == .minimisize || hideContent), "ring": .string(""), "miniApp": .bool(false), "tags": .list([]),
             "canDrop": .bool(false), "storyTap": .bool(false), "topic": .string(""), "senderMax": .double(0), "topicMax": .double(0), "topics": .bool(false),
             "forum": .bool(false), "forumOpen": .bool(false), "topicIcon": .string(""), "closed": .bool(false), "inset": .double(70),
             "titleGap": .double(appearMode == .short ? 20 : 0), "iconSize": .double(30), "iconY": .double(15), "canMove": .bool(true),
@@ -1126,6 +1131,7 @@ enum ChatListLoomRows {
             .double(0),
             .string(archiveLottiePrefix + (hideStatus.isHidden ? "0" : "1")),
             .string(""),
+            .bool(false),
             .bool(false),
             .string(""),
             .string(ring),

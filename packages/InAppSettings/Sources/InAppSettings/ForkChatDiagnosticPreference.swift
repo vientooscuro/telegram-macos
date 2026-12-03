@@ -22,13 +22,18 @@ public enum ForkChatDiagnosticPreference: String, CaseIterable {
     case hidePremiumStatuses
     case hideVerification
     case hidePrivateChatActivities
+    case exactLastSeen
+    case relativeLastSeen
+    case showsOfflineDot
+    case saveMedia
+    case proactiveSaveMedia
 
     private static let enabledPreferences = ValuePromise(Set(ForkChatDiagnosticPreference.allCases.filter(\.isEnabled)), ignoreRepeated: true)
 
     private var key: String { "ForkChatDiagnosticPreference." + rawValue }
 
     public var isEnabled: Bool {
-        get { UserDefaults.standard.bool(forKey: key) }
+        get { (UserDefaults.standard.object(forKey: key) as? Bool) ?? (self == .saveMedia) }
         nonmutating set {
             UserDefaults.standard.set(newValue, forKey: key)
             if self == .hidePaidReactions || self == .hidePremiumStatuses || self == .hideVerification { ForkMediaPreference.apply() }

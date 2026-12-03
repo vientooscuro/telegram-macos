@@ -7,7 +7,7 @@ meta analytics = "chat.deleted_archive"
 
 import deletedArchive
 
-state data = ["status": "blocked", "rows": [], "more": false] from deletedArchive.state()
+state data = ["status": "blocked", "rows": [], "more": false, "remote": false] from deletedArchive.state()
 
 func statusText() = data.status == "blocked" ? l10n("Chat.DeletedArchive.Unavailable") :
     data.status == "setup" ? l10n("Chat.DeletedArchive.SetupRequired") :
@@ -34,7 +34,7 @@ Screen {
                     RowTitle(l10n("Chat.DeletedArchive.Cancel"), color: "accent")
                 }
             }
-        } else if data.status != "loaded" || data.more {
+        } else if data.remote && (data.status != "loaded" || data.more) {
             Card {
                 Row(id: "loadArchivePage") {
                     RowTitle(data.more ? l10n("Chat.DeletedArchive.LoadMore") : l10n("Chat.DeletedArchive.Load"), color: "accent")
@@ -44,14 +44,18 @@ Screen {
         if count(data.rows) > 0 {
             SectionGap()
             Card {
-                for row, index in data.rows key row.id {
-                    if index > 0 { RowSeparator() }
-                    VStack(spacing: 5, alignment: .leading) {
-                        Text(row.date).font(.body).color(.secondary).lineLimit(1)
-                        if row.text != "" {
-                            Text(row.text).font(.row).color(.text).lineLimit(8)
+                List(spacing: 0) {
+                    for row, index in data.rows key row.id {
+                        VStack(spacing: 0) {
+                            if index > 0 { RowSeparator() }
+                            VStack(spacing: 5, alignment: .leading) {
+                                Text(row.date).font(.body).color(.secondary).lineLimit(1)
+                                if row.text != "" {
+                                    Text(row.text).font(.row).color(.text).lineLimit(8)
+                                }
+                            }.padding(h: 14, v: 10).fillWidth()
                         }
-                    }.padding(h: 14, v: 10).fillWidth()
+                    }
                 }
             }
         }

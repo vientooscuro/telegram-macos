@@ -343,8 +343,8 @@ component ChatCompact(chat, active, lit, selectedRow = false, lottie = "") {
                 ZStack(alignment: .bottomTrailing) {
                     CompactBadge(text: chat.badge, fill: active ? "chatBadgeSelected" : (chat.badgeMuted ? "chatBadgeMuted" : "chatBadge"), ink: active ? "chatBadgeSelectedText" : "card").margin(trailing: 7, bottom: 7)
                 }.frame(width: 64, height: 64).zIndex(1)
-            } else if chat.online {
-                Image(active ? "icon.chatListOnlineActive" : "icon.chatListOnline").margin(leading: 42, top: 45)
+            } else if chat.online || chat.offline {
+                ChatPresenceDot(chat: chat, active: active).margin(leading: 42, top: 45)
             }
             if !chat.hidden && focusPulse.id == chat.id {
                 ChatFocusPulse(height: 50, width: 50, radius: 25).margin(leading: 7, top: 7)
@@ -352,6 +352,11 @@ component ChatCompact(chat, active, lit, selectedRow = false, lottie = "") {
         }.frame(width: 64, height: 64)
         Spacer()
     }.pixelCenter("floor").margin(leading: chat.hidden ? 3 : 0, top: 3).fillWidth()
+}
+
+component ChatPresenceDot(chat, active) {
+    let icon = chat.offline ? (active ? "icon.chatListOfflineActive" : "icon.chatListOffline") : (active ? "icon.chatListOnlineActive" : "icon.chatListOnline")
+    Image(icon).accessibility(role: "none")
 }
 
 component ChatAvatarMarks(chat, active, selectedRow = false, x = 10, y = 10) {
@@ -407,9 +412,8 @@ component ChatRow(chat, selectedRow, highlighted = false, edge = false, press = 
             else if chat.community && full { Image(chat.avatar).frame(width: 50, height: 50).pressScale(1.03).pressOpacity(1).onTap { emit("community", chat.id) }.accessibility(l10n("VoiceOver.ChatList.OpenCommunity"), role: "button").margin(leading: 10, top: 10) }
             else { Image(chat.avatar).frame(width: 50, height: 50).margin(leading: 10, top: 10) }
         }
-        if chat.online && shown {
-            let onlineIcon = active ? "icon.chatListOnlineActive" : "icon.chatListOnline"
-            Image(!peek && (full || chat.badge == "") ? onlineIcon : "").margin(leading: 45, top: 48)
+        if (chat.online || chat.offline) && shown && !peek && (full || chat.badge == "") {
+            ChatPresenceDot(chat: chat, active: active).margin(leading: 45, top: 48)
         }
         if shown { ChatAvatarMarks(chat: chat, active: active, selectedRow: selectedRow) }
         if (chat.hidden || unhiding) && chat.badge != "" {

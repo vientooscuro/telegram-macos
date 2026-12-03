@@ -2219,7 +2219,9 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
                 patterns: settings.patterns
             )
         }
-        let diagnosticPreferences = ForkChatDiagnosticPreference.changed |> map { $0.subtracting([.showGroupJoinDate]) } |> distinctUntilChanged
+        let diagnosticPreferences = ForkChatDiagnosticPreference.changed |> map {
+            $0.subtracting([.showGroupJoinDate, .exactLastSeen, .relativeLastSeen, .showsOfflineDot])
+        } |> distinctUntilChanged
         let historyTheme = coalescedOnMainTurn(combineLatest(queue: .mainQueue(), appearanceSignal, historyUiState, showsLocallyDeletedMessages, historyFilters, diagnosticPreferences))
         let historyOverlay: Signal<HistoryOverlay, NoError> = stateValue.get() |> filter { $0.presentationResolved } |> map { HistoryOverlay($0) } |> distinctUntilChanged
         let structuralGeneration = Atomic<Int>(value: 0)
