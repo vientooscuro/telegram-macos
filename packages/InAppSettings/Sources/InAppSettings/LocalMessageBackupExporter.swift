@@ -10,7 +10,7 @@ public enum LocalMessageBackupExporter {
         case io
     }
 
-    public static func export(account: Int64, to destination: URL, attachmentsRoot: URL, deleted: LocalDeletedMessagesJournal, edits: LocalEditHistoryJournal, isAllowed: () -> Bool) throws -> Int {
+    public static func export(account: Int64, to destination: URL, attachmentsRoot: URL, deleted: LocalDeletedMessagesJournal, edits: LocalEditHistoryJournal, isPeerAllowed: (Int64) -> Bool, isAllowed: () -> Bool) throws -> Int {
         guard isAllowed() else { throw ExportError.accessChanged }
         guard case let .success(editSnapshot) = edits.backupSnapshot(account: account) else { throw ExportError.io }
         let fileManager = FileManager.default
@@ -28,7 +28,7 @@ public enum LocalMessageBackupExporter {
         var count = 0
         let encoder = JSONEncoder()
         func append(_ record: MessageSavingRecord) throws {
-            guard isAllowed() else { throw ExportError.accessChanged }
+            guard isAllowed(), isPeerAllowed(record.peerId) else { throw ExportError.accessChanged }
             if let path = record.mediaPath {
                 let url = URL(fileURLWithPath: path).standardizedFileURL
                 let name = url.lastPathComponent
