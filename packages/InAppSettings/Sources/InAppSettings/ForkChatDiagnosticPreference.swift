@@ -14,6 +14,7 @@ public enum ForkChatDiagnosticPreference: String, CaseIterable {
     case showChannelForwardCount
     case hideEmptyReplyDrafts
     case hideFolderUnreadCount
+    case compactFolderNames
     case hideAllChats
     case rememberLastFolder
     case hideShareButton

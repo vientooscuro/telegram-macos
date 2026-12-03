@@ -23,7 +23,8 @@ final class ChatListLoomFoldersView: View, HorizontalScrollConsuming {
     required init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         layer?.masksToBounds = false
-        let visibility = ForkChatDiagnosticPreference.changed |> map { $0.contains(.hideFolderUnreadCount) } |> distinctUntilChanged |> deliverOnMainQueue
+        let options: Set<ForkChatDiagnosticPreference> = [.hideFolderUnreadCount, .compactFolderNames]
+        let visibility = ForkChatDiagnosticPreference.changed |> map { $0.intersection(options) } |> distinctUntilChanged |> deliverOnMainQueue
         badgeVisibility.set(visibility.start(next: { [weak self] _ in
             guard let self, let item = self.item else { return }
             self.set(item: item, animated: false, refreshBadges: true)

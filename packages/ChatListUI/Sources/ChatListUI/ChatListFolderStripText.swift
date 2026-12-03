@@ -1,6 +1,7 @@
 import Cocoa
 import CoreText
 import InlineStickerLayer
+import InAppSettings
 import LoomCore
 import LoomUI
 import TelegramCore
@@ -29,7 +30,8 @@ final class ChatListFolderStripText {
     private var entries: [String: Entry] = [:]
 
     func title(_ value: String, entities: [MessageTextEntity], isPremium: Bool, animatesEmoji: Bool, color: NSColor, id: String) -> Label {
-        let attributed = NSMutableAttributedString(string: value, attributes: [.font: NSFont.normal(.text), .foregroundColor: color])
+        let fontSize: CGFloat = ForkChatDiagnosticPreference.compactFolderNames.isEnabled ? 13 : 14
+        let attributed = NSMutableAttributedString(string: value, attributes: [.font: NSFont.normal(fontSize), .foregroundColor: color])
         InlineStickerItem.apply(to: attributed, associatedMedia: [:], entities: entities, isPremium: isPremium)
         var emojis: [Emoji] = []
         attributed.enumerateAttribute(TextInputAttributes.embedded, in: attributed.range) { value, range, _ in

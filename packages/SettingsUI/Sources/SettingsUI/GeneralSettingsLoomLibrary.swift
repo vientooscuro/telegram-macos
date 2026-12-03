@@ -54,6 +54,7 @@ enum GeneralSettingsLoomLibrary {
             "showChannelForwardCount": .bool(ForkChatDiagnosticPreference.showChannelForwardCount.isEnabled),
             "hideEmptyReplyDrafts": .bool(ForkChatDiagnosticPreference.hideEmptyReplyDrafts.isEnabled),
             "hideFolderUnreadCount": .bool(ForkChatDiagnosticPreference.hideFolderUnreadCount.isEnabled),
+            "compactFolderNames": .bool(ForkChatDiagnosticPreference.compactFolderNames.isEnabled),
             "hideAllChats": .bool(ForkChatDiagnosticPreference.hideAllChats.isEnabled),
             "rememberLastFolder": .bool(ForkChatDiagnosticPreference.rememberLastFolder.isEnabled),
             "hideShareButton": .bool(ForkChatDiagnosticPreference.hideShareButton.isEnabled),

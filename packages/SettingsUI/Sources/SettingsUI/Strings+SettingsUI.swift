@@ -367,6 +367,7 @@ enum L {
         static var callSettingsText: String { Localization.translate(key: "GeneralSettings.CallSettings.Text", hash: 0x8668b9aa5c60962c) }
         static var chatBackground: String { Localization.translate(key: "GeneralSettings.ChatBackground", hash: 0xf7014d9fff4363d2) }
         static var chooseFolderAfterJoin: String { Localization.translate(key: "GeneralSettings.ChooseFolderAfterJoin", hash: 0x6547e9ce074020c2) }
+        static var compactFolderNames: String { Localization.translate(key: "GeneralSettings.CompactFolderNames", hash: 0xf6c437a02715e6b5) }
         static var confirmBeforeCall: String { Localization.translate(key: "GeneralSettings.ConfirmBeforeCall", hash: 0x30bdadfa095bdd54) }
         static var confirmChatPreviewEntry: String { Localization.translate(key: "GeneralSettings.ConfirmChatPreviewEntry", hash: 0xb4ae028d33daf099) }
         static var copyRTF: String { Localization.translate(key: "GeneralSettings.CopyRTF", hash: 0xa5497b866701388b) }
