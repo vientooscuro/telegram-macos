@@ -22,6 +22,7 @@
     GLint _previousFrameUniform;
     GLint _opacityUniform;
     GLint _aspectRatioUniform;
+    GLint _zoomUniform;
     GLint _noMirrorUniform;
     GLint _rotationAngleUniform;
     GLint _watermarkUniform;
@@ -75,6 +76,7 @@ static GLuint TGCreateTextureWithImage(CGImageRef image)
     self = [super init];
     if ( self )
     {
+        _zoom = 1.0;
         [self setupOffscreenRenderContext];
     }
     return self;
@@ -158,6 +160,12 @@ static GLuint TGCreateTextureWithImage(CGImageRef image)
     [self updateTextureVertices];
 }
 
+- (void)setZoom:(CGFloat)zoom
+{
+    _zoom = isfinite(zoom) ? MAX(1.0, MIN(4.0, zoom)) : 1.0;
+    [self updateTextureVertices];
+}
+
 - (void)updateTextureVertices
 {
     GLfloat centerOffset = (GLfloat)((1.0f - _aspectRatio) / 2.0f);
@@ -165,28 +173,14 @@ static GLuint TGCreateTextureWithImage(CGImageRef image)
     switch (_orientation)
     {
         case AVCaptureVideoOrientationPortrait:
-            if (!_mirror)
-            {
-                _textureVertices[0] = centerOffset;
-                _textureVertices[1] = 1.0f;
-                _textureVertices[2] = centerOffset;
-                _textureVertices[3] = 0.0f;
-                _textureVertices[4] = (1.0f - centerOffset);
-                _textureVertices[5] = 1.0f;
-                _textureVertices[6] = (1.0f - centerOffset);
-                _textureVertices[7] = 0.0f;
-            }
-            else
-            {
-                _textureVertices[0] = centerOffset;
-                _textureVertices[1] = 0.0f;
-                _textureVertices[2] = (1.0f - centerOffset);
-                _textureVertices[3] = 0.0f;
-                _textureVertices[4] = centerOffset;
-                _textureVertices[5] = 1.0f;
-                _textureVertices[6] = (1.0f - centerOffset);
-                _textureVertices[7] = 1.0f;
-            }
+            _textureVertices[0] = centerOffset;
+            _textureVertices[1] = 0.0f;
+            _textureVertices[2] = (1.0f - centerOffset);
+            _textureVertices[3] = 0.0f;
+            _textureVertices[4] = centerOffset;
+            _textureVertices[5] = 1.0f;
+            _textureVertices[6] = (1.0f - centerOffset);
+            _textureVertices[7] = 1.0f;
             break;
             
         case AVCaptureVideoOrientationLandscapeLeft:
@@ -241,6 +235,9 @@ static GLuint TGCreateTextureWithImage(CGImageRef image)
             
         default:
             break;
+    }
+    for (int i = 0; i < 8; i++) {
+        _textureVertices[i] = 0.5f + (_textureVertices[i] - 0.5f) / _zoom;
     }
 }
 
@@ -389,6 +386,7 @@ static GLuint TGCreateTextureWithImage(CGImageRef image)
     
     glUniform1f(_opacityUniform, (GLfloat)_opacity);
     glUniform1f(_aspectRatioUniform, (GLfloat)(1.0f / _aspectRatio));
+    glUniform1f(_zoomUniform, (GLfloat)_zoom);
     glUniform1f(_noMirrorUniform, (GLfloat)(_mirror ? 1 : -1));
     glUniform1f(_rotationAngleUniform, (GLfloat)(-90.0/180.0*M_PI));
     
@@ -484,12 +482,13 @@ bail:
         goto bail;
     }
     
-    _shader = [[TGPaintShader alloc] initWithVertexShader:@"VideoMessage" fragmentShader:@"VideoMessage" attributes:@[ @"inPosition", @"inTexcoord" ] uniforms:@[ @"texture", @"previousTexture", @"opacity", @"aspectRatio", @"noMirror", @"rotationAngle", @"watermarkTexture", @"planeTexture", @"decorated", @"planeFrame", @"planeFrameCount" ]];
+    _shader = [[TGPaintShader alloc] initWithVertexShader:@"VideoMessage" fragmentShader:@"VideoMessage" attributes:@[ @"inPosition", @"inTexcoord" ] uniforms:@[ @"texture", @"previousTexture", @"opacity", @"aspectRatio", @"zoom", @"noMirror", @"rotationAngle", @"watermarkTexture", @"planeTexture", @"decorated", @"planeFrame", @"planeFrameCount" ]];
     
     _frameUniform = [_shader uniformForKey:@"texture"];
     _previousFrameUniform = [_shader uniformForKey:@"previousTexture"];
     _opacityUniform = [_shader uniformForKey:@"opacity"];
     _aspectRatioUniform = [_shader uniformForKey:@"aspectRatio"];
+    _zoomUniform = [_shader uniformForKey:@"zoom"];
     _noMirrorUniform = [_shader uniformForKey:@"noMirror"];
     _rotationAngleUniform = [_shader uniformForKey:@"rotationAngle"];
     _watermarkUniform = [_shader uniformForKey:@"watermarkTexture"];

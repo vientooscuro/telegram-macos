@@ -23,6 +23,17 @@ private let roundVideoDecorationQueue = Queue(name: "org.telegram.InstantVideoDe
 
 private let roundVideoDecorationBudget: TimeInterval = 1.5
 
+struct RoundVideoCameraState: Equatable {
+    struct Device: Equatable {
+        let id: String
+        let name: String
+    }
+    var devices: [Device] = []
+    var selected: String?
+    var canFocus = false
+    var mirrored = true
+}
+
 private func roundVideoDecoration(deadline: CFAbsoluteTime) -> (watermark: CGImage, planeFrames: CGImage)? {
     guard let watermark = NSImage(named: "RoundVideoCorner")?.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
         return nil
@@ -116,6 +127,7 @@ public class VideoRecorderPipeline : NSObject, AVCaptureVideoDataOutputSampleBuf
     private let videoOutput = AVCaptureVideoDataOutput()
     private var videoConnection:AVCaptureConnection?
     private var videoDevice: AVCaptureDevice?
+    private var cameraObservers: [NSObjectProtocol] = []
     
     private var audioDeviceInput: AVCaptureDeviceInput?
     private let audioOutput = AVCaptureAudioDataOutput()
@@ -132,10 +144,12 @@ public class VideoRecorderPipeline : NSObject, AVCaptureVideoDataOutputSampleBuf
     
     public let config: VideoMessageConfig
     private var recordingProfile: RoundVideoRecordingProfile?
+    private var recordingSourceSide: Int?
     var outputSide: Int {
         recordingProfile?.outputSide ?? Int(TGMediaVideoConversionPresetSettings.maximumSize(for: TGMediaVideoConversionPresetVideoMessage).width)
     }
     let countdownReady = ValuePromise<Bool>(false, ignoreRepeated: true)
+    let cameraState = ValuePromise<RoundVideoCameraState>(RoundVideoCameraState(), ignoreRepeated: true)
     private var waitsForCountdown = false
     
     private var status: VideoCameraRecordingStatus = .idle {
@@ -238,15 +252,23 @@ public class VideoRecorderPipeline : NSObject, AVCaptureVideoDataOutputSampleBuf
             audioDevices.insert(device, at: 0)
         }
             
-        let videoDevice = videoDevices.filter({ $0.isConnected && !$0.isSuspended }).first(where: { $0.position == .front || $0.position == .unspecified })
+        var seenVideoDevices = Set<String>()
+        videoDevices = videoDevices.filter { $0.isConnected && !$0.isSuspended && seenVideoDevices.insert($0.uniqueID).inserted }
+        let options = videoDevices.map { RoundVideoCameraOption(id: $0.uniqueID, isPreferred: $0.position == .front || $0.position == .unspecified, isRear: $0.position == .back) }
+        let selection = RoundVideoCameraPolicy.select(options, remembered: UserDefaults.standard.string(forKey: "RoundVideoCamera.lastDevice"), remembers: ForkMediaPreference.roundVideoRemembersCamera.isEnabled, startsWithRear: ForkMediaPreference.roundVideoStartsWithRear.isEnabled)
+        let videoDevice = videoDevices.first { $0.uniqueID == selection }
         
         let audioDevice = audioDevices.first(where: { $0.isConnected && !$0.isSuspended})
 
 
-        if let videoDevice = videoDevice {
-            setSelectedVideoDevice(videoDevice)
-        } else if let videoDevice = AVCaptureDevice.default(for: .muxed) {
-            setSelectedVideoDevice(videoDevice)
+        var installed = videoDevice.map { setSelectedVideoDevice($0) } ?? false
+        if !installed {
+            for candidate in videoDevices where candidate.uniqueID != videoDevice?.uniqueID {
+                if setSelectedVideoDevice(candidate) { installed = true; break }
+            }
+        }
+        if !installed, let fallback = AVCaptureDevice.default(for: .muxed) {
+            _ = setSelectedVideoDevice(fallback)
         }
         
         let preferredMicrophone = ForkAudioPreference.forceBuiltInMic.isEnabled ? AudioInputDeviceSelection.builtInCaptureDevice(in: audioDevices) : nil
@@ -271,10 +293,17 @@ public class VideoRecorderPipeline : NSObject, AVCaptureVideoDataOutputSampleBuf
         videoOutput.videoSettings = captureSettings
         videoConnection = videoOutput.connection(with: .video)
         audioConnection = audioOutput.connection(with: .audio)
+        publishCameraState()
+        let center = NotificationCenter.default
+        cameraObservers = [Notification.Name.AVCaptureDeviceWasConnected, Notification.Name.AVCaptureDeviceWasDisconnected].map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                VideoRecorderPipeline.queue.async { [weak self] in self?.publishCameraState() }
+            }
+        }
 
     }
     
-    private func configureRecordingProfile() {
+    private func configureRecordingProfile(preservingRecordingProfile: Bool = false) {
         let wants60FPS = ForkMediaPreference.roundVideoRecordAt60FPS.isEnabled
         let maximumQuality = ForkMediaPreference.roundVideoMaximumQuality.isEnabled
         guard (wants60FPS || maximumQuality), let device = videoDevice else { return }
@@ -313,8 +342,10 @@ public class VideoRecorderPipeline : NSObject, AVCaptureVideoDataOutputSampleBuf
                 selected60FPS = false
             }
         }
-        recordingProfile = RoundVideoRecordingProfile(recordAt60FPS: selected60FPS, maximumQuality: maximumQuality, limitToVga: side(device.activeFormat) < 640)
-        renderer.outputSide = outputSide
+        if !preservingRecordingProfile {
+            recordingProfile = RoundVideoRecordingProfile(recordAt60FPS: selected60FPS, maximumQuality: maximumQuality, limitToVga: side(device.activeFormat) < 640)
+            renderer.outputSide = outputSide
+        }
     }
     
 
@@ -336,22 +367,85 @@ public class VideoRecorderPipeline : NSObject, AVCaptureVideoDataOutputSampleBuf
         return true
     }
     
-    private func setSelectedVideoDevice(_ device: AVCaptureDevice) {
-        self.videoDevice = device
-        
+    @discardableResult
+    private func setSelectedVideoDevice(_ device: AVCaptureDevice) -> Bool {
+        guard let input = try? AVCaptureDeviceInput(device: device) else { return false }
         session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        let previous = videoDeviceInput
         if let videoDeviceInput = videoDeviceInput {
             session.removeInput(videoDeviceInput)
             self.videoDeviceInput = nil
         }
-        if let videoDeviceInput = try? AVCaptureDeviceInput(device: device)  {
-            if !device.supportsSessionPreset(session.sessionPreset) {
-                session.sessionPreset = .high
+        let previousPreset = session.sessionPreset
+        if !device.supportsSessionPreset(previousPreset), session.canSetSessionPreset(.high) { session.sessionPreset = .high }
+        guard session.canAddInput(input) else {
+            if session.canSetSessionPreset(previousPreset) { session.sessionPreset = previousPreset }
+            if let previous {
+                if session.canAddInput(previous) { session.addInput(previous); videoDeviceInput = previous }
+                else { videoDevice = nil; status = .failed }
             }
-            session.addInput(videoDeviceInput)
-            self.videoDeviceInput = videoDeviceInput
+            return false
         }
-        session.commitConfiguration()
+        session.addInput(input)
+        videoDeviceInput = input
+        videoDevice = device
+        renderer.mirror = device.position != .back
+        return true
+    }
+
+    private func publishCameraState() {
+        var seen = Set<String>()
+        let devices = AVCaptureDevice.devices(for: .video).filter { $0.isConnected && !$0.isSuspended && seen.insert($0.uniqueID).inserted }
+        let selected = videoDevice
+        cameraState.set(RoundVideoCameraState(devices: devices.map { .init(id: $0.uniqueID, name: $0.localizedName) }, selected: selected?.uniqueID, canFocus: selected?.isFocusPointOfInterestSupported == true && (selected?.isFocusModeSupported(.autoFocus) == true || selected?.isFocusModeSupported(.continuousAutoFocus) == true), mirrored: selected?.position != .back))
+    }
+
+    func selectCamera(id: String) {
+        VideoRecorderPipeline.queue.async { [weak self] in
+            guard let self, !self.isDiscarded, !self.isPaused, !self.finishPending, self.videoDevice?.uniqueID != id else { return }
+            switch self.status {
+            case .idle, .startingRecording, .recording, .madeThumbnail: break
+            default: return
+            }
+            guard let device = AVCaptureDevice.devices(for: .video).first(where: { $0.uniqueID == id && $0.isConnected && !$0.isSuspended }) else { return }
+            let switched = RoundVideoCameraPolicy.switchCamera(apply: {
+                self.setSelectedVideoDevice(device)
+            }, configure: {
+                self.configureRecordingProfile(preservingRecordingProfile: self.recordingSourceSide != nil)
+            }, refreshConnection: {
+                self.videoConnection = self.videoOutput.connection(with: .video)
+            })
+            guard switched else { self.publishCameraState(); return }
+            if ForkMediaPreference.roundVideoRemembersCamera.isEnabled { UserDefaults.standard.set(id, forKey: "RoundVideoCamera.lastDevice") }
+            self.outputVideoFormatDescription = nil
+            self.renderer.reset()
+            self.publishCameraState()
+        }
+    }
+
+    func focus(at point: CGPoint) {
+        guard point.x.isFinite, point.y.isFinite, (0...1).contains(point.x), (0...1).contains(point.y) else { return }
+        VideoRecorderPipeline.queue.async { [weak self] in
+            guard let self, !self.isDiscarded, let device = self.videoDevice, device.isFocusPointOfInterestSupported else { return }
+            let mode: AVCaptureDevice.FocusMode
+            if device.isFocusModeSupported(.autoFocus) { mode = .autoFocus }
+            else if device.isFocusModeSupported(.continuousAutoFocus) { mode = .continuousAutoFocus }
+            else { return }
+            do {
+                try device.lockForConfiguration()
+                defer { device.unlockForConfiguration() }
+                device.focusPointOfInterest = point
+                device.focusMode = mode
+            } catch {}
+        }
+    }
+
+    func setSoftwareZoom(_ zoom: CGFloat) {
+        VideoRecorderPipeline.queue.async { [weak self] in
+            guard let self, !self.isDiscarded else { return }
+            self.renderer.zoom = zoom
+        }
     }
   
     
@@ -469,6 +563,13 @@ public class VideoRecorderPipeline : NSObject, AVCaptureVideoDataOutputSampleBuf
     }
     
     private func configureRecorderTracks() {
+        if recordingSourceSide == nil {
+            guard let format = outputVideoFormatDescription else { pipelineSetupFailed = true; status = .failed; return }
+            let dimensions = CMVideoFormatDescriptionGetDimensions(format)
+            guard dimensions.width > 0, dimensions.width == dimensions.height else { pipelineSetupFailed = true; status = .failed; return }
+            recordingSourceSide = Int(dimensions.width)
+            renderer.outputSide = Int(dimensions.width)
+        }
         let audioSettings = TGMediaVideoConversionPresetSettings.audioSettings(for: TGMediaVideoConversionPresetVideoMessage, bitrate: recordingProfile?.audioBitrateKbps ?? Int32(config.audioBitrate))
         recorder.addAudioTrack(withSourceFormatDescription: outputAudioFormatDescription, settings: audioSettings)
         let size = CGSize(width: outputSide, height: outputSide)
@@ -682,6 +783,7 @@ public class VideoRecorderPipeline : NSObject, AVCaptureVideoDataOutputSampleBuf
 
     
     deinit {
+        for observer in cameraObservers { NotificationCenter.default.removeObserver(observer) }
         VideoRecorderPipeline.queue.sync {
             stopCapture()
             removeAllFiles()

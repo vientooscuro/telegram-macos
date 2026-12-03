@@ -1503,8 +1503,13 @@ enum L {
 
     enum video {
         static var roundCountdown: String { Localization.translate(key: "Video.RoundCountdown", hash: 0xf853956087873d18) }
+        static var roundFocusOnTap: String { Localization.translate(key: "Video.RoundFocusOnTap", hash: 0x1f72c0b42ac91379) }
+        static var roundKeepZoom: String { Localization.translate(key: "Video.RoundKeepZoom", hash: 0x580aec869152fc02) }
         static var roundMaximumQuality: String { Localization.translate(key: "Video.RoundMaximumQuality", hash: 0x59da122d4ee9c412) }
+        static var roundRearCamera: String { Localization.translate(key: "Video.RoundRearCamera", hash: 0x58250e854bc2c009) }
         static var roundRecordAt60FPS: String { Localization.translate(key: "Video.RoundRecordAt60FPS", hash: 0x037924c486cc2228) }
+        static var roundRememberCamera: String { Localization.translate(key: "Video.RoundRememberCamera", hash: 0x15cb47af18c1e16a) }
+        static var roundResetZoom: String { Localization.translate(key: "Video.RoundResetZoom", hash: 0xeb78c44092bfc505) }
     }
 
     enum videoAvatar {

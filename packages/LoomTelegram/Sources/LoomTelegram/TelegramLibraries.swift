@@ -253,6 +253,8 @@ public enum LoomTelegramLibraries {
     ])
 
     public static let videoRecorder = LoomLibrary(name: "videoRecorder", summary: "Runs the round video message recorder opened from a chat or story reply. Each recorder owns its own capture session and preview.", functions: [
+        LoomFunction("cameras", kind: .source, access: .app, summary: "Lists available camera identifiers, names and the selected device."),
+        LoomFunction("selectCamera", ["id"], kind: .action, access: .app, summary: "Selects an available camera for the current video message."),
         LoomFunction("status", kind: .source, access: .app, summary: "Reports capture changes as {kind, revision}. Kind is idle, starting, recording, paused, finishing, finished, thumbnail, failed or stopped. Revision changes even when two events have the same kind."),
         LoomFunction("duration", ["active"], kind: .source, access: .app, summary: "Watches the total recorded duration in seconds, including earlier segments, while active is true."),
         LoomFunction("countdown", kind: .source, access: .app, summary: "Reports the seconds remaining before recording begins, or nil when the countdown is hidden."),
@@ -2031,6 +2033,7 @@ public enum LoomTelegramLibraries {
     ])
 
     public static let generalSettings = LoomLibrary(name: "generalSettings", summary: "The General settings page: app-wide preferences stored on this Mac (spelling, emoji, tabs, menu bar, copy formatting, Force Touch, send key, peer IDs).", functions: [
+        LoomFunction("roundVideoCamera", kind: .source, access: .app, summary: "Round video camera preferences and available camera capabilities."),
         LoomFunction("state", kind: .source, access: .app, summary: "Source: a record with ready and the current values: liteMode, spellWhileTyping, spellGrammar, spellAuto, emojiReplacements, predictEmoji, bigEmoji, showAssistant (the assistant tab replaces Contacts), contactsTab, callsTab, statusBar, previewChats, rtf, largePhotos, forceTouch (reply, edit, forward, react or previewMedia), sending (enter or cmdEnter) and profileId. Updates after every change."),
         LoomFunction("toggle", ["field"], kind: .action, access: .app, summary: "Flips one boolean preference named as in the state record (spellWhileTyping, spellGrammar, spellAuto, emojiReplacements, predictEmoji, bigEmoji, contactsTab, callsTab, statusBar, previewChats, rtf, largePhotos, profileId)."),
         LoomFunction("setForceTouch", ["action"], kind: .action, access: .app, summary: "Sets the Force Touch action: reply, edit, forward, react or previewMedia."),

@@ -38,9 +38,14 @@ final class GeneralSettingsFlowTests: XCTestCase {
     private final class Harness {
         var calls: [String] = []
         var push: ((Value) -> Void)?
+        var cameraPush: ((Value) -> Void)?
         let libraries = LoomTelegramLibraries.registry()
 
         init() {
+            libraries.implementSource("generalSettings.roundVideoCamera") { [unowned self] _, _, update in
+                self.cameraPush = update
+                return { self.cameraPush = nil }
+            }
             libraries.implementSource("generalSettings.state") { [unowned self] _, _, update in
                 self.push = update
                 return { self.push = nil }
@@ -109,6 +114,22 @@ final class GeneralSettingsFlowTests: XCTestCase {
             let id = ns.substring(with: match.range(at: 2))
             XCTAssertTrue(source.contains("[\"id\": \"\(id)\", \"title\": l10n(\"\(key)\")"), id)
         }
+    }
+
+    func testRoundVideoCameraSettingsFollowCapabilities() throws {
+        let h = Harness()
+        let runtime = try runtime(h)
+        h.push?(Self.state())
+        h.cameraPush?(.record(["focus": .bool(false), "remember": .bool(false), "rear": .bool(false), "keepZoom": .bool(false), "resetZoom": .bool(false), "canFocus": .bool(false), "canSelect": .bool(false), "canRear": .bool(false), "hasCamera": .bool(false)]))
+        XCTAssertFalse(ids(runtime).contains("roundVideoFocusOnTap"))
+        XCTAssertFalse(ids(runtime).contains("roundVideoRemembersCamera"))
+        h.cameraPush?(.record(["focus": .bool(false), "remember": .bool(false), "rear": .bool(false), "keepZoom": .bool(false), "resetZoom": .bool(false), "canFocus": .bool(true), "canSelect": .bool(true), "canRear": .bool(true), "hasCamera": .bool(true)]))
+        XCTAssertTrue(ids(runtime).contains("roundVideoFocusOnTap"))
+        XCTAssertTrue(ids(runtime).contains("roundVideoRemembersCamera"))
+        XCTAssertTrue(ids(runtime).contains("roundVideoStartsWithRear"))
+        try tap(runtime, "roundVideoFocusOnTap")
+        pump(runtime)
+        XCTAssertTrue(h.calls.contains("toggle roundVideoFocusOnTap"))
     }
 
     func testCompilesOnlyForApps() throws {

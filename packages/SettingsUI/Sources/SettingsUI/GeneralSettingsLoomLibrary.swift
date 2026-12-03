@@ -1,4 +1,5 @@
 import Cocoa
+import AVFoundation
 import AppAnalytics
 import InAppSettings
 import InputDataUI
@@ -146,7 +147,7 @@ enum GeneralSettingsLoomLibrary {
             "jumpToStartInChatMenu": .bool(FastSettings.jumpToStartInChatMenu),
             "plugins": .bool(SettingsPluginHooks.showsInSettings),
         ]
-        for option in ForkMediaPreference.allCases {
+        for option in ForkMediaPreference.allCases where ![.roundVideoFocusOnTap, .roundVideoRemembersCamera, .roundVideoStartsWithRear, .staticRoundVideoZoom, .roundVideoAlwaysResetZoom].contains(option) {
             fields[option.rawValue] = .bool(option.isEnabled)
         }
         for option in ForkAudioPreference.allCases {
@@ -181,6 +182,33 @@ enum GeneralSettingsLoomLibrary {
                 update(record(base: base, additional: additional, showAssistant: showAssistant))
             })
             return { disposable.dispose() }
+        }
+        libraries.implementSource("generalSettings.roundVideoCamera") { _, _, update in
+            let publish = {
+                let devices = AVCaptureDevice.devices(for: .video).filter { $0.isConnected && !$0.isSuspended }
+                let canFocus: Bool
+                if #available(macOS 10.15, *) {
+                    canFocus = devices.contains { $0.isFocusPointOfInterestSupported && ($0.isFocusModeSupported(.autoFocus) || $0.isFocusModeSupported(.continuousAutoFocus)) }
+                } else {
+                    canFocus = false
+                }
+                update(.record([
+                    "focus": .bool(ForkMediaPreference.roundVideoFocusOnTap.isEnabled),
+                    "remember": .bool(ForkMediaPreference.roundVideoRemembersCamera.isEnabled),
+                    "rear": .bool(ForkMediaPreference.roundVideoStartsWithRear.isEnabled),
+                    "keepZoom": .bool(ForkMediaPreference.staticRoundVideoZoom.isEnabled),
+                    "resetZoom": .bool(ForkMediaPreference.roundVideoAlwaysResetZoom.isEnabled),
+                    "canFocus": .bool(canFocus),
+                    "canSelect": .bool(devices.count > 1),
+                    "canRear": .bool(devices.contains { $0.position == .back }),
+                    "hasCamera": .bool(!devices.isEmpty)
+                ]))
+            }
+            let disposable = revision.get().start(next: { _ in publish() })
+            let center = NotificationCenter.default
+            let connected = center.addObserver(forName: .AVCaptureDeviceWasConnected, object: nil, queue: .main) { _ in publish() }
+            let disconnected = center.addObserver(forName: .AVCaptureDeviceWasDisconnected, object: nil, queue: .main) { _ in publish() }
+            return { disposable.dispose(); center.removeObserver(connected); center.removeObserver(disconnected) }
         }
         libraries.implementSource("generalSettings.smartStickerState") { _, _, update in
             let publish = { update(smartStickerRecord(SmartStickerIndexStatuses.status(account: context.account.id.int64))) }

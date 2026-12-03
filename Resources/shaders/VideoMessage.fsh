@@ -6,6 +6,7 @@ uniform sampler2D watermarkTexture;
 uniform sampler2D planeTexture;
 uniform float opacity;
 uniform float aspectRatio;
+uniform float zoom;
 uniform float noMirror;
 uniform float decorated;
 uniform float planeFrame;
@@ -46,7 +47,7 @@ void main()
         }
     }
     
-    vec2 c = vec2((varTexcoord.x * 2.0 - 1.0) * aspectRatio, varTexcoord.y * 2.0 - 1.0) * 0.996;
+    vec2 c = vec2((varTexcoord.x * 2.0 - 1.0) * aspectRatio, varTexcoord.y * 2.0 - 1.0) * (0.996 * zoom);
     vec2 c1 = c - 0.005;
     vec2 c2 = c + 0.005;
     vec2 c3 = vec2(c1.x, c2.y);

@@ -48,6 +48,21 @@ enum VideoRecorderLoomLibrary {
         let capture = Capture(context: context)
         let state = context.state
         let pipeline = state.pipeline
+        preview.focus = { [weak pipeline] point in pipeline?.focus(at: point) }
+        preview.zoomChanged = { [weak pipeline] zoom in pipeline?.setSoftwareZoom(zoom) }
+
+        libraries.implementSource("videoRecorder.cameras") { _, _, update in
+            let disposable = (pipeline.cameraState.get() |> deliverOnMainQueue).start(next: { cameras in
+                preview.canFocus = cameras.canFocus
+                preview.mirrored = cameras.mirrored
+                update(.list(cameras.devices.map { .record(["id": .string($0.id), "title": .string($0.name), "selected": .bool($0.id == cameras.selected)]) }))
+            })
+            return { disposable.dispose() }
+        }
+        libraries.implementAction("videoRecorder.selectCamera") { args, _ in
+            guard let id = args.first?.asString else { return }
+            pipeline.selectCamera(id: id)
+        }
 
         libraries.implementSource("videoRecorder.status") { _, _, update in
             var revision = 0
@@ -274,6 +289,14 @@ final class VideoRecorderLoomPreview: NSView, LoomNativeControl {
     private var pausedPath: String?
     private var pausedEndObserver: NSObjectProtocol?
     private var seekGeneration = 0
+    var focus: ((CGPoint) -> Void)?
+    var zoomChanged: ((CGFloat) -> Void)?
+    var canFocus = false
+    var mirrored = true {
+        didSet { updateMirroring() }
+    }
+    private var zoom: CGFloat = 1
+    private var pinchStart: TimeInterval?
 
     var view: NSView { self }
 
@@ -305,16 +328,53 @@ final class VideoRecorderLoomPreview: NSView, LoomNativeControl {
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         layer?.cornerRadius = bounds.width / 2
-        capture.frame = bounds
+        capture.bounds = bounds
+        capture.position = CGPoint(x: bounds.midX, y: bounds.midY)
         placeholder.frame = NSRect(x: bounds.midX - 150, y: bounds.midY - 150, width: 300, height: 300)
         pausedLayer?.frame = bounds
     }
 
+    override func mouseDown(with event: NSEvent) {
+        guard ForkMediaPreference.roundVideoFocusOnTap.isEnabled, canFocus, capture.opacity > 0, let root = layer else {
+            super.mouseDown(with: event)
+            return
+        }
+        if #available(macOS 10.15, *) {
+            let point = convert(event.locationInWindow, from: nil)
+            let cameraPoint = capture.captureDevicePointConverted(fromLayerPoint: capture.convert(point, from: root))
+            focus?(cameraPoint)
+        }
+    }
+
+    override func magnify(with event: NSEvent) {
+        guard capture.opacity > 0 else { super.magnify(with: event); return }
+        if event.phase.contains(.began) { pinchStart = ProcessInfo.processInfo.systemUptime }
+        applyZoom(RoundVideoCameraPolicy.zoom(zoom, magnification: event.magnification))
+        if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
+            let duration = pinchStart.map { ProcessInfo.processInfo.systemUptime - $0 }
+            pinchStart = nil
+            if RoundVideoCameraPolicy.resetsZoom(alwaysReset: ForkMediaPreference.roundVideoAlwaysResetZoom.isEnabled, keepZoom: ForkMediaPreference.staticRoundVideoZoom.isEnabled, cancelled: event.phase.contains(.cancelled), duration: duration) { applyZoom(1) }
+        }
+    }
+
+    private func applyZoom(_ value: CGFloat) {
+        zoom = value
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        capture.setAffineTransform(CGAffineTransform(scaleX: value, y: value))
+        CATransaction.commit()
+        zoomChanged?(value)
+    }
+
     func attach(_ session: AVCaptureSession) {
         capture.session = session
+        updateMirroring()
+    }
+
+    private func updateMirroring() {
         if let connection = capture.connection, connection.isVideoMirroringSupported {
             connection.automaticallyAdjustsVideoMirroring = false
-            connection.isVideoMirrored = true
+            connection.isVideoMirrored = mirrored
         }
     }
 

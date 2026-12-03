@@ -99,6 +99,11 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case roundVideoCountdown
     case roundVideoRecordAt60FPS
     case roundVideoMaximumQuality
+    case roundVideoFocusOnTap
+    case roundVideoRemembersCamera
+    case roundVideoStartsWithRear
+    case staticRoundVideoZoom
+    case roundVideoAlwaysResetZoom
     case downloadTikTok
     case downloadYouTubeShorts
     case downloadInstagramReels

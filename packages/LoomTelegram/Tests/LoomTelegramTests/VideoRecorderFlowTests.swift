@@ -181,6 +181,26 @@ final class VideoRecorderFlowTests: XCTestCase {
         XCTAssertEqual(flow.runtime.value(of: "closed"), .bool(true))
     }
 
+    func testCameraPickerAppearsOnlyDuringLiveCapture() throws {
+        let flow = try Flow()
+        flow.cameras(["front", "external"])
+        let picker = try XCTUnwrap(flow.element("switchCamera"))
+        flow.runtime.perform(action: try XCTUnwrap(picker.style.onTap), on: picker)
+        _ = flow.runtime.flush()
+        XCTAssertEqual(flow.calls.last?.name, "menu")
+        XCTAssertTrue(flow.runtime.handle("cameraSelected", [.string("external")]))
+        _ = flow.runtime.flush()
+        XCTAssertEqual(flow.calls.last, .init("selectCamera", [.string("external")]))
+        flow.status("paused")
+        XCTAssertNil(flow.element("switchCamera"))
+        XCTAssertTrue(flow.runtime.handle("cameraSelected", [.string("front")]))
+        _ = flow.runtime.flush()
+        XCTAssertEqual(flow.calls.last, .init("showPaused"))
+        flow.status("recording")
+        flow.cameras(["front"])
+        XCTAssertNil(flow.element("switchCamera"))
+    }
+
     private struct Call: Equatable {
         let name: String
         let arguments: [Value]
@@ -196,6 +216,7 @@ final class VideoRecorderFlowTests: XCTestCase {
         private(set) var calls: [Call] = []
         private(set) var durationSubscriptions: [Bool] = []
         private var updateStatus: ((Value) -> Void)?
+        private var updateCameras: ((Value) -> Void)?
         private var updateElapsed: ((Value) -> Void)?
         private var updateTrim: ((Value) -> Void)?
         private var statusRevision = 0
@@ -211,6 +232,10 @@ final class VideoRecorderFlowTests: XCTestCase {
                 String(contentsOf: url, encoding: .utf8),
                 prelude: LoomPrelude.telegram, libraries: libraries, trust: .app
             ).encoded())
+            libraries.implementSource("videoRecorder.cameras") { [weak self] _, _, update in
+                self?.updateCameras = update
+                return {}
+            }
             libraries.implementSource("videoRecorder.status") { [weak self] _, _, update in
                 self?.updateStatus = update
                 return {}
@@ -226,7 +251,7 @@ final class VideoRecorderFlowTests: XCTestCase {
                 self?.updateTrim = update
                 return {}
             }
-            for name in ["start", "showLive", "showPaused", "showFinished", "seekPreview", "saveThumbnail", "stopCapture", "fail", "cancel"] {
+            for name in ["start", "showLive", "showPaused", "showFinished", "seekPreview", "saveThumbnail", "stopCapture", "fail", "cancel", "selectCamera"] {
                 libraries.implementAction("videoRecorder.\(name)") { [weak self] args, _ in
                     self?.calls.append(.init(name, args))
                 }
@@ -237,6 +262,9 @@ final class VideoRecorderFlowTests: XCTestCase {
             }
             libraries.implementAction("ui.done") { [weak self] args, _ in
                 self?.calls.append(.init("done", args))
+            }
+            libraries.implementAction("ui.menu") { [weak self] args, _ in
+                self?.calls.append(.init("menu", args))
             }
             runtime = LoomRuntime(document: document, libraries: libraries, trust: .app)
             runtime.activateSources()
@@ -252,6 +280,11 @@ final class VideoRecorderFlowTests: XCTestCase {
             var match: Element?
             runtime.root.forEachDescendant { if $0.style.id == id { match = $0 } }
             return match
+        }
+
+        func cameras(_ ids: [String]) {
+            updateCameras?(.list(ids.enumerated().map { index, id in .record(["id": .string(id), "title": .string(id), "selected": .bool(index == 0)]) }))
+            _ = runtime.flush()
         }
 
         func status(_ kind: String) {
