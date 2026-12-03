@@ -21,28 +21,22 @@ public struct DocumentRelayProvisioningClient {
     public static let origin = URL(string: "https://push.gelfand.dev")!
 
     public enum Step {
-        case begin
+        case begin(userID: Int64)
         case complete(id: String)
         case password(id: String, password: String)
 
-        var payload: (path: String, body: [String: String]) {
+        var payload: (path: String, capability: String?, body: [String: String]) {
             switch self {
-            case .begin: return ("/v1/login-token", [:])
-            case let .complete(id): return ("/v1/login-complete", ["login_id": id])
-            case let .password(id, password): return ("/v1/login-password", ["login_id": id, "password": password])
+            case let .begin(userID): return ("/v1/pairing/begin", nil, ["tg_user_id": String(userID)])
+            case let .complete(id): return ("/v1/pairing/complete", id, [:])
+            case let .password(id, password): return ("/v1/pairing/password", id, ["password": password])
             }
         }
     }
 
-    private let credential: String
-
-    public init(credential: String) {
-        self.credential = credential
-    }
-
-    static func makeRequest(step: Step, credential: String) -> URLRequest? {
+    static func makeRequest(step: Step) -> URLRequest? {
         let payload = step.payload
-        guard var request = DocumentRelayArchiveRequest.make(origin: origin, token: credential, path: payload.path, query: []),
+        guard var request = DocumentRelayArchiveRequest.make(origin: origin, token: payload.capability, path: payload.path, query: []),
               let body = try? JSONEncoder().encode(payload.body) else { return nil }
         request.httpMethod = "POST"
         request.timeoutInterval = 115
@@ -51,14 +45,14 @@ public struct DocumentRelayProvisioningClient {
         return request
     }
 
-    public func request(_ step: Step, completion: @escaping (Result<DocumentRelayProvisioningReply, DocumentRelayArchiveFailure>) -> Void) -> DocumentCancellation {
+    public static func request(_ step: Step, completion: @escaping (Result<DocumentRelayProvisioningReply, DocumentRelayArchiveFailure>) -> Void) -> DocumentCancellation {
         let cancellation = DocumentCancellation()
         let deliver: (Result<DocumentRelayProvisioningReply, DocumentRelayArchiveFailure>) -> Void = { result in
             DispatchQueue.main.async {
                 if !cancellation.isCancelled { completion(result) }
             }
         }
-        guard let request = Self.makeRequest(step: step, credential: credential) else {
+        guard let request = makeRequest(step: step) else {
             deliver(.failure(.invalidConfiguration))
             return cancellation
         }

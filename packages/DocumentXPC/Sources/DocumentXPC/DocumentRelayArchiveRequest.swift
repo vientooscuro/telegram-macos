@@ -55,20 +55,22 @@ enum DocumentRelayArchiveRequest {
         return request
     }
 
-    static func make(origin: URL, token: String, path: String, query: [URLQueryItem]) -> URLRequest? {
+    static func make(origin: URL, token: String?, path: String, query: [URLQueryItem]) -> URLRequest? {
         guard var components = URLComponents(url: origin, resolvingAgainstBaseURL: false),
               components.scheme?.lowercased() == "https", let host = components.host, !host.isEmpty,
               components.user == nil, components.password == nil, components.percentEncodedQuery == nil,
-              components.fragment == nil, components.percentEncodedPath.isEmpty || components.percentEncodedPath == "/",
-              !token.isEmpty, token.utf8.prefix(513).count <= 512,
-              token.utf8.allSatisfy({ (0x21 ... 0x7e).contains($0) }) else { return nil }
+              components.fragment == nil, components.percentEncodedPath.isEmpty || components.percentEncodedPath == "/" else { return nil }
+        if let token {
+            guard !token.isEmpty, token.utf8.prefix(513).count <= 512,
+                  token.utf8.allSatisfy({ (0x21 ... 0x7e).contains($0) }) else { return nil }
+        }
         components.path = path
-        components.queryItems = query
+        components.queryItems = query.isEmpty ? nil : query
         guard let url = components.url else { return nil }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 65)
         request.httpMethod = "GET"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         return request
     }
 }

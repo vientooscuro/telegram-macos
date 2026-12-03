@@ -32,16 +32,24 @@ final class DocumentRelayProvisioningTests: XCTestCase {
         }
     }
 
+    func testPairingStartsWithoutAnOperatorCredential() throws {
+        let request = try XCTUnwrap(DocumentRelayProvisioningClient.makeRequest(step: .begin(userID: 4294967296)))
+        XCTAssertEqual(request.url?.path, "/v1/pairing/begin")
+        XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+        let body = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(request.httpBody))
+        XCTAssertEqual(body, ["tg_user_id": "4294967296"])
+    }
+
     func testPasswordRequestKeepsCredentialsOutOfTheURL() throws {
         let request = try XCTUnwrap(DocumentRelayProvisioningClient.makeRequest(
-            step: .password(id: "pending", password: "fixture-password"), credential: "fixture-bootstrap"
+            step: .password(id: "pending", password: "fixture-password")
         ))
         XCTAssertEqual(request.url?.host, "push.gelfand.dev")
-        XCTAssertEqual(request.url?.path, "/v1/login-password")
+        XCTAssertEqual(request.url?.path, "/v1/pairing/password")
         XCTAssertTrue(request.url?.query?.isEmpty ?? true)
         XCTAssertEqual(request.httpMethod, "POST")
-        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture-bootstrap")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer pending")
         let body = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(request.httpBody))
-        XCTAssertEqual(body, ["login_id": "pending", "password": "fixture-password"])
+        XCTAssertEqual(body, ["password": "fixture-password"])
     }
 }
