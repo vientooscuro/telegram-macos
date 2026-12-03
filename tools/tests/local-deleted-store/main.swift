@@ -12,6 +12,18 @@ enum TestFailure: Error { case failed }
 func check(_ condition: @autoclosure () throws -> Bool) throws {
     guard try condition() else { throw TestFailure.failed }
 }
+func catalog(_ store: LocalDeletedMessagesDatabase, account: Int64, search: String) throws -> [LocalDeletedMessagesJournal.CatalogEntry] {
+    var cursor: Int64?
+    var through: Int64?
+    var accumulator = LocalDeletedMessagesJournal.CatalogAccumulator(search: search)
+    repeat {
+        let page = try store.catalogPage(account: account, after: cursor ?? 0, through: through, limit: 1)
+        accumulator.append(page.records)
+        through = page.through
+        cursor = page.nextCursor
+    } while cursor != nil
+    return accumulator.result
+}
 let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 let scopedDirectory = directory.appendingPathComponent("scoped")
@@ -34,7 +46,51 @@ try check(scopedJournal.flush())
 try check(scopedA.count == 3 && scopedB.count == 2)
 scopedASubscription.dispose()
 scopedBSubscription.dispose()
+for index in 0..<130 {
+    scopedJournal.append(.init(id: "page-\(index)", accountPeerId: 1, peerId: 7, messageId: Int32(index), date: Int32(index), text: "entry"))
+}
+try check(scopedJournal.flush())
+guard case let .success(scopedFirstPage) = scopedJournal.catalogPage(account: 1, after: nil, through: nil), let nextCursor = scopedFirstPage.nextCursor else { throw TestFailure.failed }
+try check(scopedFirstPage.records.count <= 128)
+scopedJournal.append(.init(id: "interleaved", accountPeerId: 1, peerId: 7, messageId: 500, date: 500, text: "new"))
+try check(scopedJournal.flush())
+guard case let .success(scopedNextPage) = scopedJournal.catalogPage(account: 1, after: nextCursor, through: scopedFirstPage.through) else { throw TestFailure.failed }
+try check(!scopedNextPage.records.contains(where: { $0.id == "interleaved" }))
+var requestedPages = 0
+let cancelledResult = LocalDeletedMessagesJournal.scanCatalog(search: "entry", fetch: { cursor, through in
+    requestedPages += 1
+    return scopedJournal.catalogPage(account: 1, after: cursor, through: through)
+}, isCancelled: { requestedPages >= 2 })
+if case .some = cancelledResult { throw TestFailure.failed }
+try check(requestedPages == 2)
 defer { try? FileManager.default.removeItem(at: directory) }
+let catalogDirectory = directory.appendingPathComponent("catalog-versions")
+try FileManager.default.createDirectory(at: catalogDirectory, withIntermediateDirectories: true)
+do {
+    let store = try LocalDeletedMessagesDatabase(directory: catalogDirectory)
+    for index in 0..<260 {
+        _ = try store.append(.init(id: "version-\(index)", accountPeerId: 1, peerId: 6, messageId: 1, date: 10, text: "version \(index)", savedAt: Int32(index)))
+    }
+    _ = try store.append(.init(id: "other-account", accountPeerId: 2, peerId: 6, messageId: 2, date: 11, text: "private"))
+    let start = try store.catalogPage(account: 1, after: 0, through: nil, limit: 128)
+    try check(start.records.isEmpty && start.nextCursor != nil)
+    _ = try store.append(.init(id: "newer", accountPeerId: 1, peerId: 6, messageId: 1, date: 10, text: "newer", savedAt: 1000))
+    var records = start.records
+    var cursor = start.nextCursor
+    while let next = cursor {
+        let page = try store.catalogPage(account: 1, after: next, through: start.through, limit: 128)
+        records += page.records
+        cursor = page.nextCursor
+    }
+    try check(records.count == 1 && records[0].text == "version 259")
+    var prior = LocalDeletedMessagesJournal.CatalogAccumulator(search: "version 100")
+    prior.append(records)
+    try check(prior.result.first?.matchesSearch == false && prior.result.first?.count == 1)
+    var latest = LocalDeletedMessagesJournal.CatalogAccumulator(search: "version 259")
+    latest.append(records)
+    try check(latest.result.first?.matchesSearch == true)
+    try check(try catalog(store, account: 2, search: "private").first?.matchesSearch == true)
+}
 let legacy = directory.appendingPathComponent("message-deleted-history-v1.json")
 let first = MessageSavingRecord(id: "a", accountPeerId: 1, peerId: 3, messageId: 1, date: 1, text: "")
 let duplicate = MessageSavingRecord(id: "b", accountPeerId: 1, peerId: 3, messageId: 1, date: 1, text: "", mediaPath: "media")
@@ -43,13 +99,24 @@ let original = try JSONEncoder().encode([first, duplicate, other])
 try original.write(to: legacy)
 do {
     let store = try LocalDeletedMessagesDatabase(directory: directory)
-    let one = try store.catalog(account: 1, search: "")
-    try check(one.count == 1 && one[0].peer == 3 && one[0].count == 1)
-    try check(try store.catalog(account: 1, search: "other").first?.matchesSearch == false)
-    try check(try store.catalog(account: 2, search: "OTHER").first?.matchesSearch == true)
+    let firstPage = try store.catalogPage(account: 1, after: 0, through: nil, limit: 1)
+    _ = try store.append(.init(id: "new-after-snapshot", accountPeerId: 1, peerId: 8, messageId: 8, date: 8, text: "new"))
+    var pageCursor = firstPage.nextCursor
+    var catalogSnapshot = firstPage.records
+    while let next = pageCursor {
+        let page = try store.catalogPage(account: 1, after: next, through: firstPage.through, limit: 1)
+        try check(page.records.count <= 1 && page.databaseId == firstPage.databaseId)
+        catalogSnapshot += page.records
+        pageCursor = page.nextCursor
+    }
+    try check(catalogSnapshot.count == 1 && catalogSnapshot.first?.peerId == 3)
+    let one = try catalog(store, account: 1, search: "")
+    try check(one.count == 2 && one.first(where: { $0.peer == 3 })?.count == 1)
+    try check(try catalog(store, account: 1, search: "other").first?.matchesSearch == false)
+    try check(try catalog(store, account: 2, search: "OTHER").first?.matchesSearch == true)
     _ = try store.append(.init(id: "russian", accountPeerId: 1, peerId: 4, messageId: 9, date: 9, text: "Привет", authorName: "Марина"))
-    try check(try store.catalog(account: 1, search: "марина").first(where: { $0.peer == 4 })?.matchesSearch == true)
-    try check(try store.catalog(account: 2, search: "марина").count == 1)
+    try check(try catalog(store, account: 1, search: "марина").first(where: { $0.peer == 4 })?.matchesSearch == true)
+    try check(try catalog(store, account: 2, search: "марина").count == 1)
     try check(store.preview(account: 1, peer: 3, limit: 20).first?.mediaPath == "media")
     try check(store.preview(account: 2, peer: 3, limit: 20).count == 1)
     try check(store.updateMediaPath(account: 1, peer: 3, namespace: 0, message: 2, path: "early") == false)

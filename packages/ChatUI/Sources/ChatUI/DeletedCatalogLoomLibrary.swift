@@ -32,6 +32,7 @@ enum DeletedCatalogLoomLibrary {
         private var epoch: UInt64 = 0
         private var query = ""
         private var pending: DispatchWorkItem?
+        private var cancellation: Atomic<Bool>?
         private var peers = Set<PeerId>()
         private var permitted = false
 
@@ -69,6 +70,7 @@ enum DeletedCatalogLoomLibrary {
                 self?.permitted = false
                 self?.epoch &+= 1
                 self?.pending?.cancel()
+                _ = self?.cancellation?.swap(true)
             }
         }
 
@@ -82,13 +84,18 @@ enum DeletedCatalogLoomLibrary {
             epoch &+= 1
             let request = epoch
             pending?.cancel()
+            _ = cancellation?.swap(true)
             peers.removeAll()
             state.set(.record(["ready": .bool(false), "failed": .bool(false), "rows": .list([])]))
             guard allowed() else { return }
             let query = self.query
             let account = context.peerId.toInt64()
+            let cancelled = Atomic(value: false)
+            cancellation = cancelled
             let work = DispatchWorkItem { [weak self] in
-                let result = LocalDeletedMessagesJournal.shared.catalog(account: account, search: query)
+                guard let result = LocalDeletedMessagesJournal.scanCatalog(search: query, fetch: { cursor, through in
+                    LocalDeletedMessagesJournal.shared.catalogPage(account: account, after: cursor, through: through)
+                }, isCancelled: { cancelled.with { $0 } }) else { return }
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.epoch == request, self.allowed() else { return }
                     switch result {
@@ -132,6 +139,6 @@ enum DeletedCatalogLoomLibrary {
             LoomScreens.open("chat.deleted_archive", context: context, native: ["peerId": peer], presentation: .modal)
         }
 
-        deinit { pending?.cancel(); access.dispose() }
+        deinit { pending?.cancel(); _ = cancellation?.swap(true); access.dispose() }
     }
 }

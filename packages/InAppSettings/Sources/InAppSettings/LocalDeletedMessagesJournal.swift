@@ -38,6 +38,58 @@ public final class LocalDeletedMessagesJournal {
         public let matchesSearch: Bool
     }
 
+    public struct CatalogPage {
+        public let records: [MessageSavingRecord]
+        public let nextCursor: Int64?
+        public let through: Int64
+        public let databaseId: String
+    }
+
+    public struct CatalogAccumulator {
+        private let search: String
+        private var entries: [Int64: CatalogEntry] = [:]
+
+        public init(search: String) {
+            self.search = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        public mutating func append(_ records: [MessageSavingRecord]) {
+            for record in records {
+                let matches = search.isEmpty || record.text.localizedCaseInsensitiveContains(search) || record.authorName.localizedCaseInsensitiveContains(search)
+                if let old = entries[record.peerId] {
+                    let latest = record.date > old.latest.date || (record.date == old.latest.date && record.messageId > old.latest.messageId) ? record : old.latest
+                    entries[record.peerId] = CatalogEntry(peer: record.peerId, count: old.count + 1, latest: latest, matchesSearch: old.matchesSearch || matches)
+                } else {
+                    entries[record.peerId] = CatalogEntry(peer: record.peerId, count: 1, latest: record, matchesSearch: matches)
+                }
+            }
+        }
+
+        public var result: [CatalogEntry] { entries.values.sorted { $0.latest.date > $1.latest.date } }
+    }
+
+    public static func scanCatalog(search: String, fetch: (Int64?, Int64?) -> Result<CatalogPage, StorageError>, isCancelled: () -> Bool) -> Result<[CatalogEntry], StorageError>? {
+        var cursor: Int64?
+        var through: Int64?
+        var databaseId: String?
+        var accumulator = CatalogAccumulator(search: search)
+        repeat {
+            guard !isCancelled() else { return nil }
+            switch fetch(cursor, through) {
+            case .failure:
+                return .failure(.unavailable)
+            case let .success(page):
+                if let databaseId, databaseId != page.databaseId { return .failure(.unavailable) }
+                accumulator.append(page.records)
+                databaseId = page.databaseId
+                through = page.through
+                cursor = page.nextCursor
+            }
+        } while cursor != nil
+        guard !isCancelled() else { return nil }
+        return .success(accumulator.result)
+    }
+
     private enum Operation {
         case append(MessageSavingRecord)
         case media(account: Int64, peer: Int64, namespace: Int32, message: Int32, path: String)
@@ -105,12 +157,11 @@ public final class LocalDeletedMessagesJournal {
         }
     }
 
-    public func catalog(account: Int64, search: String) -> Result<[CatalogEntry], StorageError> {
+    public func catalogPage(account: Int64, after cursor: Int64?, through: Int64?) -> Result<CatalogPage, StorageError> {
         queue.sync {
             do {
                 guard let database, !failed else { throw StorageError.unavailable }
-                if try database.refreshLegacy() { publishChange() }
-                return .success(try database.catalog(account: account, search: search))
+                return .success(try database.catalogPage(account: account, after: cursor ?? 0, through: through, limit: 128))
             } catch {
                 markFailed()
                 return .failure(.unavailable)
