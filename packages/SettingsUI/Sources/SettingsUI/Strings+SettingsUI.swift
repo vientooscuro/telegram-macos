@@ -392,6 +392,7 @@ enum L {
         static var botAPIProfileIDs: String { Localization.translate(key: "GeneralSettings.BotAPIProfileIDs", hash: 0x8dec0e1c45a4951c) }
         static var callSettingsHeader: String { Localization.translate(key: "GeneralSettings.CallSettings.Header", hash: 0x8cdd8660c6c132cb) }
         static var callSettingsText: String { Localization.translate(key: "GeneralSettings.CallSettings.Text", hash: 0x8668b9aa5c60962c) }
+        static var channelBottomDiscuss: String { Localization.translate(key: "GeneralSettings.ChannelBottomDiscuss", hash: 0x7bea3a359098cff8) }
         static var chatBackground: String { Localization.translate(key: "GeneralSettings.ChatBackground", hash: 0xf7014d9fff4363d2) }
         static var chooseFolderAfterJoin: String { Localization.translate(key: "GeneralSettings.ChooseFolderAfterJoin", hash: 0x6547e9ce074020c2) }
         static var commaAfterMention: String { Localization.translate(key: "GeneralSettings.CommaAfterMention", hash: 0x809e190e60eefb93) }

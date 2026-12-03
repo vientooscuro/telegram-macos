@@ -434,6 +434,9 @@ public class ChatInputView: View {
     private var hasPendingInlineRichDraftStore = false
     private let incomingTypingDraftDisposable = MetaDisposable()
     private let newsFeedAccessDisposable = MetaDisposable()
+    private let discussionPreferenceDisposable = MetaDisposable()
+    private let discussionActionDisposable = MetaDisposable()
+    private var discussionActionGeneration = ChannelDiscussionRequestGeneration()
     private var newsFeedAccessObserved = false
     private var newsFeedAccess: Bool?
     private var incomingTypingDraftKey: PeerAndThreadId?
@@ -603,6 +606,11 @@ public class ChatInputView: View {
         }))
         chatInteraction.reloadRichTextDraft()
         self.bindIncomingTypingDraft(for: chatInteraction.chatLocation, animated: false)
+        discussionPreferenceDisposable.set((ForkChatDiagnosticPreference.changed |> map { ($0.contains(.channelBottomDiscuss) ? 1 : 0) | ($0.contains(.hideChannelBottomButton) ? 2 : 0) } |> distinctUntilChanged |> deliverOnMainQueue).start(next: { [weak self] _ in
+            guard let self else { return }
+            self.cancelChannelDiscussion()
+            self.needUpdateChatState(with: self.chatInteraction.presentation.state, self.window != nil)
+        }))
     }
 
     private func scheduleInlineRichDraftStore() {
@@ -1091,6 +1099,7 @@ public class ChatInputView: View {
 
         let textPermissionChanged = permissionText(from: value.peer, for: .banSendText, cachedData: value.cachedData) != permissionText(from: oldValue.peer, for: .banSendText, cachedData: oldValue.cachedData)
 
+        let discussionChanged = ChannelDiscussionPolicy.needsRefresh(previous: Self.hasDiscussionGroup(oldValue.peer), current: Self.hasDiscussionGroup(value.peer))
         if value.effectiveInput != oldValue.effectiveInput || oldValue.state != value.state || textPermissionChanged {
             applyInput(value, prevState: oldValue, animated: animated, updatesLoomActions: false)
         }
@@ -1124,7 +1133,7 @@ public class ChatInputView: View {
             updateAdditions(value,animated)
         }
 
-        if value.state != oldValue.state || textPermissionChanged {
+        if ChannelDiscussionPolicy.shouldUpdateButton(stateChanged: value.state != oldValue.state, textPermissionChanged: textPermissionChanged, discussionChanged: discussionChanged) {
             needUpdateChatState(with:value.state, animated)
         }
 
@@ -1643,8 +1652,61 @@ public class ChatInputView: View {
         isSubscribing = false
     }
 
+    private static func hasDiscussionGroup(_ peer: Peer?) -> Bool {
+        guard let channel = peer as? TelegramChannel, case let .broadcast(info) = channel.info else { return false }
+        return info.flags.contains(.hasDiscussionGroup)
+    }
+
+    func cancelChannelDiscussion() {
+        discussionActionGeneration.invalidate()
+        discussionActionDisposable.set(nil)
+    }
+
+    private func canOpenChannelDiscussion(_ data: ChatState.NewsChannelData) -> Bool {
+        guard let channel = chatInteraction.presentation.peer as? TelegramChannel, channel.id == data.peerId,
+              case let .broadcast(info) = channel.info else { return false }
+        let peerLocation: Bool
+        if case .peer = chatInteraction.chatLocation {
+            peerLocation = true
+        } else {
+            peerLocation = false
+        }
+        return ChannelDiscussionPolicy.shouldShow(
+            enabled: ForkChatDiagnosticPreference.channelBottomDiscuss.isEnabled,
+            member: data.isMember && channel.participationStatus == .member,
+            peerLocation: peerLocation,
+            hasDiscussion: info.flags.contains(.hasDiscussionGroup),
+            newsEnabled: newsFeedAccess == true,
+            hidden: ForkChatDiagnosticPreference.hideChannelBottomButton.isEnabled
+        )
+    }
+
+    private func openChannelDiscussion(_ data: ChatState.NewsChannelData) {
+        guard canOpenChannelDiscussion(data) else { return }
+        cancelChannelDiscussion()
+        let generation = discussionActionGeneration.current
+        let peerId = data.peerId
+        let context = chatInteraction.context
+        let lookup = context.engine.data.get(TelegramEngine.EngineData.Item.Peer.LinkedDiscussionPeerId(id: peerId))
+        let signal = lookup |> mapToSignal { linked -> Signal<EnginePeerCachedInfoItem<PeerId?>, NoError> in
+            if case .unknown = linked {
+                return context.engine.peers.fetchAndUpdateCachedPeerData(peerId: peerId) |> mapToSignal { updated in
+                    updated ? context.engine.data.get(TelegramEngine.EngineData.Item.Peer.LinkedDiscussionPeerId(id: peerId)) : .single(.unknown)
+                }
+            }
+            return .single(linked)
+        } |> deliverOnMainQueue
+        discussionActionDisposable.set(signal.start(next: { [weak self] linked in
+            guard let self, self.discussionActionGeneration.isCurrent(generation),
+                  case let .newsChannel(current, _, _) = self.chatInteraction.presentation.state,
+                  current.peerId == peerId, self.canOpenChannelDiscussion(current),
+                  case let .known(value) = linked, let target = value else { return }
+            self.chatInteraction.openInfo(target, true, nil, nil)
+        }))
+    }
+
     private func newsFeatureState(_ state: ChatState) -> ChatState {
-        guard case let .newsChannel(_, right, left) = state else {
+        guard case let .newsChannel(data, right, left) = state else {
             return state
         }
         observeNewsFeedAccess()
@@ -1652,6 +1714,11 @@ public class ChatInputView: View {
         case .none, .news:
             return state
         case let .mute(isMuted):
+            if canOpenChannelDiscussion(data) {
+                return .action(L.chat.inputDiscuss, { [weak self] _ in
+                    self?.openChannelDiscussion(data)
+                }, right: right, left: left)
+            }
             if ForkChatDiagnosticPreference.hideChannelBottomButton.isEnabled, case .peer = chatInteraction.chatLocation {
                 return .block("")
             }
@@ -2423,6 +2490,8 @@ public class ChatInputView: View {
         self.richDraftDisposable.dispose()
         self.incomingTypingDraftDisposable.dispose()
         self.newsFeedAccessDisposable.dispose()
+        self.discussionPreferenceDisposable.dispose()
+        self.discussionActionDisposable.dispose()
         self.chatInteraction.interactionContext.window.remove(object: self, for: .Return)
         self.chatInteraction.interactionContext.window.remove(object: self, for: .Delete)
         self.chatInteraction.interactionContext.window.remove(object: self, for: .Z, modifierFlags: [.command], forceCheckFlags: true)

@@ -120,7 +120,7 @@ enum GeneralSettingsLoomLibrary {
         for option in ForkAudioPreference.allCases {
             fields[option.rawValue] = .bool(option.isEnabled)
         }
-        for option in ForkChatDiagnosticPreference.allCases where option != .hideBotAutomation && option != .hideBirthdayNotifications {
+        for option in ForkChatDiagnosticPreference.allCases where option != .hideBotAutomation && option != .hideBirthdayNotifications && option != .channelBottomDiscuss {
             fields[option.rawValue] = .bool(option.isEnabled)
         }
         for (field, key) in spellingKeys {
@@ -156,6 +156,10 @@ enum GeneralSettingsLoomLibrary {
         }
         libraries.implementSource("generalSettings.hideBirthdayNotifications") { _, _, update in
             let disposable = (ForkChatDiagnosticPreference.changed |> map { $0.contains(.hideBirthdayNotifications) } |> distinctUntilChanged |> deliverOnMainQueue).start(next: { update(.bool($0)) })
+            return { disposable.dispose() }
+        }
+        libraries.implementSource("generalSettings.channelBottomDiscuss") { _, _, update in
+            let disposable = (ForkChatDiagnosticPreference.changed |> map { $0.contains(.channelBottomDiscuss) } |> distinctUntilChanged |> deliverOnMainQueue).start(next: { update(.bool($0)) })
             return { disposable.dispose() }
         }
         libraries.implementSource("generalSettings.hideBotAutomation") { _, _, update in

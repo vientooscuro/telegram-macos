@@ -326,8 +326,8 @@ enum L {
         static var deletedArchiveSetupRequired: String { Localization.translate(key: "Chat.DeletedArchive.SetupRequired", hash: 0x798529e7f9f23b7a) }
         static var deletedArchiveTitle: String { Localization.translate(key: "Chat.DeletedArchive.Title", hash: 0xc68b4ea39298c4a0) }
         static var deletedArchiveUnauthorized: String { Localization.translate(key: "Chat.DeletedArchive.Unauthorized", hash: 0x230a457655c169b6) }
-        static var deletedArchiveUnsupportedMedia: String { Localization.translate(key: "Chat.DeletedArchive.UnsupportedMedia", hash: 0xb451f6ae424d7568) }
         static var deletedArchiveUnavailable: String { Localization.translate(key: "Chat.DeletedArchive.Unavailable", hash: 0x643aa71de24e5ebe) }
+        static var deletedArchiveUnsupportedMedia: String { Localization.translate(key: "Chat.DeletedArchive.UnsupportedMedia", hash: 0xb451f6ae424d7568) }
         static var disableAdTooltip: String { Localization.translate(key: "Chat.DisableAd.Tooltip", hash: 0x8a1d62821e909cf4) }
         static var discussionMessageDeleted: String { Localization.translate(key: "Chat.Discussion.MessageDeleted", hash: 0xc222e2537a4b3614) }
         static func downloadLimitText(_ p1: Int) -> String { Localization.translate(key: "Chat.DownloadLimit.Text_other", pluralHashes: .init(zeroHolder: 0x8d553b48fb917f7e, zero: 0x99a23775bad20303, one: 0x82da991f93107751, two: 0x53d32ba3c0bed537, few: 0x1e608f8ad214ccc4, many: 0xf9de5ef9c635d976, other: 0xe27d59d7f8b96a1b), [p1]) }
@@ -477,6 +477,7 @@ enum L {
         static var inputDictationErrorUnavailable: String { Localization.translate(key: "Chat.Input.Dictation.Error.Unavailable", hash: 0x0b0e30ec1a2923a2) }
         static var inputDictationLanguageAutomatic: String { Localization.translate(key: "Chat.Input.Dictation.Language.Automatic", hash: 0xcb3e9c20953b140e) }
         static var inputDictationStart: String { Localization.translate(key: "Chat.Input.Dictation.Start", hash: 0xc8767caf6fe68df9) }
+        static var inputDiscuss: String { Localization.translate(key: "Chat.Input.Discuss", hash: 0xab4606174a2f7e6d) }
         static func inputErrorMessageTooLong(_ p1: Int) -> String { Localization.translate(key: "Chat.Input.Error.MessageTooLong_other", pluralHashes: .init(zeroHolder: 0xef224df0aa3cade6, zero: 0x8c9a10a51405f103, one: 0x49c445734a3e50b4, two: 0x9ecbeaf7065e01da, few: 0x96b314a87b4edf9a, many: 0x467dcf8907763040, other: 0x7abe3d1c1605ff01), [p1]) }
         static var inputJoin: String { Localization.translate(key: "Chat.Input.Join", hash: 0xb0817d90043192e7) }
         static var inputMute: String { Localization.translate(key: "Chat.Input.Mute", hash: 0x4b581a5123fc03e0) }

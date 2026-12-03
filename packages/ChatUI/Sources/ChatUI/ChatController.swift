@@ -10468,6 +10468,7 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
     }
 
     public override func viewWillDisappear(_ animated: Bool) {
+        genericView.inputView.cancelChannelDiscussion()
         automaticArchiveDisposable.set(nil)
         setImageDecodeVisible(false)
         chatInteraction.mediaSendFlight?.cancel()
