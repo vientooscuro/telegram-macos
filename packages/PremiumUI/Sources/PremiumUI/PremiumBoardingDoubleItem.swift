@@ -140,7 +140,7 @@ public enum PremiumBoardingDoubleItem {
         case .chatsInFolder:
             return "\(limits.dialog_filters_chats_limit_default)"
         case .accounts:
-            return "\(normalAccountsLimit)"
+            return "\(maximumNumberOfAccounts)"
         }
     }
     public func premiumLimit(_ limits: PremiumLimitConfig) -> String {
@@ -164,7 +164,7 @@ public enum PremiumBoardingDoubleItem {
         case .chatsInFolder:
             return "\(limits.dialog_filters_chats_limit_premium)"
         case .accounts:
-            return "\(normalAccountsLimit + 1)"
+            return "\(maximumNumberOfAccounts)"
         }
     }
 }

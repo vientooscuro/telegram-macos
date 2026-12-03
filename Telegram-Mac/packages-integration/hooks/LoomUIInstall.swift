@@ -380,8 +380,8 @@ let telegramLoomLibraries: LoomLibraries = {
     }
     libraries.implementSource("account.canAdd") { _, call, update in
         guard let context = account(call) else { return {} }
-        let disposable = (context.sharedContext.activeAccountsWithInfo |> deliverOnMainQueue).start(next: { info in
-            update(.bool(info.accounts.count < 3))
+        let disposable = (context.sharedContext.accountManager.accountRecords() |> deliverOnMainQueue).start(next: { info in
+            update(.bool(canAddAccount(recordCount: activeAccountRecordCount(info.records))))
         })
         return { disposable.dispose() }
     }

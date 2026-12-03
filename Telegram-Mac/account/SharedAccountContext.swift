@@ -721,6 +721,7 @@ class SharedAccountContext {
     
     public func beginNewAuth(testingEnvironment: Bool) {
         let _ = self.accountManager.transaction({ transaction -> Void in
+            guard canAddAccount(recordCount: activeAccountRecordCount(transaction.getRecords())) else { return }
             let _ = transaction.createAuth([.environment(AccountEnvironmentAttribute(environment: testingEnvironment ? .test : .production))])
         }).start()
     }

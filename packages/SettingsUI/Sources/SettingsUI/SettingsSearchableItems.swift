@@ -542,10 +542,10 @@ private func languageSearchableItems<Context: AccountContextProtocol>(context: C
 
 func settingsSearchableItems<Context: AccountContextProtocol>(context: Context, archivedStickerPacks: Signal<[ArchivedStickerPackItem]?, NoError>, privacySettings: Signal<AccountPrivacySettings?, NoError>) -> Signal<[SettingsSearchableItem<Context>], NoError> {
     
-    let canAddAccount = activeAccountsAndPeers(context: context)
+    let canAddAccountSignal = context.sharedContext.accountManager.accountRecords()
         |> take(1)
-        |> map { accountsAndPeers -> Bool in
-            return accountsAndPeers.1.count + 1 < maximumNumberOfAccounts
+        |> map { records -> Bool in
+            return canAddAccount(recordCount: activeAccountRecordCount(records.records))
     }
     
     let notificationSettings = context.account.postbox.preferencesView(keys: [PreferencesKeys.globalNotifications])
@@ -615,7 +615,7 @@ func settingsSearchableItems<Context: AccountContextProtocol>(context: Context, 
             }
     }
     
-    return combineLatest(canAddAccount, localizations, notificationSettings, archivedStickerPacks, proxyServers, privacySettings)
+    return combineLatest(canAddAccountSignal, localizations, notificationSettings, archivedStickerPacks, proxyServers, privacySettings)
         |> map { canAddAccount, localizations, notificationSettings, archivedStickerPacks, proxyServers, privacySettings in
             
             var allItems: [SettingsSearchableItem<Context>] = []

@@ -17,7 +17,7 @@ final class QuickSwitcherFlowTests: XCTestCase {
         "Return on a topic opens it (openForumTopic) and closes; Return with no topic selected is swallowed: testForumTopicsOpenFilterAndLeave, testReturnWithoutTopicsIsSwallowed",
         "Escape in the topic list goes back to the chats and clears the query (escapeKeyAction -> cancelForum); outside it Escape closes the switcher: testForumTopicsOpenFilterAndLeave",
         "account switcher: Return on an account switches to it (switchToAccount) and closes: testAccountSwitcherSwitchesAndAddsAccounts",
-        "Add Account: with as many listed accounts as the limit and none of them Premium it shows the accounts limit sheet, otherwise it starts a new sign-in; it closes either way: testAccountSwitcherSwitchesAndAddsAccounts",
+        "Add Account starts a new sign-in without a Premium requirement and closes the switcher: testAccountSwitcherSwitchesAndAddsAccounts",
         "keys the switcher doesn't use go on to the window (Left, Delete, Cmd+0): testCommandDigitsSelectOnlyWithAnEmptyQuery",
         "the search field takes the focus when the switcher opens (firstResponder = searchView.input): testRecentsNavigationAndReturnOpensTheChat",
         "a 300x360 modal without a header; analytics screen macos.quick_switcher, the host overrides it with macos.account_switcher for the account switcher: testModalMetaAndAnalytics",
@@ -331,7 +331,7 @@ final class QuickSwitcherFlowTests: XCTestCase {
         update(list([peer("1", "Me", account: "100"), peer("2", "Work", account: "200"), peer("3", "Home", account: "300"), addAccount], limit: 3))
         _ = runtime.flush()
         try click("row_addAccount", in: runtime)
-        XCTAssertEqual(calls.actions, ["accountsLimit 3", "done"])
+        XCTAssertEqual(calls.actions, ["addAccount", "done"])
 
         calls.actions = []
         update(list([peer("1", "Me", account: "100"), peer("2", "Work", account: "200", premium: true), peer("3", "Home", account: "300"), addAccount], limit: 3))

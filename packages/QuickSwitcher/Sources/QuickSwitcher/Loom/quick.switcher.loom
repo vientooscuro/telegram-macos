@@ -122,12 +122,7 @@ on activate(id) {
         let item = find(list.items, x => x.id == id && selectable(x))
         if item != nil {
             if item.kind == "addAccount" {
-                let accounts = filter(list.items, x => x.kind == "peer")
-                if count(accounts) == list.accountsLimit && !any(accounts, a => a.premium) {
-                    quickSwitcher.accountsLimit(count(accounts))
-                } else {
-                    quickSwitcher.addAccount()
-                }
+                quickSwitcher.addAccount()
                 ui.done()
             } else if item.kind == "recent" {
                 quickSwitcher.openRecent(item.peer, item.thread, item.access)

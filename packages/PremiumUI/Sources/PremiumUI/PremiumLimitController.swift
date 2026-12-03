@@ -209,7 +209,7 @@ extension PremiumLimitController.LimitType {
         case .pinInFolders:
             return "\(limits.dialog_filters_pinned_limit_default)"
         case .accounts:
-            return "\(normalAccountsLimit)"
+            return "\(maximumNumberOfAccounts)"
         case .channels:
             return "\(limits.channels_limit_default)"
         case let .caption(count):
@@ -251,7 +251,7 @@ extension PremiumLimitController.LimitType {
         case .caption:
             return "\(limits.caption_length_limit_premium)"
         case .accounts:
-            return "\(normalAccountsLimit + 1)"
+            return "\(maximumNumberOfAccounts)"
         case .sharedFolders:
             return "\(limits.communities_joined_limit_premium)"
         case .sharedInvites:

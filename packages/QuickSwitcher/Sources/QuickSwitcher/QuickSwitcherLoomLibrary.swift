@@ -127,7 +127,7 @@ enum QuickSwitcherLoomLibrary {
             context.sharedContext.beginNewAuth(testingEnvironment: false)
         }
         libraries.implementAction("quickSwitcher.accountsLimit") { args, _ in
-            AppActions.perform(.quickSwitcherShowAccountsLimit, context, args.first?.asInt ?? normalAccountsLimit)
+            AppActions.perform(.quickSwitcherShowAccountsLimit, context, args.first?.asInt ?? maximumNumberOfAccounts)
         }
         return (libraries, images)
     }
@@ -135,7 +135,7 @@ enum QuickSwitcherLoomLibrary {
     static func record(_ entries: [Entry], images: QuickSwitcherImages) -> Value {
         .record([
             "ready": .bool(true),
-            "accountsLimit": .int(normalAccountsLimit),
+            "accountsLimit": .int(maximumNumberOfAccounts),
             "items": .list(entries.map { entry in
                 switch entry.kind {
                 case let .header(id):
@@ -319,14 +319,13 @@ enum QuickSwitcherLoomLibrary {
     }
 
     private static func accountEntries(context: any AccountContextProtocol, query: String) -> Signal<[Entry], NoError> {
-        let premiumIsBlocked = context.premiumIsBlocked
-        return context.sharedContext.activeAccountsWithInfo |> take(1) |> deliverOn(prepareQueue) |> map { primary, accounts in
+        return combineLatest(context.sharedContext.activeAccountsWithInfo, context.sharedContext.accountManager.accountRecords()) |> take(1) |> deliverOn(prepareQueue) |> map { accountInfo, records in
+            let (primary, accounts) = accountInfo
             let lowered = query.lowercased()
             let peers = accounts.sorted(by: { lhs, _ in lhs.account.id == primary }).filter {
                 query.isEmpty || $0.peer.displayTitle.lowercased().contains(lowered)
             }
-            let limit = premiumIsBlocked ? normalAccountsLimit : normalAccountsLimit + 1
-            return entries(peers, recentlyUsed: [], displayAsSaved: false, canAddAccount: limit > peers.count)
+            return entries(peers, recentlyUsed: [], displayAsSaved: false, canAddAccount: canAddAccount(recordCount: activeAccountRecordCount(records.records)))
         }
     }
 
