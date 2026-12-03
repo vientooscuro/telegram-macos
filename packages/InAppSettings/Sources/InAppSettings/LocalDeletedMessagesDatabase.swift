@@ -465,6 +465,42 @@ final class LocalDeletedMessagesDatabase {
         }
     }
 
+    func displayPage(account: Int64, peer: Int64, after cursor: LocalDeletedMessagesJournal.DisplayCursor?, through: Int64?, limit: Int) throws -> LocalDeletedMessagesJournal.DisplayPage {
+        guard cursor == nil || through != nil else { throw Failure.sqlite }
+        let upper: Int64
+        if let through {
+            upper = through
+        } else {
+            let maximum = try statement("select coalesce(max(rowid), 0) from local_events where account = ? and peer = ?")
+            sqlite3_bind_int64(maximum, 1, account)
+            sqlite3_bind_int64(maximum, 2, peer)
+            guard sqlite3_step(maximum) == SQLITE_ROW else { sqlite3_finalize(maximum); throw Failure.sqlite }
+            upper = sqlite3_column_int64(maximum, 0)
+            sqlite3_finalize(maximum)
+        }
+        let query = try statement("select r.rowid, r.payload, r.media, r.date, r.message, r.namespace from local_events r where r.account = ? and r.peer = ? and r.rowid <= ? and (? = 0 or (r.date, r.message, r.namespace, r.rowid) < (?, ?, ?, ?)) and not exists (select 1 from local_events newer where newer.account = r.account and newer.peer = r.peer and newer.namespace = r.namespace and newer.message = r.message and newer.rowid <= ? and (newer.event_time > r.event_time or (newer.event_time = r.event_time and newer.source_rank > r.source_rank) or (newer.event_time = r.event_time and newer.source_rank = r.source_rank and newer.rowid > r.rowid))) order by r.date desc, r.message desc, r.namespace desc, r.rowid desc limit ?")
+        defer { sqlite3_finalize(query) }
+        sqlite3_bind_int64(query, 1, account)
+        sqlite3_bind_int64(query, 2, peer)
+        sqlite3_bind_int64(query, 3, upper)
+        sqlite3_bind_int(query, 4, cursor == nil ? 0 : 1)
+        sqlite3_bind_int(query, 5, cursor?.date ?? 0)
+        sqlite3_bind_int(query, 6, cursor?.message ?? 0)
+        sqlite3_bind_int(query, 7, cursor?.namespace ?? 0)
+        sqlite3_bind_int64(query, 8, cursor?.sequence ?? 0)
+        sqlite3_bind_int64(query, 9, upper)
+        sqlite3_bind_int(query, 10, Int32(limit))
+        var records: [MessageSavingRecord] = []
+        var last: LocalDeletedMessagesJournal.DisplayCursor?
+        while true {
+            let result = sqlite3_step(query)
+            if result == SQLITE_DONE { return .init(records: records, nextCursor: records.count == limit ? last : nil, through: upper, databaseId: identity) }
+            guard result == SQLITE_ROW else { throw Failure.sqlite }
+            last = .init(date: sqlite3_column_int(query, 3), message: sqlite3_column_int(query, 4), namespace: sqlite3_column_int(query, 5), sequence: sqlite3_column_int64(query, 0))
+            records.append(try decode(query, payload: 1, media: 2))
+        }
+    }
+
     func preview(account: Int64, peer: Int64, limit: Int) throws -> [MessageSavingRecord] {
         let query = try statement("select r.payload, r.media from local_events r where r.account = ? and r.peer = ? and not exists (select 1 from local_events newer where newer.account = r.account and newer.peer = r.peer and newer.namespace = r.namespace and newer.message = r.message and (newer.event_time > r.event_time or (newer.event_time = r.event_time and newer.source_rank > r.source_rank) or (newer.event_time = r.event_time and newer.source_rank = r.source_rank and newer.rowid > r.rowid))) order by r.date desc, r.message desc, r.rowid desc limit ?")
         defer { sqlite3_finalize(query) }

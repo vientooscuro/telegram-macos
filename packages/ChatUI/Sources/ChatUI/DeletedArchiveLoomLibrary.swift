@@ -521,7 +521,7 @@ enum DeletedArchiveLoomLibrary {
             publish(status: status)
             DispatchQueue.global(qos: .utility).async { [weak self] in
                 guard !cancelled.with({ $0 }) else { return }
-                let result = LocalDeletedMessagesJournal.shared.page(account: account, peer: peer, after: cursor, through: through)
+                let result = LocalDeletedMessagesJournal.shared.displayPage(account: account, peer: peer, after: cursor, through: through)
                 guard !cancelled.with({ $0 }) else { return }
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.localReadGeneration == generation, self.peerAccess == .localOnly,

@@ -91,6 +91,27 @@ do {
     try check(latest.result.first?.matchesSearch == true)
     try check(try catalog(store, account: 2, search: "private").first?.matchesSearch == true)
 }
+let displayDirectory = directory.appendingPathComponent("display-order")
+try FileManager.default.createDirectory(at: displayDirectory, withIntermediateDirectories: true)
+do {
+    let store = try LocalDeletedMessagesDatabase(directory: displayDirectory)
+    for index in 0..<260 {
+        _ = try store.append(.init(id: "order-\(index)", accountPeerId: 7, peerId: 11, messageId: Int32(index / 2), namespace: Int32(index % 2), date: Int32(index / 7), text: "entry \(index)", savedAt: Int32(index)))
+    }
+    _ = try store.append(.init(id: "other", accountPeerId: 8, peerId: 11, messageId: 999, date: 999, text: "other"))
+    let first = try store.displayPage(account: 7, peer: 11, after: nil, through: nil, limit: 200)
+    try check(first.records.count == 200 && first.records.first?.id == "order-259" && first.nextCursor != nil)
+    _ = try store.append(.init(id: "after-snapshot", accountPeerId: 7, peerId: 11, messageId: 999, date: 999, text: "later"))
+    _ = try store.append(.init(id: "updated-after-snapshot", accountPeerId: 7, peerId: 11, messageId: 0, namespace: 0, date: 0, text: "updated", savedAt: 10000))
+    let last = try store.displayPage(account: 7, peer: 11, after: first.nextCursor, through: first.through, limit: 200)
+    let combined = first.records + last.records
+    try check(combined.count == 260 && last.nextCursor == nil && !combined.contains { $0.id == "after-snapshot" || $0.id == "updated-after-snapshot" })
+    try check(combined.last?.id == "order-0" && Set(combined.map(\.id)).count == 260)
+    for index in 1..<combined.count {
+        let previous = combined[index - 1], current = combined[index]
+        try check(previous.date > current.date || (previous.date == current.date && (previous.messageId > current.messageId || (previous.messageId == current.messageId && previous.namespace > current.namespace))))
+    }
+}
 let legacy = directory.appendingPathComponent("message-deleted-history-v1.json")
 let first = MessageSavingRecord(id: "a", accountPeerId: 1, peerId: 3, messageId: 1, date: 1, text: "")
 let duplicate = MessageSavingRecord(id: "b", accountPeerId: 1, peerId: 3, messageId: 1, date: 1, text: "", mediaPath: "media")

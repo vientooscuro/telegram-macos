@@ -41,6 +41,20 @@ public final class LocalDeletedMessagesJournal {
         public let sourceRanks: [Int32]
     }
 
+    public struct DisplayCursor: Equatable {
+        public let date: Int32
+        public let message: Int32
+        public let namespace: Int32
+        public let sequence: Int64
+    }
+
+    public struct DisplayPage {
+        public let records: [MessageSavingRecord]
+        public let nextCursor: DisplayCursor?
+        public let through: Int64
+        public let databaseId: String
+    }
+
     public struct CatalogEntry {
         public let peer: Int64
         public let count: Int
@@ -245,6 +259,19 @@ public final class LocalDeletedMessagesJournal {
                 guard let database, !failed else { throw StorageError.unavailable }
                 if try database.refreshLegacy() { publishChange() }
                 return .success(try database.page(account: account, peer: peer, after: cursor ?? 0, through: through, limit: max(1, min(limit, 500))))
+            } catch {
+                markFailed()
+                return .failure(.unavailable)
+            }
+        }
+    }
+
+    public func displayPage(account: Int64, peer: Int64, after cursor: DisplayCursor?, through: Int64? = nil, limit: Int = 200) -> Result<DisplayPage, StorageError> {
+        queue.sync {
+            do {
+                guard let database, !failed else { throw StorageError.unavailable }
+                if try database.refreshLegacy() { publishChange() }
+                return .success(try database.displayPage(account: account, peer: peer, after: cursor, through: through, limit: max(1, min(limit, 500))))
             } catch {
                 markFailed()
                 return .failure(.unavailable)
