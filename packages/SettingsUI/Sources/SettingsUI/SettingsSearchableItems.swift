@@ -203,6 +203,9 @@ private func stickerSearchableItems<Context: AccountContextProtocol>(context: Co
     items.append(SettingsSearchableItem(id: .stickers(1), title: L.stickers.suggestStickers, alternate: synonyms(L.settingsSearch.synonymsStickersSuggestStickers), icon: icon, breadcrumbs: [L.accountSettings.stickers], present: { context, _, present in
         presentStickerSettings(context, present, "suggest")
     }))
+    items.append(SettingsSearchableItem(id: .stickers(100), title: L.generalSettings.smartStickerSearch, alternate: [], icon: icon, breadcrumbs: [L.telegram.generalSettingsViewController], present: { context, _, present in
+        present(.push, LoomScreens.controller("settings.general", context: context, state: ["focus": .string("smartStickerSearch")]))
+    }))
     items.append(SettingsSearchableItem(id: .stickers(3), title: L.installedStickers.tranding, alternate: synonyms(L.settingsSearch.synonymsStickersFeaturedPacks), icon: icon, breadcrumbs: [L.accountSettings.stickers], present: { context, _, present in
         present(.push, LoomScreens.controller("stickers.featured", context: context))
     }))

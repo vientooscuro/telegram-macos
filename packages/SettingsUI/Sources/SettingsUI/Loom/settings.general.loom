@@ -5,6 +5,9 @@ meta commandBackKeyPassThrough = true
 meta swipeBackUsesDistanceThreshold = true
 
 import generalSettings
+import ui
+
+state focus = ""
 
 state deletedMessageMark = "🧹" from generalSettings.deletedMessageMark()
 state editedMessageMark = "" from generalSettings.editedMessageMark()
@@ -38,6 +41,14 @@ func smartStickerStatus() = smartSticker.status == "loading" ? l10n("SmartSticke
     smartSticker.status == "indexing" ? l10n("SmartStickerIndex.Progress", smartSticker.done, smartSticker.total) :
     smartSticker.status == "failed" ? l10n("SmartStickerIndex.Failed", smartSticker.done) :
     smartSticker.status == "ready" ? l10n("SmartStickerIndex.Ready") : l10n("SmartStickerIndex.Off")
+
+on appear() {
+    if data.ready && focus != "" { ui.reveal(focus); focus = "" }
+}
+
+on change(name) {
+    if name == "data" && data.ready && focus != "" { ui.reveal(focus); focus = "" }
+}
 
 component CheckRow(title, id, on) {
     Row(id: id) { RowTitle(text: title); Spacer(); RowCheck(on: on) }

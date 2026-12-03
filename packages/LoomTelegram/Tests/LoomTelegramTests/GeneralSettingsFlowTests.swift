@@ -45,6 +45,7 @@ final class GeneralSettingsFlowTests: XCTestCase {
                 self.push = update
                 return { self.push = nil }
             }
+            libraries.implementAction("ui.reveal") { [unowned self] args, _ in self.calls.append("reveal " + args[0].text) }
             for name in ["toggle", "setForceTouch", "setSending", "open"] {
                 libraries.implementAction("generalSettings." + name) { [unowned self] args, _ in
                     self.calls.append(([name] + args.map { $0.text }).joined(separator: " "))
@@ -53,11 +54,11 @@ final class GeneralSettingsFlowTests: XCTestCase {
         }
     }
 
-    private func runtime(_ h: Harness) throws -> LoomRuntime {
+    private func runtime(_ h: Harness, focus: String = "") throws -> LoomRuntime {
         let doc = try Document(data: LoomCompiler.compile(try source(), prelude: LoomPrelude.telegram, libraries: h.libraries, trust: .app).encoded())
         XCTAssertEqual(doc.meta["commandBackKeyPassThrough"], .bool(true))
         XCTAssertEqual(doc.meta["swipeBackUsesDistanceThreshold"], .bool(true))
-        let runtime = LoomRuntime(document: doc, initialState: [:], libraries: h.libraries, trust: .app)
+        let runtime = LoomRuntime(document: doc, initialState: ["focus": .string(focus)], libraries: h.libraries, trust: .app)
         runtime.activateSources()
         _ = runtime.flush()
         return runtime
@@ -66,6 +67,16 @@ final class GeneralSettingsFlowTests: XCTestCase {
     private func pump(_ runtime: LoomRuntime) {
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         _ = runtime.flush()
+    }
+
+    func testSmartStickerSearchFocusWaitsForSettings() throws {
+        let h = Harness()
+        let runtime = try runtime(h, focus: "smartStickerSearch")
+        _ = runtime.handle("appear")
+        XCTAssertFalse(h.calls.contains("reveal smartStickerSearch"))
+        h.push?(Self.state())
+        pump(runtime)
+        XCTAssertTrue(h.calls.contains("reveal smartStickerSearch"))
     }
 
     func testCompilesOnlyForApps() throws {
