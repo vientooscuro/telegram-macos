@@ -8,6 +8,13 @@ let root = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
 let target = root.appendingPathComponent("target", isDirectory: true)
 let media = root.appendingPathComponent("media", isDirectory: true)
 let input = root.appendingPathComponent("input.json")
+if mode == "quarantine-crash" {
+    let childTarget = open(target.path, O_RDONLY | O_DIRECTORY)
+    let childStage = open(root.appendingPathComponent("quarantine-test").path, O_RDONLY | O_DIRECTORY)
+    let name = CommandLine.arguments[3]
+    guard renameatx_np(childTarget, name, childStage, "quarantine-" + name, UInt32(RENAME_EXCL)) == 0 else { _exit(1) }
+    _exit(44)
+}
 if mode == "before" {
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
@@ -38,4 +45,60 @@ let retained = try Data(contentsOf: target.appendingPathComponent("user.txt"))
 try check(retained == Data("user data".utf8))
 let files = try FileManager.default.contentsOfDirectory(atPath: target.path)
 try check(files == ["user.txt"])
+let quarantineStage = root.appendingPathComponent("quarantine-test")
+try FileManager.default.createDirectory(at: quarantineStage, withIntermediateDirectories: false)
+let stageFD = open(quarantineStage.path, O_RDONLY | O_DIRECTORY)
+let targetFD = open(target.path, O_RDONLY | O_DIRECTORY)
+defer { close(stageFD); close(targetFD) }
+let name = "restore-\(UUID().uuidString).jpg"
+let isolated = "quarantine-" + name
+let foreign = Data("foreign file".utf8)
+try foreign.write(to: target.appendingPathComponent(name))
+let child = Process()
+child.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+child.arguments = ["quarantine-crash", root.path, name]
+try child.run()
+child.waitUntilExit()
+try check(child.terminationStatus == 44)
+try check(!LocalMessageRestoreStage.reconcileTarget(stageFD: stageFD, targetFD: targetFD, targetName: name, expected: "0:0", content: "0"))
+try check(Data(contentsOf: target.appendingPathComponent(name)) == foreign)
+try check(renameatx_np(targetFD, name, stageFD, isolated, UInt32(RENAME_EXCL)) == 0)
+let replacement = Data("replacement file".utf8)
+try replacement.write(to: target.appendingPathComponent(name))
+try check(!LocalMessageRestoreStage.reconcileTarget(stageFD: stageFD, targetFD: targetFD, targetName: name, expected: "0:0", content: "0"))
+try check(Data(contentsOf: quarantineStage.appendingPathComponent(isolated)) == foreign)
+try check(Data(contentsOf: target.appendingPathComponent(name)) == replacement)
+let raceName = "restore-\(UUID().uuidString).jpg"
+let original = Data("original".utf8)
+try original.write(to: target.appendingPathComponent(raceName))
+let originalFD = openat(targetFD, raceName, O_RDONLY)
+var originalInfo = stat()
+try check(fstat(originalFD, &originalInfo) == 0)
+close(originalFD)
+let originalID = "\(originalInfo.st_dev):\(originalInfo.st_ino)"
+let originalContent = "\(originalInfo.st_size):\(originalInfo.st_mtimespec.tv_sec):\(originalInfo.st_mtimespec.tv_nsec)"
+LocalMessageRestoreStage.quarantineBeforeRename = {
+    precondition(renameat(targetFD, raceName, stageFD, "held-original") == 0)
+    try! foreign.write(to: target.appendingPathComponent(raceName))
+}
+try check(!LocalMessageRestoreStage.reconcileTarget(stageFD: stageFD, targetFD: targetFD, targetName: raceName, expected: originalID, content: originalContent))
+LocalMessageRestoreStage.quarantineBeforeRename = nil
+try check(Data(contentsOf: target.appendingPathComponent(raceName)) == foreign)
+try check(Data(contentsOf: quarantineStage.appendingPathComponent("held-original")) == original)
+for phase in 0..<5 {
+    let stage = root.appendingPathComponent("message-restore-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: false)
+    if phase == 1 { try Data("part".utf8).write(to: stage.appendingPathComponent("stage.owner.pending")) }
+    if phase >= 2 { try Data(stage.lastPathComponent.utf8).write(to: stage.appendingPathComponent("stage.owner")) }
+    if phase >= 3 { try Data("partial database".utf8).write(to: stage.appendingPathComponent("stage.sqlite3")) }
+    if phase >= 4 { try Data("part".utf8).write(to: stage.appendingPathComponent("stage.ready.pending")) }
+    try check(LocalMessageRestoreRecovery.recover(stageDirectory: stage, stagingRoot: root, targetDirectory: target, deleted: journal) == .discarded)
+    try check(!FileManager.default.fileExists(atPath: stage.path))
+}
+let unknownStage = root.appendingPathComponent("message-restore-\(UUID().uuidString)", isDirectory: true)
+try FileManager.default.createDirectory(at: unknownStage, withIntermediateDirectories: false)
+try Data(unknownStage.lastPathComponent.utf8).write(to: unknownStage.appendingPathComponent("stage.owner"))
+try foreign.write(to: unknownStage.appendingPathComponent("unexpected"))
+try check(LocalMessageRestoreRecovery.recover(stageDirectory: unknownStage, stagingRoot: root, targetDirectory: target, deleted: journal) == .conflict)
+try check(Data(contentsOf: unknownStage.appendingPathComponent("unexpected")) == foreign)
 print("restore interrupted copy recovery tests passed")

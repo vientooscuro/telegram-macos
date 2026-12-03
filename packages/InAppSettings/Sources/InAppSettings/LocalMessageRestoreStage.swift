@@ -90,26 +90,35 @@ public final class LocalMessageRestoreStage {
         self.directory = parent.appendingPathComponent("message-restore-\(UUID().uuidString)", isDirectory: true)
         guard mkdir(self.directory.path, S_IRWXU) == 0 else { throw Failure.storage }
         do {
+            let parentFD = open(parent.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+            guard parentFD >= 0 else { throw Failure.storage }
+            let synced = fcntl(parentFD, F_FULLFSYNC) == 0
+            close(parentFD)
+            guard synced else { throw Failure.storage }
             lifecycleLock = try Self.acquireLock(in: self.directory)
+            try Self.writeMarker("stage.owner", in: self.directory)
             let path = self.directory.appendingPathComponent("stage.sqlite3").path
             guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else { throw Failure.storage }
             sqlite3_extended_result_codes(db, 1)
             try execute("pragma journal_mode = delete")
             try execute("pragma synchronous = full")
+            try execute("pragma fullfsync = on")
+            try execute("begin immediate")
             try execute("create table stage_records (account integer not null, peer integer not null, namespace integer not null, message integer not null, event_id text not null, kind text not null, payload blob not null, attachment text, unique(account, peer, namespace, message, event_id, kind))")
             try execute("create table stage_state (account integer not null, identity blob not null, next_offset integer not null, cursor_state integer not null, complete integer not null, selected integer not null, other_accounts integer not null, source_root text, target_root text, source_directory_id text, target_directory_id text, attachments_ready integer not null default 0, cancelled integer not null default 0)")
             try execute("create table stage_attachments (source_name text primary key, target_name text not null unique, temp_name text not null unique, staged integer not null default 0, copied integer not null default 0, source_stamp text, temp_identity text, temp_content_stamp text, target_stamp text)")
             try execute("create table stage_abandoned (target_name text primary key)")
-            let statement = try prepare("insert into stage_state(account, identity, next_offset, cursor_state, complete, selected, other_accounts) values (?, ?, 0, 0, 0, 0, 0)")
-            defer { sqlite3_finalize(statement) }
-            sqlite3_bind_int64(statement, 1, account)
             let identity = try JSONEncoder().encode(sourceIdentity)
-            guard identity.withUnsafeBytes({ sqlite3_bind_blob(statement, 2, $0.baseAddress, Int32($0.count), transient) }) == SQLITE_OK, sqlite3_step(statement) == SQLITE_DONE else { throw Failure.storage }
+            let statement = try prepare("insert into stage_state(account, identity, next_offset, cursor_state, complete, selected, other_accounts) values (?, ?, 0, 0, 0, 0, 0)")
+            sqlite3_bind_int64(statement, 1, account)
+            guard identity.withUnsafeBytes({ sqlite3_bind_blob(statement, 2, $0.baseAddress, Int32($0.count), transient) }) == SQLITE_OK, sqlite3_step(statement) == SQLITE_DONE else { sqlite3_finalize(statement); throw Failure.storage }
+            sqlite3_finalize(statement)
+            try execute("commit")
+            try Self.writeMarker("stage.ready", in: self.directory)
         } catch {
             if let db { sqlite3_close_v2(db) }
             db = nil
             if lifecycleLock >= 0 { close(lifecycleLock); lifecycleLock = -1 }
-            try? FileManager.default.removeItem(at: self.directory)
             throw error
         }
     }
@@ -119,6 +128,7 @@ public final class LocalMessageRestoreStage {
         let lock = try Self.acquireLock(in: directory)
         var keepLock = false
         defer { if !keepLock { close(lock) } }
+        guard try Self.markerValid("stage.owner", in: directory), try Self.markerValid("stage.ready", in: directory) else { throw Failure.storage }
         var handle: OpaquePointer?
         let path = directory.appendingPathComponent("stage.sqlite3").path
         guard sqlite3_open_v2(path, &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK, let handle else {
@@ -128,6 +138,7 @@ public final class LocalMessageRestoreStage {
         var keep = false
         defer { if !keep { sqlite3_close_v2(handle) } }
         sqlite3_extended_result_codes(handle, 1)
+        guard sqlite3_exec(handle, "pragma fullfsync = on", nil, nil, nil) == SQLITE_OK else { throw Failure.storage }
         var query: OpaquePointer?
         guard sqlite3_prepare_v2(handle, "select account, identity, next_offset, cursor_state, complete, selected, other_accounts, cancelled from stage_state", -1, &query, nil) == SQLITE_OK, let query else { throw Failure.storage }
         defer { sqlite3_finalize(query) }
@@ -336,7 +347,7 @@ public final class LocalMessageRestoreStage {
                         defer { close(output) }
                         try Self.copy(from: input, to: output, maximumBytes: limits.maximumFileBytes, isAllowed: isAllowed)
                         guard try Self.fileStamp(input) == sourceStamp else { throw Failure.sourceChanged }
-                        guard fsync(output) == 0 else { throw Failure.storage }
+                        guard fcntl(output, F_FULLFSYNC) == 0, fcntl(stageFD, F_FULLFSYNC) == 0 else { throw Failure.storage }
                         let tempIdentity = try Self.fileIdentity(output)
                         let tempContentStamp = try Self.contentStamp(output)
                         let staged = try prepare("update stage_attachments set staged = 1, source_stamp = ?, temp_identity = ?, temp_content_stamp = ? where source_name = ? and copied = 0")
@@ -347,6 +358,7 @@ public final class LocalMessageRestoreStage {
                               sqlite3_bind_text(staged, 4, row.sourceName, -1, transient) == SQLITE_OK,
                               sqlite3_step(staged) == SQLITE_DONE, sqlite3_changes(db) == 1 else { throw Failure.storage }
                         let targetName = try linkTarget(stageFD: stageFD, targetFD: targetFD, row: row, tempIdentity: tempIdentity)
+                        guard fcntl(targetFD, F_FULLFSYNC) == 0 else { throw Failure.storage }
                         let target = openat(targetFD, targetName, O_RDONLY | O_NOFOLLOW)
                         guard target >= 0 else { throw Failure.storage }
                         let targetStamp: String
@@ -562,15 +574,7 @@ public final class LocalMessageRestoreStage {
             close(temporary)
             if let expected = row.tempIdentity {
                 guard expected == identity, row.tempContentStamp == content else { throw Failure.sourceChanged }
-                let target = openat(targetFD, row.targetName, O_RDONLY | O_NOFOLLOW)
-                if target >= 0 {
-                    let targetIdentity: String
-                    do { targetIdentity = try Self.fileIdentity(target) } catch { close(target); throw error }
-                    close(target)
-                    if targetIdentity == identity, unlinkat(targetFD, row.targetName, 0) != 0 { throw Failure.storage }
-                } else if errno != ENOENT && errno != ELOOP {
-                    throw Failure.storage
-                }
+                guard try Self.reconcileTarget(stageFD: stageFD, targetFD: targetFD, targetName: row.targetName, expected: identity, content: content) else { throw Failure.sourceChanged }
             }
             guard unlinkat(stageFD, row.tempName, 0) == 0 else { throw Failure.storage }
         } else if errno != ENOENT {
@@ -641,6 +645,50 @@ public final class LocalMessageRestoreStage {
         return "\(info.st_dev):\(info.st_ino):\(info.st_size):\(info.st_mtimespec.tv_sec):\(info.st_mtimespec.tv_nsec):\(info.st_ctimespec.tv_sec):\(info.st_ctimespec.tv_nsec)"
     }
 
+    #if DEBUG
+    static var quarantineBeforeRename: (() -> Void)?
+    #endif
+
+    static func reconcileTarget(stageFD: Int32, targetFD: Int32, targetName: String, expected: String, content: String) throws -> Bool {
+        guard validTargetForRecovery(targetName) else { throw Failure.storage }
+        let quarantine = "quarantine-" + targetName
+        var info = stat()
+        if fstatat(stageFD, quarantine, &info, AT_SYMLINK_NOFOLLOW) != 0 {
+            guard errno == ENOENT else { throw Failure.storage }
+            #if DEBUG
+            quarantineBeforeRename?()
+            #endif
+            if renameatx_np(targetFD, targetName, stageFD, quarantine, UInt32(RENAME_EXCL)) != 0 {
+                if errno == ENOENT { return true }
+                throw Failure.storage
+            }
+            guard fcntl(stageFD, F_FULLFSYNC) == 0, fcntl(targetFD, F_FULLFSYNC) == 0 else { throw Failure.storage }
+        }
+        let isolated = openat(stageFD, quarantine, O_RDONLY | O_NOFOLLOW)
+        let isOwned: Bool
+        if isolated >= 0 {
+            isOwned = (try? fileIdentity(isolated)) == expected && (try? contentStamp(isolated)) == content
+            close(isolated)
+        } else {
+            isOwned = false
+        }
+        if isOwned {
+            guard unlinkat(stageFD, quarantine, 0) == 0, fcntl(stageFD, F_FULLFSYNC) == 0 else { throw Failure.storage }
+            return true
+        }
+        if renameatx_np(stageFD, quarantine, targetFD, targetName, UInt32(RENAME_EXCL)) == 0 {
+            guard fcntl(targetFD, F_FULLFSYNC) == 0, fcntl(stageFD, F_FULLFSYNC) == 0 else { throw Failure.storage }
+        }
+        return false
+    }
+
+    private static func validTargetForRecovery(_ name: String) -> Bool {
+        let pieces = name.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let first = pieces.first, first.hasPrefix("restore-"), UUID(uuidString: String(first.dropFirst("restore-".count))) != nil else { return false }
+        if pieces.count == 1 { return true }
+        return !pieces[1].isEmpty && pieces[1].utf8.count <= 16 && pieces[1].utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) }
+    }
+
     private static func fileIdentity(_ fd: Int32) throws -> String {
         var info = stat()
         guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { throw Failure.attachmentUnavailable }
@@ -698,6 +746,54 @@ public final class LocalMessageRestoreStage {
         guard fstat(lock, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { close(lock); throw Failure.storage }
         guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { close(lock); throw Failure.busy }
         return lock
+    }
+
+    private static func writeMarker(_ name: String, in directory: URL) throws {
+        let parent = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard parent >= 0 else { throw Failure.storage }
+        defer { close(parent) }
+        let pending = name + ".pending"
+        let marker = openat(parent, pending, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, S_IRUSR | S_IWUSR)
+        guard marker >= 0 else { throw Failure.storage }
+        defer { close(marker) }
+        let bytes = Array(directory.lastPathComponent.utf8)
+        var offset = 0
+        while offset < bytes.count {
+            let written = bytes.withUnsafeBytes { write(marker, $0.baseAddress!.advanced(by: offset), bytes.count - offset) }
+            if written < 0 {
+                if errno == EINTR { continue }
+                throw Failure.storage
+            }
+            guard written > 0 else { throw Failure.storage }
+            offset += written
+        }
+        guard fcntl(marker, F_FULLFSYNC) == 0, renameatx_np(parent, pending, parent, name, UInt32(RENAME_EXCL)) == 0,
+              fcntl(parent, F_FULLFSYNC) == 0 else { throw Failure.storage }
+    }
+
+    static func markerValid(_ name: String, in directory: URL) throws -> Bool {
+        let parent = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard parent >= 0 else { throw Failure.storage }
+        defer { close(parent) }
+        let marker = openat(parent, name, O_RDONLY | O_NOFOLLOW)
+        guard marker >= 0 else { return false }
+        defer { close(marker) }
+        var info = stat()
+        let expected = Array(directory.lastPathComponent.utf8)
+        guard fstat(marker, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_size == expected.count else { return false }
+        var bytes = [UInt8](repeating: 0, count: expected.count)
+        var offset = 0
+        while offset < bytes.count {
+            let remaining = bytes.count - offset
+            let count = bytes.withUnsafeMutableBytes { read(marker, $0.baseAddress!.advanced(by: offset), remaining) }
+            if count < 0 {
+                if errno == EINTR { continue }
+                throw Failure.storage
+            }
+            guard count > 0 else { return false }
+            offset += count
+        }
+        return bytes == expected
     }
 
     private func reloadState() throws {

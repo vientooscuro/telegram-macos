@@ -229,16 +229,16 @@ final class LocalDeletedMessagesDatabase {
         return true
     }
 
-    func withRestoreRecovery<T>(session: String, account: Int64, _ action: (Bool) throws -> T) throws -> T {
+    func restoreRecoveryStatus(session: String, account: Int64) throws -> Bool {
         var fresh: OpaquePointer?
         let path = legacy.deletingLastPathComponent().appendingPathComponent("message-deleted-history-v2.sqlite3").path
-        guard sqlite3_open_v2(path, &fresh, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK, let fresh else {
+        guard sqlite3_open_v2(path, &fresh, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK, let fresh else {
             if let fresh { sqlite3_close_v2(fresh) }
             throw Failure.sqlite
         }
         defer { sqlite3_close_v2(fresh) }
         sqlite3_busy_timeout(fresh, 5000)
-        guard sqlite3_exec(fresh, "begin immediate", nil, nil, nil) == SQLITE_OK else { throw Failure.sqlite }
+        guard sqlite3_exec(fresh, "begin", nil, nil, nil) == SQLITE_OK else { throw Failure.sqlite }
         do {
             var identityQuery: OpaquePointer?
             guard sqlite3_prepare_v2(fresh, "select value from archive_identity where key = 'database'", -1, &identityQuery, nil) == SQLITE_OK, let identityQuery else { throw Failure.sqlite }
@@ -253,7 +253,7 @@ final class LocalDeletedMessagesDatabase {
             let stored = status == SQLITE_ROW ? sqlite3_column_int64(query, 0) : nil
             sqlite3_finalize(query)
             guard status == SQLITE_ROW || status == SQLITE_DONE, stored == nil || stored == account else { throw Failure.corrupt }
-            let result = try action(stored != nil)
+            let result = stored != nil
             guard sqlite3_exec(fresh, "commit", nil, nil, nil) == SQLITE_OK else { throw Failure.sqlite }
             return result
         } catch {
@@ -279,6 +279,12 @@ final class LocalDeletedMessagesDatabase {
     }
 
     func applyRestore(stageURL: URL, session: String, checkpoint: LocalDeletedMessagesJournal.RestoreCheckpoint, currentRevision: Int, currentConnection: UUID, mode: LocalDeletedMessagesJournal.RestoreMode, gate: LocalMessageRestoreAccessGate, verify: () throws -> Void, isPeerAllowed: (Int64) -> Bool, isAllowed: () -> Bool) throws -> LocalDeletedMessagesJournal.RestoreOutcome {
+        let syncQuery = try statement("pragma fullfsync")
+        guard sqlite3_step(syncQuery) == SQLITE_ROW else { sqlite3_finalize(syncQuery); throw Failure.sqlite }
+        let previousFullSync = sqlite3_column_int(syncQuery, 0) != 0
+        sqlite3_finalize(syncQuery)
+        try execute("pragma fullfsync = on")
+        defer { if !previousFullSync { try? execute("pragma fullfsync = off") } }
         let attach = try statement("attach database ? as restore_stage")
         guard sqlite3_bind_text(attach, 1, stageURL.path, -1, transient) == SQLITE_OK, sqlite3_step(attach) == SQLITE_DONE else { sqlite3_finalize(attach); throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
         sqlite3_finalize(attach)

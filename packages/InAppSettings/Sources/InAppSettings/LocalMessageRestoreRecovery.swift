@@ -61,6 +61,23 @@ public enum LocalMessageRestoreRecovery {
         guard fstat(lock, &lockInfo) == 0, (lockInfo.st_mode & S_IFMT) == S_IFREG else { throw LocalMessageRestoreStage.Failure.storage }
         guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { throw LocalMessageRestoreStage.Failure.busy }
         defer { flock(lock, LOCK_UN) }
+        let ready = try LocalMessageRestoreStage.markerValid("stage.ready", in: stage)
+        let owner = try LocalMessageRestoreStage.markerValid("stage.owner", in: stage)
+        if !ready {
+            let entries = try FileManager.default.contentsOfDirectory(atPath: stage.path)
+            let allowed = Set(["stage.lock", "stage.owner", "stage.owner.pending", "stage.ready.pending", "stage.sqlite3", "stage.sqlite3-journal"])
+            guard entries.allSatisfy({ allowed.contains($0) }) else { return .conflict }
+            if !owner && entries.contains(where: { $0 != "stage.lock" && $0 != "stage.owner.pending" }) { return .conflict }
+            for entry in ["stage.sqlite3-journal", "stage.sqlite3", "stage.ready.pending", "stage.owner.pending", "stage.owner", "stage.lock"] where entries.contains(entry) {
+                var info = stat()
+                guard fstatat(stageFD, entry, &info, AT_SYMLINK_NOFOLLOW) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+                      unlinkat(stageFD, entry, 0) == 0 else { return .conflict }
+            }
+            guard fcntl(stageFD, F_FULLFSYNC) == 0, unlinkat(rootFD, name, AT_REMOVEDIR) == 0,
+                  fcntl(rootFD, F_FULLFSYNC) == 0 else { throw LocalMessageRestoreStage.Failure.storage }
+            return .discarded
+        }
+        guard owner else { return .conflict }
         var before = stat()
         if fstatat(stageFD, "stage.sqlite3", &before, AT_SYMLINK_NOFOLLOW) != 0 {
             guard errno == ENOENT, try FileManager.default.contentsOfDirectory(atPath: stage.path).allSatisfy({ $0 == "stage.lock" }) else { throw LocalMessageRestoreStage.Failure.storage }
@@ -103,7 +120,8 @@ public enum LocalMessageRestoreRecovery {
             sqlite3_finalize(mappings)
             guard mappingStatus == SQLITE_DONE else { throw LocalMessageRestoreStage.Failure.storage }
         }
-        return try deleted.withRestoreRecovery(session: name, account: account) { applied in
+        let applied = try deleted.restoreRecoveryStatus(session: name, account: account)
+        return try { () throws -> Outcome in
             guard sqlite3_exec(database, "begin immediate", nil, nil, nil) == SQLITE_OK else { throw LocalMessageRestoreStage.Failure.busy }
             guard sqlite3_exec(database, "update stage_state set cancelled = 1, attachments_ready = 0", nil, nil, nil) == SQLITE_OK,
                   sqlite3_exec(database, "commit", nil, nil, nil) == SQLITE_OK else {
@@ -138,20 +156,10 @@ public enum LocalMessageRestoreRecovery {
                         preserveTemporary = true
                     }
                 }
-                if !applied, targetFD >= 0, let expected {
-                    let target = openat(targetFD, targetName, O_RDONLY | O_NOFOLLOW)
-                    if target >= 0 {
-                        let actual = try? fileIdentity(target)
-                        let actualContent = try? contentStamp(target)
-                        let actualStamp = try? fileStamp(target)
-                        close(target)
-                        if actual == expected && (copied ? expectedStamp != nil && actualStamp == expectedStamp : expectedContent != nil && actualContent == expectedContent) {
-                            if unlinkat(targetFD, targetName, 0) != 0 && errno != ENOENT { conflict = true }
-                        } else {
-                            conflict = true
-                        }
-                    } else if errno != ENOENT {
+                if !applied, targetFD >= 0, let expected, let expectedContent {
+                    if try !LocalMessageRestoreStage.reconcileTarget(stageFD: stageFD, targetFD: targetFD, targetName: targetName, expected: expected, content: expectedContent) {
                         conflict = true
+                        preserveTemporary = true
                     }
                 }
                 let temporary = openat(stageFD, tempName, O_RDONLY | O_NOFOLLOW)
@@ -169,15 +177,17 @@ public enum LocalMessageRestoreRecovery {
             }
             sqlite3_finalize(rows)
             let remaining = try FileManager.default.contentsOfDirectory(atPath: stage.path)
-            if remaining.contains(where: { $0 != "stage.sqlite3" && $0 != "stage.lock" }) { conflict = true }
+            if remaining.contains(where: { !["stage.sqlite3", "stage.lock", "stage.owner", "stage.ready"].contains($0) }) { conflict = true }
             if conflict { return .conflict }
             guard sqlite3_close(database) == SQLITE_OK else { throw LocalMessageRestoreStage.Failure.storage }
             closed = true
             var current = stat()
             guard fstatat(stageFD, "stage.sqlite3", &current, AT_SYMLINK_NOFOLLOW) == 0, current.st_dev == before.st_dev, current.st_ino == before.st_ino else { throw LocalMessageRestoreStage.Failure.storage }
-            guard unlinkat(stageFD, "stage.sqlite3", 0) == 0, unlinkat(stageFD, "stage.lock", 0) == 0, unlinkat(rootFD, name, AT_REMOVEDIR) == 0 else { throw LocalMessageRestoreStage.Failure.storage }
+            guard unlinkat(stageFD, "stage.ready", 0) == 0, fcntl(stageFD, F_FULLFSYNC) == 0,
+                  unlinkat(stageFD, "stage.sqlite3", 0) == 0, unlinkat(stageFD, "stage.owner", 0) == 0, unlinkat(stageFD, "stage.lock", 0) == 0,
+                  fcntl(stageFD, F_FULLFSYNC) == 0, unlinkat(rootFD, name, AT_REMOVEDIR) == 0, fcntl(rootFD, F_FULLFSYNC) == 0 else { throw LocalMessageRestoreStage.Failure.storage }
             return applied ? .committed : .discarded
-        }
+        }()
     }
 
     private static func validTemporary(_ name: String) -> Bool {

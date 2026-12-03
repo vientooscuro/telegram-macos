@@ -330,10 +330,10 @@ public final class LocalDeletedMessagesJournal {
         }
     }
 
-    func withRestoreRecovery<T>(session: String, account: Int64, _ action: (Bool) throws -> T) throws -> T {
+    func restoreRecoveryStatus(session: String, account: Int64) throws -> Bool {
         try queue.sync {
             guard let database, !failed, operations.isEmpty else { throw RestoreError.unavailable }
-            return try database.withRestoreRecovery(session: session, account: account, action)
+            return try database.restoreRecoveryStatus(session: session, account: account)
         }
     }
 
