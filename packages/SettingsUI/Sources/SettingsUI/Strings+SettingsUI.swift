@@ -426,6 +426,7 @@ enum L {
         static var hideArchive: String { Localization.translate(key: "GeneralSettings.HideArchive", hash: 0x9be302cdc5d7c501) }
         static var hideBlockedMessages: String { Localization.translate(key: "GeneralSettings.HideBlockedMessages", hash: 0xf75d6c17f9635be0) }
         static var hideChannelBottomButton: String { Localization.translate(key: "GeneralSettings.HideChannelBottomButton", hash: 0xd6b55603df898814) }
+        static var hideChannelPostReactions: String { Localization.translate(key: "GeneralSettings.HideChannelPostReactions", hash: 0x8637258976cef5b4) }
         static var hideEmptyReplyDrafts: String { Localization.translate(key: "GeneralSettings.HideEmptyReplyDrafts", hash: 0xe1793c477bede2ec) }
         static var hideFolderUnreadCount: String { Localization.translate(key: "GeneralSettings.HideFolderUnreadCount", hash: 0x8d342578a9ec829c) }
         static var hideGiftButton: String { Localization.translate(key: "GeneralSettings.HideGiftButton", hash: 0x550cfdb58fbb9be7) }

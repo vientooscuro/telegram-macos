@@ -2,6 +2,7 @@ import Cocoa
 import AppAnalytics
 import ChatHistoryModel
 import ChatModeTypes
+import InAppSettings
 import Localization
 import MessageUtils
 import Postbox
@@ -18,6 +19,11 @@ protocol ChatReactionsRow: AnyObject {
 }
 
 enum ChatCompactReactions {
+    static func hideChannelPostReactions(peer: Peer?, enabled: Bool) -> Bool {
+        guard enabled, let channel = peer as? TelegramChannel, case .broadcast = channel.info else { return false }
+        return true
+    }
+
     static func reactionMessage(in messages: [Message], hidePaid: Bool = ForkExtrasHotFlags.hidePaidReactions) -> Message? {
         messages.first { message in
             message.attributes.contains { attribute in
@@ -41,7 +47,9 @@ enum ChatCompactReactions {
     static func layout(_ message: Message, entry: ChatHistoryEntry, interaction chatInteraction: ChatInteraction, presentation: TelegramPresentationTheme,
                        isIncoming: Bool, isList: Bool, isOutOfBounds: Bool = false, stateOverlayTextColor: NSColor? = nil, canApply: @escaping () -> Bool) -> ChatReactionsLayout? {
         let context = chatInteraction.interactionContext
-        guard !ForkExtrasHotFlags.hideReactionsBar, !message.isScheduledMessage,
+        guard !ForkExtrasHotFlags.hideReactionsBar,
+              !hideChannelPostReactions(peer: message.peers[message.id.peerId], enabled: ForkChatDiagnosticPreference.hideChannelPostReactions.isEnabled),
+              !message.isScheduledMessage,
               !chatInteraction.isLogInteraction, !entry.isFakeMessage, !chatInteraction.isPeerSavedMessages,
               let reactions = message.effectiveReactions(context.peerId, isTags: context.peerId == chatInteraction.peerId),
               !reactions.reactions.isEmpty, let available = context.reactions.available else { return nil }
