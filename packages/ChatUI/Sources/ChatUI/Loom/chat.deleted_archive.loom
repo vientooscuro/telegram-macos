@@ -7,7 +7,7 @@ meta analytics = "chat.deleted_archive"
 
 import deletedArchive
 
-state data = ["status": "blocked", "rows": [], "more": false, "remote": false] from deletedArchive.state()
+state data = ["status": "blocked", "rows": [], "more": false, "remote": false, "scanned": "0", "found": "0"] from deletedArchive.state()
 
 func statusText() = data.status == "blocked" ? l10n("Chat.DeletedArchive.Unavailable") :
     data.status == "setup" ? l10n("Chat.DeletedArchive.SetupRequired") :
@@ -28,13 +28,16 @@ Screen {
     Footer(l10n("Chat.DeletedArchive.Description"))
     SectionGap()
     if data.status != "blocked" {
+        if data.scanned != "0" {
+            Footer(l10n("Chat.DeletedArchive.Progress", data.scanned, data.found))
+        }
         if data.status == "loading" {
             Card {
                 Row(id: "cancelArchiveLoad") {
                     RowTitle(l10n("Chat.DeletedArchive.Cancel"), color: "accent")
                 }
             }
-        } else if data.remote && (data.status != "loaded" || data.more) {
+        } else if data.remote {
             Card {
                 Row(id: "loadArchivePage") {
                     RowTitle(data.more ? l10n("Chat.DeletedArchive.LoadMore") : l10n("Chat.DeletedArchive.Load"), color: "accent")

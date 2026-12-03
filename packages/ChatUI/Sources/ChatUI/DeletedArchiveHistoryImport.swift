@@ -6,6 +6,7 @@ import TelegramCore
 
 enum DeletedArchiveHistoryImport {
     enum MediaDisposition: Equatable {
+        case blocked
         case skip
         case attach
         case refresh
@@ -14,16 +15,28 @@ enum DeletedArchiveHistoryImport {
     static func restore(_ page: DocumentRelayArchivePage, into account: Account, recordId: AccountRecordId,
                         accountPeerId: PeerId, peerId: PeerId, contentSettings: ContentSettings,
                         isAllowed: @escaping () -> Bool) -> Signal<Bool, NoError> {
-        guard account.id == recordId, account.peerId == accountPeerId else { return .single(false) }
+        return restoreFoundCount(page, into: account, recordId: recordId, accountPeerId: accountPeerId, peerId: peerId,
+                            contentSettings: contentSettings, isAllowed: isAllowed) |> map { $0 != nil }
+    }
+
+    static func restoreFoundCount(_ page: DocumentRelayArchivePage, into account: Account, recordId: AccountRecordId,
+                             accountPeerId: PeerId, peerId: PeerId, contentSettings: ContentSettings,
+                             isAllowed: @escaping () -> Bool) -> Signal<Int?, NoError> {
+        guard account.id == recordId, account.peerId == accountPeerId else { return .single(nil) }
         return account.postbox.transaction { transaction in
             guard isAllowed(), (transaction.getState() as? AuthorizedAccountState)?.peerId == accountPeerId,
                   let peer = transaction.getPeer(peerId),
                   DeletedArchiveLoomLibrary.archivePeer(peer: peer, cachedData: transaction.getPeerCachedData(peerId: peerId),
                                                        accountPeerId: accountPeerId, contentSettings: contentSettings) != nil else {
-                return false
+                return nil
             }
 
             let restoredAt = Int32(clamping: Int64(Date().timeIntervalSince1970))
+            let found = page.messages.reduce(into: 0) { count, message in
+                guard !message.text.isEmpty || message.media != nil else { return }
+                let id = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: message.messageId)
+                if transaction.getMessage(id) == nil { count += 1 }
+            }
             let messages: [StoreMessage] = page.messages.compactMap { message in
                 guard !message.text.isEmpty else { return nil }
                 let id = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: message.messageId)
@@ -35,21 +48,21 @@ enum DeletedArchiveHistoryImport {
                                     attributes: [DeletedMessageAttribute(date: restoredAt, isSafeForMacHistory: true)], media: [])
             }
 
-            guard isAllowed() else { return false }
+            guard isAllowed() else { return nil }
             if !messages.isEmpty {
                 _ = transaction.addMessages(messages, location: .Random)
             }
-            return true
+            return found
         }
     }
 
     static func mediaDisposition(for messageId: Int32, resourceId: MediaResourceId, in account: Account,
                                  recordId: AccountRecordId, accountPeerId: PeerId, peerId: PeerId,
                                  contentSettings: ContentSettings, isAllowed: @escaping () -> Bool) -> Signal<MediaDisposition, NoError> {
-        guard account.id == recordId, account.peerId == accountPeerId else { return .single(.skip) }
+        guard account.id == recordId, account.peerId == accountPeerId else { return .single(.blocked) }
         return account.postbox.transaction { transaction in
             guard authorized(transaction, accountPeerId: accountPeerId, peerId: peerId, contentSettings: contentSettings, isAllowed: isAllowed) else {
-                return .skip
+                return .blocked
             }
             let id = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: messageId)
             guard let current = transaction.getMessage(id) else { return .attach }

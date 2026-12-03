@@ -89,6 +89,16 @@ extension ChatHistoryMediaModeTests {
             return transaction.getMessage(missingId) != nil
         })
         XCTAssertEqual(storedWhileCancelled, false)
+        XCTAssertEqual(archiveImportResult(DeletedArchiveHistoryImport.restoreFoundCount(page, into: account, recordId: account.id,
+            accountPeerId: account.peerId, peerId: peerId, contentSettings: .default, isAllowed: { true })), 1)
+        XCTAssertEqual(archiveImportResult(DeletedArchiveHistoryImport.restoreFoundCount(page, into: account, recordId: account.id,
+            accountPeerId: account.peerId, peerId: peerId, contentSettings: .default, isAllowed: { true })), 0)
+        let mediaOnly = DocumentRelayArchivePage(messages: [
+            .init(messageId: 14, text: "", senderId: 42, date: 101, outgoing: false,
+                  media: .init(kind: .photo, mimeType: "image/jpeg", size: 10, width: 64, height: 32)),
+        ], hasMore: false, nextOffset: 1)
+        XCTAssertEqual(archiveImportResult(DeletedArchiveHistoryImport.restoreFoundCount(mediaOnly, into: account, recordId: account.id,
+            accountPeerId: account.peerId, peerId: peerId, contentSettings: .default, isAllowed: { true })), 1)
         XCTAssertEqual(restore(into: account, allowed: true), true)
         XCTAssertEqual(restore(into: account, allowed: true), true)
 

@@ -1,4 +1,5 @@
 import DocumentXPC
+import CommonCrypto
 import Foundation
 import HiddenChats
 import InAppSettings
@@ -11,18 +12,112 @@ import TelegramCore
 import TelegramUtils
 
 enum DeletedArchiveLoomLibrary {
+    static func sourceIdentity(origin: URL, token: String) -> Data {
+        var bytes = Data(origin.absoluteString.utf8)
+        bytes.append(0)
+        bytes.append(contentsOf: token.utf8)
+        var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
+        bytes.withUnsafeBytes { buffer in
+            _ = CC_SHA256(buffer.baseAddress, CC_LONG(buffer.count), &digest)
+        }
+        return Data(digest)
+    }
+
+    static func needsCursorReset(previous: Data?, current: Data) -> Bool {
+        return previous != current
+    }
+
+    struct RunControl {
+        private(set) var running = false
+        private(set) var retries = 0
+        private(set) var pagesRead = 0
+
+        mutating func start() -> Bool {
+            guard !running else { return false }
+            running = true
+            retries = 0
+            pagesRead = 0
+            return true
+        }
+
+        mutating func cancel() {
+            running = false
+        }
+
+        mutating func retry() -> Bool {
+            guard running else { return false }
+            guard retries < 2 else {
+                running = false
+                return false
+            }
+            retries += 1
+            return true
+        }
+
+        mutating func accepted(hasMore: Bool) -> Bool {
+            guard running else { return false }
+            retries = 0
+            pagesRead += 1
+            running = hasMore && pagesRead < 50
+            return running
+        }
+    }
+
+    final class SessionStore<Key: Hashable, Item: AnyObject> {
+        private final class WeakItem {
+            weak var item: Item?
+            init(_ item: Item) { self.item = item }
+        }
+
+        private var items: [Key: Item] = [:]
+        private var idle: [Key: WeakItem] = [:]
+        private var offsets: [Key: Int] = [:]
+        private var sources: [Key: Data] = [:]
+
+        func source(for key: Key) -> Data? { sources[key] }
+
+        func offset(for key: Key) -> Int? {
+            let offset = offsets[key] ?? 0
+            return offset < 0 ? nil : offset
+        }
+
+        func item(for key: Key, create: () -> Item) -> Item {
+            if let item = items[key] { return item }
+            if let item = idle.removeValue(forKey: key)?.item {
+                items[key] = item
+                return item
+            }
+            let item = create()
+            items[key] = item
+            return item
+        }
+
+        func remove(_ key: Key, item: Item, offset: Int?, source: Data? = nil) {
+            guard items[key] === item else { return }
+            offsets[key] = offset ?? -1
+            sources[key] = source
+            idle[key] = WeakItem(item)
+            items.removeValue(forKey: key)
+        }
+    }
+
     struct Pagination {
         private(set) var messages: [DocumentRelayArchiveMessage] = []
-        private(set) var nextOffset: Int? = 0
-        private(set) var hasLoaded = false
+        private(set) var nextOffset: Int?
+        private(set) var hasLoaded: Bool
         private var seen = Set<Int32>()
+
+        init(offset: Int? = 0) {
+            nextOffset = offset
+            hasLoaded = offset != 0
+        }
 
         var hasMore: Bool {
             return hasLoaded && nextOffset != nil
         }
 
         mutating func append(_ page: DocumentRelayArchivePage) {
-            for message in page.messages where seen.insert(message.messageId).inserted {
+            for message in page.messages where messages.count < 200 && seen.insert(message.messageId).inserted {
                 messages.append(message)
             }
             hasLoaded = true
@@ -32,6 +127,12 @@ enum DeletedArchiveLoomLibrary {
         mutating func reset() {
             self = Pagination()
         }
+
+        mutating func reconcileSource(previous: Data?, current: Data) -> Bool {
+            guard DeletedArchiveLoomLibrary.needsCursorReset(previous: previous, current: current) else { return false }
+            reset()
+            return true
+        }
     }
 
     static func isAvailable(context: any AccountContextProtocol, peer: Peer, cachedData: CachedPeerData?) -> Bool {
@@ -39,8 +140,21 @@ enum DeletedArchiveLoomLibrary {
             && peer.restrictionText(context.contentSettings) == nil
     }
 
+    private struct SessionKey: Hashable {
+        let account: Int64
+        let peer: Int64
+    }
+
+    private static let sessions = SessionStore<SessionKey, Session>()
+
     static func make(context: any AccountContextProtocol, peerId: PeerId) -> LoomLibraries {
-        let session = Session(context: context, peerId: peerId)
+        precondition(Thread.isMainThread)
+        let key = SessionKey(account: context.account.id.int64, peer: peerId.toInt64())
+        let session = sessions.item(for: key) { Session(context: context, peerId: peerId, offset: sessions.offset(for: key), source: sessions.source(for: key)) }
+        session.onIdle = { [weak session] in
+            guard let session else { return }
+            sessions.remove(key, item: session, offset: session.nextOffset, source: session.source)
+        }
         let libraries = LoomLibraries([LoomTelegramLibraries.deletedArchive])
         libraries.implementSource("deletedArchive.state") { _, _, update in
             session.observe(update)
@@ -89,26 +203,38 @@ enum DeletedArchiveLoomLibrary {
     private final class Session {
         private let context: any AccountContextProtocol
         private let peerId: PeerId
-        private let state = ValuePromise<Value>(.record(["status": .string("blocked"), "rows": .list([]), "more": .bool(false), "remote": .bool(false)]), ignoreRepeated: true)
+        private let state = ValuePromise<Value>(.record(["status": .string("blocked"), "rows": .list([]), "more": .bool(false), "remote": .bool(false), "scanned": .string("0"), "found": .string("0")]), ignoreRepeated: true)
+        private let accessDisposable = MetaDisposable()
         private let historyImport = MetaDisposable()
         private let localHistoryImport = MetaDisposable()
         private let mediaQueue: DeletedArchiveRelayMediaQueue
+        var onIdle: (() -> Void)?
+        var nextOffset: Int? { pagination.nextOffset }
+        private(set) var source: Data?
+        private var observers = 0
         private var peer: DocumentRelayArchivePeer?
         private var available = false
         private var status = "blocked"
         private var localRecords: [MessageSavingRecord] = []
         private var request: DocumentCancellation?
         private var requestId: UUID?
-        private var pagination = Pagination()
+        private var pagination: Pagination
+        private var run = RunControl()
+        private var scanned = 0
+        private var found = 0
+        private var pageFound = 0
 
-        init(context: any AccountContextProtocol, peerId: PeerId) {
+        init(context: any AccountContextProtocol, peerId: PeerId, offset: Int?, source: Data?) {
             self.context = context
             self.peerId = peerId
+            self.pagination = Pagination(offset: offset ?? 0)
+            self.source = source
+            self.scanned = offset ?? 0
             self.mediaQueue = DeletedArchiveRelayMediaQueue(account: context.account, peerId: peerId)
+            observeAccess()
         }
 
-        func observe(_ update: @escaping (Value) -> Void) -> () -> Void {
-            let stateDisposable = state.get().start(next: update)
+        private func observeAccess() {
             let visibility = HiddenChatsContext.context(for: context.account).visibility
             let locked = ChatUIHooks.shared.appIsLocked() ?? .single(true)
             let activeAccount = context.sharedContext.activeAccounts
@@ -117,7 +243,7 @@ enum DeletedArchiveLoomLibrary {
             let peerView = context.account.postbox.peerView(id: peerId)
             let access = combineLatest(visibility, locked, activeAccount, peerView, FastSettings.showDeletedMessagesChanged, LocalDeletedMessagesJournal.shared.changes)
             |> deliverOnMainQueue
-            let accessDisposable = access.start(next: { [weak self] visibility, locked, activeAccount, view, enabled, _ in
+            accessDisposable.set(access.start(next: { [weak self] visibility, locked, activeAccount, view, enabled, _ in
                 guard let self else { return }
                 guard enabled, !locked, activeAccount == context.account.id, visibility.isVisible(peerId),
                       DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId),
@@ -126,10 +252,14 @@ enum DeletedArchiveLoomLibrary {
                     clear()
                     return
                 }
-                let wasBlocked = !available
+                var wasBlocked = !available
                 available = true
                 let relayPeer = DeletedArchiveLoomLibrary.archivePeer(peer: peer, cachedData: view.cachedData, accountPeerId: context.peerId, contentSettings: context.contentSettings)
-                if self.peer != relayPeer { mediaQueue.cancel() }
+                if self.peer != nil && self.peer != relayPeer {
+                    clear()
+                    available = true
+                    wasBlocked = true
+                }
                 self.peer = relayPeer
                 localRecords = LocalDeletedMessagesJournal.shared.records(account: context.peerId.toInt64(), peer: peerId.toInt64())
                 restoreLocal()
@@ -138,12 +268,22 @@ enum DeletedArchiveLoomLibrary {
                 } else {
                     publish(status: status)
                 }
-            })
+            }))
+        }
+
+        func observe(_ update: @escaping (Value) -> Void) -> () -> Void {
+            observers += 1
+            let disposable = state.get().start(next: update)
             return { [weak self] in
-                accessDisposable.dispose()
-                stateDisposable.dispose()
-                self?.clear()
+                disposable.dispose()
+                guard let self else { return }
+                self.observers -= 1
+                self.releaseIfIdle()
             }
+        }
+
+        private func releaseIfIdle() {
+            if observers == 0 && !run.running { onIdle?() }
         }
 
         private func restoreLocal() {
@@ -161,36 +301,59 @@ enum DeletedArchiveLoomLibrary {
         }
 
         func load() {
-            guard requestId == nil, let peer else { return }
+            if pagination.nextOffset == nil { resetPagination() }
+            guard requestId == nil, pagination.nextOffset != nil, run.start() else { return }
+            found = 0
+            pageFound = 0
+            loadPage()
+        }
+
+        private func loadPage() {
+            guard run.running, requestId == nil else { return }
+            guard let peer else {
+                run.cancel()
+                return
+            }
             guard DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId) else {
                 clear()
                 return
             }
-            guard let offset = pagination.nextOffset else { return }
             let accountPeerId = context.peerId
             let accountId = accountPeerId.id._internalGetInt64Value()
             let recordId = context.account.id
             let configuration: RelayArchiveConfiguration
             do {
                 guard let stored = try RelayArchiveKeychain.configuration(recordID: recordId.int64, userID: accountId) else {
+                    run.cancel()
                     mediaQueue.cancel()
-                    pagination.reset()
+                    resetPagination()
                     publish(status: "setup")
                     return
                 }
                 configuration = stored
             } catch {
+                run.cancel()
                 mediaQueue.cancel()
-                pagination.reset()
+                resetPagination()
                 publish(status: "setup")
                 return
             }
+
+            let source = DeletedArchiveLoomLibrary.sourceIdentity(origin: configuration.origin, token: configuration.token)
+            if pagination.reconcileSource(previous: self.source, current: source) {
+                scanned = 0
+                found = 0
+                pageFound = 0
+                self.source = source
+            }
+
+            guard let offset = pagination.nextOffset else { return }
 
             let id = UUID()
             requestId = id
             publish(status: "loading")
             let client = DeletedArchiveRelayClient(origin: configuration.origin)
-            request = client.fetchPage(token: configuration.token, accountId: accountId, peer: peer, limit: 50, offset: offset) { [weak self] result in
+            request = client.fetchPage(token: configuration.token, accountId: accountId, peer: peer, limit: 200, offset: offset) { [weak self] result in
                 guard let self, requestId == id, let request else { return }
                 guard self.peer != nil, DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId) else {
                     clear()
@@ -199,9 +362,10 @@ enum DeletedArchiveLoomLibrary {
                 if case let .success(page) = result {
                     let current = try? RelayArchiveKeychain.configuration(recordID: recordId.int64, userID: accountId)
                     guard current?.origin == configuration.origin, current?.token == configuration.token else {
+                        run.cancel()
                         stopRequest()
                         mediaQueue.cancel()
-                        pagination.reset()
+                        resetPagination()
                         publish(status: "setup")
                         return
                     }
@@ -215,19 +379,27 @@ enum DeletedArchiveLoomLibrary {
                 case .success:
                     break
                 case .failure(.unauthorized):
+                    run.cancel()
                     mediaQueue.cancel()
-                    pagination.reset()
+                    resetPagination()
                     publish(status: "unauthorized")
                 case .failure(.invalidConfiguration):
+                    run.cancel()
                     mediaQueue.cancel()
-                    pagination.reset()
+                    resetPagination()
                     publish(status: "setup")
                 case .failure(.serverStatus(409)):
+                    run.cancel()
                     mediaQueue.cancel()
-                    pagination.reset()
+                    resetPagination()
                     publish(status: "failed")
                 case .failure:
-                    publish(status: "failed")
+                    if run.retry() {
+                        DispatchQueue.main.async { [weak self] in self?.loadPage() }
+                    } else {
+                        run.cancel()
+                        publish(status: "failed")
+                    }
                 }
             }
         }
@@ -237,20 +409,18 @@ enum DeletedArchiveLoomLibrary {
                              configuration: RelayArchiveConfiguration, relayPeer: DocumentRelayArchivePeer) {
             let visibility = HiddenChatsContext.context(for: context.account)
             let peerId = self.peerId
-            let importSignal = DeletedArchiveHistoryImport.restore(page, into: context.account, recordId: recordId, accountPeerId: accountPeerId,
+            let importSignal = DeletedArchiveHistoryImport.restoreFoundCount(page, into: context.account, recordId: recordId, accountPeerId: accountPeerId,
                 peerId: peerId, contentSettings: context.contentSettings, isAllowed: {
                     guard !request.isCancelled, FastSettings.showDeletedMessages, let current = visibility.currentIfLoaded else { return false }
                     return current.isVisible(peerId)
                 })
-            historyImport.set((importSignal |> deliverOnMainQueue).start(next: { [weak self] accepted in
+            historyImport.set((importSignal |> deliverOnMainQueue).start(next: { [weak self] restoredCount in
                 guard let self, self.requestId == requestId else { return }
-                guard accepted, peer != nil, DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId) else {
+                guard let restoredCount, peer != nil, DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId) else {
                     clear()
                     return
                 }
-                stopRequest()
-                pagination.append(page)
-                publish(status: "loaded")
+                pageFound = max(pageFound, restoredCount)
                 mediaQueue.enqueue(page, client: client, token: configuration.token, relayPeer: relayPeer,
                                    contentSettings: context.contentSettings, authorize: { [weak self] in
                     guard let self, self.peer == relayPeer, context.account.id == recordId, context.peerId == accountPeerId,
@@ -260,13 +430,40 @@ enum DeletedArchiveLoomLibrary {
                     return current?.origin == configuration.origin && current?.token == configuration.token
                 }, isAllowed: { [context] in
                     return DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId)
+                }, completion: { [weak self] success in
+                    guard let self, self.requestId == requestId, self.run.running else { return }
+                    guard DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId) else {
+                        self.clear()
+                        return
+                    }
+                    self.stopRequest()
+                    guard success else {
+                        if self.run.retry() {
+                            DispatchQueue.main.async { [weak self] in self?.loadPage() }
+                        } else {
+                            self.publish(status: "failed")
+                        }
+                        return
+                    }
+                    self.pagination.append(page)
+                    self.scanned = page.nextOffset
+                    self.found += self.pageFound
+                    self.pageFound = 0
+                    if self.run.accepted(hasMore: self.pagination.nextOffset != nil) {
+                        self.publish(status: "loading")
+                        DispatchQueue.main.async { [weak self] in self?.loadPage() }
+                    } else {
+                        self.publish(status: "loaded")
+                    }
                 })
             }))
         }
 
         func cancel() {
+            let wasRunning = run.running
+            run.cancel()
             mediaQueue.cancel()
-            guard requestId != nil else { return }
+            guard wasRunning || requestId != nil else { return }
             stopRequest()
             publish(status: pagination.hasLoaded ? "loaded" : "idle")
         }
@@ -279,14 +476,22 @@ enum DeletedArchiveLoomLibrary {
         }
 
         private func clear() {
+            run.cancel()
             peer = nil
             available = false
             localRecords = []
             localHistoryImport.set(nil)
             mediaQueue.cancel()
             stopRequest()
-            pagination.reset()
+            resetPagination()
             publish(status: "blocked")
+        }
+
+        private func resetPagination() {
+            pagination.reset()
+            scanned = 0
+            found = 0
+            pageFound = 0
         }
 
         private func publish(status: String) {
@@ -307,7 +512,16 @@ enum DeletedArchiveLoomLibrary {
                     "text": .string(message.text.isEmpty && message.media != nil ? L.voiceOver.chatFile : message.text),
                 ])
             }
-            state.set(.record(["status": .string(status), "rows": .list(localRows + remoteRows), "more": .bool(pagination.hasMore), "remote": .bool(peer != nil)]))
+            state.set(.record(["status": .string(status), "rows": .list(localRows + remoteRows), "more": .bool(pagination.hasMore), "remote": .bool(peer != nil), "scanned": .string(String(scanned)), "found": .string(String(found))]))
+            releaseIfIdle()
+        }
+
+        deinit {
+            accessDisposable.dispose()
+            historyImport.dispose()
+            localHistoryImport.dispose()
+            request?.cancel()
+            mediaQueue.cancel()
         }
     }
 }

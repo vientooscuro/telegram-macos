@@ -5,6 +5,21 @@ import SwiftSignalKit
 import TelegramCore
 
 final class DeletedArchiveRelayMediaQueue {
+    struct Batch {
+        private(set) var pending: Set<Int32>
+        private(set) var succeeded = true
+
+        init(ids: Set<Int32>) {
+            pending = ids
+        }
+
+        mutating func finish(id: Int32, success: Bool) -> Bool? {
+            guard pending.remove(id) != nil else { return nil }
+            succeeded = succeeded && success
+            return pending.isEmpty ? succeeded : nil
+        }
+    }
+
     private struct Job {
         let message: DocumentRelayArchiveMessage
         let descriptor: DocumentRelayArchiveMedia
@@ -19,6 +34,7 @@ final class DeletedArchiveRelayMediaQueue {
     private struct Active {
         let cancellation: Atomic<Bool>
         let work: MetaDisposable
+        var succeeded = false
     }
 
     private let account: Account
@@ -26,6 +42,8 @@ final class DeletedArchiveRelayMediaQueue {
     private var waiting: [Job] = []
     private var known = Set<Int32>()
     private var active: [Int32: Active] = [:]
+    private var batch: Batch?
+    private var completion: ((Bool) -> Void)?
 
     init(account: Account, peerId: PeerId) {
         self.account = account
@@ -33,16 +51,28 @@ final class DeletedArchiveRelayMediaQueue {
     }
 
     func enqueue(_ page: DocumentRelayArchivePage, client: DeletedArchiveRelayClient, token: String, relayPeer: DocumentRelayArchivePeer,
-                 contentSettings: ContentSettings, authorize: @escaping () -> Bool, isAllowed: @escaping () -> Bool) {
+                 contentSettings: ContentSettings, authorize: @escaping () -> Bool, isAllowed: @escaping () -> Bool,
+                 completion: @escaping (Bool) -> Void) {
+        precondition(batch == nil)
         for message in page.messages {
             guard let descriptor = message.media, known.insert(message.messageId).inserted else { continue }
             waiting.append(Job(message: message, descriptor: descriptor, client: client, token: token, relayPeer: relayPeer,
                                contentSettings: contentSettings, authorize: authorize, isAllowed: isAllowed))
         }
+        batch = Batch(ids: known)
+        self.completion = completion
+        if known.isEmpty {
+            batch = nil
+            self.completion = nil
+            DispatchQueue.main.async { completion(true) }
+            return
+        }
         pump()
     }
 
     func cancel() {
+        batch = nil
+        completion = nil
         waiting.removeAll()
         known.removeAll()
         let work = active.values
@@ -59,18 +89,32 @@ final class DeletedArchiveRelayMediaQueue {
             let id = job.message.messageId
             guard job.authorize() else {
                 known.remove(id)
+                finish(id: id, success: false)
                 continue
             }
             let cancellation = Atomic(value: false)
             let work = MetaDisposable()
             active[id] = Active(cancellation: cancellation, work: work)
-            work.set(run(job, cancellation: cancellation).start(completed: { [weak self] in
+            work.set(run(job, cancellation: cancellation).start(next: { [weak self] success in
+                guard self?.active[id]?.work === work else { return }
+                self?.active[id]?.succeeded = success
+            }, completed: { [weak self] in
                 guard let self, self.active[id]?.work === work else { return }
+                let succeeded = self.active[id]?.succeeded == true
                 self.active.removeValue(forKey: id)
                 self.known.remove(id)
+                self.finish(id: id, success: succeeded)
                 DispatchQueue.main.async { [weak self] in self?.pump() }
             }))
         }
+    }
+
+    private func finish(id: Int32, success: Bool) {
+        guard let result = batch?.finish(id: id, success: success) else { return }
+        batch = nil
+        let callback = completion
+        completion = nil
+        DispatchQueue.main.async { callback?(result) }
     }
 
     private func run(_ job: Job, cancellation: Atomic<Bool>) -> Signal<Bool, NoError> {
@@ -98,7 +142,9 @@ final class DeletedArchiveRelayMediaQueue {
         }
         return (check()
         |> mapToSignal { disposition -> Signal<Bool, NoError> in
-            guard disposition != .skip, permitted(), job.authorize() else { return .single(false) }
+            guard permitted(), job.authorize() else { return .single(false) }
+            if disposition == .blocked { return .single(false) }
+            if disposition == .skip { return .single(true) }
             return (RemoteDeletedArchiveMedia.isStored(resource, in: account) |> deliverOnMainQueue)
             |> mapToSignal { stored -> Signal<Bool, NoError> in
                 guard permitted(), job.authorize() else { return .single(false) }
@@ -114,7 +160,9 @@ final class DeletedArchiveRelayMediaQueue {
                 return download |> mapToSignal { file -> Signal<Bool, NoError> in
                     guard let file, permitted(), job.authorize() else { return .single(false) }
                     return check() |> mapToSignal { current -> Signal<Bool, NoError> in
-                        guard current != .skip, permitted(), job.authorize() else { return .single(false) }
+                        guard permitted(), job.authorize() else { return .single(false) }
+                        if current == .blocked { return .single(false) }
+                        if current == .skip { return .single(true) }
                         return (RemoteDeletedArchiveMedia.prepare(file: file, descriptor: descriptor, resource: resource, account: account, isAllowed: permitted)
                         |> deliverOnMainQueue)
                         |> mapToSignal { item -> Signal<Bool, NoError> in

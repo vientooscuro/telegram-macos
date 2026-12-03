@@ -35,6 +35,123 @@ final class DeletedArchivePaginationTests: XCTestCase {
         XCTAssertEqual(pagination.messages.map(\.messageId), [17])
     }
 
+    func testPagesKeepCursorWhileBoundingVisibleRows() {
+        var pagination = DeletedArchiveLoomLibrary.Pagination()
+        pagination.append(.init(messages: (1...200).map { message(Int32($0)) }, hasMore: true, nextOffset: 200))
+        pagination.append(.init(messages: (201...400).map { message(Int32($0)) }, hasMore: true, nextOffset: 400))
+        XCTAssertEqual(pagination.messages.count, 200)
+        XCTAssertEqual(pagination.nextOffset, 400)
+        pagination.append(.init(messages: [], hasMore: false, nextOffset: 400))
+        XCTAssertFalse(pagination.hasMore)
+    }
+
+    func testRetriesResetAfterSuccessAndStopAfterLimit() {
+        var run = DeletedArchiveLoomLibrary.RunControl()
+        XCTAssertTrue(run.start())
+        XCTAssertTrue(run.retry())
+        XCTAssertTrue(run.retry())
+        XCTAssertTrue(run.accepted(hasMore: true))
+        XCTAssertEqual(run.retries, 0)
+        XCTAssertTrue(run.retry())
+        XCTAssertTrue(run.retry())
+        XCTAssertFalse(run.retry())
+        XCTAssertFalse(run.running)
+    }
+
+    func testCancellationStopsPendingContinuationAndAllowsRestart() {
+        var run = DeletedArchiveLoomLibrary.RunControl()
+        XCTAssertTrue(run.start())
+        XCTAssertFalse(run.start())
+        run.cancel()
+        XCTAssertFalse(run.retry())
+        XCTAssertFalse(run.accepted(hasMore: true))
+        XCTAssertTrue(run.start())
+        for _ in 0..<49 { XCTAssertTrue(run.accepted(hasMore: true)) }
+        XCTAssertFalse(run.accepted(hasMore: true))
+        XCTAssertTrue(run.start())
+        XCTAssertTrue(run.accepted(hasMore: true))
+        XCTAssertFalse(run.accepted(hasMore: false))
+    }
+
+    func testReopeningSharesRunAndOtherAccountsAndPeersAreIndependent() {
+        final class RunBox { var run = DeletedArchiveLoomLibrary.RunControl() }
+        struct Key: Hashable { let account: Int; let peer: Int }
+        let store = DeletedArchiveLoomLibrary.SessionStore<Key, RunBox>()
+        let key = Key(account: 1, peer: 2)
+        let first = store.item(for: key) { RunBox() }
+        XCTAssertTrue(first.run.start())
+        let reopened = store.item(for: key) { XCTFail("Reopening recreated the run"); return RunBox() }
+        XCTAssertTrue(first === reopened)
+        XCTAssertTrue(reopened.run.running)
+        let otherAccount = store.item(for: Key(account: 2, peer: 2)) { RunBox() }
+        let otherPeer = store.item(for: Key(account: 1, peer: 3)) { RunBox() }
+        XCTAssertTrue(otherAccount.run.start())
+        XCTAssertTrue(otherPeer.run.start())
+        reopened.run.cancel()
+        XCTAssertTrue(otherAccount.run.running)
+        XCTAssertTrue(otherPeer.run.running)
+        store.remove(key, item: first, offset: 0)
+        let stillRetained = store.item(for: key) { XCTFail("Live screen lost its run"); return RunBox() }
+        XCTAssertTrue(stillRetained === first)
+    }
+
+    func testIncompleteOrFailedMediaDoesNotAdvancePage() {
+        var pagination = DeletedArchiveLoomLibrary.Pagination()
+        let page = DocumentRelayArchivePage(messages: [], hasMore: true, nextOffset: 200)
+        var cancelled = DeletedArchiveRelayMediaQueue.Batch(ids: [1, 2])
+        XCTAssertNil(cancelled.finish(id: 1, success: true))
+        XCTAssertEqual(pagination.nextOffset, 0)
+        var retried = DeletedArchiveRelayMediaQueue.Batch(ids: [1, 2])
+        XCTAssertNil(retried.finish(id: 1, success: true))
+        XCTAssertEqual(retried.finish(id: 2, success: false), false)
+        XCTAssertEqual(pagination.nextOffset, 0)
+        var completed = DeletedArchiveRelayMediaQueue.Batch(ids: [1, 2])
+        XCTAssertNil(completed.finish(id: 2, success: true))
+        if completed.finish(id: 1, success: true) == true { pagination.append(page) }
+        XCTAssertEqual(pagination.nextOffset, 200)
+    }
+
+    func testEvictingIdleSessionPreservesCursorWithoutRetainingIt() {
+        final class Item {}
+        let store = DeletedArchiveLoomLibrary.SessionStore<Int, Item>()
+        var item: Item? = store.item(for: 1) { Item() }
+        weak var weakItem = item
+        store.remove(1, item: item!, offset: 200)
+        item = nil
+        XCTAssertNil(weakItem)
+        XCTAssertEqual(store.offset(for: 1), 200)
+        let replacement = store.item(for: 1) { Item() }
+        XCTAssertNotNil(replacement)
+        XCTAssertEqual(DeletedArchiveLoomLibrary.Pagination(offset: store.offset(for: 1)).nextOffset, 200)
+    }
+
+    func testFinishedSessionReopensAtStartForRefresh() {
+        final class Item {}
+        let store = DeletedArchiveLoomLibrary.SessionStore<Int, Item>()
+        let item = store.item(for: 1) { Item() }
+        store.remove(1, item: item, offset: nil)
+        var pagination = DeletedArchiveLoomLibrary.Pagination(offset: store.offset(for: 1) ?? 0)
+        XCTAssertEqual(pagination.nextOffset, 0)
+        pagination.append(.init(messages: [message(12)], hasMore: false, nextOffset: 1))
+        XCTAssertEqual(pagination.messages.map(\.messageId), [12])
+    }
+
+    func testSourceChangesInvalidateCursorWithoutKeepingToken() {
+        let first = DeletedArchiveLoomLibrary.sourceIdentity(origin: URL(string: "https://one.invalid")!, token: "fixture-a")
+        let same = DeletedArchiveLoomLibrary.sourceIdentity(origin: URL(string: "https://one.invalid")!, token: "fixture-a")
+        let otherOrigin = DeletedArchiveLoomLibrary.sourceIdentity(origin: URL(string: "https://two.invalid")!, token: "fixture-a")
+        let otherToken = DeletedArchiveLoomLibrary.sourceIdentity(origin: URL(string: "https://one.invalid")!, token: "fixture-b")
+        XCTAssertFalse(DeletedArchiveLoomLibrary.needsCursorReset(previous: first, current: same))
+        XCTAssertTrue(DeletedArchiveLoomLibrary.needsCursorReset(previous: first, current: otherOrigin))
+        XCTAssertTrue(DeletedArchiveLoomLibrary.needsCursorReset(previous: first, current: otherToken))
+        XCTAssertNil(first.range(of: Data("fixture-a".utf8)))
+        var pagination = DeletedArchiveLoomLibrary.Pagination(offset: 200)
+        XCTAssertFalse(pagination.reconcileSource(previous: first, current: same))
+        XCTAssertEqual(pagination.nextOffset, 200)
+        XCTAssertTrue(pagination.reconcileSource(previous: first, current: otherOrigin))
+        XCTAssertEqual(pagination.nextOffset, 0)
+    }
+
     private func message(_ id: Int32) -> DocumentRelayArchiveMessage {
         return .init(messageId: id, text: "Fixture", senderId: nil, date: id + 1, outgoing: false)
     }

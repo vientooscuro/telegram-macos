@@ -318,6 +318,7 @@ enum L {
         static var deletedArchiveFailed: String { Localization.translate(key: "Chat.DeletedArchive.Failed", hash: 0x18062ad5ba1e159e) }
         static var deletedArchiveLoad: String { Localization.translate(key: "Chat.DeletedArchive.Load", hash: 0x65a9f436e04c79d2) }
         static var deletedArchiveLoadMore: String { Localization.translate(key: "Chat.DeletedArchive.LoadMore", hash: 0x8e91b67b0acd564f) }
+        static func deletedArchiveProgress(_ p1: String, _ p2: String) -> String { Localization.translate(key: "Chat.DeletedArchive.Progress", hash: 0x39ed3689afe33b01, [p1, p2]) }
         static var deletedArchiveSetupRequired: String { Localization.translate(key: "Chat.DeletedArchive.SetupRequired", hash: 0x798529e7f9f23b7a) }
         static var deletedArchiveTitle: String { Localization.translate(key: "Chat.DeletedArchive.Title", hash: 0xc68b4ea39298c4a0) }
         static var deletedArchiveUnauthorized: String { Localization.translate(key: "Chat.DeletedArchive.Unauthorized", hash: 0x230a457655c169b6) }
