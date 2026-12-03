@@ -11215,17 +11215,7 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
         
         _ = chatInteraction.bottomInset.swap(ChatHistoryBottomRowItem.bottomInset(showsInput: ChatControllerView.showsInput(in: mode), inputOverlayHeight: 0))
                 
-        var loadsAdMessages = chatLocation.peerId.namespace == Namespaces.Peer.CloudChannel || chatLocation.peerId.namespace == Namespaces.Peer.CloudUser
-        #if DEBUG
-        if ChatReadOnlyLab.isEnabled {
-            loadsAdMessages = false
-        }
-        #endif
-        if loadsAdMessages, mode == .history {
-            self.adMessages = .init(context: context, height: sizeValue.get() |> map { $0 .height}, peerId: chatLocation.peerId)
-        } else {
-            self.adMessages = nil
-        }
+        self.adMessages = nil
         
         
        
