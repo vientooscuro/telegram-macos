@@ -11,7 +11,31 @@ final class DocumentStickerIndexTests: XCTestCase {
         XCTAssertEqual(decoded.records.first?.fileId.id, 17)
         XCTAssertEqual(decoded.records.first?.captionPrimary, "Спящий кот")
         XCTAssertEqual(decoded.records.first?.tags, ["кот", "сон", "усталость"])
+        XCTAssertEqual(decoded.records.first?.hasText, false)
+        XCTAssertEqual(decoded.records.first?.timestamp, 12)
         XCTAssertEqual(decoded.vectors, vector(1))
+    }
+
+    func testReadsLegacyIndexWithoutOptionalMetadata() throws {
+        let metadata = Data("""
+        {"version":1,"dimension":1,"modelRevision":1,"rowCount":1,"records":[{"fileId":{"namespace":5,"id":17},"captionPrimary":"cat","captionEnglish":"cat","tags":[],"revision":1,"primaryRow":0,"englishRow":-1}]}
+        """.utf8)
+        let input = try XCTUnwrap(DocumentStickerIndexWire.request(metadata: metadata, vectors: vector(1)))
+        let reply = try XCTUnwrap(DocumentNativeParser.parse(data: input, kind: DocumentNativeKind.stickerIndex.rawValue, surface: nil))
+        let decoded = try XCTUnwrap(DocumentWire.decode(DocumentStickerIndex.self, data: reply))
+        XCTAssertNil(decoded.records.first?.hasText)
+        XCTAssertNil(decoded.records.first?.timestamp)
+    }
+
+    func testIgnoresMalformedLegacyOptionalFields() throws {
+        let metadata = Data("""
+        {"version":1,"dimension":1,"modelRevision":1,"rowCount":1,"records":[{"fileId":{"namespace":5,"id":17},"captionPrimary":"cat","captionEnglish":"cat","tags":[],"hasText":{},"timestamp":2147483648,"revision":1,"primaryRow":0,"englishRow":-1}]}
+        """.utf8)
+        let input = try XCTUnwrap(DocumentStickerIndexWire.request(metadata: metadata, vectors: vector(1)))
+        let reply = try XCTUnwrap(DocumentNativeParser.parse(data: input, kind: DocumentNativeKind.stickerIndex.rawValue, surface: nil))
+        let decoded = try XCTUnwrap(DocumentWire.decode(DocumentStickerIndex.self, data: reply))
+        XCTAssertNil(decoded.records.first?.hasText)
+        XCTAssertNil(decoded.records.first?.timestamp)
     }
 
     func testRejectsOutOfRangeTruncatedAndNonFiniteVectors() {

@@ -11,9 +11,24 @@ public struct DocumentStickerIndex: Codable {
         public let captionPrimary: String
         public let captionEnglish: String
         public let tags: [String]
+        public let hasText: Bool?
         public let revision: Int32
+        public let timestamp: Int32?
         public let primaryRow: Int32
         public let englishRow: Int32
+
+        public init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            fileId = try values.decode(FileID.self, forKey: .fileId)
+            captionPrimary = try values.decode(String.self, forKey: .captionPrimary)
+            captionEnglish = try values.decode(String.self, forKey: .captionEnglish)
+            tags = try values.decode([String].self, forKey: .tags)
+            hasText = try? values.decode(Bool.self, forKey: .hasText)
+            revision = try values.decode(Int32.self, forKey: .revision)
+            timestamp = try? values.decode(Int32.self, forKey: .timestamp)
+            primaryRow = try values.decode(Int32.self, forKey: .primaryRow)
+            englishRow = try values.decode(Int32.self, forKey: .englishRow)
+        }
     }
 
     public let dimension: Int32
