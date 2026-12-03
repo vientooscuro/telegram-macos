@@ -21,19 +21,19 @@ final class LocalDeletedMessagesJournalTests: XCTestCase {
         journal.append(record("b", account: 2, text: "other"))
         journal.updateMediaPath(account: 1, peer: 9, namespace: 0, message: 7, path: "/archive/photo")
         journal.flush()
-        XCTAssertEqual(journal.records(account: 1, peer: 9).first?.mediaPath, "/archive/photo")
-        XCTAssertNil(journal.records(account: 2, peer: 9).first?.mediaPath)
-        XCTAssertTrue(journal.records(account: 1, peer: 10).isEmpty)
+        XCTAssertEqual(try journal.records(account: 1, peer: 9).get().first?.mediaPath, "/archive/photo")
+        XCTAssertNil(try journal.records(account: 2, peer: 9).get().first?.mediaPath)
+        XCTAssertTrue(try journal.records(account: 1, peer: 10).get().isEmpty)
 
         let reopened = LocalDeletedMessagesJournal()
         reopened.start(in: directory)
-        XCTAssertEqual(reopened.records(account: 1, peer: 9).first?.mediaPath, "/archive/photo")
+        XCTAssertEqual(try reopened.records(account: 1, peer: 9).get().first?.mediaPath, "/archive/photo")
         reopened.append(record("duplicate", account: 1, text: "photo"))
         reopened.updateMediaPath(account: 3, peer: 9, namespace: 0, message: 7, path: "/archive/early")
         reopened.append(record("c", account: 3, text: "early"))
         reopened.flush()
-        XCTAssertEqual(reopened.records(account: 1, peer: 9).count, 1)
-        XCTAssertEqual(reopened.records(account: 3, peer: 9).first?.mediaPath, "/archive/early")
+        XCTAssertEqual(try reopened.records(account: 1, peer: 9).get().count, 1)
+        XCTAssertEqual(try reopened.records(account: 3, peer: 9).get().first?.mediaPath, "/archive/early")
     }
 
     func testRebuildsAvailablePhotoAndGenericFile() throws {

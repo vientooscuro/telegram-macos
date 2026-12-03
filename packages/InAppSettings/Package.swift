@@ -34,6 +34,7 @@ let package = Package(
                            .product(name: "Strings", package: "Strings", condition: nil),
                            .product(name: "Localization", package: "Localization", condition: nil),
                            .product(name: "ObjcUtils", package: "ObjcUtils", condition: nil),
-                           .product(name: "TelegramCore", package: "TelegramCore", condition: nil)]),
+                           .product(name: "TelegramCore", package: "TelegramCore", condition: nil)],
+            linkerSettings: [.linkedLibrary("sqlite3")]),
     ]
 )

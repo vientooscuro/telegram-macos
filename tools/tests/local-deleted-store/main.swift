@@ -1,0 +1,171 @@
+import Foundation
+import SQLite3
+import TelegramCore
+
+enum TestFailure: Error { case failed }
+func check(_ condition: @autoclosure () throws -> Bool) throws {
+    guard try condition() else { throw TestFailure.failed }
+}
+let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+defer { try? FileManager.default.removeItem(at: directory) }
+let legacy = directory.appendingPathComponent("message-deleted-history-v1.json")
+let first = MessageSavingRecord(id: "a", accountPeerId: 1, peerId: 3, messageId: 1, date: 1, text: "")
+let duplicate = MessageSavingRecord(id: "b", accountPeerId: 1, peerId: 3, messageId: 1, date: 1, text: "", mediaPath: "media")
+let other = MessageSavingRecord(id: "c", accountPeerId: 2, peerId: 3, messageId: 1, date: 1, text: "other")
+let original = try JSONEncoder().encode([first, duplicate, other])
+try original.write(to: legacy)
+do {
+    let store = try LocalDeletedMessagesDatabase(directory: directory)
+    try check(store.preview(account: 1, peer: 3, limit: 20).first?.mediaPath == "media")
+    try check(store.preview(account: 2, peer: 3, limit: 20).count == 1)
+    try check(store.updateMediaPath(account: 1, peer: 3, namespace: 0, message: 2, path: "early") == false)
+    for index in 2...5102 {
+        _ = try store.append(.init(id: "\(index)", accountPeerId: 1, peerId: 3, messageId: Int32(index), date: Int32(index), text: "value \(index)"))
+    }
+    try check(store.preview(account: 1, peer: 3, limit: 20).count == 20)
+    var cursor: Int64?
+    var count = 0
+    repeat {
+        let page = try store.page(account: 1, peer: 3, after: cursor ?? 0, limit: 200)
+        count += page.records.count
+        cursor = page.nextCursor
+    } while cursor != nil
+    try check(count == 5102)
+    let initial = try store.page(account: 1, peer: 3, after: 0, limit: 4)
+    _ = try store.append(.init(id: "new-version", accountPeerId: 1, peerId: 3, messageId: 1, date: 1, text: "latest"))
+    _ = try store.append(.init(id: "new-message", accountPeerId: 1, peerId: 3, messageId: 6000, date: 6000, text: "new"))
+    var snapshotCount = initial.records.count
+    var snapshotCursor = initial.nextCursor
+    while let value = snapshotCursor {
+        let next = try store.page(account: 1, peer: 3, after: value, through: initial.through, limit: 200)
+        try check(!next.records.contains(where: { $0.messageId == 6000 }))
+        snapshotCount += next.records.count
+        snapshotCursor = next.nextCursor
+    }
+    try check(snapshotCount == 5102)
+    var latestCursor: Int64?
+    var latestCount = 0
+    var versions = [String]()
+    repeat {
+        let next = try store.page(account: 1, peer: 3, after: latestCursor ?? 0, limit: 200)
+        versions += next.records.filter { $0.messageId == 1 }.map(\.text)
+        latestCount += next.records.count
+        latestCursor = next.nextCursor
+    } while latestCursor != nil
+    try check(latestCount == 5103 && versions == ["latest"])
+    let page = try store.page(account: 1, peer: 3, after: 0, limit: 4)
+    try check(page.records.first(where: { $0.messageId == 2 })?.mediaPath == "early")
+    try check(try Data(contentsOf: legacy) == original)
+    let legacyNew = MessageSavingRecord(id: "legacy-new", accountPeerId: 2, peerId: 3, messageId: 2, date: 2, text: "legacy new")
+    let newLegacy = try JSONEncoder().encode([first, duplicate, other, legacyNew])
+    try newLegacy.write(to: legacy, options: .atomic)
+    try check(store.refreshLegacy())
+    try check(!store.refreshLegacy())
+    try check(store.preview(account: 2, peer: 3, limit: 20).count == 2)
+    let staleLegacy = try JSONEncoder().encode([first])
+    try staleLegacy.write(to: legacy, options: .atomic)
+    store.afterLegacyRead = { try newLegacy.write(to: legacy, options: .atomic) }
+    do {
+        _ = try store.refreshLegacy()
+        throw TestFailure.failed
+    } catch is TestFailure { throw TestFailure.failed } catch {}
+    store.afterLegacyRead = nil
+    _ = try store.refreshLegacy()
+    try check(store.preview(account: 2, peer: 3, limit: 20).count == 2)
+    try check(try Data(contentsOf: legacy) == newLegacy)
+    let a1 = MessageSavingRecord(id: "event-a1", accountPeerId: 3, peerId: 3, messageId: 20, date: 10, text: "A")
+    let b = MessageSavingRecord(id: "event-b", accountPeerId: 3, peerId: 3, messageId: 20, date: 10, text: "B")
+    let a2 = MessageSavingRecord(id: "event-a2", accountPeerId: 3, peerId: 3, messageId: 20, date: 10, text: "A")
+    try check(store.append(a1))
+    try check(store.updateMediaPath(account: 3, peer: 3, namespace: 0, message: 20, path: "saved-media"))
+    try check(store.append(b))
+    try check(store.append(a2))
+    try check(!store.append(a2))
+    let latest = try store.page(account: 3, peer: 3, after: 0, limit: 2)
+    try check(latest.records.count == 1 && latest.records[0].id == "event-a2")
+    try check(latest.records[0].mediaPath == "saved-media")
+    let snapshot = try JSONEncoder().encode([first, duplicate, other, legacyNew, a1, b, a2])
+    try snapshot.write(to: legacy, options: .atomic)
+    _ = try store.refreshLegacy()
+    let replayed = try store.page(account: 3, peer: 3, after: 0, limit: 2)
+    try check(replayed.records.count == 1 && replayed.records[0].id == "event-a2")
+    try check(replayed.sequences == latest.sequences && replayed.databaseId == latest.databaseId)
+}
+do {
+    let store = try LocalDeletedMessagesDatabase(directory: directory)
+    try check(store.preview(account: 1, peer: 3, limit: 1).first?.messageId == 6000)
+    try check(store.page(account: 1, peer: 3, after: 0, limit: 10).records.count == 10)
+}
+let bad = directory.appendingPathComponent("bad")
+try FileManager.default.createDirectory(at: bad, withIntermediateDirectories: true)
+let corrupt = bad.appendingPathComponent("message-deleted-history-v1.json")
+try Data("invalid".utf8).write(to: corrupt)
+do {
+    _ = try LocalDeletedMessagesDatabase(directory: bad)
+    throw TestFailure.failed
+} catch is DecodingError {}
+try check(try Data(contentsOf: corrupt) == Data("invalid".utf8))
+let previousDirectory = directory.appendingPathComponent("previous")
+try FileManager.default.createDirectory(at: previousDirectory, withIntermediateDirectories: true)
+var previousDatabase: OpaquePointer?
+let previousPath = previousDirectory.appendingPathComponent("message-deleted-history-v2.sqlite3").path
+try check(sqlite3_open(previousPath, &previousDatabase) == SQLITE_OK)
+try check(sqlite3_exec(previousDatabase, "create table records (account integer not null, peer integer not null, namespace integer not null, message integer not null, text blob not null, date integer not null, payload blob not null, media text, unique(account, peer, namespace, message, text))", nil, nil, nil) == SQLITE_OK)
+var insert: OpaquePointer?
+try check(sqlite3_prepare_v2(previousDatabase, "insert into records values (1,3,0,1,?,1,?,?)", -1, &insert, nil) == SQLITE_OK)
+let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+try check(sqlite3_bind_zeroblob(insert, 1, 0) == SQLITE_OK)
+let v2record = MessageSavingRecord(id: "v2-B", accountPeerId: 1, peerId: 3, messageId: 1, date: 1, text: "B", savedAt: 200)
+let encodedFirst = try JSONEncoder().encode(v2record)
+try check(encodedFirst.withUnsafeBytes { sqlite3_bind_blob(insert, 2, $0.baseAddress, Int32($0.count), transient) } == SQLITE_OK)
+try check(sqlite3_bind_text(insert, 3, "old-media", -1, transient) == SQLITE_OK)
+try check(sqlite3_step(insert) == SQLITE_DONE)
+sqlite3_finalize(insert)
+try check(sqlite3_close(previousDatabase) == SQLITE_OK)
+let oldLegacy = MessageSavingRecord(id: "legacy-A", accountPeerId: 1, peerId: 3, messageId: 1, date: 1, text: "A", savedAt: 100, mediaPath: "older-media")
+let previousLegacy = previousDirectory.appendingPathComponent("message-deleted-history-v1.json")
+let previousLegacyData = try JSONEncoder().encode([oldLegacy])
+try previousLegacyData.write(to: previousLegacy, options: .atomic)
+do {
+    let migrated = try LocalDeletedMessagesDatabase(directory: previousDirectory)
+    let page = try migrated.page(account: 1, peer: 3, after: 0, limit: 2)
+    try check(page.records.count == 1 && page.records[0].text == "B" && page.records[0].mediaPath == "old-media")
+    let identity = page.databaseId
+    try previousLegacyData.write(to: previousLegacy, options: .atomic)
+    _ = try migrated.refreshLegacy()
+    try check(try migrated.page(account: 1, peer: 3, after: 0, limit: 2).records.first?.text == "B")
+    let sameTimeLegacy = MessageSavingRecord(id: "legacy-tie", accountPeerId: 1, peerId: 3, messageId: 1, date: 1, text: "A-tie", savedAt: 200)
+    try JSONEncoder().encode([oldLegacy, sameTimeLegacy]).write(to: previousLegacy, options: .atomic)
+    _ = try migrated.refreshLegacy()
+    try check(try migrated.page(account: 1, peer: 3, after: 0, limit: 2).records.first?.text == "B")
+    _ = try migrated.append(.init(id: "new-event", accountPeerId: 1, peerId: 3, messageId: 1, date: 1, text: "later", savedAt: 300))
+    let latest = try migrated.page(account: 1, peer: 3, after: 0, limit: 2)
+    try check(latest.records.first?.text == "later" && latest.records.first?.mediaPath == "old-media")
+    try check(latest.databaseId == identity)
+}
+do {
+    let reopened = try LocalDeletedMessagesDatabase(directory: previousDirectory)
+    try check(try reopened.page(account: 1, peer: 3, after: 0, limit: 2).records.first?.text == "later")
+}
+let recover = directory.appendingPathComponent("recover")
+try FileManager.default.createDirectory(at: recover, withIntermediateDirectories: true)
+let recoverLegacy = recover.appendingPathComponent("message-deleted-history-v1.json")
+try Data("invalid".utf8).write(to: recoverLegacy)
+let journal = LocalDeletedMessagesJournal()
+journal.start(in: recover)
+journal.append(first)
+journal.updateMediaPath(account: 1, peer: 3, namespace: 0, message: 1, path: "queued")
+try check(!journal.flush())
+if case .success = journal.records(account: 1, peer: 3) { throw TestFailure.failed }
+if case .success = journal.page(account: 1, peer: 3, after: 12) { throw TestFailure.failed }
+try JSONEncoder().encode([MessageSavingRecord]()).write(to: recoverLegacy)
+journal.retry()
+try check(journal.flush())
+if case let .success(records) = journal.records(account: 1, peer: 3) {
+    try check(records.count == 1 && records[0].mediaPath == "queued")
+} else { throw TestFailure.failed }
+if case let .success(page) = journal.page(account: 1, peer: 3, after: 12) {
+    try check(page.records.isEmpty && page.nextCursor == nil)
+} else { throw TestFailure.failed }
+print("local deleted store synthetic tests passed")

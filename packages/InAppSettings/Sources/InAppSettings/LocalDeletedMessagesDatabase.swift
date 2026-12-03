@@ -1,0 +1,326 @@
+import Darwin
+import Foundation
+import SQLite3
+import TelegramCore
+
+final class LocalDeletedMessagesDatabase {
+    private enum Failure: Error { case sqlite, corrupt }
+    private var db: OpaquePointer?
+    private(set) var identity = ""
+    private let legacy: URL
+    #if DEBUG
+    var afterLegacyRead: (() throws -> Void)?
+    #endif
+    private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+    init(directory: URL) throws {
+        self.legacy = directory.appendingPathComponent("message-deleted-history-v1.json")
+        let path = directory.appendingPathComponent("message-deleted-history-v2.sqlite3").path
+        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
+            if let db { sqlite3_close(db) }
+            db = nil
+            throw Failure.sqlite
+        }
+        do {
+            sqlite3_busy_timeout(db, 5000)
+            try execute("pragma journal_mode = wal")
+            try execute("pragma synchronous = full")
+            try execute("create table if not exists records (account integer not null, peer integer not null, namespace integer not null, message integer not null, text blob not null, date integer not null, payload blob not null, media text, unique(account, peer, namespace, message, text))")
+            try execute("create index if not exists records_peer on records(account, peer, date desc, message desc)")
+            try execute("create table if not exists pending_media (account integer not null, peer integer not null, namespace integer not null, message integer not null, path text not null, primary key(account, peer, namespace, message))")
+            try execute("create table if not exists metadata (key text primary key, value integer not null)")
+            try execute("create table if not exists legacy_state (key text primary key, fingerprint text not null)")
+            try execute("create table if not exists local_events (account integer not null, peer integer not null, namespace integer not null, message integer not null, event_id text not null, date integer not null, payload blob not null, media text, unique(account, peer, namespace, message, event_id))")
+            try execute("create index if not exists local_events_peer on local_events(account, peer, date desc, message desc)")
+            try execute("create index if not exists local_events_message on local_events(account, peer, namespace, message)")
+            try execute("create table if not exists archive_identity (key text primary key, value text not null)")
+            try initializeIdentity()
+            try upgradeEventOrdering()
+            try migrateEvents()
+            _ = try refreshLegacy()
+        } catch {
+            if let db { sqlite3_close(db) }
+            db = nil
+            throw error
+        }
+    }
+
+    deinit { if let db { sqlite3_close_v2(db) } }
+
+    private func execute(_ sql: String) throws {
+        guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw Failure.sqlite }
+    }
+
+    private func statement(_ sql: String) throws -> OpaquePointer {
+        var result: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &result, nil) == SQLITE_OK, let result else { throw Failure.sqlite }
+        return result
+    }
+
+    private func transaction<T>(_ action: () throws -> T) throws -> T {
+        try execute("begin immediate")
+        do {
+            let result = try action()
+            try execute("commit")
+            return result
+        } catch {
+            try? execute("rollback")
+            throw error
+        }
+    }
+
+    private func bindKey(_ statement: OpaquePointer, account: Int64, peer: Int64, namespace: Int32, message: Int32) {
+        sqlite3_bind_int64(statement, 1, account)
+        sqlite3_bind_int64(statement, 2, peer)
+        sqlite3_bind_int(statement, 3, namespace)
+        sqlite3_bind_int(statement, 4, message)
+    }
+
+    private func bindText(_ value: String, to statement: OpaquePointer, at index: Int32) throws {
+        guard sqlite3_bind_text(statement, index, value, -1, transient) == SQLITE_OK else { throw Failure.sqlite }
+    }
+
+    private func bindBlob(_ value: Data, to statement: OpaquePointer, at index: Int32) throws {
+        guard value.count <= Int(Int32.max) else { throw Failure.sqlite }
+        let result = value.isEmpty ? sqlite3_bind_zeroblob(statement, index, 0) : value.withUnsafeBytes { sqlite3_bind_blob(statement, index, $0.baseAddress, Int32($0.count), transient) }
+        guard result == SQLITE_OK else { throw Failure.sqlite }
+    }
+
+    private func decode(_ statement: OpaquePointer, payload: Int32, media: Int32) throws -> MessageSavingRecord {
+        let count = Int(sqlite3_column_bytes(statement, payload))
+        guard count > 0, let bytes = sqlite3_column_blob(statement, payload) else { throw Failure.corrupt }
+        let record = try JSONDecoder().decode(MessageSavingRecord.self, from: Data(bytes: bytes, count: count))
+        guard sqlite3_column_type(statement, media) != SQLITE_NULL, let path = sqlite3_column_text(statement, media) else { return record }
+        return record.withMediaPath(String(cString: path))
+    }
+
+    private func initializeIdentity() throws {
+        let insert = try statement("insert or ignore into archive_identity(key, value) values ('database', ?)")
+        defer { sqlite3_finalize(insert) }
+        try bindText(UUID().uuidString, to: insert, at: 1)
+        guard sqlite3_step(insert) == SQLITE_DONE else { throw Failure.sqlite }
+        let lookup = try statement("select value from archive_identity where key = 'database'")
+        defer { sqlite3_finalize(lookup) }
+        guard sqlite3_step(lookup) == SQLITE_ROW, let value = sqlite3_column_text(lookup, 0) else { throw Failure.sqlite }
+        identity = String(cString: value)
+        guard !identity.isEmpty else { throw Failure.corrupt }
+    }
+
+    private func upgradeEventOrdering() throws {
+        let query = try statement("pragma table_info(local_events)")
+        var columns = Set<String>()
+        while true {
+            let result = sqlite3_step(query)
+            if result == SQLITE_DONE { break }
+            guard result == SQLITE_ROW, let name = sqlite3_column_text(query, 1) else { sqlite3_finalize(query); throw Failure.sqlite }
+            columns.insert(String(cString: name))
+        }
+        sqlite3_finalize(query)
+        if columns.contains("event_time") && columns.contains("source_rank") { return }
+        try transaction {
+            if !columns.contains("event_time") { try execute("alter table local_events add column event_time integer not null default 0") }
+            if !columns.contains("source_rank") { try execute("alter table local_events add column source_rank integer not null default 1") }
+            let rows = try statement("select rowid, payload, media from local_events order by rowid")
+            defer { sqlite3_finalize(rows) }
+            let update = try statement("update local_events set event_time = ? where rowid = ?")
+            defer { sqlite3_finalize(update) }
+            while true {
+                let result = sqlite3_step(rows)
+                if result == SQLITE_DONE { break }
+                guard result == SQLITE_ROW else { throw Failure.sqlite }
+                let record = try decode(rows, payload: 1, media: 2)
+                sqlite3_bind_int(update, 1, record.savedAt)
+                sqlite3_bind_int64(update, 2, sqlite3_column_int64(rows, 0))
+                guard sqlite3_step(update) == SQLITE_DONE, sqlite3_reset(update) == SQLITE_OK else { throw Failure.sqlite }
+                sqlite3_clear_bindings(update)
+            }
+        }
+    }
+
+    private func migrateEvents() throws {
+        let check = try statement("select value from metadata where key = 'events_migrated'")
+        let status = sqlite3_step(check)
+        sqlite3_finalize(check)
+        guard status == SQLITE_ROW || status == SQLITE_DONE else { throw Failure.sqlite }
+        guard status == SQLITE_DONE else { return }
+        try transaction {
+            let query = try statement("select payload, media from records order by rowid")
+            defer { sqlite3_finalize(query) }
+            while true {
+                let result = sqlite3_step(query)
+                if result == SQLITE_DONE { break }
+                guard result == SQLITE_ROW else { throw Failure.sqlite }
+                _ = try insert(decode(query, payload: 0, media: 1), sourceRank: 1)
+            }
+            try execute("insert into metadata(key, value) values ('events_migrated', 1)")
+        }
+    }
+
+    private func insert(_ input: MessageSavingRecord, sourceRank: Int32 = 2) throws -> Bool {
+        let record: MessageSavingRecord
+        if input.mediaPath == nil {
+            let lookup = try statement("select media from local_events where account = ? and peer = ? and namespace = ? and message = ? and media is not null order by event_time desc, source_rank desc, rowid desc limit 1")
+            bindKey(lookup, account: input.accountPeerId, peer: input.peerId, namespace: input.namespace, message: input.messageId)
+            let status = sqlite3_step(lookup)
+            guard status == SQLITE_ROW || status == SQLITE_DONE else { sqlite3_finalize(lookup); throw Failure.sqlite }
+            let path = status == SQLITE_ROW ? sqlite3_column_text(lookup, 0).map { String(cString: $0) } : nil
+            sqlite3_finalize(lookup)
+            record = path.map { input.withMediaPath($0) } ?? input
+        } else {
+            record = input
+        }
+        let query = try statement("insert or ignore into local_events(account, peer, namespace, message, event_id, date, payload, media, event_time, source_rank) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        defer { sqlite3_finalize(query) }
+        bindKey(query, account: record.accountPeerId, peer: record.peerId, namespace: record.namespace, message: record.messageId)
+        try bindText(record.id, to: query, at: 5)
+        sqlite3_bind_int(query, 6, record.date)
+        try bindBlob(JSONEncoder().encode(record), to: query, at: 7)
+        if let path = record.mediaPath { try bindText(path, to: query, at: 8) } else { sqlite3_bind_null(query, 8) }
+        sqlite3_bind_int(query, 9, record.savedAt)
+        sqlite3_bind_int(query, 10, sourceRank)
+        guard sqlite3_step(query) == SQLITE_DONE else { throw Failure.sqlite }
+        if sqlite3_changes(db) != 0 { return true }
+        guard let media = record.mediaPath else { return false }
+        let update = try statement("update local_events set media = ? where account = ? and peer = ? and namespace = ? and message = ? and event_id = ? and media is null")
+        defer { sqlite3_finalize(update) }
+        try bindText(media, to: update, at: 1)
+        sqlite3_bind_int64(update, 2, record.accountPeerId); sqlite3_bind_int64(update, 3, record.peerId)
+        sqlite3_bind_int(update, 4, record.namespace); sqlite3_bind_int(update, 5, record.messageId)
+        try bindText(record.id, to: update, at: 6)
+        guard sqlite3_step(update) == SQLITE_DONE else { throw Failure.sqlite }
+        return sqlite3_changes(db) != 0
+    }
+
+    private func legacyFingerprint() throws -> String {
+        var info = stat()
+        let result = legacy.path.withCString { lstat($0, &info) }
+        if result != 0 {
+            guard errno == ENOENT else { throw Failure.sqlite }
+            return "absent"
+        }
+        return "\(info.st_dev):\(info.st_ino):\(info.st_size):\(info.st_mtimespec.tv_sec):\(info.st_mtimespec.tv_nsec):\(info.st_ctimespec.tv_sec):\(info.st_ctimespec.tv_nsec)"
+    }
+
+    func refreshLegacy() throws -> Bool {
+        let fingerprint = try legacyFingerprint()
+        let previous = try statement("select fingerprint from legacy_state where key = 'source'")
+        let status = sqlite3_step(previous)
+        guard status == SQLITE_ROW || status == SQLITE_DONE else { sqlite3_finalize(previous); throw Failure.sqlite }
+        let stored = status == SQLITE_ROW ? sqlite3_column_text(previous, 0).map { String(cString: $0) } : nil
+        sqlite3_finalize(previous)
+        guard stored != fingerprint else { return false }
+        let saved: [MessageSavingRecord]
+        if fingerprint == "absent" {
+            saved = []
+        } else {
+            saved = try JSONDecoder().decode([MessageSavingRecord].self, from: Data(contentsOf: legacy)).filter { $0.kind == .deleted }
+        }
+        #if DEBUG
+        try afterLegacyRead?()
+        #endif
+        guard try legacyFingerprint() == fingerprint else { throw Failure.sqlite }
+        return try transaction {
+            guard try legacyFingerprint() == fingerprint else { throw Failure.sqlite }
+            var changed = false
+            for record in saved { changed = try insert(record, sourceRank: 0) || changed }
+            let update = try statement("insert or replace into legacy_state(key, fingerprint) values ('source', ?)")
+            defer { sqlite3_finalize(update) }
+            try bindText(fingerprint, to: update, at: 1)
+            guard sqlite3_step(update) == SQLITE_DONE, try legacyFingerprint() == fingerprint else { throw Failure.sqlite }
+            return changed
+        }
+    }
+
+    func append(_ record: MessageSavingRecord) throws -> Bool {
+        try transaction {
+            let pending = try statement("select path from pending_media where account = ? and peer = ? and namespace = ? and message = ?")
+            bindKey(pending, account: record.accountPeerId, peer: record.peerId, namespace: record.namespace, message: record.messageId)
+            let result = sqlite3_step(pending)
+            guard result == SQLITE_ROW || result == SQLITE_DONE else { sqlite3_finalize(pending); throw Failure.sqlite }
+            let path = result == SQLITE_ROW ? sqlite3_column_text(pending, 0).map { String(cString: $0) } : nil
+            sqlite3_finalize(pending)
+            let resolved = record.mediaPath ?? path
+            let changed = try insert(resolved.map { record.withMediaPath($0) } ?? record)
+            let delete = try statement("delete from pending_media where account = ? and peer = ? and namespace = ? and message = ?")
+            defer { sqlite3_finalize(delete) }
+            bindKey(delete, account: record.accountPeerId, peer: record.peerId, namespace: record.namespace, message: record.messageId)
+            guard sqlite3_step(delete) == SQLITE_DONE else { throw Failure.sqlite }
+            return changed
+        }
+    }
+
+    func updateMediaPath(account: Int64, peer: Int64, namespace: Int32, message: Int32, path: String) throws -> Bool {
+        try transaction {
+            let query = try statement("update local_events set media = ? where account = ? and peer = ? and namespace = ? and message = ? and (media is null or media != ?)")
+            defer { sqlite3_finalize(query) }
+            try bindText(path, to: query, at: 1)
+            sqlite3_bind_int64(query, 2, account); sqlite3_bind_int64(query, 3, peer)
+            sqlite3_bind_int(query, 4, namespace); sqlite3_bind_int(query, 5, message)
+            try bindText(path, to: query, at: 6)
+            guard sqlite3_step(query) == SQLITE_DONE else { throw Failure.sqlite }
+            let changed = sqlite3_changes(db) != 0
+            if !changed {
+                let exists = try statement("select 1 from local_events where account = ? and peer = ? and namespace = ? and message = ? limit 1")
+                bindKey(exists, account: account, peer: peer, namespace: namespace, message: message)
+                let status = sqlite3_step(exists)
+                sqlite3_finalize(exists)
+                guard status == SQLITE_ROW || status == SQLITE_DONE else { throw Failure.sqlite }
+                if status == SQLITE_DONE {
+                    let pending = try statement("insert or replace into pending_media(account, peer, namespace, message, path) values (?, ?, ?, ?, ?)")
+                    defer { sqlite3_finalize(pending) }
+                    bindKey(pending, account: account, peer: peer, namespace: namespace, message: message)
+                    try bindText(path, to: pending, at: 5)
+                    guard sqlite3_step(pending) == SQLITE_DONE else { throw Failure.sqlite }
+                }
+            }
+            return changed
+        }
+    }
+
+    func preview(account: Int64, peer: Int64, limit: Int) throws -> [MessageSavingRecord] {
+        let query = try statement("select r.payload, r.media from local_events r where r.account = ? and r.peer = ? and not exists (select 1 from local_events newer where newer.account = r.account and newer.peer = r.peer and newer.namespace = r.namespace and newer.message = r.message and (newer.event_time > r.event_time or (newer.event_time = r.event_time and newer.source_rank > r.source_rank) or (newer.event_time = r.event_time and newer.source_rank = r.source_rank and newer.rowid > r.rowid))) order by r.date desc, r.message desc, r.rowid desc limit ?")
+        defer { sqlite3_finalize(query) }
+        sqlite3_bind_int64(query, 1, account); sqlite3_bind_int64(query, 2, peer); sqlite3_bind_int(query, 3, Int32(limit))
+        var records: [MessageSavingRecord] = []
+        while true {
+            let result = sqlite3_step(query)
+            if result == SQLITE_DONE { return records }
+            guard result == SQLITE_ROW else { throw Failure.sqlite }
+            records.append(try decode(query, payload: 0, media: 1))
+        }
+    }
+
+    func page(account: Int64, peer: Int64, after cursor: Int64, through: Int64? = nil, limit: Int) throws -> LocalDeletedMessagesJournal.Page {
+        let upperBound: Int64
+        if let through {
+            upperBound = through
+        } else {
+            let maximum = try statement("select coalesce(max(rowid), 0) from local_events where account = ? and peer = ?")
+            sqlite3_bind_int64(maximum, 1, account); sqlite3_bind_int64(maximum, 2, peer)
+            guard sqlite3_step(maximum) == SQLITE_ROW else { sqlite3_finalize(maximum); throw Failure.sqlite }
+            upperBound = sqlite3_column_int64(maximum, 0)
+            sqlite3_finalize(maximum)
+        }
+        let query = try statement("select r.rowid, r.payload, r.media, r.event_time, r.source_rank from local_events r where r.account = ? and r.peer = ? and r.rowid > ? and r.rowid <= ? and not exists (select 1 from local_events newer where newer.account = r.account and newer.peer = r.peer and newer.namespace = r.namespace and newer.message = r.message and newer.rowid <= ? and (newer.event_time > r.event_time or (newer.event_time = r.event_time and newer.source_rank > r.source_rank) or (newer.event_time = r.event_time and newer.source_rank = r.source_rank and newer.rowid > r.rowid))) order by r.rowid limit ?")
+        defer { sqlite3_finalize(query) }
+        sqlite3_bind_int64(query, 1, account); sqlite3_bind_int64(query, 2, peer); sqlite3_bind_int64(query, 3, cursor)
+        sqlite3_bind_int64(query, 4, upperBound); sqlite3_bind_int64(query, 5, upperBound); sqlite3_bind_int(query, 6, Int32(limit))
+        var records: [MessageSavingRecord] = []
+        var sequences: [Int64] = []
+        var eventTimes: [Int32] = []
+        var sourceRanks: [Int32] = []
+        var last: Int64?
+        while true {
+            let result = sqlite3_step(query)
+            if result == SQLITE_DONE { return .init(records: records, nextCursor: records.count == limit ? last : nil, through: upperBound, databaseId: identity, sequences: sequences, eventTimes: eventTimes, sourceRanks: sourceRanks) }
+            guard result == SQLITE_ROW else { throw Failure.sqlite }
+            let sequence = sqlite3_column_int64(query, 0)
+            let record = try decode(query, payload: 1, media: 2)
+            last = sequence
+            sequences.append(sequence)
+            eventTimes.append(sqlite3_column_int(query, 3))
+            sourceRanks.append(sqlite3_column_int(query, 4))
+            records.append(record)
+        }
+    }
+}

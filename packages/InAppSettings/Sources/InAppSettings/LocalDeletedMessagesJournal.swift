@@ -5,125 +5,146 @@ import TelegramCore
 public final class LocalDeletedMessagesJournal {
     public static let shared = LocalDeletedMessagesJournal()
 
-    private struct Key: Hashable {
-        let account: Int64
-        let peer: Int64
-        let namespace: Int32
-        let message: Int32
+    public enum StorageError: Error { case unavailable }
 
-        init(account: Int64, peer: Int64, namespace: Int32, message: Int32) {
-            self.account = account
-            self.peer = peer
-            self.namespace = namespace
-            self.message = message
-        }
+    public struct Page {
+        public let records: [MessageSavingRecord]
+        public let nextCursor: Int64?
+        public let through: Int64
+        public let databaseId: String
+        public let sequences: [Int64]
+        public let eventTimes: [Int32]
+        public let sourceRanks: [Int32]
+    }
 
-        init(_ record: MessageSavingRecord) {
-            self.init(account: record.accountPeerId, peer: record.peerId, namespace: record.namespace, message: record.messageId)
-        }
+    private enum Operation {
+        case append(MessageSavingRecord)
+        case media(account: Int64, peer: Int64, namespace: Int32, message: Int32, path: String)
     }
 
     private let queue = DispatchQueue(label: "Telegram.LocalDeletedMessages", qos: .utility)
     private let revision = ValuePromise<Int>(0, ignoreRepeated: true)
     private var revisionNumber = 0
-    private var records: [MessageSavingRecord] = []
-    private var pendingPaths: [Key: String] = [:]
-    private var url: URL?
-    private var pendingWrite: DispatchWorkItem?
-    private var dirty = false
-    private var writable = true
+    private var database: LocalDeletedMessagesDatabase?
+    private var directory: URL?
+    private var operations: [Operation] = []
+    private var retryWork: DispatchWorkItem?
+    private var failed = false
 
     public init() {}
     public var changes: Signal<Int, NoError> { revision.get() }
 
     public func start(in directory: URL) {
         queue.async { [self] in
-            guard url == nil else { return }
-            let destination = directory.appendingPathComponent("message-deleted-history-v1.json", isDirectory: false)
-            url = destination
-            guard FileManager.default.fileExists(atPath: destination.path) else { return }
-            do {
-                let data = try Data(contentsOf: destination)
-                let saved = try JSONDecoder().decode([MessageSavingRecord].self, from: data)
-                records = Array(saved.suffix(5000).filter { $0.kind == .deleted })
-                if !records.isEmpty { publishChange() }
-            } catch {
-                writable = false
-            }
+            guard self.directory == nil else { return }
+            self.directory = directory
+            drain()
         }
     }
 
     public func append(_ record: MessageSavingRecord) {
         guard record.kind == .deleted else { return }
         queue.async { [self] in
-            guard url != nil else { return }
-            let key = Key(record)
-            let pending = pendingPaths.removeValue(forKey: key)
-            let resolved = record.mediaPath ?? pending
-            if let index = records.firstIndex(where: { Key($0) == key && $0.text == record.text }) {
-                guard records[index].mediaPath == nil, let resolved else { return }
-                records[index] = records[index].withMediaPath(resolved)
-            } else {
-                records.append(resolved.map { record.withMediaPath($0) } ?? record)
-                if records.count > 5000 { records.removeFirst(records.count - 5000) }
-            }
-            scheduleWrite()
-            publishChange()
+            operations.append(.append(record))
+            drain()
         }
     }
 
     public func updateMediaPath(account: Int64, peer: Int64, namespace: Int32, message: Int32, path: String) {
-        let key = Key(account: account, peer: peer, namespace: namespace, message: message)
         queue.async { [self] in
-            let indices = records.indices.filter { Key(records[$0]) == key }
-            guard !indices.isEmpty else {
-                if pendingPaths.count >= 5000 { pendingPaths.removeAll() }
-                pendingPaths[key] = path
-                return
+            operations.append(.media(account: account, peer: peer, namespace: namespace, message: message, path: path))
+            drain()
+        }
+    }
+
+    public func records(account: Int64, peer: Int64) -> Result<[MessageSavingRecord], StorageError> {
+        queue.sync {
+            do {
+                guard let database, !failed else { throw StorageError.unavailable }
+                if try database.refreshLegacy() { publishChange() }
+                return .success(try database.preview(account: account, peer: peer, limit: 200))
+            } catch {
+                markFailed()
+                return .failure(.unavailable)
             }
-            var changed = false
-            for index in indices where records[index].mediaPath != path {
-                records[index] = records[index].withMediaPath(path)
-                changed = true
+        }
+    }
+
+    public func page(account: Int64, peer: Int64, after cursor: Int64?, through: Int64? = nil, limit: Int = 200) -> Result<Page, StorageError> {
+        queue.sync {
+            do {
+                guard let database, !failed else { throw StorageError.unavailable }
+                if try database.refreshLegacy() { publishChange() }
+                return .success(try database.page(account: account, peer: peer, after: cursor ?? 0, through: through, limit: max(1, min(limit, 500))))
+            } catch {
+                markFailed()
+                return .failure(.unavailable)
             }
-            if changed { scheduleWrite() }
+        }
+    }
+
+    public func retry() {
+        queue.async { [self] in drain() }
+    }
+
+    @discardableResult
+    public func flush() -> Bool {
+        queue.sync {
+            drain()
+            return !failed && database != nil && operations.isEmpty
+        }
+    }
+
+    private func drain() {
+        guard let directory else { return }
+        retryWork?.cancel()
+        retryWork = nil
+        do {
+            if database == nil { database = try LocalDeletedMessagesDatabase(directory: directory) }
+            guard let database else { throw StorageError.unavailable }
+            var count = 0
+            var changed = try database.refreshLegacy()
+            do {
+                for operation in operations {
+                    switch operation {
+                    case let .append(record): changed = try database.append(record) || changed
+                    case let .media(account, peer, namespace, message, path):
+                        changed = try database.updateMediaPath(account: account, peer: peer, namespace: namespace, message: message, path: path) || changed
+                    }
+                    count += 1
+                }
+            } catch {
+                if count > 0 { operations.removeFirst(count) }
+                throw error
+            }
+            if count > 0 { operations.removeFirst(count) }
+            let recovered = failed
+            failed = false
+            if recovered || changed || revisionNumber == 0 { publishChange() }
+            scheduleRetry()
+        } catch {
+            database = nil
+            markFailed()
+        }
+    }
+
+    private func markFailed() {
+        database = nil
+        if !failed {
+            failed = true
             publishChange()
         }
+        scheduleRetry()
     }
 
-    public func records(account: Int64, peer: Int64) -> [MessageSavingRecord] {
-        queue.sync {
-            records.filter { $0.accountPeerId == account && $0.peerId == peer }.sorted {
-                $0.date == $1.date ? $0.messageId > $1.messageId : $0.date > $1.date
-            }
-        }
-    }
-
-    public func flush() {
-        queue.sync {
-            pendingWrite?.cancel()
-            pendingWrite = nil
-            write()
-        }
-    }
-
-    private func scheduleWrite() {
-        dirty = true
-        guard pendingWrite == nil else { return }
+    private func scheduleRetry() {
+        guard retryWork == nil, directory != nil else { return }
         let work = DispatchWorkItem { [weak self] in
-            self?.pendingWrite = nil
-            self?.write()
+            self?.retryWork = nil
+            self?.drain()
         }
-        pendingWrite = work
+        retryWork = work
         queue.asyncAfter(deadline: .now() + 5, execute: work)
-    }
-
-    private func write() {
-        guard dirty, writable, let url else { return }
-        do {
-            try JSONEncoder().encode(records).write(to: url, options: .atomic)
-            dirty = false
-        } catch {}
     }
 
     private func publishChange() {

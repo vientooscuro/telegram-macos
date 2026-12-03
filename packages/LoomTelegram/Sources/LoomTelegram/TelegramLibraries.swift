@@ -1015,6 +1015,7 @@ public enum LoomTelegramLibraries {
         LoomFunction("state", kind: .source, access: .app, summary: "Observes a temporary archive page in memory. Opening or observing the screen never contacts the relay."),
         LoomFunction("load", kind: .action, access: .app, summary: "Loads one page after a user press and verifies account and chat access."),
         LoomFunction("cancel", kind: .action, access: .app, summary: "Cancels the requested archive page."),
+        LoomFunction("retryLocal", kind: .action, access: .app, summary: "Retries the local archive after a storage error."),
     ])
 
     public static let messageEditHistory = LoomLibrary(name: "messageEditHistory", summary: "Prior versions of the current message for the active account.", functions: [

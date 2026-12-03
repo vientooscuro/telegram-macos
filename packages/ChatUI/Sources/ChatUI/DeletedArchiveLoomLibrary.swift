@@ -206,6 +206,9 @@ enum DeletedArchiveLoomLibrary {
         libraries.implementAction("deletedArchive.cancel") { _, _ in
             session.cancel()
         }
+        libraries.implementAction("deletedArchive.retryLocal") { _, _ in
+            LocalDeletedMessagesJournal.shared.retry()
+        }
         return libraries
     }
 
@@ -265,6 +268,7 @@ enum DeletedArchiveLoomLibrary {
         private let accessDisposable = MetaDisposable()
         private let historyImport = MetaDisposable()
         private let localHistoryImport = MetaDisposable()
+        private var localImportControl = LocalArchiveImportControl()
         private let mediaQueue: DeletedArchiveRelayMediaQueue
         var onIdle: (() -> Void)?
         let cacheGeneration: UInt64
@@ -280,6 +284,10 @@ enum DeletedArchiveLoomLibrary {
         private var available = false
         private var status = "blocked"
         private var localRecords: [MessageSavingRecord] = []
+        private var localFailed = false
+        private var localResumeCursor: Int64?
+        private var localSnapshot: Int64?
+        private var localDatabaseId: String?
         private var request: DocumentCancellation?
         private var requestId: UUID?
         private var pagination: Pagination
@@ -328,8 +336,14 @@ enum DeletedArchiveLoomLibrary {
                 }
                 self.peer = relayPeer
                 if wasBlocked { _ = validateSource() }
-                localRecords = LocalDeletedMessagesJournal.shared.records(account: context.peerId.toInt64(), peer: peerId.toInt64())
-                restoreLocal()
+                switch LocalDeletedMessagesJournal.shared.records(account: context.peerId.toInt64(), peer: peerId.toInt64()) {
+                case let .success(records):
+                    localRecords = records
+                    localFailed = false
+                    restoreLocal()
+                case .failure:
+                    localFailed = true
+                }
                 if wasBlocked {
                     publish(status: pagination.hasLoaded ? "loaded" : "idle")
                 } else {
@@ -357,7 +371,7 @@ enum DeletedArchiveLoomLibrary {
         }
 
         private func releaseIfIdle() {
-            if observers == 0 && !run.running { onIdle?() }
+            if localImportControl.mayRelease(observers: observers, remoteRunning: run.running) { onIdle?() }
         }
 
         private func validateSource() -> Bool {
@@ -377,17 +391,41 @@ enum DeletedArchiveLoomLibrary {
         }
 
         private func restoreLocal() {
+            guard localImportControl.request() else { return }
+            let generation = localImportControl.generation
             let context = self.context
             let visibility = HiddenChatsContext.context(for: context.account)
             let peerId = self.peerId
-            let signal = LocalDeletedArchiveHistoryImport.restore(localRecords, into: context.account,
-                recordId: context.account.id, accountPeerId: context.peerId, peerId: peerId, isAllowed: {
+            let signal = LocalDeletedArchiveHistoryImport.restoreJournal(into: context.account,
+                recordId: context.account.id, accountPeerId: context.peerId, peerId: peerId, after: localResumeCursor, through: localSnapshot, databaseId: localDatabaseId, isAllowed: {
                     guard FastSettings.showDeletedMessages, context.isCurrent, !context.isFrozen, !context.isExternal,
                           !context.isSupport, ChatUIHooks.shared.appIsLockedValue() == false,
                           let current = visibility.currentIfLoaded else { return false }
                     return current.isVisible(peerId)
                 })
-            localHistoryImport.set(signal.start())
+            localHistoryImport.set((signal |> deliverOnMainQueue).start(next: { [weak self] result in
+                guard let self, self.localImportControl.generation == generation else { return }
+                let retryPending: Bool
+                switch result {
+                case .complete:
+                    self.localResumeCursor = nil
+                    self.localSnapshot = nil
+                    self.localDatabaseId = nil
+                    retryPending = true
+                case let .unavailable(cursor, through, databaseId):
+                    self.localResumeCursor = cursor
+                    self.localSnapshot = through
+                    self.localDatabaseId = databaseId
+                    self.localFailed = true
+                    retryPending = true
+                case .blocked:
+                    retryPending = false
+                }
+                if self.localImportControl.finish(retryPending: retryPending) {
+                    self.restoreLocal()
+                }
+                self.publish(status: self.status)
+            }))
         }
 
         func load() {
@@ -570,6 +608,11 @@ enum DeletedArchiveLoomLibrary {
             peer = nil
             available = false
             localRecords = []
+            localFailed = false
+            localResumeCursor = nil
+            localSnapshot = nil
+            localDatabaseId = nil
+            localImportControl.cancel()
             localHistoryImport.set(nil)
             mediaQueue.cancel()
             stopRequest()
@@ -602,7 +645,7 @@ enum DeletedArchiveLoomLibrary {
                     "text": .string(message.text.isEmpty && message.media != nil ? L.voiceOver.chatFile : message.text),
                 ])
             }
-            state.set(.record(["status": .string(status), "rows": .list(localRows + remoteRows), "more": .bool(pagination.hasMore), "remote": .bool(peer != nil), "scanned": .string(String(scanned)), "found": .string(String(found))]))
+            state.set(.record(["status": .string(status), "localFailed": .bool(localFailed), "rows": .list(localRows + remoteRows), "more": .bool(pagination.hasMore), "remote": .bool(peer != nil), "scanned": .string(String(scanned)), "found": .string(String(found))]))
             releaseIfIdle()
         }
 

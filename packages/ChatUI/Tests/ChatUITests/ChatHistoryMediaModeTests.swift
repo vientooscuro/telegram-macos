@@ -34,7 +34,29 @@ final class ChatHistoryMediaModeTests: XCTestCase {
         logger.logToConsole = false
         Logger.setSharedLogger(logger)
         initializeAccountManagement()
+        if ProcessInfo.processInfo.environment["TG_ARCHIVE_TEST_DIAGNOSTICS"] == "1" {
+            setPostboxLogger({ message in
+                let prefix = "sqlite3_open_v2: "
+                guard message.hasPrefix(prefix) else { return }
+                let fields = message.dropFirst(prefix.count).components(separatedBy: ", errno ")
+                guard fields.count == 2, let code = Int32(fields[0]), let systemErrno = Int32(fields[1]) else { return }
+                let line = "Archive test SQLite open: code=\(code), errno=\(systemErrno)\n"
+                FileHandle.standardError.write(Data(line.utf8))
+            }, sync: {})
+        }
     }()
+
+    func archiveFixtureDirectory() throws -> URL {
+        let root: URL
+        if let path = ProcessInfo.processInfo.environment["TG_ARCHIVE_TEST_ROOT"], !path.isEmpty {
+            root = URL(fileURLWithPath: path, isDirectory: true)
+        } else {
+            root = FileManager.default.temporaryDirectory
+        }
+        let directory = root.appendingPathComponent("archive-postbox-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
 
     override func setUp() {
         super.setUp()

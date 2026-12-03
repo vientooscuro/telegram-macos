@@ -5,6 +5,8 @@ import SwiftSignalKit
 import TelegramCore
 
 enum DeletedArchiveHistoryImport {
+    static var placeholderText: String { L.chat.bookmarksUnavailable }
+
     enum MediaDisposition: Equatable {
         case blocked
         case skip
@@ -33,19 +35,30 @@ enum DeletedArchiveHistoryImport {
 
             let restoredAt = Int32(clamping: Int64(Date().timeIntervalSince1970))
             let found = page.messages.reduce(into: 0) { count, message in
-                guard !message.text.isEmpty || message.media != nil else { return }
                 let id = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: message.messageId)
                 if transaction.getMessage(id) == nil { count += 1 }
             }
             let messages: [StoreMessage] = page.messages.compactMap { message in
-                guard !message.text.isEmpty else { return nil }
                 let id = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: message.messageId)
-                guard transaction.getMessage(id) == nil else { return nil }
+                if let existing = transaction.getMessage(id) {
+                    if !message.text.isEmpty, archived(existing), hasPlaceholder(existing) {
+                        transaction.updateMessage(id) { current in
+                            guard isAllowed(), archived(current), hasPlaceholder(current) else { return .skip }
+                            return .update(StoreMessage(id: current.id, customStableId: nil, globallyUniqueId: current.globallyUniqueId,
+                                groupingKey: current.groupingKey, threadId: current.threadId, timestamp: current.timestamp,
+                                flags: StoreMessageFlags(current.flags), tags: current.tags, globalTags: current.globalTags,
+                                localTags: current.localTags, forwardInfo: current.forwardInfo.map(StoreMessageForwardInfo.init),
+                                authorId: current.author?.id, text: message.text, attributes: withoutPlaceholder(current, replacingWithServerText: true), media: current.media))
+                        }
+                    }
+                    return nil
+                }
                 let author = senderPeerId(message.senderId) ?? (message.outgoing ? accountPeerId : nil)
+                let placeholder = message.text.isEmpty
                 return StoreMessage(id: id, customStableId: nil, globallyUniqueId: nil, groupingKey: nil, threadId: nil,
                                     timestamp: message.date, flags: message.outgoing ? [] : [.Incoming], tags: [], globalTags: [],
-                                    localTags: [], forwardInfo: nil, authorId: author, text: message.text,
-                                    attributes: [DeletedMessageAttribute(date: restoredAt, isSafeForMacHistory: true)], media: [])
+                                    localTags: [], forwardInfo: nil, authorId: author, text: placeholder ? placeholderText : message.text,
+                                    attributes: [DeletedMessageAttribute(date: restoredAt, isSafeForMacHistory: true, isArchivePlaceholder: placeholder)], media: [])
             }
 
             guard isAllowed() else { return nil }
@@ -87,12 +100,13 @@ enum DeletedArchiveHistoryImport {
                 if !existing.media.isEmpty { return RemoteDeletedArchiveMedia.contains(resourceId, in: existing) }
                 transaction.updateMessage(id) { current in
                     guard isAllowed(), archived(current), current.media.isEmpty else { return .skip }
-                    let synthesized = current.text != message.text && LocalDeletedArchiveMedia.isPlaceholderText(current.text, for: descriptor.kind)
+                    let placeholder = hasPlaceholder(current)
                     return .update(StoreMessage(id: current.id, customStableId: nil, globallyUniqueId: current.globallyUniqueId,
                         groupingKey: current.groupingKey, threadId: current.threadId, timestamp: current.timestamp,
                         flags: StoreMessageFlags(current.flags), tags: current.tags, globalTags: current.globalTags, localTags: current.localTags,
                         forwardInfo: current.forwardInfo.map(StoreMessageForwardInfo.init), authorId: current.author?.id,
-                        text: synthesized ? message.text : current.text, attributes: current.attributes, media: [media]))
+                        text: placeholder ? message.text : current.text,
+                        attributes: withoutPlaceholder(current, replacingWithServerText: placeholder && !message.text.isEmpty), media: [media]))
                 }
                 return true
             }
@@ -110,6 +124,22 @@ enum DeletedArchiveHistoryImport {
 
     private static func archived(_ message: Message) -> Bool {
         return message.attributes.contains { ($0 as? DeletedMessageAttribute)?.isSafeForMacHistory == true }
+    }
+
+    private static func hasPlaceholder(_ message: Message) -> Bool {
+        return message.attributes.contains { ($0 as? DeletedMessageAttribute)?.isArchivePlaceholder == true }
+    }
+
+    private static func withoutPlaceholder(_ message: Message, replacingWithServerText: Bool = false) -> [MessageAttribute] {
+        return message.attributes.map { attribute in
+            if let deleted = attribute as? DeletedMessageAttribute, deleted.isArchivePlaceholder {
+                if replacingWithServerText {
+                    return DeletedMessageAttribute(date: deleted.date, mediaPath: deleted.mediaPath, isSafeForMacHistory: deleted.isSafeForMacHistory)
+                }
+                return deleted.withoutArchivePlaceholder()
+            }
+            return attribute
+        }
     }
 
     private static func authorized(_ transaction: Transaction, accountPeerId: PeerId, peerId: PeerId,
