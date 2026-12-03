@@ -507,6 +507,7 @@ enum L {
         static var spellingCheckWhileTyping: String { Localization.translate(key: "GeneralSettings.Spelling.CheckWhileTyping", hash: 0x37c87621dc985e57) }
         static var spellingTitle: String { Localization.translate(key: "GeneralSettings.Spelling.Title", hash: 0xe269f88a5f9624a8) }
         static var statusBarItem: String { Localization.translate(key: "GeneralSettings.StatusBarItem", hash: 0x9e2cca61236d73fb) }
+        static var stayAtLatestMessageAfterRefresh: String { Localization.translate(key: "GeneralSettings.StayAtLatestMessageAfterRefresh", hash: 0xdccee9b7a8286098) }
         static var stickerSize: String { Localization.translate(key: "GeneralSettings.StickerSize", hash: 0x81fce4eaaef9f52d) }
         static var stopAfterRoundVideo: String { Localization.translate(key: "GeneralSettings.StopAfterRoundVideo", hash: 0x192d073cd8a776ef) }
         static var stopAfterVoice: String { Localization.translate(key: "GeneralSettings.StopAfterVoice", hash: 0x37c0ad1466028137) }

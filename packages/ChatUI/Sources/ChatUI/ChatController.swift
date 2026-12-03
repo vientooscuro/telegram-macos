@@ -476,6 +476,7 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
         return true
     }
 
+    private var stayAtLatestRefreshIntent: ChatStayAtLatestRefreshIntent?
     private let location:Promise<ChatHistoryLocationInput> = Promise()
     private let _locationValue:Atomic<ChatHistoryLocationInput?> = Atomic(value: nil)
     private var locationValue:ChatHistoryLocationInput? {
@@ -1686,6 +1687,9 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
                 self.setLocation(current.content)
                 return
             }
+            let refreshRevision = (self.genericView.history as? ChatLoomHistoryModel).flatMap { model in
+                self.stayAtLatestRefreshState(isReload: true, hasExplicitScroll: false, isBubbles: self.historyView?.theme.bubbled == true && !plainContent).shouldStay ? model.userScrollRevision : nil
+            }
             let reload: () -> Void = { [weak self] in
                 guard let self, let locationValue = self.locationValue, current == locationValue, self.historyView?.locationInput == current else { return }
                 let visibleRows = self.genericView.history.visibleRows()
@@ -1697,7 +1701,15 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
                     }
                 }
                 let shownMessages = self.historyView?.originalView?.entries.map { $0.index } ?? []
-                self.setLocation(locationValue.afterHoleChange(visibleAnchor: messageIndex, shownMessages: shownMessages, count: self.requestCount, id: self.takeNextHistoryLocationId()))
+                let next = locationValue.afterHoleChange(visibleAnchor: messageIndex, shownMessages: shownMessages, count: self.requestCount, id: self.takeNextHistoryLocationId())
+                if let refreshRevision, let model = self.genericView.history as? ChatLoomHistoryModel,
+                   model.userScrollRevision == refreshRevision,
+                   self.stayAtLatestRefreshState(isReload: true, hasExplicitScroll: false, isBubbles: self.historyView?.theme.bubbled == true && !plainContent).shouldStay {
+                    self.stayAtLatestRefreshIntent = ChatStayAtLatestRefreshIntent(locationId: next.id, scrollRevision: refreshRevision)
+                } else {
+                    self.stayAtLatestRefreshIntent = nil
+                }
+                self.setLocation(next)
             }
             let original = self.historyView?.originalView
             let following = (self.genericView.history as? ChatLoomHistoryModel)?.followsLiveEdge == true
@@ -2258,7 +2270,7 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
             self?.genericView.history.visibleRows()
         }
         let liveEdgeHeldBack = self.liveEdgeHeldBack
-        let historyViewTransition = combineLatest(queue: queue, historyStructure, historyOverlay, liveEdgeHeldBack.get()) |> mapToQueue { structure, overlay, heldBack -> Signal<(ChatHistoryTransition, ChatHistoryCombinedInitialData, Bool, ChatHistoryView, ChatHistoryOpeningPosition?), NoError> in
+        let historyViewTransition = combineLatest(queue: queue, historyStructure, historyOverlay, liveEdgeHeldBack.get()) |> mapToQueue { structure, overlay, heldBack -> Signal<(ChatHistoryTransition, ChatHistoryCombinedInitialData, Bool, ChatHistoryView, ChatHistoryOpeningPosition?, Bool, Bool, Bool), NoError> in
             let (generation, values) = structure
             let ((historyGenerationValue, historyAndAnimatedEmoji), historyTheme, maxReadIndex, searchState, messageEffects, savedMessageTags, customChannelDiscussionReadState, customThreadOutgoingReadState, updatingMedia, adMessages, reactions, peerView, recommendedChannels) = values
             let (appearance, uiState, showsLocallyDeletedMessages, historyFilter, diagnosticPreferences) = historyTheme
@@ -2561,14 +2573,17 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
                     ? canPrepareOpeningTextOffMain(proccesedView.filteredEntries, size: size, entryLimit: 104)
                     : scrollPosition == nil && canPrepareOpeningTextOffMain(proccesedView.filteredEntries, size: size, entryLimit: 56))
             return prepareEntries(from: previous, to: proccesedView, timeDifference: timeDifference, initialSize: size, interaction: chatInteraction, animated: false, scrollPosition: scrollPosition, reason: updateType, animationInterface: animationInterface, side: update.1, messagesViewQueue: queue, preparesOpeningText: preparesOpeningText, visibleRows: themeChanged && ChatHistoryUpdateProbe.splitsThemePreparation ? visibleHistoryRows : nil) |> map { transition, openingPosition in
-                return (transition, initialData, isLoading, proccesedView, openingPosition)
+                let isReload = isNewHistoryViewUpdate && reportedUpdateType == .Generic(type: .UpdateVisible)
+                return (transition, initialData, isLoading, proccesedView, openingPosition, isReload, scrollPosition != nil, chatTheme.bubbled && !plainContent)
             } |> runOn(prepareOnMainQueue && !preparesOpeningText ? Queue.mainQueue() : queue)
             
         } |> deliverOnMainQueue
         
         
-        let appliedTransition = historyViewTransition |> map { [weak self] transition, initialData, isLoading, proccesedView, openingPosition in
-            self?.applyTransition(transition, initialData: initialData, isLoading: isLoading, processedView: proccesedView, openingPosition: openingPosition)
+        let appliedTransition = historyViewTransition |> map { [weak self] transition, initialData, isLoading, proccesedView, openingPosition, isReload, hasExplicitScroll, isBubbles in
+            guard let self else { return }
+            let adjusted = self.stayAtLatestTransition(transition, isLoading: isLoading, processedView: proccesedView, openingPosition: openingPosition, isReload: isReload, hasExplicitScroll: hasExplicitScroll, isBubbles: isBubbles)
+            self.applyTransition(adjusted, initialData: initialData, isLoading: isLoading, processedView: proccesedView, openingPosition: openingPosition)
         }
         
         
@@ -9733,6 +9748,52 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
         }
     }
     #endif
+
+    private func stayAtLatestRefreshState(isReload: Bool, hasExplicitScroll: Bool, isBubbles: Bool) -> ChatStayAtLatestRefreshState {
+        let previous = historyView?.originalView
+        let model = genericView.history as? ChatLoomHistoryModel
+        return ChatStayAtLatestRefreshState(
+            enabled: ForkChatDiagnosticPreference.stayAtLatestMessageAfterRefresh.isEnabled,
+            isReload: isReload,
+            hasPrevious: previous != nil,
+            hasExplicitScroll: hasExplicitScroll,
+            isBubbles: isBubbles,
+            isLoading: previous?.isLoading ?? true,
+            hasLaterMessagesOrHole: previous.map { $0.laterId != nil || $0.holeLater } ?? true,
+            isUserScrolling: model?.stayAtLatestIsScrolling ?? true,
+            isHoldingScrollTarget: model?.stayAtLatestHasTarget ?? true,
+            distance: model?.stayAtLatestDistance
+        )
+    }
+
+    private func stayAtLatestTransition(_ inputTransition: ChatHistoryTransition, isLoading: Bool, processedView: ChatHistoryView, openingPosition: ChatHistoryOpeningPosition?, isReload: Bool, hasExplicitScroll: Bool, isBubbles: Bool) -> ChatHistoryTransition {
+        var state = stayAtLatestRefreshState(isReload: isReload, hasExplicitScroll: hasExplicitScroll || openingPosition != nil, isBubbles: isBubbles)
+        let pending = stayAtLatestRefreshIntent
+        let appliesPending = pending?.locationId == processedView.locationInput.id && processedView.locationInput == locationValue
+        let shouldStay: Bool
+        if appliesPending, let pending, let model = genericView.history as? ChatLoomHistoryModel {
+            if historyView?.locationInput.id == pending.locationId, historyView?.originalView?.isLoading != false {
+                state.hasPrevious = true
+                state.isLoading = false
+                state.hasLaterMessagesOrHole = false
+            }
+            switch pending.resolve(locationId: processedView.locationInput.id, scrollRevision: model.userScrollRevision, state: state, isLoading: isLoading) {
+            case .wait:
+                shouldStay = false
+            case .apply:
+                shouldStay = true
+                stayAtLatestRefreshIntent = nil
+            case .cancel:
+                shouldStay = false
+                stayAtLatestRefreshIntent = nil
+            }
+        } else {
+            if pending != nil, processedView.locationInput == locationValue { stayAtLatestRefreshIntent = nil }
+            shouldStay = !isLoading && state.shouldStay && isStayAtLatestReload(isUpdateVisible: isReload, hasSameLocation: historyView?.locationInput == processedView.locationInput, isCurrentLocation: processedView.locationInput == locationValue)
+        }
+        guard shouldStay else { return inputTransition }
+        return ChatHistoryTransition(deleted: inputTransition.deleted, inserted: inputTransition.inserted, updated: inputTransition.updated, animated: false, state: .down(false), grouping: inputTransition.grouping, animateVisibleOnly: inputTransition.animateVisibleOnly, isPartOfTransition: inputTransition.isPartOfTransition)
+    }
 
     func applyTransition(_ transition:ChatHistoryTransition, initialData:ChatHistoryCombinedInitialData, isLoading: Bool, processedView: ChatHistoryView, openingPosition: ChatHistoryOpeningPosition?) {
         #if DEBUG || LOOM_BENCH

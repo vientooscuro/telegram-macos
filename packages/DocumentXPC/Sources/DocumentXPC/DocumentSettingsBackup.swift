@@ -118,6 +118,7 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case hidePaidReactions
     case hideReactionsBar
     case hideChannelPostReactions
+    case stayAtLatestMessageAfterRefresh
     case useRecentEmojiInReactions
     case showChannelForwardCount
     case hideEmptyReplyDrafts

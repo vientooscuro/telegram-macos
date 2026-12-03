@@ -403,6 +403,23 @@ final class ChatLoomHistoryModel: NSObject, ChatHistoryViewport, HostedRowOwner,
     }
 
     private(set) var liveScrolling = false
+    private(set) var userScrollRevision: UInt64 = 0
+
+    var stayAtLatestDistance: Double? {
+        guard let distance = surface?.surfaceDistance else { return nil }
+        return Double(distance)
+    }
+
+    var stayAtLatestIsScrolling: Bool {
+        isStayAtLatestUserScrolling(live: liveScrolling, animated: isAnimateScrolling, tracking: positionEngine?.tracking != nil, engineTracking: positionEngine?.summary.tracking != nil, glide: positionEngine?.glide != nil)
+    }
+
+    var stayAtLatestHasTarget: Bool {
+        if let bridge = positionEngine {
+            return bridge.summary.navigating != nil || bridge.openingTarget != nil
+        }
+        return focusAnchor != nil
+    }
     var emptyItem: HostedRowItem? {
         didSet {
             emptyItem?.owner = self
@@ -848,6 +865,7 @@ final class ChatLoomHistoryModel: NSObject, ChatHistoryViewport, HostedRowOwner,
         guard applyingSurface == 0, let distance = surface?.surfaceDistance else { return }
         let reported = ChatLoomHistoryModel.reportedY(distance: distance, minimum: minimumY, current: clipY)
         guard reported != clipY else { return }
+        userScrollRevision &+= 1
         clipY = reported
         positionEngine?.didScroll(leavingGlide: destinationY.map { abs(reported - $0) > 1 } ?? false)
         clipDidChange(updateSurface: false)
@@ -896,6 +914,7 @@ final class ChatLoomHistoryModel: NSObject, ChatHistoryViewport, HostedRowOwner,
     }
 
     func setClipOrigin(_ point: NSPoint, cancel: Bool) {
+        userScrollRevision &+= 1
         if let bridge = positionEngine {
             applyingSurface += 1
             if let surface {
@@ -982,6 +1001,7 @@ final class ChatLoomHistoryModel: NSObject, ChatHistoryViewport, HostedRowOwner,
     }
 
     func surfaceLiveScroll(started: Bool) {
+        if started { userScrollRevision &+= 1 }
         if let bridge = positionEngine {
             if started {
                 guard !liveScrolling else { return }
@@ -1123,12 +1143,14 @@ final class ChatLoomHistoryModel: NSObject, ChatHistoryViewport, HostedRowOwner,
     }
 
     func historyScrollUp(offset: CGFloat) {
+        userScrollRevision &+= 1
         positionEngine?.inputStep(.keyboard, settleAfter: 0.4)
         let baseY = destinationY ?? clipY
         clipScroll(to: min(baseY + offset, clipBounds.maxY), animated: true, timingFunction: .linear, duration: 0.35)
     }
 
     func historyScrollDown(offset: CGFloat) {
+        userScrollRevision &+= 1
         positionEngine?.inputStep(.keyboard, settleAfter: 0.4)
         let baseY = destinationY ?? clipY
         clipScroll(to: max(baseY - offset, 0), animated: true, timingFunction: .linear, duration: 0.35)
