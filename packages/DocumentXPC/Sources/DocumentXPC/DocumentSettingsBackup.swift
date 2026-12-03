@@ -95,6 +95,7 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case infiniteRecentStickers
     case keepStickerCache
     case localPremium
+    case bypassDownloadRestrictions
     case roundVideoCountdown
     case roundVideoRecordAt60FPS
     case roundVideoMaximumQuality

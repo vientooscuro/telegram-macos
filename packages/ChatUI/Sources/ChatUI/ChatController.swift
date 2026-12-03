@@ -1368,8 +1368,8 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
         
         
         let isSavedMessagesThread = self.mode.isSavedMessagesThread
-        let copyProtectionEnabled = self.peerView.get()
-        |> map { view -> Bool in
+        let copyProtectionEnabled = combineLatest(self.peerView.get(), ForkBypassPreference.changed)
+        |> map { view, _ -> Bool in
             guard !isSavedMessagesThread,
                   let view = view as? PeerView,
                   let peer = view.peers[view.peerId] else {

@@ -391,6 +391,8 @@ enum L {
         static var avatarLongPressMention: String { Localization.translate(key: "GeneralSettings.AvatarLongPressMention", hash: 0xbc2c5bc0eb326dfb) }
         static var bigEmoji: String { Localization.translate(key: "GeneralSettings.BigEmoji", hash: 0x537d4f9c37374ee8) }
         static var botAPIProfileIDs: String { Localization.translate(key: "GeneralSettings.BotAPIProfileIDs", hash: 0x8dec0e1c45a4951c) }
+        static var bypassDownloadRestrictions: String { Localization.translate(key: "GeneralSettings.BypassDownloadRestrictions", hash: 0x567b047d94ff46f7) }
+        static var bypassDownloadRestrictionsInfo: String { Localization.translate(key: "GeneralSettings.BypassDownloadRestrictions.Info", hash: 0x7d468375d911f2b3) }
         static var callSettingsHeader: String { Localization.translate(key: "GeneralSettings.CallSettings.Header", hash: 0x8cdd8660c6c132cb) }
         static var callSettingsText: String { Localization.translate(key: "GeneralSettings.CallSettings.Text", hash: 0x8668b9aa5c60962c) }
         static var channelBottomDiscuss: String { Localization.translate(key: "GeneralSettings.ChannelBottomDiscuss", hash: 0x7bea3a359098cff8) }

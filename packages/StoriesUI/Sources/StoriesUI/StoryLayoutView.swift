@@ -90,6 +90,14 @@ public class StoryLayoutView : Control {
     fileprivate(set) var story: EngineStoryItem?
     fileprivate var peer: Peer?
     fileprivate var context: (any AccountContextProtocol)?
+    fileprivate var storyPeerId: PeerId?
+
+    fileprivate var captureProtected: Bool {
+        guard let story, let context, let storyPeerId else { return false }
+        return StoryProtectionPolicy.preventsCapture(restricted: story.isForwardingDisabled, own: storyPeerId == context.peerId, bypass: ForkBypassDownloadRestrictionsSettings.enabled)
+    }
+
+    fileprivate func refreshCaptureProtection() {}
     
     func isEqual(to storyId: Int32?) -> Bool {
         return self.story?.id == storyId
@@ -103,6 +111,7 @@ public class StoryLayoutView : Control {
     
     private let disposable = MetaDisposable()
     private let priorityDisposable = MetaDisposable()
+    private let protectionDisposable = MetaDisposable()
     private var shimmer: ShimmerLayer?
     fileprivate let overlay = View()
     
@@ -131,6 +140,9 @@ public class StoryLayoutView : Control {
         addSubview(overlay)
         self.updateLayout(size: self.frame.size, transition: .immediate)
         self.layer?.cornerRadius = 10
+        protectionDisposable.set((ForkBypassPreference.changed |> deliverOnMainQueue).start(next: { [weak self] _ in
+            self?.refreshCaptureProtection()
+        }))
         
     }
     
@@ -142,6 +154,7 @@ public class StoryLayoutView : Control {
         self.disposable.dispose()
         self.delayDisposable.dispose()
         self.priorityDisposable.dispose()
+        self.protectionDisposable.dispose()
     }
     
     func animateAppearing(disappear: Bool) {
@@ -164,6 +177,7 @@ public class StoryLayoutView : Control {
         self.peer = peer
         self.context = context
         self.story = story
+        self.storyPeerId = peerId
         self.magnifyView?.minMagnify = 1.0
         self.magnifyView?.maxMagnify = 2.0
     }
@@ -570,6 +584,10 @@ class StoryImageView : StoryLayoutView {
         fatalError("init(coder:) has not been implemented")
     }
     
+    override fileprivate func refreshCaptureProtection() {
+        imageView.preventsCapture = captureProtected
+    }
+
     override func update(context: any AccountContextProtocol, peerId: PeerId, story: EngineStoryItem, peer: Peer?, arguments: StoryArguments?) {
         
         _ = self.story?.id != story.id
@@ -582,7 +600,7 @@ class StoryImageView : StoryLayoutView {
             return
         }
         
-        imageView.preventsCapture = StoryProtectionPolicy.preventsCapture(restricted: story.isForwardingDisabled, own: peerId == context.peerId, bypass: ForkBypassDownloadRestrictionsSettings.enabled)
+        imageView.preventsCapture = captureProtected
         
         var updateImageSignal: Signal<ImageDataTransformation, NoError>?
         
@@ -622,7 +640,7 @@ class StoryImageView : StoryLayoutView {
                     self?.ready.set(true)
                 }
                 self?.awaitPlaying = !result.highQuality
-            }, isProtected: StoryProtectionPolicy.preventsCapture(restricted: story.isForwardingDisabled, own: peerId == context.peerId, bypass: ForkBypassDownloadRestrictionsSettings.enabled))
+            }, isProtected: captureProtected)
         } else {
             self.ready.set(true)
         }
@@ -678,6 +696,11 @@ class StoryVideoView : StoryImageView {
     let view: MediaPlayerView
     
     private let statusDisposable = MetaDisposable()
+
+    override fileprivate func refreshCaptureProtection() {
+        super.refreshCaptureProtection()
+        view.preventsCapture = captureProtected
+    }
         
     override func update(context: any AccountContextProtocol, peerId: PeerId, story: EngineStoryItem, peer: Peer?, arguments: StoryArguments?) {
         super.update(context: context, peerId: peerId, story: story, peer: peer, arguments: arguments)
@@ -699,7 +722,7 @@ class StoryVideoView : StoryImageView {
             }
         })
         
-        self.view.preventsCapture = StoryProtectionPolicy.preventsCapture(restricted: story.isForwardingDisabled, own: peerId == context.peerId, bypass: ForkBypassDownloadRestrictionsSettings.enabled)
+        self.view.preventsCapture = captureProtected
         
         var shouldBeResumedAfterBufferring = false
         

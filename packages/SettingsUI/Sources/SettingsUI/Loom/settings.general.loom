@@ -564,6 +564,11 @@ SettingsScreen {
         TableFooter(text: l10n("GeneralSettings.LocalPremium.Info"))
         SectionGap()
         Card {
+            SwitchRow(title: l10n("GeneralSettings.BypassDownloadRestrictions"), on: data.bypassDownloadRestrictions, id: "bypassDownloadRestrictions")
+        }
+        TableFooter(text: l10n("GeneralSettings.BypassDownloadRestrictions.Info"))
+        SectionGap()
+        Card {
             SwitchRow(title: l10n("GeneralSettings.ShowProfileId.Text"), on: data.profileId, id: "profileId")
             if data.profileId {
                 RowSeparator()
