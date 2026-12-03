@@ -34,7 +34,7 @@ public struct DeletedArchiveRelayClient {
             deliver(.failure(.invalidConfiguration))
             return cancellation
         }
-        let loader = DocumentRelayArchiveLoader { result in
+        DocumentRelayArchiveLoader.load(request, cancellation: cancellation) { result in
             guard !cancellation.isCancelled else { return }
             switch result {
             case let .failure(error):
@@ -52,6 +52,19 @@ public struct DeletedArchiveRelayClient {
                 cancellation.install { parse.cancel() }
             }
         }
+        return cancellation
+    }
+}
+
+final class DocumentRelayArchiveLoader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let completion: (Result<Data, DocumentRelayArchiveFailure>) -> Void
+    private var data = Data()
+    private var isAccepted = false
+    private var failure: DocumentRelayArchiveFailure?
+
+    static func load(_ request: URLRequest, cancellation: DocumentCancellation,
+                     completion: @escaping (Result<Data, DocumentRelayArchiveFailure>) -> Void) {
+        let loader = DocumentRelayArchiveLoader(completion: completion)
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.urlCredentialStorage = nil
@@ -64,15 +77,7 @@ public struct DeletedArchiveRelayClient {
         let task = session.dataTask(with: request)
         cancellation.install { [weak session] in session?.invalidateAndCancel() }
         task.resume()
-        return cancellation
     }
-}
-
-final class DocumentRelayArchiveLoader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    private let completion: (Result<Data, DocumentRelayArchiveFailure>) -> Void
-    private var data = Data()
-    private var isAccepted = false
-    private var failure: DocumentRelayArchiveFailure?
 
     init(completion: @escaping (Result<Data, DocumentRelayArchiveFailure>) -> Void) {
         self.completion = completion

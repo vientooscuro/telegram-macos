@@ -49,6 +49,12 @@ public enum DocumentNativeParser {
         case .regexFilterList:
             guard surface == nil else { return nil }
             return DocumentRegexFilterParser.parse(data)
+        case .settingsBackup:
+            guard surface == nil else { return nil }
+            return DocumentSettingsBackupParser.parse(data)
+        case .relayEditHistory:
+            guard surface == nil else { return nil }
+            return DocumentRelayEditHistoryParser.parse(data)
         case nil:
             return nil
         }

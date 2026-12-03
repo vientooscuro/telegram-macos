@@ -6,7 +6,7 @@ meta swipeBackUsesDistanceThreshold = true
 
 import generalSettings
 
-state data = ["ready": false, "liteMode": false, "spellWhileTyping": false, "spellGrammar": false, "spellAuto": false, "emojiReplacements": false, "predictEmoji": true, "bigEmoji": false, "showAssistant": false, "contactsTab": false, "callsTab": false, "statusBar": false, "previewChats": false, "rtf": false, "largePhotos": false, "forceTouch": "", "sending": "enter", "profileId": false, "botAPIProfileIDs": false, "showSessionAPIIDs": true, "stripTrackingParameters": true, "showDeletedMessages": false, "messageBookmarks": false, "recentChatsMenu": false, "chooseFolderAfterJoin": false, "pinBeyondLimit": true, "jumpToStartInChatMenu": true, "showOriginalForwardDate": false, "previewRecordingBeforeSend": false, "showMutualContact": false, "showChatCreationDate": false, "showProfilePhotoDatacenter": false] from generalSettings.state()
+state data = ["ready": false, "liteMode": false, "spellWhileTyping": false, "spellGrammar": false, "spellAuto": false, "emojiReplacements": false, "predictEmoji": true, "bigEmoji": false, "showAssistant": false, "contactsTab": false, "callsTab": false, "statusBar": false, "previewChats": false, "rtf": false, "largePhotos": false, "forceTouch": "", "sending": "enter", "profileId": false, "botAPIProfileIDs": false, "showSessionAPIIDs": true, "stripTrackingParameters": true, "showDeletedMessages": false, "saveMessageEditHistory": true, "saveEditHistoryForBots": false, "messageBookmarks": false, "recentChatsMenu": false, "parallelDownloads": false, "accelerateUpload": false, "downloadSpeedBoost": false, "infiniteRecentStickers": false, "removeLinkPreviews": false, "chooseFolderAfterJoin": false, "pinBeyondLimit": true, "jumpToStartInChatMenu": true, "showOriginalForwardDate": false, "previewRecordingBeforeSend": false, "showMutualContact": false, "showChatCreationDate": false, "showProfilePhotoDatacenter": false] from generalSettings.state()
 
 on toggle(id) { generalSettings.toggle(id) }
 
@@ -120,6 +120,20 @@ SettingsScreen {
         Card { LinkRow(title: l10n("GeneralSettings.CallSettings.Text"), id: "calls").onTap { generalSettings.open("calls") } }
         SectionGap()
         Card {
+            SwitchRow(title: l10n("GeneralSettings.ParallelDownloads"), on: data.parallelDownloads, id: "parallelDownloads")
+            RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.AccelerateUpload"), on: data.accelerateUpload, id: "accelerateUpload")
+            RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.DownloadSpeedBoost"), on: data.downloadSpeedBoost, id: "downloadSpeedBoost")
+        }
+        TableFooter(text: l10n("GeneralSettings.DownloadSpeedBoost.Info"))
+        SectionGap()
+        Card {
+            SwitchRow(title: l10n("GeneralSettings.InfiniteRecentStickers"), on: data.infiniteRecentStickers, id: "infiniteRecentStickers")
+        }
+        TableFooter(text: l10n("GeneralSettings.InfiniteRecentStickers.Info"))
+        SectionGap()
+        Card {
             SwitchRow(title: l10n("GeneralSettings.ShowProfileId.Text"), on: data.profileId, id: "profileId")
             if data.profileId {
                 RowSeparator()
@@ -146,6 +160,8 @@ SettingsScreen {
             RowSeparator()
             SwitchRow(title: l10n("GeneralSettings.MessageBookmarks"), on: data.messageBookmarks, id: "messageBookmarks")
             RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.RemoveLinkPreviews"), on: data.removeLinkPreviews, id: "removeLinkPreviews")
+            RowSeparator()
             SwitchRow(title: l10n("GeneralSettings.RecentChatsMenu"), on: data.recentChatsMenu, id: "recentChatsMenu")
             RowSeparator()
             SwitchRow(title: l10n("GeneralSettings.ChooseFolderAfterJoin"), on: data.chooseFolderAfterJoin, id: "chooseFolderAfterJoin")
@@ -155,11 +171,17 @@ SettingsScreen {
             LinkRow(title: l10n("MessageFilters.Title"), id: "messageFilters").onTap { generalSettings.open("messageFilters") }
             RowSeparator()
             LinkRow(title: l10n("MessageMenu.Title"), id: "messageMenu").onTap { generalSettings.open("messageMenu") }
+            RowSeparator()
+            LinkRow(title: l10n("SettingsBackup.Title"), id: "backup").onTap { generalSettings.open("backup") }
         }
         TableFooter(text: l10n("GeneralSettings.PinBeyondLimit.Info"))
         SectionGap()
         Card {
             SwitchRow(title: l10n("GeneralSettings.ShowDeletedMessages"), on: data.showDeletedMessages, id: "showDeletedMessages")
+            RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.SaveMessageEditHistory"), on: data.saveMessageEditHistory, id: "saveMessageEditHistory")
+            RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.SaveMessageEditHistoryForBots"), on: data.saveEditHistoryForBots, id: "saveEditHistoryForBots")
             RowSeparator()
             LinkRow(title: l10n("RelayArchiveSettings.Title"), id: "relayArchive").onTap { generalSettings.open("relayArchive") }
         }

@@ -13,6 +13,7 @@ import LocalAnimations
 import TelegramMediaResources
 import MediaDecodeXPC
 import InAppSettings
+import SwiftSignalKit
 import TelegramCore
 
 #if DEBUG || LOOM_BENCH
@@ -39,11 +40,13 @@ if let profile = ApiEnvironment.isolatedTestProfile, let defaults = UserDefaults
     }
 }
 #endif
-_ = FastSettings.showDeletedMessagesChanged.startStandalone(next: { enabled in
+ForkMediaPreference.apply()
+_ = combineLatest(FastSettings.showDeletedMessagesChanged, FastSettings.saveMessageEditHistoryChanged,
+                  FastSettings.saveEditHistoryForBotsChanged).startStandalone(next: { saveDeleted, saveEdits, saveForBots in
     _ = MessageSavingBridge.settings.swap(.init(
-        saveDeleted: enabled,
-        saveEdits: false,
-        saveForBots: false,
+        saveDeleted: saveDeleted,
+        saveEdits: saveEdits,
+        saveForBots: saveForBots,
         saveMedia: false,
         proactiveSaveMedia: false
     ))

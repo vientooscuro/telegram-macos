@@ -1,0 +1,74 @@
+title "Chat.EditHistory.Title"
+meta presentation = "modal"
+meta closeButton = true
+meta width = 460
+meta height = 480
+meta analytics = "chat.edit_history"
+
+import messageEditHistory
+
+state data = ["local": [], "relay": [], "status": "blocked", "more": false] from messageEditHistory.state()
+state expanded = ""
+
+on open(id) {
+    if id == "loadEditHistoryPage" && data.more {
+        messageEditHistory.load()
+    }
+}
+
+Screen {
+    SectionGap()
+    if count(data.local) > 0 {
+        Header(text: l10n("Chat.EditHistory.Local"))
+        Card {
+            for row, index in slice(data.local, 0, 32) key row.id {
+                if index > 0 { RowSeparator() }
+                VStack(spacing: 5, alignment: .leading) {
+                    Text(row.header).font(.body).color(.secondary).lineLimit(1)
+                    Text(row.text).font(.row).color(.text).fillWidth()
+                }.padding(h: 14, v: 10).fillWidth().onTap { expanded = expanded == row.id ? "" : row.id }
+                if expanded == row.id {
+                    Row(id: "removeLocalEdit:" + row.id) {
+                        RowTitle(l10n("Chat.EditHistory.RemoveLocal"), color: "red")
+                    }.onTap {
+                        expanded = ""
+                        messageEditHistory.removeLocal(row.id)
+                    }
+                }
+            }
+        }
+        SectionGap()
+    }
+    if count(data.relay) > 0 {
+        Header(text: l10n("Chat.EditHistory.Relay"))
+        Card {
+            List(spacing: 0) {
+                for row, index in data.relay key row.id {
+                    VStack(spacing: 0) {
+                        if index > 0 { RowSeparator() }
+                        VStack(spacing: 5, alignment: .leading) {
+                            Text(row.date == "" ? l10n("Chat.EditHistory.Original") : row.date).font(.body).color(.secondary).lineLimit(1)
+                            if row.text != "" { Text(row.text).font(.row).color(.text).fillWidth() }
+                        }.padding(h: 14, v: 10).fillWidth()
+                    }
+                }
+            }
+        }
+        SectionGap()
+    }
+    if data.status == "loaded" && count(data.local) == 0 && count(data.relay) == 0 {
+        Footer(l10n("Chat.EditHistory.Empty"))
+    } else if data.status == "unavailable" {
+        Footer(l10n("Chat.EditHistory.RelayUnavailable"))
+    }
+    if data.more {
+        Card {
+            Row(id: "loadEditHistoryPage") {
+                RowTitle(data.status == "unavailable" ? l10n("Chat.EditHistory.RetryRelay") : l10n("Chat.DeletedArchive.LoadMore"), color: "accent")
+            }
+        }
+    } else if data.status == "loading" {
+        Spinner().frame(width: 18, height: 18).color(.secondary).accessibility(l10n("VoiceOver.Common.Loading"))
+    }
+    SectionGap()
+}

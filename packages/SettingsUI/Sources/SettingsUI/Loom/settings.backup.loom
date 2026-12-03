@@ -1,0 +1,65 @@
+title "SettingsBackup.Title"
+meta presentation = "modal"
+meta closeButton = true
+meta width = 470
+meta height = 450
+meta analytics = "settings.backup"
+
+import settingsBackup
+
+state data = ["status": "idle", "busy": false, "hasPreview": false, "count": 0, "changes": "", "unsupportedCount": 0, "unsupported": "", "invalidCount": 0, "invalid": "", "unlistedCount": 0, "translationDisclosure": false] from settingsBackup.state()
+
+func statusText() = data.status == "preview" ? (data.count > 0 ? l10n("SettingsBackup.Ready", data.count) : l10n("SettingsBackup.NoChanges")) :
+    data.status == "applied" ? l10n("SettingsBackup.Applied") :
+    data.status == "exported" ? l10n("SettingsBackup.Exported") :
+    data.status == "changed" ? l10n("SettingsBackup.Changed") :
+    data.status == "reading" ? l10n("SettingsBackup.Reading") :
+    data.status == "readFailed" ? l10n("SettingsBackup.ReadFailed") :
+    data.status == "writeFailed" ? l10n("SettingsBackup.WriteFailed") : ""
+
+on open(id) {
+    if !data.busy {
+        settingsBackup.perform(id)
+    }
+}
+
+Screen {
+    SectionGap()
+    Footer(l10n("SettingsBackup.Introduction"))
+    SectionGap()
+    Card {
+        Row(id: "export") { RowTitle(l10n("SettingsBackup.Export"), color: "accent") }
+        RowSeparator()
+        Row(id: "import") { RowTitle(l10n("SettingsBackup.Import"), color: "accent") }
+    }
+    if statusText() != "" {
+        SectionGap()
+        Footer(statusText() + (data.hasPreview && data.count > 0 ? "\n" + data.changes : ""))
+    }
+    if data.hasPreview {
+        if data.unsupportedCount > 0 {
+            SectionGap()
+            Footer(l10n("SettingsBackup.Unsupported", data.unsupportedCount) + "\n" + data.unsupported)
+        }
+        if data.invalidCount > 0 {
+            SectionGap()
+            Footer(l10n("SettingsBackup.Invalid", data.invalidCount) + "\n" + data.invalid)
+        }
+        if data.unlistedCount > 0 {
+            SectionGap()
+            Footer(l10n("SettingsBackup.Unlisted", data.unlistedCount))
+        }
+        if data.translationDisclosure {
+            SectionGap()
+            Footer(l10n("SettingsBackup.TranslationDisclosure"))
+        }
+        SectionGap()
+        Card {
+            if data.count > 0 {
+                Row(id: "apply") { RowTitle(l10n("SettingsBackup.Apply"), color: "accent") }
+                RowSeparator()
+            }
+            Row(id: "discard") { RowTitle(l10n("SettingsBackup.Discard")) }
+        }
+    }
+}

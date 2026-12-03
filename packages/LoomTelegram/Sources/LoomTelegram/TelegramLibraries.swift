@@ -1015,6 +1015,12 @@ public enum LoomTelegramLibraries {
         LoomFunction("cancel", kind: .action, access: .app, summary: "Cancels the requested archive page."),
     ])
 
+    public static let messageEditHistory = LoomLibrary(name: "messageEditHistory", summary: "Prior versions of the current message for the active account.", functions: [
+        LoomFunction("state", kind: .source, access: .app, summary: "Observes the local and relay versions of the message."),
+        LoomFunction("load", kind: .action, access: .app, summary: "Loads the next page of recorded relay versions."),
+        LoomFunction("removeLocal", ["id"], kind: .action, access: .app, summary: "Removes one version from this Mac's local journal."),
+    ])
+
     public static let factCheck = LoomLibrary(name: "factCheck", summary: "Edit the official fact check of the message the screen was opened for (a per-screen library: FactCheckLoomLibrary.make(context:messageId:)).", functions: [
         LoomFunction("save", ["text", "entities"], kind: .action, access: .app, summary: "Sends the updated fact check: the new nonempty text with the entities a RichInputRow reports (records with type, offset and length), plus detected hashtags, as the legacy editor sent messageTextEntities()."),
         LoomFunction("remove", kind: .action, access: .app, summary: "Deletes the message's fact check. Use this when the editor clears an existing fact check and submits it."),
@@ -2008,6 +2014,11 @@ public enum LoomTelegramLibraries {
         LoomFunction("setForceTouch", ["action"], kind: .action, access: .app, summary: "Sets the Force Touch action: reply, edit, forward, react or previewMedia."),
         LoomFunction("setSending", ["key"], kind: .action, access: .app, summary: "Sets the send key: enter or cmdEnter (reports the change to analytics)."),
         LoomFunction("open", ["page"], kind: .action, access: .app, summary: "Pushes a related settings page: liteMode (Power Saving), shortcuts (Keyboard Shortcuts) or calls (Call Settings)."),
+    ])
+
+    public static let settingsBackup = LoomLibrary(name: "settingsBackup", summary: "Import and export portable settings backups.", functions: [
+        LoomFunction("state", kind: .source, access: .app, summary: "Reports the current backup status and pending changes."),
+        LoomFunction("perform", ["action"], kind: .action, access: .app, summary: "Exports settings, previews an import, applies changes or discards the preview."),
     ])
 
     public static let relayArchiveSettings = LoomLibrary(name: "relayArchiveSettings", summary: "Local Keychain configuration for manually loading a deleted-message archive.", functions: [
@@ -3745,6 +3756,7 @@ public enum LoomTelegramLibraries {
         twoStep,
         factCheck,
         deletedArchive,
+        messageEditHistory,
         messageBookmarks,
         rtmp,
         location,
@@ -3860,6 +3872,7 @@ public enum LoomTelegramLibraries {
         customEmoji,
         dataStorage,
         generalSettings,
+        settingsBackup,
         relayArchiveSettings,
         translationSettings,
         ghostModeSettings,

@@ -568,7 +568,7 @@ enum StickersPanelLoomLibrary {
         return nil
     }
 
-    static func build(lists: [OrderedItemListView], installedPacks: [InstalledPack], specific: (PeerSpecificStickerPackData, Peer)?, premiumIsBlocked: Bool, mode: EntertainmentViewControllerMode, canCreate: Bool, favLimit: Int, favPremiumLimit: Int) -> Built {
+    static func build(recentItems: [OrderedItemListEntry], savedItems: [OrderedItemListEntry], usesLocalRecent: Bool, installedPacks: [InstalledPack], specific: (PeerSpecificStickerPackData, Peer)?, premiumIsBlocked: Bool, mode: EntertainmentViewControllerMode, canCreate: Bool, favLimit: Int, favPremiumLimit: Int) -> Built {
         var sections: [Value] = []
         var tabs: [Value] = []
         var files: [Int64: TelegramMediaFile] = [:]
@@ -601,8 +601,6 @@ enum StickersPanelLoomLibrary {
             return sortedPremiumLast(sectionFiles).map { item($0, section: section) }
         }
 
-        let savedItems = lists.count > 1 ? lists[1].items : []
-        let recentItems = lists.first?.items ?? []
         let savedIds = savedItems.compactMap { $0.contents.get(SavedStickerItem.self)?.file._parse().fileId.id }
 
         var saved: [TelegramMediaFile] = []
@@ -628,7 +626,7 @@ enum StickersPanelLoomLibrary {
                     recent.append(file)
                 }
             }
-            if recent.count == 20 { break }
+            if !usesLocalRecent && recent.count == 20 { break }
         }
         if !recentItems.isEmpty {
             tabs.append(.record(["id": .string("recent"), "kind": .string("recent"), "label": .string(""), "packId": .string(""), "media": .string("")]))
@@ -840,14 +838,28 @@ enum StickersPanelLoomLibrary {
                 return context.engine.peers.peerSpecificStickerPack(peerId: peer.id) |> map { ($0, peer) }
             }
             let postbox = context.account.postbox
-            let keys: [PostboxViewKey] = [Namespaces.OrderedItemList.CloudRecentStickers, Namespaces.OrderedItemList.CloudSavedStickers].map { .orderedItemList(id: $0) }
-            let lists = postbox.combinedView(keys: keys) |> map { view in keys.compactMap { view.views[$0] as? OrderedItemListView } }
+            let savedKey = PostboxViewKey.orderedItemList(id: Namespaces.OrderedItemList.CloudSavedStickers)
+            let lists = ForkExtrasHotFlags.changes
+            |> map { $0.infiniteRecentStickers }
+            |> distinctUntilChanged
+            |> mapToSignal { useLocal -> Signal<(recent: [OrderedItemListEntry], saved: [OrderedItemListEntry], useLocal: Bool), NoError> in
+                let recentKey = PostboxViewKey.orderedItemList(id: useLocal ? Namespaces.OrderedItemList.LocalRecentStickers : Namespaces.OrderedItemList.CloudRecentStickers)
+                let view = postbox.combinedView(keys: [recentKey, savedKey]) |> map { view in
+                    (recent: (view.views[recentKey] as? OrderedItemListView)?.items ?? [],
+                     saved: (view.views[savedKey] as? OrderedItemListView)?.items ?? [], useLocal: useLocal)
+                }
+                if useLocal {
+                    return context.engine.stickers.prepareLocalRecentStickers() |> mapToSignal { $0 ? view : .complete() }
+                }
+                return view
+            }
             let premiumIsBlocked = context.premiumIsBlocked
             let installed = installedPacks(postbox: postbox, premiumIsBlocked: premiumIsBlocked)
             let favLimit = Int(context.premiumLimits.stickers_faved_limit_default)
             let favPremiumLimit = Int(context.premiumLimits.stickers_faved_limit_premium)
             return combineLatest(queue: prepareQueue, lists, installed, specific) |> map { lists, installed, specific in
-                build(lists: lists, installedPacks: installed, specific: specific, premiumIsBlocked: premiumIsBlocked, mode: mode, canCreate: canCreate, favLimit: favLimit, favPremiumLimit: favPremiumLimit)
+                build(recentItems: lists.recent, savedItems: lists.saved, usesLocalRecent: lists.useLocal, installedPacks: installed,
+                      specific: specific, premiumIsBlocked: premiumIsBlocked, mode: mode, canCreate: canCreate, favLimit: favLimit, favPremiumLimit: favPremiumLimit)
             }
         }
 

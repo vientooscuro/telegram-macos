@@ -515,6 +515,28 @@ public class FastSettings {
         }
     }
 
+    private static let saveMessageEditHistoryValue = ValuePromise<Bool>(saveMessageEditHistory, ignoreRepeated: true)
+    private static let saveEditHistoryForBotsValue = ValuePromise<Bool>(saveEditHistoryForBots, ignoreRepeated: true)
+
+    public static var saveMessageEditHistoryChanged: Signal<Bool, NoError> { saveMessageEditHistoryValue.get() }
+    public static var saveEditHistoryForBotsChanged: Signal<Bool, NoError> { saveEditHistoryForBotsValue.get() }
+
+    public static var saveMessageEditHistory: Bool {
+        get { UserDefaults.standard.object(forKey: "kSaveMessageEditHistory") as? Bool ?? true }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "kSaveMessageEditHistory")
+            saveMessageEditHistoryValue.set(newValue)
+        }
+    }
+
+    public static var saveEditHistoryForBots: Bool {
+        get { UserDefaults.standard.bool(forKey: "kSaveEditHistoryForBots") }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "kSaveEditHistoryForBots")
+            saveEditHistoryForBotsValue.set(newValue)
+        }
+    }
+
     public static var useBotAPIProfileIDs: Bool {
         get {
             return UserDefaults.standard.bool(forKey: "kUseBotAPIProfileIDs")

@@ -1,0 +1,177 @@
+import Cocoa
+import DocumentXPC
+import LoomCore
+import LoomTelegram
+import SwiftSignalKit
+import TelegramContext
+
+enum SettingsBackupLoomLibrary {
+    static func make(context: any AccountContextProtocol) -> LoomLibraries {
+        let session = Session(context: context)
+        let libraries = LoomLibraries([LoomTelegramLibraries.settingsBackup])
+        libraries.implementSource("settingsBackup.state") { _, _, update in
+            let subscription = session.state.get().start(next: update)
+            return { subscription.dispose() }
+        }
+        libraries.implementAction("settingsBackup.perform") { args, _ in
+            switch args.first?.asString {
+            case "export": session.exportSettings()
+            case "import": session.importSettings()
+            case "apply": session.apply()
+            case "discard": session.discard()
+            default: break
+            }
+        }
+        return libraries
+    }
+
+    private final class Session {
+        let state = ValuePromise<Value>(.record([:]), ignoreRepeated: true)
+
+        private weak var context: (any AccountContextProtocol)?
+        private var plan: SettingsBackupAdapter.Plan?
+        private var request: DocumentCancellation?
+        private var busy = false
+
+        init(context: any AccountContextProtocol) {
+            self.context = context
+            publish("idle")
+        }
+
+        deinit {
+            request?.cancel()
+        }
+
+        private var canUseSettings: Bool {
+            guard let context else { return false }
+            return context.isCurrent && !context.isExternal && !context.isSupport && !context.isFrozen
+        }
+
+        func exportSettings() {
+            guard let context, canUseSettings, !busy else { return }
+            let panel = NSSavePanel()
+            panel.allowedFileTypes = ["json"]
+            panel.nameFieldStringValue = "BananaGram-Settings.json"
+            busy = true
+            publish("idle")
+            panel.beginSheetModal(for: context.window) { [weak self] response in
+                guard let self else { return }
+                guard self.canUseSettings, response == .OK, let url = panel.url else {
+                    self.finish("idle")
+                    return
+                }
+                let values = SettingsBackupAdapter.snapshot()
+                let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+                let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                    let hasAccess = url.startAccessingSecurityScopedResource()
+                    defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
+                    let status: String
+                    do {
+                        let data = try DocumentSettingsBackup.exportData(values, version: version, build: build)
+                        try data.write(to: url, options: .atomic)
+                        status = "exported"
+                    } catch {
+                        status = "writeFailed"
+                    }
+                    DispatchQueue.main.async { [weak self] in self?.finish(status) }
+                }
+            }
+        }
+
+        func importSettings() {
+            guard let context, canUseSettings, !busy else { return }
+            let panel = NSOpenPanel()
+            panel.allowedFileTypes = ["json"]
+            panel.canChooseDirectories = false
+            panel.allowsMultipleSelection = false
+            busy = true
+            publish("idle")
+            panel.beginSheetModal(for: context.window) { [weak self] response in
+                guard let self else { return }
+                guard self.canUseSettings, response == .OK, let url = panel.url else {
+                    self.finish("idle")
+                    return
+                }
+                self.plan = nil
+                self.publish("reading")
+                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                    let data = Self.read(url)
+                    DispatchQueue.main.async { [weak self] in self?.parse(data) }
+                }
+            }
+        }
+
+        func apply() {
+            guard canUseSettings, !busy, let plan, !plan.changes.isEmpty else { return }
+            self.plan = nil
+            publish(SettingsBackupAdapter.apply(plan) ? "applied" : "changed")
+        }
+
+        func discard() {
+            guard !busy else { return }
+            plan = nil
+            publish("idle")
+        }
+
+        private func parse(_ data: Data?) {
+            guard canUseSettings, let data else {
+                finish("readFailed")
+                return
+            }
+            request = DocumentClient.shared.parseSettingsBackup(data) { [weak self] backup in
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    guard self.canUseSettings, let backup else {
+                        self.finish("readFailed")
+                        return
+                    }
+                    self.plan = SettingsBackupAdapter.preview(backup)
+                    self.finish("preview")
+                }
+            }
+        }
+
+        private func finish(_ status: String) {
+            busy = false
+            request = nil
+            publish(status)
+        }
+
+        private func publish(_ status: String) {
+            state.set(.record([
+                "status": .string(plan != nil && status == "idle" ? "preview" : status),
+                "busy": .bool(busy),
+                "hasPreview": .bool(plan != nil),
+                "count": .int(plan?.changes.count ?? 0),
+                "changes": .string(plan?.changes.keys.map(\.rawValue).sorted().joined(separator: ", ") ?? ""),
+                "unsupportedCount": .int(plan?.unsupported.count ?? 0),
+                "unsupported": .string(plan?.unsupported.joined(separator: ", ") ?? ""),
+                "invalidCount": .int(plan?.invalid.count ?? 0),
+                "invalid": .string(plan?.invalid.joined(separator: ", ") ?? ""),
+                "unlistedCount": .int(plan?.unlistedCount ?? 0),
+                "translationDisclosure": .bool(plan?.showsTranslationDisclosure ?? false)
+            ]))
+        }
+
+        private static func read(_ url: URL) -> Data? {
+            let hasAccess = url.startAccessingSecurityScopedResource()
+            defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
+            guard let properties = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  properties.isRegularFile == true, let size = properties.fileSize,
+                  size > 0, size <= DocumentSettingsBackup.maximumInputBytes,
+                  let stream = InputStream(url: url) else { return nil }
+            stream.open()
+            defer { stream.close() }
+            var buffer = [UInt8](repeating: 0, count: 32 * 1024)
+            var contents = Data()
+            while contents.count <= DocumentSettingsBackup.maximumInputBytes {
+                let available = min(buffer.count, DocumentSettingsBackup.maximumInputBytes - contents.count + 1)
+                let count = stream.read(&buffer, maxLength: available)
+                if count <= 0 { return count == 0 && !contents.isEmpty ? contents : nil }
+                contents.append(contentsOf: buffer.prefix(count))
+            }
+            return nil
+        }
+    }
+}

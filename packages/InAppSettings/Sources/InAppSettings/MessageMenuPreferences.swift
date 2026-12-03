@@ -9,6 +9,7 @@ public enum MessageMenuAction: String, CaseIterable {
     case saveToFiles
     case viewReplies
     case edit
+    case editHistory
     case pin
     case copyLink
     case saveGif

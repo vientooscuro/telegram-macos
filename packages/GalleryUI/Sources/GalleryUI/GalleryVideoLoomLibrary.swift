@@ -22,24 +22,6 @@ import TelegramTheme
 import TelegramUtils
 import TGUIKit
 
-private enum GalleryDoubleClickSeek {
-    static let intervals = [0, 5, 10, 15, 30]
-    private static let key = "GalleryDoubleClickSeekSeconds"
-
-    static var seconds: Int {
-        get {
-            guard let value = UserDefaults.standard.object(forKey: key) as? Int,
-                  intervals.contains(value) else {
-                return 15
-            }
-            return value
-        }
-        set {
-            UserDefaults.standard.set(newValue, forKey: key)
-        }
-    }
-}
-
 final class GalleryVideoImages: LoomImageSource {
     private static let ratePrefix = "galleryVideo:rate:"
     private static let previewPrefix = "galleryVideo:preview:"
@@ -320,7 +302,7 @@ final class GalleryVideoLoomLibrary {
     }
 
     func handleDoubleClick(at point: NSPoint, playerBounds: NSRect) -> Bool {
-        let interval = GalleryDoubleClickSeek.seconds
+        let interval = VideoDoubleClickSeekSetting.seconds
         guard interval > 0,
               !isPipMode,
               let status = currentStatus, status.duration > 0,
@@ -709,11 +691,11 @@ final class GalleryVideoLoomLibrary {
         }
 
         let seekMenu = ContextMenu(presentation: .current(darkPalette))
-        for interval in GalleryDoubleClickSeek.intervals {
+        for interval in VideoDoubleClickSeekSetting.intervals {
             let title = interval == 0 ? L.voiceOver.commonOff : L.messageTimer.shortSeconds("\(interval)")
             seekMenu.addItem(ContextMenuItem(title, handler: {
-                GalleryDoubleClickSeek.seconds = interval
-            }, state: GalleryDoubleClickSeek.seconds == interval ? .on : nil))
+                VideoDoubleClickSeekSetting.seconds = interval
+            }, state: VideoDoubleClickSeekSetting.seconds == interval ? .on : nil))
         }
         let seekItem = ContextMenuItem(L.video.doubleClickSeek)
         seekItem.submenu = seekMenu

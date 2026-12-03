@@ -30,16 +30,9 @@ import LoomTelegram
 // Unreachable in legacy and not built: the inline trending row (its entry is commented out), so closeInlineFeatured and openFeatured never run.
 
 final class StickersPanelFlowTests: XCTestCase {
-    func testImportIndexMenuUsesOpeningPress() throws {
+    func testImportIndexButtonOpensThePicker() throws {
         let flow = try Flow()
-        let options = try XCTUnwrap(flow.find("stickerSearchOptions"))
-        XCTAssertTrue(options.style.tapOnPress)
-
         try flow.tap("stickerSearchOptions")
-        XCTAssertEqual(flow.stub.menu.map(\.reply), [.string("importIndex")])
-        XCTAssertFalse(flow.stub.calls.contains("importSemanticIndex"))
-
-        flow.pick("importIndex")
         XCTAssertEqual(flow.stub.calls.filter { $0 == "importSemanticIndex" }, ["importSemanticIndex"])
     }
 

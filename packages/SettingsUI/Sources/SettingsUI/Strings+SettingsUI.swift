@@ -214,6 +214,7 @@ enum L {
         static var contextSummarize: String { Localization.translate(key: "Chat.Context.Summarize", hash: 0xb5cb23b5621d990f) }
         static var contextTranslate: String { Localization.translate(key: "Chat.Context.Translate", hash: 0x92283b89b58c2fee) }
         static var contextViewStatistics: String { Localization.translate(key: "Chat.Context.ViewStatistics", hash: 0xbf06278b5dc59ffc) }
+        static var editHistoryTitle: String { Localization.translate(key: "Chat.EditHistory.Title", hash: 0x7cfba50add1d578c) }
         static var inputUnblock: String { Localization.translate(key: "Chat.Input.Unblock", hash: 0xe735d306fb7117e2) }
         static func messageDeleteForMeAndPerson(_ p1: String) -> String { Localization.translate(key: "Chat.Message.DeleteForMeAndPerson", hash: 0x90c44c9fcff1f2ae, [p1]) }
     }
@@ -354,6 +355,7 @@ enum L {
     }
 
     enum generalSettings {
+        static var accelerateUpload: String { Localization.translate(key: "GeneralSettings.AccelerateUpload", hash: 0xc119b81de1ac365f) }
         static var advancedHeader: String { Localization.translate(key: "GeneralSettings.AdvancedHeader", hash: 0x166d8cdec96a6772) }
         static var bigEmoji: String { Localization.translate(key: "GeneralSettings.BigEmoji", hash: 0x537d4f9c37374ee8) }
         static var botAPIProfileIDs: String { Localization.translate(key: "GeneralSettings.BotAPIProfileIDs", hash: 0x8dec0e1c45a4951c) }
@@ -362,6 +364,8 @@ enum L {
         static var chatBackground: String { Localization.translate(key: "GeneralSettings.ChatBackground", hash: 0xf7014d9fff4363d2) }
         static var chooseFolderAfterJoin: String { Localization.translate(key: "GeneralSettings.ChooseFolderAfterJoin", hash: 0x6547e9ce074020c2) }
         static var copyRTF: String { Localization.translate(key: "GeneralSettings.CopyRTF", hash: 0xa5497b866701388b) }
+        static var downloadSpeedBoost: String { Localization.translate(key: "GeneralSettings.DownloadSpeedBoost", hash: 0x1f112f931ec54cca) }
+        static var downloadSpeedBoostInfo: String { Localization.translate(key: "GeneralSettings.DownloadSpeedBoost.Info", hash: 0xf5ea56c45864b8b0) }
         static var emoji: String { Localization.translate(key: "GeneralSettings.Emoji", hash: 0xd13cd79f7a98b077) }
         static var emojiPrediction: String { Localization.translate(key: "GeneralSettings.EmojiPrediction", hash: 0x01950b880fd59d92) }
         static var emojiReplacements: String { Localization.translate(key: "GeneralSettings.EmojiReplacements", hash: 0x6361ffcbb4cbfea0) }
@@ -371,17 +375,23 @@ enum L {
         static var forceTouchHeader: String { Localization.translate(key: "GeneralSettings.ForceTouchHeader", hash: 0x7b4390101637c832) }
         static var forceTouchReact: String { Localization.translate(key: "GeneralSettings.ForceTouch.React", hash: 0xda44358950c54ee7) }
         static var forceTouchReply: String { Localization.translate(key: "GeneralSettings.ForceTouch.Reply", hash: 0x70ee17a473ba6030) }
+        static var infiniteRecentStickers: String { Localization.translate(key: "GeneralSettings.InfiniteRecentStickers", hash: 0x571ee9259d8489fe) }
+        static var infiniteRecentStickersInfo: String { Localization.translate(key: "GeneralSettings.InfiniteRecentStickers.Info", hash: 0xa85fd5f3edf7fe79) }
         static var inputSettings: String { Localization.translate(key: "GeneralSettings.InputSettings", hash: 0x995df200177f685c) }
         static var interfaceHeader: String { Localization.translate(key: "GeneralSettings.InterfaceHeader", hash: 0xc4d9c8ae1f2da7a1) }
         static var jumpToStartInChatMenu: String { Localization.translate(key: "GeneralSettings.JumpToStartInChatMenu", hash: 0x3bc005ffe2ab65f3) }
         static var liteMode: String { Localization.translate(key: "GeneralSettings.LiteMode", hash: 0x813d985a800468e9) }
         static var messageBookmarks: String { Localization.translate(key: "GeneralSettings.MessageBookmarks", hash: 0x64f34f8ad49d1281) }
+        static var parallelDownloads: String { Localization.translate(key: "GeneralSettings.ParallelDownloads", hash: 0x272c8fadce536e4e) }
         static var pinBeyondLimit: String { Localization.translate(key: "GeneralSettings.PinBeyondLimit", hash: 0xf10df6a620437fd0) }
         static var pinBeyondLimitInfo: String { Localization.translate(key: "GeneralSettings.PinBeyondLimit.Info", hash: 0x9b0e571736ab6ccb) }
         static var previewChatsInfo: String { Localization.translate(key: "GeneralSettings.PreviewChats.Info", hash: 0x79beaeec58c405bc) }
         static var previewChatsText: String { Localization.translate(key: "GeneralSettings.PreviewChats.Text", hash: 0x98d321067dd92f7b) }
         static var previewRecordingBeforeSend: String { Localization.translate(key: "GeneralSettings.PreviewRecordingBeforeSend", hash: 0x58933732af7d1ba2) }
         static var recentChatsMenu: String { Localization.translate(key: "GeneralSettings.RecentChatsMenu", hash: 0x8627d6edd190ece3) }
+        static var removeLinkPreviews: String { Localization.translate(key: "GeneralSettings.RemoveLinkPreviews", hash: 0x58982504023288cd) }
+        static var saveMessageEditHistory: String { Localization.translate(key: "GeneralSettings.SaveMessageEditHistory", hash: 0x0cb72637e61b5520) }
+        static var saveMessageEditHistoryForBots: String { Localization.translate(key: "GeneralSettings.SaveMessageEditHistoryForBots", hash: 0x4bdc86706ba021b1) }
         static var sendByCmdEnter: String { Localization.translate(key: "GeneralSettings.SendByCmdEnter", hash: 0x7511f4c70975e9ea) }
         static var sendByEnter: String { Localization.translate(key: "GeneralSettings.SendByEnter", hash: 0x9b0e422e288b80bf) }
         static var sendLargePhotos: String { Localization.translate(key: "GeneralSettings.SendLargePhotos", hash: 0x4e06db9c1b32e2f0) }
@@ -1035,6 +1045,27 @@ enum L {
         static var acceptCalls: String { Localization.translate(key: "SessionPreview.Accept.Calls", hash: 0xa349ef3c611f2af0) }
         static var acceptHeader: String { Localization.translate(key: "SessionPreview.AcceptHeader", hash: 0x2d331d0508d4e8c8) }
         static var acceptSecret: String { Localization.translate(key: "SessionPreview.Accept.Secret", hash: 0x8c2bd5fa98890b9b) }
+    }
+
+    enum settingsBackup {
+        static var `import`: String { Localization.translate(key: "SettingsBackup.Import", hash: 0x1ab24e5226bcb786) }
+        static var applied: String { Localization.translate(key: "SettingsBackup.Applied", hash: 0xbddb3b0c7b4eadc6) }
+        static var apply: String { Localization.translate(key: "SettingsBackup.Apply", hash: 0xccce7d0e6c328138) }
+        static var changed: String { Localization.translate(key: "SettingsBackup.Changed", hash: 0x849fcd25f088702b) }
+        static var discard: String { Localization.translate(key: "SettingsBackup.Discard", hash: 0x3ca3e864180a8fec) }
+        static var export: String { Localization.translate(key: "SettingsBackup.Export", hash: 0xeb5559c1a14662f9) }
+        static var exported: String { Localization.translate(key: "SettingsBackup.Exported", hash: 0x5c41bc2e3a04109b) }
+        static var introduction: String { Localization.translate(key: "SettingsBackup.Introduction", hash: 0x9c7f78da2741ab59) }
+        static func invalid(_ p1: Int) -> String { Localization.translate(key: "SettingsBackup.Invalid", hash: 0xe288e86a3bf85e4c, [p1]) }
+        static var noChanges: String { Localization.translate(key: "SettingsBackup.NoChanges", hash: 0xfecb3a17f2476bab) }
+        static var readFailed: String { Localization.translate(key: "SettingsBackup.ReadFailed", hash: 0x18775c744ecf20fd) }
+        static var reading: String { Localization.translate(key: "SettingsBackup.Reading", hash: 0x784da31e36a81289) }
+        static func ready(_ p1: Int) -> String { Localization.translate(key: "SettingsBackup.Ready", hash: 0xead7fa9b09f22e38, [p1]) }
+        static var title: String { Localization.translate(key: "SettingsBackup.Title", hash: 0x219dbff49d608abd) }
+        static var translationDisclosure: String { Localization.translate(key: "SettingsBackup.TranslationDisclosure", hash: 0x9542616016d7f106) }
+        static func unlisted(_ p1: Int) -> String { Localization.translate(key: "SettingsBackup.Unlisted", hash: 0x03f31e9d8bc3fa22, [p1]) }
+        static func unsupported(_ p1: Int) -> String { Localization.translate(key: "SettingsBackup.Unsupported", hash: 0xbbd3312fd38c5c80, [p1]) }
+        static var writeFailed: String { Localization.translate(key: "SettingsBackup.WriteFailed", hash: 0x1ea62ad598d2a34a) }
     }
 
     enum settingsSearch {

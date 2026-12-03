@@ -407,6 +407,10 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSUserNotificationCenterD
         
         
         self.containerUrl = containerUrl.path
+        LocalEditHistoryJournal.shared.start(in: containerUrl)
+        _ = MessageSavingBridge.append.swap { record in
+            LocalEditHistoryJournal.shared.append(record)
+        }
         DispatchQueue.global(qos: .utility).async {
             mirrorEnglishCatalog(into: containerUrl)
         }
@@ -2161,6 +2165,7 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSUserNotificationCenterD
     }
     
     func applicationWillTerminate(_ notification: Notification) {
+        LocalEditHistoryJournal.shared.flush()
         TelegramLoomPlugins.shutdown()
         MediaBoxPlaintextLeaseStore.shared.purgeAll()
         disarmCrashMarker()

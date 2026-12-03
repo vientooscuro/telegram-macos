@@ -1,0 +1,30 @@
+import Foundation
+import TelegramCore
+
+public enum ForkMediaPreference: String, CaseIterable {
+    case parallelDownloads
+    case accelerateUpload
+    case downloadSpeedBoost
+    case removeLinkPreviews
+    case infiniteRecentStickers
+
+    private var key: String { "ForkMediaPreference." + rawValue }
+
+    public var isEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: key) }
+        nonmutating set {
+            UserDefaults.standard.set(newValue, forKey: key)
+            Self.apply()
+        }
+    }
+
+    public static func apply() {
+        var state = ForkExtrasHotFlags.current
+        state.parallelDownloads = Self.parallelDownloads.isEnabled
+        state.accelerateUpload = Self.accelerateUpload.isEnabled
+        state.downloadSpeedBoost = Self.downloadSpeedBoost.isEnabled
+        state.removeLinkPreviews = Self.removeLinkPreviews.isEnabled
+        state.infiniteRecentStickers = Self.infiniteRecentStickers.isEnabled
+        ForkExtrasHotFlags.update(state)
+    }
+}

@@ -50,6 +50,7 @@ enum MessageMenuSettingsLoomLibrary {
         case .saveToFiles: return L.messageMenu.saveToFiles
         case .viewReplies: return L.messageMenu.viewReplies
         case .edit: return L.message.contextEdit
+        case .editHistory: return L.chat.editHistoryTitle
         case .pin: return L.message.contextPin
         case .copyLink: return L.messageContext.copyMessageLink1
         case .saveGif: return L.message.contextSaveGif

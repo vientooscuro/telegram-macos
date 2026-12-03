@@ -54,6 +54,8 @@ enum GeneralSettingsLoomLibrary {
             "showSessionAPIIDs": .bool(FastSettings.showSessionAPIIDs),
             "stripTrackingParameters": .bool(FastSettings.stripTrackingParameters),
             "showDeletedMessages": .bool(FastSettings.showDeletedMessages),
+            "saveMessageEditHistory": .bool(FastSettings.saveMessageEditHistory),
+            "saveEditHistoryForBots": .bool(FastSettings.saveEditHistoryForBots),
             "messageBookmarks": .bool(FastSettings.messageBookmarks),
             "recentChatsMenu": .bool(FastSettings.recentChatsMenu),
             "chooseFolderAfterJoin": .bool(FastSettings.chooseFolderAfterJoin),
@@ -61,6 +63,9 @@ enum GeneralSettingsLoomLibrary {
             "jumpToStartInChatMenu": .bool(FastSettings.jumpToStartInChatMenu),
             "plugins": .bool(SettingsPluginHooks.showsInSettings),
         ]
+        for option in ForkMediaPreference.allCases {
+            fields[option.rawValue] = .bool(option.isEnabled)
+        }
         for (field, key) in spellingKeys {
             fields[field] = .bool(UserDefaults.standard.bool(forKey: key))
         }
@@ -136,6 +141,10 @@ enum GeneralSettingsLoomLibrary {
                 FastSettings.jumpToStartInChatMenu = !FastSettings.jumpToStartInChatMenu
             case "showDeletedMessages":
                 FastSettings.showDeletedMessages = !FastSettings.showDeletedMessages
+            case "saveMessageEditHistory":
+                FastSettings.saveMessageEditHistory = !FastSettings.saveMessageEditHistory
+            case "saveEditHistoryForBots":
+                FastSettings.saveEditHistoryForBots = !FastSettings.saveEditHistoryForBots
             case "messageBookmarks":
                 FastSettings.messageBookmarks = !FastSettings.messageBookmarks
             case "recentChatsMenu":
@@ -145,7 +154,8 @@ enum GeneralSettingsLoomLibrary {
             case "pinBeyondLimit":
                 FastSettings.pinBeyondLimit = !FastSettings.pinBeyondLimit
             default:
-                return
+                guard let option = ForkMediaPreference(rawValue: field) else { return }
+                option.isEnabled.toggle()
             }
             refresh()
         }
@@ -190,6 +200,9 @@ enum GeneralSettingsLoomLibrary {
                 return
             case "messageMenu":
                 LoomScreens.open("settings.messagemenu", context: context, presentation: .modal)
+                return
+            case "backup":
+                LoomScreens.open("settings.backup", context: context, presentation: .modal)
                 return
             case "plugins":
                 SettingsPluginHooks.open?(context)

@@ -340,6 +340,14 @@ enum L {
         static var dropTitle: String { Localization.translate(key: "Chat.DropTitle", hash: 0xe5fad299ca450170) }
         static var editAttachError: String { Localization.translate(key: "Chat.Edit.Attach.Error", hash: 0x0d4b1040cf515649) }
         static var editCancelText: String { Localization.translate(key: "Chat.Edit.Cancel.Text", hash: 0x198a91fc0abed95f) }
+        static var editHistoryEmpty: String { Localization.translate(key: "Chat.EditHistory.Empty", hash: 0xf2081fb01bfe27a7) }
+        static var editHistoryLocal: String { Localization.translate(key: "Chat.EditHistory.Local", hash: 0x0d7c757d25ebfdc8) }
+        static var editHistoryOriginal: String { Localization.translate(key: "Chat.EditHistory.Original", hash: 0x1b48eb5c04c8e2ed) }
+        static var editHistoryRelay: String { Localization.translate(key: "Chat.EditHistory.Relay", hash: 0xf3c2d6b08394e252) }
+        static var editHistoryRelayUnavailable: String { Localization.translate(key: "Chat.EditHistory.RelayUnavailable", hash: 0x9d1247f3c126fe44) }
+        static var editHistoryRemoveLocal: String { Localization.translate(key: "Chat.EditHistory.RemoveLocal", hash: 0xb68b6dc951cc0ddd) }
+        static var editHistoryRetryRelay: String { Localization.translate(key: "Chat.EditHistory.RetryRelay", hash: 0xca28ae9d568e2d77) }
+        static var editHistoryTitle: String { Localization.translate(key: "Chat.EditHistory.Title", hash: 0x7cfba50add1d578c) }
         static var emojiDartResultNew: String { Localization.translate(key: "Chat.Emoji.Dart.ResultNew", hash: 0xc2a4dacda7905132) }
         static func emojiDefResultNew(_ p1: String) -> String { Localization.translate(key: "Chat.Emoji.Def.ResultNew", hash: 0xb7e2aa9596870364, [p1]) }
         static var emojiDiceResultNew: String { Localization.translate(key: "Chat.Emoji.Dice.ResultNew", hash: 0x5c5d05e6fd477689) }

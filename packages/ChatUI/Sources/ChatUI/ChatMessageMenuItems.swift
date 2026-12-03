@@ -1846,6 +1846,11 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
                 MessageInspectorLoomLibrary.openJSON(data.message, interaction: chatInteraction)
             }).configurable(as: .messageJson))
         }
+        if !fromAdPromo, !data.isLogInteraction, MessageEditHistoryLoomLibrary.canOpen(data.message, context: context) {
+            fifthBlock.append(ContextMenuItem(L.chat.editHistoryTitle, handler: {
+                MessageEditHistoryLoomLibrary.open(context: context, messageId: messageId)
+            }, itemImage: MenuAnimation.menu_edited.value).configurable(as: .editHistory))
+        }
 
         let blocks:[[ContextMenuItem]] = [timeBlock, zeroBlock, firstBlock,
                                           add_secondBlock,

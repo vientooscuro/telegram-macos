@@ -132,6 +132,8 @@ private final class FetchManagerCategoryContext {
     private let storeManager: DownloadedMediaStoreManager?
     private let entryCompleted: (FetchManagerLocationEntryId) -> Void
     private let activeEntriesUpdated: () -> Void
+    private let occupiedSlots: () -> [DownloadCandidate<FetchManagerLocationEntryId>]
+    private var serialDrain = SerialDownloadDrain()
     
     private var topEntryIdAndPriority: (FetchManagerLocationEntryId, FetchManagerPriorityKey)?
     private var entries: [FetchManagerLocationEntryId: FetchManagerLocationEntry] = [:]
@@ -139,11 +141,25 @@ private final class FetchManagerCategoryContext {
     private var activeContexts: [FetchManagerLocationEntryId: FetchManagerActiveContext] = [:]
     private var statusContexts: [FetchManagerLocationEntryId: FetchManagerStatusContext] = [:]
     
-    init(postbox: Postbox, storeManager: DownloadedMediaStoreManager?, entryCompleted: @escaping (FetchManagerLocationEntryId) -> Void, activeEntriesUpdated: @escaping () -> Void) {
+    init(postbox: Postbox, storeManager: DownloadedMediaStoreManager?, occupiedSlots: @escaping () -> [DownloadCandidate<FetchManagerLocationEntryId>], entryCompleted: @escaping (FetchManagerLocationEntryId) -> Void, activeEntriesUpdated: @escaping () -> Void) {
         self.postbox = postbox
         self.storeManager = storeManager
+        self.occupiedSlots = occupiedSlots
         self.entryCompleted = entryCompleted
         self.activeEntriesUpdated = activeEntriesUpdated
+    }
+
+    private func downloadCandidate(for entry: FetchManagerLocationEntry) -> DownloadCandidate<FetchManagerLocationEntryId> {
+        let resource = entry.resourceReference.resource
+        return DownloadCandidate(id: entry.id, datacenterId: (resource as? TelegramMultipartFetchableResource)?.datacenterId ?? 0, size: resource.size, userInitiated: entry.userInitiated)
+    }
+
+    func activeDownloadCandidates() -> [DownloadCandidate<FetchManagerLocationEntryId>] {
+        activeContexts.keys.compactMap { entries[$0].map(downloadCandidate(for:)) }
+    }
+
+    func updateDownloadMode(from wasParallel: Bool, to isParallel: Bool) {
+        serialDrain.modeChanged(from: wasParallel, to: isParallel)
     }
     
     func getActiveEntries() -> [FetchManagerLocationEntry] {
@@ -307,122 +323,137 @@ private final class FetchManagerCategoryContext {
             
             self.topEntryIdAndPriority = topEntryIdAndPriority
         }
-        
-        if let topEntryId = self.topEntryIdAndPriority?.0 {
-            if let entry = self.entries[topEntryId] {
-                let ranges = entry.combinedRanges
-                
-                let parsedRanges: [(Range<Int64>, MediaBoxFetchPriority)]?
-                
-                var count = 0
-                var isCompleteRange = false
-                var isVideoPreload = false
-                for range in ranges.rangeView {
-                    count += 1
-                    if range.lowerBound == 0 && range.upperBound == Int64(Int32.max) {
-                        isCompleteRange = true
-                    }
-                }
-                
-                if count == 2, let range = ranges.rangeView.first, range.lowerBound == 0 && range.upperBound == 2 * 1024 * 1024 {
-                    isVideoPreload = true
-                }
-                
-                if count == 1 && isCompleteRange {
-                    parsedRanges = nil
+
+        if ForkExtrasHotFlags.current.parallelDownloads {
+            let candidates = entries.values.compactMap { entry -> (FetchManagerLocationEntry, FetchManagerPriorityKey)? in
+                guard !entry.isPaused, let priority = entry.priorityKey else { return nil }
+                return (entry, priority)
+            }.sorted { lhs, rhs in
+                lhs.1 == rhs.1 ? lhs.0.episode < rhs.0.episode : lhs.1 < rhs.1
+            }.map { downloadCandidate(for: $0.0) }
+            let available = DownloadConcurrencyPolicy.additionalIds(candidates: candidates, active: occupiedSlots())
+            var started = false
+            for id in available {
+                if activateEntry(id) { started = true }
+            }
+            return started
+        }
+        guard let topEntryId = topEntryIdAndPriority?.0,
+              serialDrain.mayActivate(topIsActive: activeContexts[topEntryId] != nil, activeCount: activeContexts.count) else { return false }
+        return activateEntry(topEntryId)
+    }
+
+    private func activateEntry(_ topEntryId: FetchManagerLocationEntryId) -> Bool {
+        guard let entry = entries[topEntryId] else {
+            assertionFailure()
+            return false
+        }
+        let ranges = entry.combinedRanges
+
+        let parsedRanges: [(Range<Int64>, MediaBoxFetchPriority)]?
+
+        var count = 0
+        var isCompleteRange = false
+        var isVideoPreload = false
+        for range in ranges.rangeView {
+            count += 1
+            if range.lowerBound == 0 && range.upperBound == Int64(Int32.max) {
+                isCompleteRange = true
+            }
+        }
+
+        if count == 2, let range = ranges.rangeView.first, range.lowerBound == 0 && range.upperBound == 2 * 1024 * 1024 {
+            isVideoPreload = true
+        }
+
+        if count == 1 && isCompleteRange {
+            parsedRanges = nil
+        } else {
+            var resultRanges: [(Range<Int64>, MediaBoxFetchPriority)] = []
+            for range in ranges.rangeView {
+                resultRanges.append((Int64(range.lowerBound) ..< Int64(range.upperBound), .default))
+            }
+            parsedRanges = resultRanges
+        }
+
+        let activeContext: FetchManagerActiveContext
+        var restart = false
+        if let current = self.activeContexts[topEntryId] {
+            activeContext = current
+            restart = activeContext.ranges != ranges
+        } else {
+            activeContext = FetchManagerActiveContext(userInitiated: entry.userInitiated)
+            self.activeContexts[topEntryId] = activeContext
+            restart = true
+        }
+
+        if restart {
+            activeContext.ranges = ranges
+
+            var userLocation: MediaResourceUserLocation = .other
+            switch entry.id.location {
+            case let .chat(peerId):
+                userLocation = .peer(peerId)
+            }
+            var userContentType: MediaResourceUserContentType = .other
+            switch entry.statsCategory {
+            case .image:
+                userContentType = .image
+            case .video:
+                userContentType = .video
+            case .file:
+                userContentType = .file
+            case .audio:
+                userContentType = .audio
+            default:
+                userContentType = .other
+            }
+
+
+            let entryCompleted = self.entryCompleted
+            let storeManager = self.storeManager
+            activeContext.disposable?.dispose()
+            if isVideoPreload {
+                if let preloadVideoResource = FetchManagerImpl.preloadVideoResource {
+
+                    activeContext.disposable = (preloadVideoResource(self.postbox, userLocation, userContentType, entry.resourceReference, 4.0)
+                    |> castError(FetchResourceError.self)
+                    |> map { _ -> FetchResourceSourceType in }
+                    |> then(.single(.local))
+                    |> deliverOnMainQueue).start(next: { _ in
+                        entryCompleted(topEntryId)
+                    })
                 } else {
-                    var resultRanges: [(Range<Int64>, MediaBoxFetchPriority)] = []
-                    for range in ranges.rangeView {
-                        resultRanges.append((Int64(range.lowerBound) ..< Int64(range.upperBound), .default))
-                    }
-                    parsedRanges = resultRanges
+                    entryCompleted(topEntryId)
                 }
-                
-                let activeContext: FetchManagerActiveContext
-                var restart = false
-                if let current = self.activeContexts[topEntryId] {
-                    activeContext = current
-                    restart = activeContext.ranges != ranges
-                } else {
-                    activeContext = FetchManagerActiveContext(userInitiated: entry.userInitiated)
-                    self.activeContexts[topEntryId] = activeContext
-                    restart = true
-                }
-                
-                if restart {
-                    activeContext.ranges = ranges
-                    
-                    var userLocation: MediaResourceUserLocation = .other
-                    switch entry.id.location {
-                    case let .chat(peerId):
-                        userLocation = .peer(peerId)
-                    }
-                    var userContentType: MediaResourceUserContentType = .other
-                    switch entry.statsCategory {
-                    case .image:
-                        userContentType = .image
-                    case .video:
-                        userContentType = .video
-                    case .file:
-                        userContentType = .file
-                    case .audio:
-                        userContentType = .audio
-                    default:
-                        userContentType = .other
+            } else if ranges.isEmpty {
+            } else {
+                let postbox = self.postbox
+                activeContext.disposable = (fetchedMediaResource(mediaBox: postbox.mediaBox, userLocation: userLocation, userContentType: userContentType, reference: entry.resourceReference, ranges: parsedRanges, statsCategory: entry.statsCategory, reportResultStatus: true, continueInBackground: entry.userInitiated)
+                |> mapToSignal { type -> Signal<FetchResourceSourceType, FetchResourceError> in
+                    if filterDownloadStatsEntry(entry: entry), case let .message(message, _) = entry.mediaReference, let messageId = message.id, case .remote = type {
+                        let _ = addRecentDownloadItem(postbox: postbox, item: RecentDownloadItem(messageId: messageId, resourceId: entry.resourceReference.resource.id.stringRepresentation, timestamp: Int32(Date().timeIntervalSince1970), isSeen: false)).start()
                     }
 
-                    
-                    let entryCompleted = self.entryCompleted
-                    let storeManager = self.storeManager
-                    activeContext.disposable?.dispose()
-                    if isVideoPreload {
-                        if let preloadVideoResource = FetchManagerImpl.preloadVideoResource {
-                            
-                            activeContext.disposable = (preloadVideoResource(self.postbox, userLocation, userContentType, entry.resourceReference, 4.0)
-                            |> castError(FetchResourceError.self)
-                            |> map { _ -> FetchResourceSourceType in }
-                            |> then(.single(.local))
-                            |> deliverOnMainQueue).start(next: { _ in
-                                entryCompleted(topEntryId)
-                            })
-                        } else {
-                            entryCompleted(topEntryId)
+                    if let storeManager = storeManager, let mediaReference = entry.mediaReference, case .remote = type {
+                        return storeDownloadedMedia(storeManager: storeManager, media: mediaReference)
+                        |> castError(FetchResourceError.self)
+                        |> mapToSignal { _ -> Signal<FetchResourceSourceType, FetchResourceError> in
                         }
-                    } else if ranges.isEmpty {
-                    } else {
-                        let postbox = self.postbox
-                        activeContext.disposable = (fetchedMediaResource(mediaBox: postbox.mediaBox, userLocation: userLocation, userContentType: userContentType, reference: entry.resourceReference, ranges: parsedRanges, statsCategory: entry.statsCategory, reportResultStatus: true, continueInBackground: entry.userInitiated)
-                        |> mapToSignal { type -> Signal<FetchResourceSourceType, FetchResourceError> in
-                            if filterDownloadStatsEntry(entry: entry), case let .message(message, _) = entry.mediaReference, let messageId = message.id, case .remote = type {
-                                let _ = addRecentDownloadItem(postbox: postbox, item: RecentDownloadItem(messageId: messageId, resourceId: entry.resourceReference.resource.id.stringRepresentation, timestamp: Int32(Date().timeIntervalSince1970), isSeen: false)).start()
-                            }
-                            
-                            if let storeManager = storeManager, let mediaReference = entry.mediaReference, case .remote = type {
-                                return storeDownloadedMedia(storeManager: storeManager, media: mediaReference)
-                                |> castError(FetchResourceError.self)
-                                |> mapToSignal { _ -> Signal<FetchResourceSourceType, FetchResourceError> in
-                                }
-                                |> then(.single(type))
-                            }
-                            return .single(type)
-                        }
-                        |> deliverOnMainQueue).start(next: { _ in
-                            entryCompleted(topEntryId)
-                        })
+                        |> then(.single(type))
                     }
-                    return true
-                } else {
-                    return false
+                    return .single(type)
                 }
-            } else {
-                assertionFailure()
-                return false
+                |> deliverOnMainQueue).start(next: { _ in
+                    entryCompleted(topEntryId)
+                })
             }
+            return true
         } else {
             return false
         }
     }
-    
+
     func getEntryId(resourceId: String) -> FetchManagerLocationEntryId? {
         for (id, _) in self.entries {
             if id.resourceId.stringRepresentation == resourceId {
@@ -625,6 +656,8 @@ public final class FetchManagerImpl: FetchManager {
     public static var preloadVideoResource:((Postbox, MediaResourceUserLocation, MediaResourceUserContentType, MediaResourceReference, Double)->Signal<Never, NoError>)? = nil
     
     private var categoryContexts: [FetchManagerCategory: FetchManagerCategoryContext] = [:]
+    private var parallelDownloads = ForkExtrasHotFlags.current.parallelDownloads
+    private let downloadSettings = MetaDisposable()
     
     private let entriesSummaryValue = ValuePromise<[FetchManagerEntrySummary]>([], ignoreRepeated: true)
     public var entriesSummary: Signal<[FetchManagerEntrySummary], NoError> {
@@ -634,7 +667,18 @@ public final class FetchManagerImpl: FetchManager {
     public init(postbox: Postbox, storeManager: DownloadedMediaStoreManager?) {
         self.postbox = postbox
         self.storeManager = storeManager
+        downloadSettings.set((ForkExtrasHotFlags.changes |> map { $0.parallelDownloads } |> distinctUntilChanged |> deliverOnMainQueue).start(next: { [weak self] isParallel in
+            guard let self, parallelDownloads != isParallel else { return }
+            let previous = parallelDownloads
+            parallelDownloads = isParallel
+            for context in categoryContexts.values {
+                context.updateDownloadMode(from: previous, to: isParallel)
+                _ = context.maybeFindAndActivateNewTopEntry()
+            }
+        }))
     }
+
+    deinit { downloadSettings.dispose() }
     
     private func takeNextEpisodeId() -> Int32 {
         let value = self.nextEpisodeId
@@ -655,7 +699,9 @@ public final class FetchManagerImpl: FetchManager {
             context = current
         } else {
             let queue = self.queue
-            context = FetchManagerCategoryContext(postbox: self.postbox, storeManager: self.storeManager, entryCompleted: { [weak self] id in
+            context = FetchManagerCategoryContext(postbox: self.postbox, storeManager: self.storeManager, occupiedSlots: { [weak self] in
+                self?.categoryContexts.values.flatMap { $0.activeDownloadCandidates() } ?? []
+            }, entryCompleted: { [weak self] id in
                 queue.async {
                     guard let strongSelf = self else {
                         return
@@ -668,6 +714,11 @@ public final class FetchManagerImpl: FetchManager {
                 queue.async {
                     guard let strongSelf = self else {
                         return
+                    }
+                    if strongSelf.parallelDownloads {
+                        for context in strongSelf.categoryContexts.values {
+                            _ = context.maybeFindAndActivateNewTopEntry()
+                        }
                     }
                     var activeEntries: [FetchManagerEntrySummary] = []
                     for (_, context) in strongSelf.categoryContexts {

@@ -1,0 +1,175 @@
+import Foundation
+
+public enum DocumentSettingsBackupValue: Codable, Equatable {
+    case flag(Bool)
+    case integer(Int)
+    case text(String)
+    case items([String])
+
+    public init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        if let flag = try? value.decode(Bool.self) {
+            self = .flag(flag)
+        } else if let integer = try? value.decode(Int.self) {
+            self = .integer(integer)
+        } else if let text = try? value.decode(String.self) {
+            self = .text(text)
+        } else {
+            self = .items(try value.decode([String].self))
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var value = encoder.singleValueContainer()
+        switch self {
+        case let .flag(flag): try value.encode(flag)
+        case let .integer(integer): try value.encode(integer)
+        case let .text(text): try value.encode(text)
+        case let .items(items): try value.encode(items)
+        }
+    }
+}
+
+public enum DocumentSettingsBackupField: String, CaseIterable {
+    case chooseFolderAfterJoin
+    case jumpToStartInChatMenu
+    case messageBookmarks
+    case pinBeyondLimit
+    case recentChatsMenu
+    case showChatCreationDate
+    case showMutualContact
+    case showOriginalForwardDate
+    case stripTrackingParameters
+    case showProfileId
+    case profileIdBotApiFormat
+    case showSessionApiId
+    case showDC
+    case ghostMode
+    case ghostDontReadMessages
+    case ghostDontReadStories
+    case ghostDontSendOnline
+    case ghostDontSendTyping
+    case ghostGoOfflineAutomatically
+    case ghostReadOnInteract
+    case ghostAlertBeforeOpeningStory
+    case translationBackend
+    case translationFallback
+    case translateBeforeSending
+    case quickTranslateButton
+    case hideServiceMessages
+    case regexMessageFiltersEnabled
+    case regexMessageFiltersCaseInsensitive
+    case messageMenuHiddenItems
+    case messageMenuOrder
+    case showMediaInfo
+    case messageJsonMenu
+    case saveToCloudMenu
+    case selectFromAuthor
+    case repeatMessageMenu
+    case defaultVideoQuality
+    case doubleTapSeekSeconds
+    case sendWithReturnKey
+    case parallelDownloads
+    case accelerateUpload
+    case downloadSpeedBoost
+    case removeLinkPreviews
+    case infiniteRecentStickers
+    case saveMessagesHistory
+    case saveForBots
+
+    public func accepts(_ value: DocumentSettingsBackupValue) -> Bool {
+        switch self {
+        case .translationBackend:
+            guard case let .text(backend) = value else { return false }
+            return ["default", "system", "google", "deepl", "yandex"].contains(backend)
+        case .defaultVideoQuality:
+            guard case let .integer(quality) = value else { return false }
+            return (0...2).contains(quality)
+        case .doubleTapSeekSeconds:
+            guard case let .integer(seconds) = value else { return false }
+            return [0, 5, 10, 15, 30].contains(seconds)
+        case .messageMenuHiddenItems, .messageMenuOrder:
+            guard case let .items(items) = value else { return false }
+            return items.count <= 64 && items.allSatisfy(DocumentSettingsBackup.isDisplayableKey)
+        default:
+            if case .flag = value { return true }
+            return false
+        }
+    }
+}
+
+public struct DocumentSettingsBackup: Codable, Equatable {
+    public static let application = "BananaGram"
+    public static let maximumInputBytes = 8 * 1024 * 1024
+    public static let maximumFieldCount = 512
+    public static let maximumReplyBytes = 64 * 1024
+    public static let excludedKeys: Set<String> = [
+        "bananaIslandDefaultOff", "deeplApiKey", "duressLogOutAccountIds",
+        "duressPasscodeAction", "enhancedPowerSaving", "enhancedPowerSavingSnapshot",
+        "glowDefaultOff", "regexMessageFilterPatterns", "sessionKeychainBackup",
+        "visualPhoneNumber", "yandexApiKey"
+    ]
+
+    public let settings: [String: DocumentSettingsBackupValue]
+    public let unsupported: [String]
+    public let invalid: [String]
+    public let unlistedCount: Int
+
+    public init(settings: [String: DocumentSettingsBackupValue], unsupported: [String], invalid: [String], unlistedCount: Int) {
+        self.settings = settings
+        self.unsupported = unsupported
+        self.invalid = invalid
+        self.unlistedCount = unlistedCount
+    }
+
+    public var isValid: Bool {
+        let names = Set(settings.keys).union(unsupported).union(invalid)
+        return unlistedCount >= 0 && unlistedCount <= Self.maximumFieldCount
+            && unlistedCount + settings.count + unsupported.count + invalid.count <= Self.maximumFieldCount
+            && names.count == settings.count + unsupported.count + invalid.count
+            && settings.allSatisfy { DocumentSettingsBackupField(rawValue: $0.key)?.accepts($0.value) == true }
+            && unsupported.allSatisfy { Self.isDisplayableKey($0) && !Self.excludedKeys.contains($0) && DocumentSettingsBackupField(rawValue: $0) == nil }
+            && invalid.allSatisfy { DocumentSettingsBackupField(rawValue: $0) != nil }
+    }
+
+    public static func isDisplayableKey(_ key: String) -> Bool {
+        guard !key.isEmpty, key.utf8.count <= 64 else { return false }
+        return key.utf8.allSatisfy {
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 95
+        }
+    }
+
+    public static func exportData(_ settings: [DocumentSettingsBackupField: DocumentSettingsBackupValue], version: String, build: String, date: Date = Date()) throws -> Data {
+        struct Envelope: Encodable {
+            let app: String
+            let version: String
+            let build: String
+            let exportedAt: String
+            let settings: [String: DocumentSettingsBackupValue]
+        }
+        let supported = settings.compactMap { field, value in
+            field.accepts(value) ? (field.rawValue, value) : nil
+        }
+        let envelope = Envelope(
+            app: application,
+            version: version,
+            build: build,
+            exportedAt: ISO8601DateFormatter().string(from: date),
+            settings: Dictionary(uniqueKeysWithValues: supported)
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(envelope)
+    }
+}
+
+public extension DocumentClient {
+    @discardableResult
+    func parseSettingsBackup(_ data: Data, completion: @escaping (DocumentSettingsBackup?) -> Void) -> DocumentCancellation {
+        parseNativeValue(data: data, kind: .settingsBackup, decode: { data in
+            guard data.count <= DocumentSettingsBackup.maximumReplyBytes,
+                  let result = DocumentWire.decode(DocumentSettingsBackup.self, data: data), result.isValid else { return nil }
+            return result
+        }, completion: completion)
+    }
+}

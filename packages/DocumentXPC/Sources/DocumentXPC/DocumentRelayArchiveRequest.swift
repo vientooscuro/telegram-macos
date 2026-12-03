@@ -1,11 +1,11 @@
 import Foundation
 
-public enum DocumentRelayArchivePeer {
+public enum DocumentRelayArchivePeer: Equatable {
     case user(Int64)
     case group(Int64)
     case channel(Int64)
 
-    fileprivate var markedId: Int64? {
+    var markedId: Int64? {
         switch self {
         case let .user(id):
             return id > 0 ? id : nil
@@ -20,23 +20,27 @@ public enum DocumentRelayArchivePeer {
 
 enum DocumentRelayArchiveRequest {
     static func make(origin: URL, token: String, accountId: Int64, peer: DocumentRelayArchivePeer, limit: Int, offset: Int) -> URLRequest? {
-        guard var components = URLComponents(url: origin, resolvingAgainstBaseURL: false),
-              components.scheme?.lowercased() == "https", let host = components.host, !host.isEmpty,
-              components.user == nil, components.password == nil, components.percentEncodedQuery == nil,
-              components.fragment == nil, components.percentEncodedPath.isEmpty || components.percentEncodedPath == "/",
-              accountId > 0, let peerId = peer.markedId,
+        guard accountId > 0, let peerId = peer.markedId,
               (1 ... DocumentRelayArchiveWire.maximumMessages).contains(limit),
-              (0 ... DocumentRelayArchiveWire.maximumOffset - limit).contains(offset),
-              !token.isEmpty, token.utf8.prefix(513).count <= 512,
-              token.utf8.allSatisfy({ (0x21 ... 0x7e).contains($0) }) else { return nil }
-        components.path = "/v1/archive-messages"
-        components.queryItems = [
+              (0 ... DocumentRelayArchiveWire.maximumOffset - limit).contains(offset) else { return nil }
+        return make(origin: origin, token: token, path: "/v1/archive-messages", query: [
             URLQueryItem(name: "peer", value: String(peerId)),
             URLQueryItem(name: "tg_user_id", value: String(accountId)),
             URLQueryItem(name: "limit", value: String(limit)),
             URLQueryItem(name: "offset", value: String(offset)),
             URLQueryItem(name: "deleted_only", value: "1"),
-        ]
+        ])
+    }
+
+    static func make(origin: URL, token: String, path: String, query: [URLQueryItem]) -> URLRequest? {
+        guard var components = URLComponents(url: origin, resolvingAgainstBaseURL: false),
+              components.scheme?.lowercased() == "https", let host = components.host, !host.isEmpty,
+              components.user == nil, components.password == nil, components.percentEncodedQuery == nil,
+              components.fragment == nil, components.percentEncodedPath.isEmpty || components.percentEncodedPath == "/",
+              !token.isEmpty, token.utf8.prefix(513).count <= 512,
+              token.utf8.allSatisfy({ (0x21 ... 0x7e).contains($0) }) else { return nil }
+        components.path = path
+        components.queryItems = query
         guard let url = components.url else { return nil }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 65)
         request.httpMethod = "GET"

@@ -11,6 +11,8 @@ public enum DocumentNativeKind: Int32 {
     case yandexTranslation
     case stickerIndex
     case regexFilterList
+    case settingsBackup
+    case relayEditHistory
 }
 
 public struct DocumentContact: Codable {

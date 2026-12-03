@@ -16,6 +16,7 @@ let deps: [(String, String)] = [
     ("ChatHistoryModel", "../ChatHistoryModel"),
     ("ChatModeTypes", "../ChatModeTypes"),
     ("EDSunriseSet", "../EDSunriseSet"),
+    ("DocumentXPC", "../DocumentXPC"),
     ("FilePanels", "../FilePanels"),
     ("InputDataUI", "../InputDataUI"),
     ("LockdownMode", "../LockdownMode"),
