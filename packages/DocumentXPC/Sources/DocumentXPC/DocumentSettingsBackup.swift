@@ -81,6 +81,8 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case selectFromAuthor
     case repeatMessageMenu
     case defaultVideoQuality
+    case outgoingPhotoQuality
+    case macOutgoingPhotoQualityState
     case doubleTapSeekSeconds
     case sendWithReturnKey
     case parallelDownloads
@@ -174,9 +176,12 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
         case .stickerSizePercent:
             guard case let .integer(size) = value else { return false }
             return (50...150).contains(size)
-        case .defaultVideoQuality:
+        case .defaultVideoQuality, .outgoingPhotoQuality:
             guard case let .integer(quality) = value else { return false }
             return (0...2).contains(quality)
+        case .macOutgoingPhotoQualityState:
+            guard case let .integer(state) = value else { return false }
+            return (0...8).contains(state)
         case .defaultSendFormatting:
             guard case let .integer(style) = value else { return false }
             return (0...5).contains(style)

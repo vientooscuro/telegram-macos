@@ -2019,6 +2019,7 @@ public enum LoomTelegramLibraries {
         LoomFunction("setSending", ["key"], kind: .action, access: .app, summary: "Sets the send key: enter or cmdEnter (reports the change to analytics)."),
         LoomFunction("setDefaultSendFormatting", ["style"], kind: .action, access: .app, summary: "Sets the style applied to plain spans of newly composed messages."),
         LoomFunction("setStickerSize", ["percent"], kind: .action, access: .app, summary: "Sets the size of stickers in chat history."),
+        LoomFunction("setOutgoingPhotoQuality", ["level"], kind: .action, access: .app, summary: "Sets the quality of outgoing photographs."),
         LoomFunction("deletedMessageMark", kind: .source, access: .app, summary: "The marker for locally deleted messages."),
         LoomFunction("editedMessageMark", kind: .source, access: .app, summary: "The marker for edited messages."),
         LoomFunction("setMessageMark", ["kind", "value"], kind: .action, access: .app, summary: "Changes a message marker."),

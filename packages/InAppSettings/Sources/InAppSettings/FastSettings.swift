@@ -242,20 +242,81 @@ public class FastSettings {
     }
 
     
-    public static var photoDimension: CGFloat {
-        if let largePhotos = UserDefaults.standard.value(forKey: kPhotoSize) as? Bool {
-            return largePhotos ? 2560 : 1280
-        } else {
-            return 1280
+    private static let outgoingPhotoQualityKey = "outgoingPhotoQuality"
+    static var photoDefaults = UserDefaults.standard
+
+    public static func configurePhotoQuality(groupIdentifier: String, migrate: Bool) {
+        guard let shared = UserDefaults(suiteName: groupIdentifier) else { return }
+        if migrate {
+            OutgoingPhotoQualityMigration.migrate(source: UserDefaults.standard, destination: shared)
+        }
+        photoDefaults = shared
+    }
+
+    public static var outgoingPhotoQuality: Int {
+        get {
+            let stored = photoDefaults.object(forKey: outgoingPhotoQualityKey) as? Int
+            return min(2, max(0, stored ?? (sendLargePhotos ? 2 : 0)))
+        }
+        set {
+            outgoingPhotoQualityState = outgoingPhotoQualityState.selecting(level: newValue)
         }
     }
-    
-    public static var sendLargePhotos: Bool {
-        return UserDefaults.standard.bool(forKey: kPhotoSize)
+
+    public static var outgoingPhotoQualityState: OutgoingPhotoQualityState {
+        get {
+            OutgoingPhotoQualityState(level: photoDefaults.object(forKey: outgoingPhotoQualityKey) as? Int, hd: sendLargePhotos, legacyPhotoSettingPresent: photoDefaults.object(forKey: kPhotoSize) != nil)
+        }
+        set {
+            OutgoingPhotoQualityMigration.markCompleted(in: photoDefaults)
+            if let level = newValue.level {
+                photoDefaults.set(level, forKey: outgoingPhotoQualityKey)
+            } else {
+                photoDefaults.removeObject(forKey: outgoingPhotoQualityKey)
+            }
+            if newValue.hd || newValue.legacyPhotoSettingPresent {
+                photoDefaults.set(newValue.hd, forKey: kPhotoSize)
+            } else {
+                photoDefaults.removeObject(forKey: kPhotoSize)
+            }
+        }
     }
-    
+
+    public static var outgoingPhotoEncoding: OutgoingPhotoQualityPolicy {
+        return photoEncoding(shareExtension: false)
+    }
+
+    public static var outgoingPhotoEncodingForShare: OutgoingPhotoQualityPolicy {
+        return photoEncoding(shareExtension: true)
+    }
+
+    private static func photoEncoding(shareExtension: Bool) -> OutgoingPhotoQualityPolicy {
+        let process = ProcessInfo.processInfo
+        let lowPower: Bool
+        if #available(macOS 12.0, *) {
+            lowPower = process.isLowPowerModeEnabled
+        } else {
+            lowPower = false
+        }
+        let hot = process.thermalState == .serious || process.thermalState == .critical
+        let state = outgoingPhotoQualityState
+        return OutgoingPhotoQualityPolicy.resolve(level: state.level, hd: state.hd, thermallyStressed: lowPower || hot, shareExtension: shareExtension)
+    }
+
+    public static var photoDimension: CGFloat {
+        return CGFloat(outgoingPhotoEncoding.dimension)
+    }
+
+    public static var sendLargePhotos: Bool {
+        return photoDefaults.bool(forKey: kPhotoSize)
+    }
+
     public static func sendLargePhotos(_ value: Bool) {
-        UserDefaults.standard.setValue(value, forKey: kPhotoSize)
+        OutgoingPhotoQualityMigration.markCompleted(in: photoDefaults)
+        if photoDefaults.object(forKey: outgoingPhotoQualityKey) == nil {
+            photoDefaults.set(0, forKey: outgoingPhotoQualityKey)
+        }
+        photoDefaults.set(value, forKey: kPhotoSize)
     }
 
     

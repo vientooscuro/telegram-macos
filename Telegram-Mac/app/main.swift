@@ -40,6 +40,9 @@ if let profile = ApiEnvironment.isolatedTestProfile, let defaults = UserDefaults
     }
 }
 #endif
+if ApiEnvironment.isolatedTestProfile == nil {
+    FastSettings.configurePhotoQuality(groupIdentifier: ApiEnvironment.group, migrate: true)
+}
 ForkMediaPreference.apply()
 ForkLocalPremiumPreference.apply()
 ForkAudioPreference.applyPlaybackFlags()

@@ -97,6 +97,8 @@ enum SettingsBackupAdapter {
         values[.regexMessageFiltersEnabled] = .flag(filters.filtersIncomingMessages)
         values[.regexMessageFiltersCaseInsensitive] = .flag(filters.ignoresCase)
         values[.defaultSendFormatting] = .integer(DefaultSendFormatting.current.rawValue)
+        values[.outgoingPhotoQuality] = .integer(FastSettings.outgoingPhotoQuality)
+        values[.macOutgoingPhotoQualityState] = .integer(FastSettings.outgoingPhotoQualityState.backupValue)
         values[.doubleTapSeekSeconds] = .integer(VideoDoubleClickSeekSetting.seconds)
         values[.stickerSizePercent] = .integer(StickerSizePreference.current)
         values[.deletedMessageMark] = .text(MessageMarkerPreferences.current.deleted)
@@ -116,6 +118,11 @@ enum SettingsBackupAdapter {
         var changes: Values = [:]
         for (key, value) in backup.settings {
             guard let field = Field(rawValue: key), field != .ghostMode, field.accepts(value) else { continue }
+            if field == .outgoingPhotoQuality,
+               let macValue = backup.settings[Field.macOutgoingPhotoQualityState.rawValue],
+               Field.macOutgoingPhotoQualityState.accepts(macValue) {
+                continue
+            }
             var imported = value
             switch (field, value) {
             case let (.translationBackend, .text(name)):
@@ -137,7 +144,10 @@ enum SettingsBackupAdapter {
             default:
                 break
             }
-            if previous[field] != imported { changes[field] = imported }
+            let photoState = FastSettings.outgoingPhotoQualityState
+            if previous[field] != imported || (field == .outgoingPhotoQuality && (photoState.level == nil || photoState.hd)) {
+                changes[field] = imported
+            }
         }
         let backendResult = changes[.translationBackend] ?? previous[.translationBackend]
         let fallbackResult = changes[.translationFallback] ?? previous[.translationFallback]
@@ -167,6 +177,12 @@ enum SettingsBackupAdapter {
         }
         if case let .text(name)? = changes[.translationBackend], let backend = backend(named: name) {
             TranslationProviderSettings.preferred = backend
+        }
+        if case let .integer(quality)? = changes[.outgoingPhotoQuality] {
+            FastSettings.outgoingPhotoQuality = quality
+        }
+        if case let .integer(value)? = changes[.macOutgoingPhotoQualityState], let state = OutgoingPhotoQualityState(backupValue: value) {
+            FastSettings.outgoingPhotoQualityState = state
         }
         if case let .integer(quality)? = changes[.defaultVideoQuality] {
             switch quality {

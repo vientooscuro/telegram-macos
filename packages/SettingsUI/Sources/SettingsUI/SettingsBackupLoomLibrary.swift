@@ -139,12 +139,13 @@ enum SettingsBackupLoomLibrary {
         }
 
         private func publish(_ status: String) {
+            let changes = settingsBackupPreviewFields(plan.map { Array($0.changes.keys) } ?? [])
             state.set(.record([
                 "status": .string(plan != nil && status == "idle" ? "preview" : status),
                 "busy": .bool(busy),
                 "hasPreview": .bool(plan != nil),
-                "count": .int(plan?.changes.count ?? 0),
-                "changes": .string(plan?.changes.keys.map(\.rawValue).sorted().joined(separator: ", ") ?? ""),
+                "count": .int(changes.count),
+                "changes": .string(changes.map { $0 == .outgoingPhotoQuality ? L.generalSettings.outgoingPhotoQuality : $0.rawValue }.joined(separator: ", ")),
                 "unsupportedCount": .int(plan?.unsupported.count ?? 0),
                 "unsupported": .string(plan?.unsupported.joined(separator: ", ") ?? ""),
                 "invalidCount": .int(plan?.invalid.count ?? 0),

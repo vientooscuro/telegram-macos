@@ -466,6 +466,10 @@ enum L {
         static var mentionAvatars: String { Localization.translate(key: "GeneralSettings.MentionAvatars", hash: 0xb7c8c53c167973d2) }
         static var messageBookmarks: String { Localization.translate(key: "GeneralSettings.MessageBookmarks", hash: 0x64f34f8ad49d1281) }
         static var onlyAddedStickers: String { Localization.translate(key: "GeneralSettings.OnlyAddedStickers", hash: 0xc97f8f8b9ff29918) }
+        static var outgoingPhotoQuality: String { Localization.translate(key: "GeneralSettings.OutgoingPhotoQuality", hash: 0x5efd5480c28c0695) }
+        static var outgoingPhotoQualityBetter: String { Localization.translate(key: "GeneralSettings.OutgoingPhotoQuality.Better", hash: 0x17b5de5a59f89cb1) }
+        static var outgoingPhotoQualityMaximum: String { Localization.translate(key: "GeneralSettings.OutgoingPhotoQuality.Maximum", hash: 0xac040fccb3442f02) }
+        static var outgoingPhotoQualityNormal: String { Localization.translate(key: "GeneralSettings.OutgoingPhotoQuality.Normal", hash: 0x09ba9dec53e4a0f3) }
         static var parallelDownloads: String { Localization.translate(key: "GeneralSettings.ParallelDownloads", hash: 0x272c8fadce536e4e) }
         static var pinBeyondLimit: String { Localization.translate(key: "GeneralSettings.PinBeyondLimit", hash: 0xf10df6a620437fd0) }
         static var pinBeyondLimitInfo: String { Localization.translate(key: "GeneralSettings.PinBeyondLimit.Info", hash: 0x9b0e571736ab6ccb) }

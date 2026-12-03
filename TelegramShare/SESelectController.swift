@@ -134,13 +134,14 @@ class ShareObject {
                 let fileName = path?.lastPathComponent ?? "Unnamed.file"
                 let wantsImage = path == nil || (mimeType.hasPrefix("image/") && !mimeType.hasSuffix("gif"))
                 if wantsImage {
+                    let photoEncoding = FastSettings.outgoingPhotoEncodingForShare
                     let options = NSMutableDictionary()
                     options.setValue(true as NSNumber, forKey: kCGImageSourceCreateThumbnailWithTransform as String)
-                    options.setValue(1280 as NSNumber, forKey: kCGImageSourceThumbnailMaxPixelSize as String)
+                    options.setValue(photoEncoding.dimension as NSNumber, forKey: kCGImageSourceThumbnailMaxPixelSize as String)
                     options.setValue(true as NSNumber, forKey: kCGImageSourceCreateThumbnailFromImageAlways as String)
                     if let imageSource = remoteImageSourceCreateWithData(data as CFData, nil),
                        let image = remoteImageSourceCreateThumbnailAtIndex(imageSource, 0, options),
-                       let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.83]) {
+                       let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: photoEncoding.jpegQuality]) {
                         subscriber.putNext(StandaloneMedia.image(jpeg))
                         subscriber.putCompletion()
                         return EmptyDisposable

@@ -58,6 +58,7 @@ let package = Package(
                 "PreviewSenderAttachmentEdits.swift",
                 "PreviewSenderChildAction.swift",
                 "PreviewSenderController.swift",
+                "PhotoPreviewRevision.swift",
                 "PreviewSenderLoomLibrary.swift",
                 "PreviewSenderLoomScreens.swift",
                 "PreviewSenderPendingActions.swift",

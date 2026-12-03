@@ -42,6 +42,7 @@ enum GeneralSettingsLoomLibrary {
             "previewChats": .bool(additional.previewChats),
             "rtf": .bool(FastSettings.enableRTF),
             "largePhotos": .bool(FastSettings.sendLargePhotos),
+            "outgoingPhotoQuality": .string(String(FastSettings.outgoingPhotoQuality)),
             "forceTouch": .string(forceTouchId(FastSettings.forceTouchAction)),
             "sending": .string(FastSettings.sendingType == .cmdEnter ? "cmdEnter" : "enter"),
             "profileId": .bool(FastSettings.canViewPeerId),
@@ -271,6 +272,11 @@ enum GeneralSettingsLoomLibrary {
             default: return
             }
             FastSettings.toggleForceTouchAction(action)
+            refresh()
+        }
+        libraries.implementAction("generalSettings.setOutgoingPhotoQuality") { args, _ in
+            guard let text = args.first?.text, let value = Int(text), (0...2).contains(value) else { return }
+            FastSettings.outgoingPhotoQuality = value
             refresh()
         }
         libraries.implementAction("generalSettings.setStickerSize") { args, _ in

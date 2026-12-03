@@ -50,6 +50,7 @@ class ShareViewController: NSViewController {
         logger.logToFile = true
         Logger.setSharedLogger(logger)
 
+        FastSettings.configurePhotoQuality(groupIdentifier: ApiEnvironment.group, migrate: false)
         setEnglishCatalogCopyDirectory(ApiEnvironment.containerURL)
         MediaBox.encryptsNewMediaByDefault = true
         installTelegramThemeHooks()
