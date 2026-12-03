@@ -66,6 +66,7 @@ enum GeneralSettingsLoomLibrary {
             "hidePrivateChatActivities": .bool(ForkChatDiagnosticPreference.hidePrivateChatActivities.isEnabled),
             "quoteRepliesToDeleted": .bool(ForkChatDiagnosticPreference.quoteRepliesToDeleted.isEnabled),
             "pollResultsBeforeVoting": .bool(ForkChatDiagnosticPreference.pollResultsBeforeVoting.isEnabled),
+            "appleVoiceTranscription": .bool(ForkChatDiagnosticPreference.appleVoiceTranscription.isEnabled),
             "hideBlockedMessages": .bool(ForkChatDiagnosticPreference.hideBlockedMessages.isEnabled),
             "hidePhoneNumberInChatTitle": .bool(ForkChatDiagnosticPreference.hidePhoneNumberInChatTitle.isEnabled),
             "keepBannedChats": .bool(ForkChatDiagnosticPreference.keepBannedChats.isEnabled),

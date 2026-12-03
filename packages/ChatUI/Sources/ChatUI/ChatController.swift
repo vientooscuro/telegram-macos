@@ -705,7 +705,9 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
         setState(.loading(resourceId))
         let request = MetaDisposable()
         localVoiceTranscriptionRequests[id] = request
-        request.set((locallyTranscribeVoiceMessage(account: context.account, message: message, file: file)
+        let useApple = ChatAppleVoiceTranscriptionPolicy.usesApple(enabled: ForkChatDiagnosticPreference.appleVoiceTranscription.isEnabled, namespace: message.id.peerId.namespace)
+        let signal = useApple ? appleTranscribeVoiceMessage(account: context.account, message: message, file: file) : locallyTranscribeVoiceMessage(account: context.account, message: message, file: file)
+        request.set((signal
         |> deliverOnMainQueue).start(next: { [weak self, weak request] update in
             guard let self, let request, self.localVoiceTranscriptionRequests[id] === request else { return }
             self.updateState { state in
@@ -2083,8 +2085,11 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
             let premium = context.account.postbox.peerView(id: context.account.peerId)
             |> map { view in (view.peers[view.peerId] as? TelegramUser)?.isPremium ?? false }
             |> distinctUntilChanged
-            let useLocal = combineLatest(models.changes, premium)
-            |> map { _, premium in models.isAvailable && models.localVoiceTranscription(isPremium: premium, account: context.account) }
+            let useLocal = combineLatest(models.changes, premium, ForkChatDiagnosticPreference.changed)
+            |> map { _, premium, preferences in
+                ChatAppleVoiceTranscriptionPolicy.usesApple(enabled: preferences.contains(.appleVoiceTranscription), namespace: peerId.namespace)
+                    || (models.isAvailable && models.localVoiceTranscription(isPremium: premium, account: context.account))
+            }
             |> distinctUntilChanged
             |> deliverOnMainQueue
             presentationDisposable.add(useLocal.start(next: { [weak self] enabled in

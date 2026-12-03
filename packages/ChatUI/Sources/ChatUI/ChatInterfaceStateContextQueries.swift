@@ -685,22 +685,23 @@ func urlPreviewMatchesInput(_ chatPresentationInterfaceState: ChatPresentationIn
             if detectedUrl != currentQuery {
                 if let detectedUrl = detectedUrl {
                     let link = AppActions.perform(.chatInterfaceUrlPreviewInAppLink, context, detectedUrl) ?? .other
-                    
+                    let previewRequest: (String) -> Signal<(TelegramMediaWebpage?) -> TelegramMediaWebpage?, NoError> = { original in
+                        let request = LinkPreviewMirrors.requests([original], enabled: ForkMediaPreference.fixLinkPreviews.isEnabled, secretChat: chatPresentationInterfaceState.chatLocation.peerId.namespace == Namespaces.Peer.SecretChat)[0]
+                        return webpagePreview(account: context.account, urls: [request]) |> filter { $0 != .progress } |> map { value in
+                            return { _ in return value.result }
+                        }
+                    }
                     
                     let invoke:(ChatInterfaceInAppLink)->Void = { link in
                         switch link {
                         case let .external(detectedUrl, _), let .botInvite(detectedUrl), let .joinchat(detectedUrl, _, _, _), let .wallpaper(detectedUrl, _, _), let .theme(detectedUrl, _, _), let .instantView(detectedUrl, _, _):
-                            subscriber.putNext((detectedUrl, webpagePreview(account: context.account, urls: [detectedUrl]) |> filter { $0 != .progress } |> map { value in
-                                return { _ in return value.result }
-                            }))
+                            subscriber.putNext((detectedUrl, previewRequest(detectedUrl)))
                         case let .followResolvedName(_, username, _, _, _, _, _):
                             if username.hasPrefix("_private_") {
                                 subscriber.putNext((nil, .single({ _ in return nil })))
                                 subscriber.putCompletion()
                             } else {
-                                subscriber.putNext((detectedUrl, webpagePreview(account: context.account, urls: [detectedUrl]) |> filter { $0 != .progress } |> map { value in
-                                    return { _ in return value.result }
-                                }))
+                                subscriber.putNext((detectedUrl, previewRequest(detectedUrl)))
                             }
                         default:
                             subscriber.putNext((nil, .single({ _ in return nil })))

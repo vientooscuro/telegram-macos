@@ -90,6 +90,7 @@ enum SettingsBackupAdapter {
         }
         values[.ghostMode] = .flag(ghost.suppressMessageReads && ghost.suppressOutgoingActivity && ghost.suppressOnline)
         values[.translationBackend] = .text(backendName(TranslationProviderSettings.preferred))
+        values[.transcriptionBackend] = .text(ForkChatDiagnosticPreference.appleVoiceTranscription.isEnabled ? "apple" : "default")
         values[.messageMenuHiddenItems] = .items(menu.hidden.map(\.rawValue).sorted())
         values[.messageMenuOrder] = .items(menu.order.map(\.rawValue))
         values[.hideServiceMessages] = .flag(filters.hidesServiceMessages)
@@ -156,6 +157,9 @@ enum SettingsBackupAdapter {
             }
         }
         let changes = plan.changes
+        if case let .text(name)? = changes[.transcriptionBackend] {
+            ForkChatDiagnosticPreference.appleVoiceTranscription.isEnabled = name == "apple"
+        }
         if case let .text(name)? = changes[.translationBackend], let backend = backend(named: name) {
             TranslationProviderSettings.preferred = backend
         }

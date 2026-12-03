@@ -12,7 +12,7 @@ enum LocalVoiceTranscriptionUpdate {
     case failed
 }
 
-private func voiceTranscriptionPath(account: Account, message: Message, file: TelegramMediaFile) -> Signal<String?, NoError> {
+func voiceTranscriptionPath(account: Account, message: Message, file: TelegramMediaFile) -> Signal<String?, NoError> {
     if let resource = file.resource as? LocalFileReferenceMediaResource {
         return .single(resource.localFilePath)
     }

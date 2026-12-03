@@ -357,6 +357,8 @@ enum L {
     enum generalSettings {
         static var accelerateUpload: String { Localization.translate(key: "GeneralSettings.AccelerateUpload", hash: 0xc119b81de1ac365f) }
         static var advancedHeader: String { Localization.translate(key: "GeneralSettings.AdvancedHeader", hash: 0x166d8cdec96a6772) }
+        static var appleVoiceTranscription: String { Localization.translate(key: "GeneralSettings.AppleVoiceTranscription", hash: 0xdeb3c2ca090d5086) }
+        static var appleVoiceTranscriptionInfo: String { Localization.translate(key: "GeneralSettings.AppleVoiceTranscription.Info", hash: 0x7542c3b63f896e42) }
         static var autoPauseMediaInBackground: String { Localization.translate(key: "GeneralSettings.AutoPauseMediaInBackground", hash: 0xb485d913045a7a42) }
         static var avatarLongPressMention: String { Localization.translate(key: "GeneralSettings.AvatarLongPressMention", hash: 0xbc2c5bc0eb326dfb) }
         static var bigEmoji: String { Localization.translate(key: "GeneralSettings.BigEmoji", hash: 0x537d4f9c37374ee8) }
@@ -377,6 +379,8 @@ enum L {
         static var energySaving: String { Localization.translate(key: "GeneralSettings.EnergySaving", hash: 0x86f554221996f3bb) }
         static var exactCounts: String { Localization.translate(key: "GeneralSettings.ExactCounts", hash: 0x968f60dffbe5243d) }
         static var exactLastSeen: String { Localization.translate(key: "GeneralSettings.ExactLastSeen", hash: 0x7c8074ab2ddc6ab7) }
+        static var fixLinkPreviews: String { Localization.translate(key: "GeneralSettings.FixLinkPreviews", hash: 0x7ba76f79923bcfab) }
+        static var fixLinkPreviewsInfo: String { Localization.translate(key: "GeneralSettings.FixLinkPreviews.Info", hash: 0x0f92f8d318764bf0) }
         static var forceBuiltInMic: String { Localization.translate(key: "GeneralSettings.ForceBuiltInMic", hash: 0x7ca370c4bf0008e1) }
         static var forceBuiltInMicInfo: String { Localization.translate(key: "GeneralSettings.ForceBuiltInMic.Info", hash: 0x9ab520b899111658) }
         static var forceTouchEdit: String { Localization.translate(key: "GeneralSettings.ForceTouch.Edit", hash: 0xf63e88af688a030c) }

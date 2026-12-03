@@ -40,6 +40,7 @@ public enum ForkChatDiagnosticPreference: String, CaseIterable {
     case proactiveSaveMedia
     case quoteRepliesToDeleted
     case pollResultsBeforeVoting
+    case appleVoiceTranscription
 
     private static let enabledPreferences = ValuePromise(Set(ForkChatDiagnosticPreference.allCases.filter(\.isEnabled)), ignoreRepeated: true)
 

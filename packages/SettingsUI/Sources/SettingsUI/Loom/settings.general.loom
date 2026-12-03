@@ -6,7 +6,7 @@ meta swipeBackUsesDistanceThreshold = true
 
 import generalSettings
 
-state data = ["ready": false, "liteMode": false, "spellWhileTyping": false, "spellGrammar": false, "spellAuto": false, "emojiReplacements": false, "predictEmoji": true, "bigEmoji": false, "showAssistant": false, "contactsTab": false, "callsTab": false, "statusBar": false, "previewChats": false, "rtf": false, "largePhotos": false, "forceTouch": "", "sending": "enter", "profileId": false, "botAPIProfileIDs": false, "showSessionAPIIDs": true, "stripTrackingParameters": true, "showDeletedMessages": false, "saveMedia": true, "proactiveSaveMedia": false, "saveMessageEditHistory": true, "saveEditHistoryForBots": false, "messageBookmarks": false, "recentChatsMenu": false, "parallelDownloads": false, "accelerateUpload": false, "downloadSpeedBoost": false, "autoPauseMediaInBackground": false, "stopAfterVoice": false, "stopAfterRoundVideo": false, "roundVideoCountdown": false, "roundVideoRecordAt60FPS": false, "roundVideoMaximumQuality": false, "downloadTikTok": false, "downloadYouTubeShorts": false, "downloadInstagramReels": false, "signDownloadedMedia": false, "forceBuiltInMic": false, "infiniteRecentStickers": false, "keepStickerCache": false, "localPremium": false, "removeLinkPreviews": false, "chooseFolderAfterJoin": false, "pinBeyondLimit": true, "jumpToStartInChatMenu": true, "showOriginalForwardDate": false, "previewRecordingBeforeSend": false, "saveStickerToPhotos": false, "hideAIButton": false, "hideViaBot": false, "hidePaidReactions": false, "hideReactionsBar": false, "useRecentEmojiInReactions": true, "showChannelForwardCount": false, "hideEmptyReplyDrafts": false, "hideFolderUnreadCount": false, "hideShareButton": false, "hideGiftButton": false, "hideChannelBottomButton": false, "hideRichTextEditor": false, "hideGreetingSticker": false, "mentionAvatars": false, "avatarLongPressMention": false, "hidePremiumStatuses": false, "hideVerification": false, "hidePrivateChatActivities": false, "quoteRepliesToDeleted": false, "pollResultsBeforeVoting": false, "hideBlockedMessages": false, "hidePhoneNumberInChatTitle": false, "keepBannedChats": true, "hashtagsPreferCurrentChat": false, "hidePinnedNotifications": false, "confirmBeforeCall": false, "removePings": false, "showMessagesFromMember": false, "confirmChatPreviewEntry": false, "exactLastSeen": false, "relativeLastSeen": false, "showsOfflineDot": false, "defaultSendFormatting": "0", "blockQRDeviceLogin": true, "guardRecentLoginCodes": true, "blockPhoneSharing": true, "warnMiniApps": true, "flagFakeSupport": true, "confirmExternalLinks": true, "confirmTelegramLinks": false, "confirmShareLinks": true, "showMutualContact": false, "showGroupJoinDate": false, "showHiddenAdminBadges": false, "exactCounts": false, "showMessageSeconds": false, "showMessageId": false, "showChatCreationDate": false, "showProfilePhotoDatacenter": false] from generalSettings.state()
+state data = ["ready": false, "liteMode": false, "spellWhileTyping": false, "spellGrammar": false, "spellAuto": false, "emojiReplacements": false, "predictEmoji": true, "bigEmoji": false, "showAssistant": false, "contactsTab": false, "callsTab": false, "statusBar": false, "previewChats": false, "rtf": false, "largePhotos": false, "forceTouch": "", "sending": "enter", "profileId": false, "botAPIProfileIDs": false, "showSessionAPIIDs": true, "stripTrackingParameters": true, "showDeletedMessages": false, "saveMedia": true, "proactiveSaveMedia": false, "saveMessageEditHistory": true, "saveEditHistoryForBots": false, "messageBookmarks": false, "recentChatsMenu": false, "parallelDownloads": false, "accelerateUpload": false, "downloadSpeedBoost": false, "autoPauseMediaInBackground": false, "stopAfterVoice": false, "appleVoiceTranscription": false, "stopAfterRoundVideo": false, "roundVideoCountdown": false, "roundVideoRecordAt60FPS": false, "roundVideoMaximumQuality": false, "downloadTikTok": false, "downloadYouTubeShorts": false, "downloadInstagramReels": false, "signDownloadedMedia": false, "forceBuiltInMic": false, "infiniteRecentStickers": false, "keepStickerCache": false, "localPremium": false, "removeLinkPreviews": false, "fixLinkPreviews": false, "chooseFolderAfterJoin": false, "pinBeyondLimit": true, "jumpToStartInChatMenu": true, "showOriginalForwardDate": false, "previewRecordingBeforeSend": false, "saveStickerToPhotos": false, "hideAIButton": false, "hideViaBot": false, "hidePaidReactions": false, "hideReactionsBar": false, "useRecentEmojiInReactions": true, "showChannelForwardCount": false, "hideEmptyReplyDrafts": false, "hideFolderUnreadCount": false, "hideShareButton": false, "hideGiftButton": false, "hideChannelBottomButton": false, "hideRichTextEditor": false, "hideGreetingSticker": false, "mentionAvatars": false, "avatarLongPressMention": false, "hidePremiumStatuses": false, "hideVerification": false, "hidePrivateChatActivities": false, "quoteRepliesToDeleted": false, "pollResultsBeforeVoting": false, "hideBlockedMessages": false, "hidePhoneNumberInChatTitle": false, "keepBannedChats": true, "hashtagsPreferCurrentChat": false, "hidePinnedNotifications": false, "confirmBeforeCall": false, "removePings": false, "showMessagesFromMember": false, "confirmChatPreviewEntry": false, "exactLastSeen": false, "relativeLastSeen": false, "showsOfflineDot": false, "defaultSendFormatting": "0", "blockQRDeviceLogin": true, "guardRecentLoginCodes": true, "blockPhoneSharing": true, "warnMiniApps": true, "flagFakeSupport": true, "confirmExternalLinks": true, "confirmTelegramLinks": false, "confirmShareLinks": true, "showMutualContact": false, "showGroupJoinDate": false, "showHiddenAdminBadges": false, "exactCounts": false, "showMessageSeconds": false, "showMessageId": false, "showChatCreationDate": false, "showProfilePhotoDatacenter": false] from generalSettings.state()
 
 on toggle(id) { generalSettings.toggle(id) }
 
@@ -207,6 +207,8 @@ SettingsScreen {
             RowSeparator()
             SwitchRow(title: l10n("GeneralSettings.StopAfterVoice"), on: data.stopAfterVoice, id: "stopAfterVoice")
             RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.AppleVoiceTranscription"), on: data.appleVoiceTranscription, id: "appleVoiceTranscription")
+            RowSeparator()
             SwitchRow(title: l10n("GeneralSettings.StopAfterRoundVideo"), on: data.stopAfterRoundVideo, id: "stopAfterRoundVideo")
             RowSeparator()
             SwitchRow(title: l10n("Video.RoundCountdown"), on: data.roundVideoCountdown, id: "roundVideoCountdown")
@@ -218,6 +220,7 @@ SettingsScreen {
             SwitchRow(title: l10n("GeneralSettings.ForceBuiltInMic"), on: data.forceBuiltInMic, id: "forceBuiltInMic")
         }
         TableFooter(text: l10n("GeneralSettings.ForceBuiltInMic.Info"))
+        TableFooter(text: l10n("GeneralSettings.AppleVoiceTranscription.Info"))
         SectionGap()
         Card {
             SwitchRow(title: l10n("LinkDownload.TikTok"), on: data.downloadTikTok, id: "downloadTikTok")
@@ -288,6 +291,8 @@ SettingsScreen {
             RowSeparator()
             SwitchRow(title: l10n("GeneralSettings.RemoveLinkPreviews"), on: data.removeLinkPreviews, id: "removeLinkPreviews")
             RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.FixLinkPreviews"), on: data.fixLinkPreviews, id: "fixLinkPreviews")
+            RowSeparator()
             SwitchRow(title: l10n("GeneralSettings.RecentChatsMenu"), on: data.recentChatsMenu, id: "recentChatsMenu")
             RowSeparator()
             SwitchRow(title: l10n("GeneralSettings.ChooseFolderAfterJoin"), on: data.chooseFolderAfterJoin, id: "chooseFolderAfterJoin")
@@ -300,6 +305,7 @@ SettingsScreen {
             RowSeparator()
             LinkRow(title: l10n("SettingsBackup.Title"), id: "backup").onTap { generalSettings.open("backup") }
         }
+        TableFooter(text: l10n("GeneralSettings.FixLinkPreviews.Info"))
         TableFooter(text: l10n("GeneralSettings.PinBeyondLimit.Info"))
         SectionGap()
         Card {

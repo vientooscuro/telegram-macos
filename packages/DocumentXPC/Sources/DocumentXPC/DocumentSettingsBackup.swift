@@ -54,6 +54,7 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case ghostReadOnInteract
     case ghostAlertBeforeOpeningStory
     case translationBackend
+    case transcriptionBackend
     case translationFallback
     case translateBeforeSending
     case quickTranslateButton
@@ -74,6 +75,7 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case accelerateUpload
     case downloadSpeedBoost
     case removeLinkPreviews
+    case fixLinkPreviews
     case infiniteRecentStickers
     case keepStickerCache
     case localPremium
@@ -137,6 +139,9 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
         case .translationBackend:
             guard case let .text(backend) = value else { return false }
             return ["default", "system", "google", "deepl", "yandex"].contains(backend)
+        case .transcriptionBackend:
+            guard case let .text(backend) = value else { return false }
+            return backend == "default" || backend == "apple"
         case .defaultVideoQuality:
             guard case let .integer(quality) = value else { return false }
             return (0...2).contains(quality)

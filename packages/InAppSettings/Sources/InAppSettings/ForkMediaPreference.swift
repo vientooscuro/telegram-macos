@@ -6,6 +6,7 @@ public enum ForkMediaPreference: String, CaseIterable {
     case accelerateUpload
     case downloadSpeedBoost
     case removeLinkPreviews
+    case fixLinkPreviews
     case infiniteRecentStickers
     case keepStickerCache
     case localPremium
