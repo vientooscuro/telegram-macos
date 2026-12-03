@@ -78,6 +78,7 @@ public final class LocalEditHistoryJournal {
         queue.sync {
             do {
                 guard let database, !failed, operations.isEmpty else { return .failure(.unavailable) }
+                if try database.refreshLegacy() { publishChange() }
                 try refreshExternalChange(database)
                 let snapshotRevision = revisionNumber
                 let page = try database.page(account: account, after: 0, through: nil, limit: 5001)
@@ -93,6 +94,7 @@ public final class LocalEditHistoryJournal {
         queue.sync {
             do {
                 guard let database, !failed, operations.isEmpty else { return .failure(.unavailable) }
+                if try database.refreshLegacy() { publishChange() }
                 try refreshExternalChange(database)
                 if cursor != nil || through != nil || revision != nil {
                     guard cursor != nil, through != nil, revision == revisionNumber else { return .failure(.changed) }
@@ -110,6 +112,7 @@ public final class LocalEditHistoryJournal {
         queue.sync {
             guard let database, !failed, operations.isEmpty else { return false }
             do {
+                if try database.refreshLegacy() { publishChange() }
                 try refreshExternalChange(database)
                 return revisionNumber == revision
             } catch { return false }
@@ -131,12 +134,13 @@ public final class LocalEditHistoryJournal {
         do {
             let created = database == nil
             if database == nil {
-                database = try LocalEditHistoryDatabase(directory: directory)
+                database = try openDatabase(in: directory)
                 observedDataVersion = try database?.dataVersion()
                 let reader = try LocalEditHistoryLookup(directory: directory)
                 lookup.with { $0.reader = reader }
             }
             guard let database else { throw BackupError.unavailable }
+            let legacyChanged = try database.refreshLegacy()
             var changed = false
             while !operations.isEmpty {
                 switch operations[0] {
@@ -150,16 +154,33 @@ public final class LocalEditHistoryJournal {
             let recovered = failed
             failed = false
             try refreshExternalChange(database)
-            if changed || recovered || created { publishChange() }
+            if changed || recovered || created || legacyChanged { publishChange() }
+            scheduleRetry()
         } catch {
             database = nil
             observedDataVersion = nil
             lookup.with { $0.reader = nil }
             if !failed { failed = true; publishChange() }
-            let work = DispatchWorkItem { [weak self] in self?.drain() }
-            retryWork = work
-            queue.asyncAfter(deadline: .now() + 5, execute: work)
+            scheduleRetry()
         }
+    }
+
+    private func openDatabase(in directory: URL) throws -> LocalEditHistoryDatabase {
+        for attempt in 0..<4 {
+            do {
+                return try LocalEditHistoryDatabase(directory: directory)
+            } catch LocalEditHistoryDatabase.Failure.unavailable where attempt < 3 {
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+        }
+        throw BackupError.unavailable
+    }
+
+    private func scheduleRetry() {
+        guard retryWork == nil, directory != nil else { return }
+        let work = DispatchWorkItem { [weak self] in self?.drain() }
+        retryWork = work
+        queue.asyncAfter(deadline: .now() + 5, execute: work)
     }
 
     private func refreshExternalChange(_ database: LocalEditHistoryDatabase) throws {
