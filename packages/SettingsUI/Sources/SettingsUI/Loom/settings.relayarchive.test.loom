@@ -1,0 +1,27 @@
+test "the relay can request a two-step password before connection completes" {
+    scenario("password")
+    handle("primary")
+    expectCall("relayArchiveSettings.connect", count: 1)
+    expect(element("relay_password").exists)
+    expectCall("ui.done", count: 0)
+    handle("primary")
+    expectCall("relayArchiveSettings.submitPassword", count: 1)
+    expectCall("ui.done", count: 1)
+}
+
+test "a missing provisioning key keeps the form open" {
+    scenario("missing-key")
+    handle("primary")
+    expectCall("relayArchiveSettings.connect", count: 1)
+    expect(!element("relay_password").exists)
+    expect(state("error") != "")
+    expectCall("ui.done", count: 0)
+}
+
+test "connection without two-step verification closes the form" {
+    scenario("connected")
+    handle("primary")
+    expectCall("relayArchiveSettings.connect", count: 1)
+    expectCall("relayArchiveSettings.submitPassword", count: 0)
+    expectCall("ui.done", count: 1)
+}

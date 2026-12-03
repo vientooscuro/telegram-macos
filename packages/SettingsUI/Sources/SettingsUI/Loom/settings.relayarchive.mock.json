@@ -1,0 +1,20 @@
+{
+  "scenarios": {
+    "password": {
+      "libraries": {
+        "relayArchiveSettings.connect": { "value": "passwordRequired" },
+        "relayArchiveSettings.submitPassword": { "value": "saved" }
+      }
+    },
+    "missing-key": {
+      "libraries": {
+        "relayArchiveSettings.connect": { "value": "missingCredential" }
+      }
+    },
+    "connected": {
+      "libraries": {
+        "relayArchiveSettings.connect": { "value": "saved" }
+      }
+    }
+  }
+}

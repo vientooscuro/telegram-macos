@@ -2048,9 +2048,10 @@ public enum LoomTelegramLibraries {
         LoomFunction("removeToken", ["event"], kind: .action, access: .app, summary: "Removes the saved token."),
     ])
 
-    public static let relayArchiveSettings = LoomLibrary(name: "relayArchiveSettings", summary: "Local Keychain configuration for manually loading a deleted-message archive.", functions: [
+    public static let relayArchiveSettings = LoomLibrary(name: "relayArchiveSettings", summary: "Connects the current Telegram account to the deleted-message archive relay.", functions: [
         LoomFunction("state", kind: .source, access: .app, summary: "Reports whether local archive credentials exist for the current account; never returns credential values."),
-        LoomFunction("save", ["event"], kind: .action, access: .app, summary: "Validates the HTTPS origin and individual account token from native secret fields, and saves them locally without contacting the server."),
+        LoomFunction("connect", kind: .async, access: .app, summary: "Approves a new Telegram session for the relay and saves the issued account token, or requests two-step verification."),
+        LoomFunction("submitPassword", kind: .async, access: .app, summary: "Finishes the pending relay sign-in using a native secret field and saves the issued account token."),
         LoomFunction("remove", ["event"], kind: .action, access: .app, summary: "Removes this account's local archive configuration after confirmation; makes no network request."),
     ])
 
