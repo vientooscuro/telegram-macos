@@ -160,6 +160,7 @@ func generalSearchItems() = [
     ["id": "hideStickerStatus", "title": l10n("GeneralSettings.HideStickerStatus"), "visible": true],
     ["id": "hideStickerChecks", "title": l10n("GeneralSettings.HideStickerChecks"), "visible": true],
     ["id": "localPremium", "title": l10n("GeneralSettings.LocalPremium"), "visible": true],
+    ["id": "bypassDownloadRestrictions", "title": l10n("GeneralSettings.BypassDownloadRestrictions"), "visible": true],
     ["id": "profileId", "title": l10n("GeneralSettings.ShowProfileId.Text"), "visible": true],
     ["id": "botAPIProfileIDs", "title": l10n("GeneralSettings.BotAPIProfileIDs"), "visible": data.profileId],
     ["id": "showMutualContact", "title": l10n("GeneralSettings.ShowMutualContact"), "visible": true],
