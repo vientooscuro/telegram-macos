@@ -422,6 +422,20 @@ final class DocumentSession: NSObject, DocumentServiceXPC {
         }
     }
 
+    func parseStickerJSONL(_ file: FileHandle, offset: Int64, expected: Data?, request: Int64, reply: @escaping (Data?) -> Void) {
+        guard expected == nil || expected!.count <= 2048 else { reply(nil); return }
+        let identity = expected.flatMap { DocumentWire.decode(DocumentStickerJSONLIdentity.self, data: $0) }
+        guard expected == nil || identity != nil else { reply(nil); return }
+        perform(request: request, reply: reply) { [self, file] in
+            let result = try? DocumentStickerJSONLParser.parse(fd: file.fileDescriptor, offset: offset, expected: identity, cancelled: {
+                self.lock.lock()
+                defer { self.lock.unlock() }
+                return self.cancelled || self.invalidated || self.active != request
+            })
+            return result.flatMap(DocumentWire.encode)
+        }
+    }
+
     func recognize(_ surface: IOSurface, request: Int64, mode: Int32, reportProgress: Bool, reply: @escaping (Data?) -> Void) {
         guard #available(macOS 10.15, *), DocumentLimits.validSurface(surface), let mode = DocumentRecognitionMode(rawValue: mode) else { reply(nil); return }
         recognize(request: request, reportProgress: reportProgress, reply: reply) { progress, register in

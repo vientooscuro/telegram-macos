@@ -3031,6 +3031,7 @@ public enum LoomTelegramLibraries {
     public static let stickerPanel = LoomLibrary(name: "stickerPanel", summary: "The stickers panel of the chat input (the stickers and emoji picker's Stickers tab) and the standalone sticker pickers: the saved, recent, group and installed sticker packs with their pack tabs, sticker search with the emoji categories, sending stickers, favourites, recents and pack management.", functions: [
         LoomFunction("effectivePremium", kind: .source, access: .app, summary: "Reports whether local or account Premium is enabled for this picker."),
         LoomFunction("importSemanticIndex", kind: .action, access: .app, summary: "Selects and validates an existing sticker index for this account."),
+        LoomFunction("importStickerDescriptions", kind: .action, access: .app, summary: "Imports a selected JSONL file of sticker descriptions for this account."),
         LoomFunction("semanticRecoveryNames", ["event"], kind: .action, access: .app, summary: "Lists available sticker index recovery generations."),
         LoomFunction("semanticRecoveryDeleteNames", ["event"], kind: .action, access: .app, summary: "Lists removable sticker index recovery generations."),
         LoomFunction("restoreSemanticIndex", ["name"], kind: .action, access: .app, summary: "Validates and restores the selected sticker index generation."),

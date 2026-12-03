@@ -12,12 +12,13 @@ enum PanelStickerIndexBuilderError: Error {
     case busy
     case conflict
     case persistenceFailed
+    case publicationUncertain
 }
 
 struct PanelStickerIndexUpdate {
     let id: StickerRankFileId
     let description: StickerDescription
-    let primaryLanguage: String
+    let primaryLanguage: String?
     let timestamp: Int32
     let primary: [Float]?
     let english: [Float]?

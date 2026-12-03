@@ -169,6 +169,10 @@ enum StickersPanelLoomLibrary {
             session.importSemanticIndex()
         }
 
+        libraries.implementAction("stickerPanel.importStickerDescriptions") { _, _ in
+            session.importStickerDescriptions()
+        }
+
         func recoveryChoices(_ names: [String]) -> [Value] {
             let root = URL(fileURLWithPath: session.context.account.basePath, isDirectory: true).appendingPathComponent("sticker-semantic-index-shards", isDirectory: true)
             let formatter = DateFormatter()
@@ -1146,6 +1150,32 @@ enum StickersPanelLoomLibrary {
                 }
                 semanticSearch.importDirectory(URL(fileURLWithPath: path, isDirectory: true)) { imported in
                     showModalText(for: window, text: imported ? L.stickers.semanticImported : L.stickers.semanticImportFailed)
+                }
+            }
+        }
+
+        func importStickerDescriptions() {
+            let window = context.window
+            filePanel(with: ["jsonl"], allowMultiple: false, for: window) { [weak self] paths in
+                guard let self, let path = paths?.first else { return }
+                guard let owner = self.semanticSearchOwner() else {
+                    showModalText(for: window, text: L.stickers.semanticJSONLFailed)
+                    return
+                }
+                owner.importJSONL(URL(fileURLWithPath: path)) { result in
+                    let text: String
+                    if result.collectionTruncated {
+                        text = L.stickers.semanticJSONLTruncated
+                    } else if result.publicationUncertain {
+                        text = L.stickers.semanticJSONLUncertain("\(result.imported)")
+                    } else if result.completed {
+                        text = L.stickers.semanticJSONLImported("\(result.imported)", "\(result.rejected)", "\(result.unmatched)")
+                    } else if result.imported > 0 {
+                        text = L.stickers.semanticJSONLPartial("\(result.imported)")
+                    } else {
+                        text = L.stickers.semanticJSONLFailed
+                    }
+                    showModalText(for: window, text: text)
                 }
             }
         }

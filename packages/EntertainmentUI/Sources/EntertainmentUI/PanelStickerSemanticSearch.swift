@@ -35,6 +35,15 @@ enum PanelStickerRebuildResult {
     case failure
 }
 
+struct PanelStickerJSONLImportResult {
+    let imported: Int
+    let rejected: Int
+    let unmatched: Int
+    let completed: Bool
+    let collectionTruncated: Bool
+    var publicationUncertain = false
+}
+
 final class PanelStickerSemanticSearch {
     private static let owners = PanelStickerAccountOwnerRegistry<PanelStickerSemanticSearch>()
 
@@ -94,6 +103,10 @@ final class PanelStickerSemanticSearch {
     private let cacheFailure = ValuePromise(false, ignoreRepeated: true)
     private let collection = MetaDisposable()
     private let validation = MetaDisposable()
+    private let jsonlRequest = MetaDisposable()
+    private let jsonlCollection = MetaDisposable()
+    private var jsonlImporting = false
+    private var deferredJSONL: (() -> Void)?
     private let importRevisionValue = ValuePromise<Int>(0, ignoreRepeated: true)
     private var started = false
     private var collectionStarted = false
@@ -134,6 +147,9 @@ final class PanelStickerSemanticSearch {
     deinit {
         collection.dispose()
         validation.dispose()
+        jsonlRequest.dispose()
+        jsonlCollection.dispose()
+        deferredJSONL?()
         if let completion = pendingValidation {
             Queue.mainQueue().async { completion(false) }
         }
@@ -189,19 +205,118 @@ final class PanelStickerSemanticSearch {
         }
     }
 
-    func saveDescriptions(_ updates: [PanelStickerIndexUpdate], dimension: Int, modelRevision: Int, expectedRevision: Int, permit: PanelStickerWorkerWritePermit, completion: @escaping (Result<Void, Error>) -> Void) {
+    func importJSONL(_ url: URL, completion: @escaping (PanelStickerJSONLImportResult) -> Void) {
+        beginIfNeeded()
+        queue.async { [self] in
+            guard !self.jsonlImporting, let file = Self.openInput(url) else {
+                Queue.mainQueue().async { completion(.init(imported: 0, rejected: 0, unmatched: 0, completed: false, collectionTruncated: false)) }
+                return
+            }
+            self.jsonlImporting = true
+            let start = { [weak self, file] in
+                guard let self, self.cacheReady, !self.cacheFailed, self.pendingValidation == nil else {
+                    self?.jsonlImporting = false
+                    Queue.mainQueue().async { completion(.init(imported: 0, rejected: 0, unmatched: 0, completed: false, collectionTruncated: false)) }
+                    return
+                }
+                self.startCollectionIfNeeded()
+                self.jsonlCollection.set((self.files.get() |> filter { $0.revision > 0 } |> take(1) |> deliverOn(self.queue)).start(next: { [self, file] collection in
+                    self.jsonlCollection.set(nil)
+                    guard !collection.mayBeTruncated else {
+                        self.jsonlImporting = false
+                        Queue.mainQueue().async { completion(.init(imported: 0, rejected: 0, unmatched: 0, completed: false, collectionTruncated: true)) }
+                        return
+                    }
+                    self.readJSONL(file, collection: collection, completion: completion)
+                }))
+            }
+            if self.cacheReady {
+                start()
+            } else {
+                self.deferredJSONL = start
+            }
+        }
+    }
+
+    private func readJSONL(_ file: FileHandle, collection: Collection, completion: @escaping (PanelStickerJSONLImportResult) -> Void) {
+        var progress = PanelStickerJSONLProgress()
+        var rejected = 0
+        var unmatched = 0
+        var expected: DocumentStickerJSONLIdentity?
+        var offset: Int64 = 0
+        var preservedOriginal = false
+        func finish(_ success: Bool) {
+            self.jsonlRequest.set(nil)
+            self.jsonlImporting = false
+            if progress.imported > 0 || progress.publicationUncertain {
+                self.importRevision += 1
+                self.importRevisionValue.set(self.importRevision)
+            }
+            let result = PanelStickerJSONLImportResult(imported: progress.imported, rejected: rejected, unmatched: unmatched, completed: success, collectionTruncated: false, publicationUncertain: progress.publicationUncertain)
+            Queue.mainQueue().async { completion(result) }
+        }
+        func readNext() {
+            guard self.collectionRevision == collection.revision else { finish(false); return }
+            let request = DocumentClient.shared.parseStickerJSONL(file: file, offset: offset, expected: expected) { [self, file] batch in
+                self.queue.async { [self, file] in
+                    guard let batch, self.collectionRevision == collection.revision else { finish(false); return }
+                    expected = batch.identity
+                    offset = batch.nextOffset
+                    rejected += batch.rejected
+                    let selection = PanelStickerJSONLSelection.select(batch.records) { id in
+                        collection.files[MediaId(namespace: id.namespace, id: id.id)] != nil
+                    }
+                    let selected = selection.records
+                    unmatched += selection.unmatched
+                    guard !selected.isEmpty else {
+                        if batch.complete { finish(true) } else { readNext() }
+                        return
+                    }
+                    let page = self.loadedPages?.pages.first
+                    let old = self.loadedIndex ?? self.loadedShards?.compactMap { $0 }.first
+                    let storedDimension = page.map { Int($0.dimension) } ?? old.map { Int($0.dimension) }
+                    let storedRevision = page.map { Int($0.modelRevision) } ?? old.map { Int($0.modelRevision) }
+                    guard preservedOriginal || (self.loadedIndex == nil && self.loadedShards == nil) || (self.pageSnapshot != nil && self.pageManifest != nil) else { finish(false); return }
+                    self.embedder.prepareAssets()
+                    let dimension = storedDimension ?? max(0, self.embedder.dimension)
+                    let revision = storedRevision ?? (dimension > 0 ? self.embedder.modelRevision : 0)
+                    guard dimension > 0, revision > 0, self.embedder.dimension == dimension, self.embedder.modelRevision == revision else { finish(false); return }
+                    let now = Int32(clamping: Int64(Date().timeIntervalSince1970))
+                    var updates: [PanelStickerIndexUpdate] = []
+                    for (id, record) in selected {
+                        let description = StickerDescription(captionPrimary: record.captionPrimary, captionEnglish: record.captionEnglish, tags: record.tags, hasText: record.hasText)
+                        let tags = record.tags.joined(separator: " ")
+                        let primary = StickerScript.detect(in: record.captionPrimary).flatMap { self.embedder.embed(record.captionPrimary + " " + tags, script: $0) }
+                        guard let english = self.embedder.embed(record.captionEnglish + " " + tags, script: .latin) else { finish(false); return }
+                        updates.append(PanelStickerIndexUpdate(id: StickerRankFileId(namespace: id.namespace, id: id.id), description: description, primaryLanguage: nil, timestamp: now, primary: primary, english: english))
+                    }
+                    self.saveDescriptions(updates, dimension: dimension, modelRevision: revision, expectedRevision: self.indexRevision, expectedCollectionRevision: collection.revision, preservePrevious: !preservedOriginal, permit: PanelStickerWorkerWritePermit()) { result in
+                        self.queue.async { [self, file] in
+                            guard progress.record(result, count: updates.count) else { finish(false); return }
+                            preservedOriginal = true
+                            if batch.complete { finish(true) } else { readNext() }
+                        }
+                    }
+                }
+            }
+            self.jsonlRequest.set(ActionDisposable { request.cancel() })
+        }
+        readNext()
+    }
+
+    func saveDescriptions(_ updates: [PanelStickerIndexUpdate], dimension: Int, modelRevision: Int, expectedRevision: Int, expectedCollectionRevision: Int? = nil, preservePrevious: Bool = false, permit: PanelStickerWorkerWritePermit, completion: @escaping (Result<Void, Error>) -> Void) {
         beginIfNeeded()
         queue.async { [self] in
             if let readyError = self.indexReadinessError {
                 Queue.mainQueue().async { completion(.failure(readyError)) }
                 return
             }
-            guard self.indexRevision == expectedRevision else {
+            guard self.indexRevision == expectedRevision, expectedCollectionRevision == nil || self.collectionRevision == expectedCollectionRevision else {
                 Queue.mainQueue().async { completion(.failure(PanelStickerIndexBuilderError.conflict)) }
                 return
             }
             if let catalog = self.loadedPages, let snapshot = self.pageSnapshot, let manifest = self.pageManifest, let identity = self.pageIdentity {
-                self.savePages(catalog, snapshot: snapshot, manifest: manifest, identity: identity, updates: updates, dimension: dimension, modelRevision: modelRevision, permit: permit, completion: completion)
+                self.savePages(catalog, snapshot: snapshot, manifest: manifest, identity: identity, updates: updates, dimension: dimension, modelRevision: modelRevision, expectedCollectionRevision: expectedCollectionRevision, preservePrevious: preservePrevious, permit: permit, completion: completion)
                 return
             }
             if let shards = self.loadedShards, let snapshot = self.shardSnapshot {
@@ -218,8 +333,8 @@ final class PanelStickerSemanticSearch {
                             }
                         }
                     }
-                    self.beginValidation { saved in completion(saved ? .success(()) : .failure(PanelStickerIndexBuilderError.persistenceFailed)) }
-                    self.publishPages(prepared, imported: false, retainPrevious: true, revision: self.validationRevision, permit: permit)
+                    let onError = self.beginSaveValidation(completion)
+                    self.publishPages(prepared, imported: false, retainPrevious: true, revision: self.validationRevision, permit: permit, onError: onError, expectedCollectionRevision: expectedCollectionRevision)
                 } catch {
                     Queue.mainQueue().async { completion(.failure(error)) }
                 }
@@ -237,20 +352,20 @@ final class PanelStickerSemanticSearch {
                         }
                     }
                 }
-                self.beginValidation { saved in completion(saved ? .success(()) : .failure(PanelStickerIndexBuilderError.persistenceFailed)) }
-                self.publishPages(prepared, imported: false, retainPrevious: true, revision: self.validationRevision, permit: permit)
+                let onError = self.beginSaveValidation(completion)
+                self.publishPages(prepared, imported: false, retainPrevious: true, revision: self.validationRevision, permit: permit, onError: onError, expectedCollectionRevision: expectedCollectionRevision)
             } catch {
                 Queue.mainQueue().async { completion(.failure(error)) }
             }
         }
     }
 
-    private func savePages(_ catalog: PanelStickerPageCatalog, snapshot: PanelStickerAtomicPages.Snapshot, manifest: DocumentStickerPageManifest, identity: PanelStickerAtomicShards.Identity, updates: [PanelStickerIndexUpdate], dimension: Int, modelRevision: Int, permit: PanelStickerWorkerWritePermit, completion: @escaping (Result<Void, Error>) -> Void) {
+    private func savePages(_ catalog: PanelStickerPageCatalog, snapshot: PanelStickerAtomicPages.Snapshot, manifest: DocumentStickerPageManifest, identity: PanelStickerAtomicShards.Identity, updates: [PanelStickerIndexUpdate], dimension: Int, modelRevision: Int, expectedCollectionRevision: Int?, preservePrevious: Bool, permit: PanelStickerWorkerWritePermit, completion: @escaping (Result<Void, Error>) -> Void) {
         do {
             guard catalog.pages.count == manifest.pages.count, catalog.pages.allSatisfy({ Int($0.dimension) == dimension && Int($0.modelRevision) == modelRevision }) else { throw PanelStickerIndexBuilderError.incompatibleModel }
             let plan = try PanelStickerPageMutationPlan(catalog: catalog, updates: updates)
             let scratch = try PanelStickerReembeddingScratch()
-            beginValidation { saved in completion(saved ? .success(()) : .failure(PanelStickerIndexBuilderError.persistenceFailed)) }
+            let onError = beginSaveValidation(completion)
             let revision = validationRevision
             let positions = plan.byPage.keys.sorted()
             var replacements: [Int: [Int?]] = [:]
@@ -286,7 +401,7 @@ final class PanelStickerSemanticSearch {
                             }
                             for position in initial { try emit(.data(scratch.read(position))) }
                         }
-                        self.publishPages(prepared, imported: false, retainPrevious: false, revision: revision, permit: permit)
+                        self.publishPages(prepared, imported: false, retainPrevious: false, revision: revision, permit: permit, preservePrevious: preservePrevious ? (snapshot, manifest) : nil, onError: onError, expectedCollectionRevision: expectedCollectionRevision)
                     } catch { self.finishValidation(false) }
                     return
                 }
@@ -316,13 +431,17 @@ final class PanelStickerSemanticSearch {
         }
     }
 
-    private func publishPages(_ prepared: PanelStickerAtomicPages.Prepared, imported: Bool, retainPrevious: Bool, revision: Int, permit: PanelStickerWorkerWritePermit? = nil, pinImport: Bool = true, preservePrevious: (PanelStickerAtomicPages.Snapshot, DocumentStickerPageManifest)? = nil, onError: ((Error) -> Void)? = nil) {
+    private func publishPages(_ prepared: PanelStickerAtomicPages.Prepared, imported: Bool, retainPrevious: Bool, revision: Int, permit: PanelStickerWorkerWritePermit? = nil, pinImport: Bool = true, preservePrevious: (PanelStickerAtomicPages.Snapshot, DocumentStickerPageManifest)? = nil, onError: ((Error) -> Void)? = nil, expectedCollectionRevision: Int? = nil) {
         validatePages(prepared.snapshot, revision: revision) { [self, prepared] result in
             guard let (manifest, catalog) = result else { self.finishValidation(false); return }
             do {
                 let newIdentity = try prepared.snapshot.identity()
                 if let permit {
-                    try permit.commit { try prepared.commit(retainPrevious: retainPrevious, pin: nil) }
+                    try permit.commit {
+                        try prepared.commit(retainPrevious: retainPrevious, pin: nil, preservePrevious: preservePrevious, beforePublication: {
+                            guard expectedCollectionRevision == nil || self.collectionRevision == expectedCollectionRevision else { throw PanelStickerAtomicShardsError.conflict }
+                        })
+                    }
                 } else {
                     try prepared.commit(retainPrevious: retainPrevious, pin: imported && pinImport ? manifest : nil, preservePrevious: preservePrevious)
                 }
@@ -346,7 +465,8 @@ final class PanelStickerSemanticSearch {
             } catch PanelStickerAtomicShardsError.conflict {
                 self.finishValidation(false)
                 self.invalidateAndReload()
-            } catch PanelStickerAtomicShardsError.publishedButSyncFailed {
+            } catch let PanelStickerAtomicShardsError.publishedButSyncFailed(code) {
+                onError?(PanelStickerAtomicShardsError.publishedButSyncFailed(code))
                 self.finishValidation(false)
                 self.invalidateAndReload()
             } catch {
@@ -1035,6 +1155,9 @@ final class PanelStickerSemanticSearch {
         for item in imports {
             loadImport(metadata: item.metadata, vectors: item.vectors, imported: true, completion: item.completion)
         }
+        let deferredJSONL = self.deferredJSONL
+        self.deferredJSONL = nil
+        deferredJSONL?()
         recoveryGate.finishLoading { [self] completion in
             startRecoveryNames(completion: completion)
         }
@@ -1113,6 +1236,16 @@ final class PanelStickerSemanticSearch {
             }
         }
         validation.set(request.map { cancellation in ActionDisposable { cancellation.cancel() } })
+    }
+
+    private func beginSaveValidation(_ completion: @escaping (Result<Void, Error>) -> Void) -> (Error) -> Void {
+        let uncertain = Atomic(value: false)
+        beginValidation { success in
+            completion(success ? .success(()) : .failure(uncertain.with { $0 } ? PanelStickerIndexBuilderError.publicationUncertain : PanelStickerIndexBuilderError.persistenceFailed))
+        }
+        return { error in
+            if let error = error as? PanelStickerAtomicShardsError, case .publishedButSyncFailed = error { _ = uncertain.swap(true) }
+        }
     }
 
     private func beginValidation(_ completion: @escaping (Bool) -> Void) {

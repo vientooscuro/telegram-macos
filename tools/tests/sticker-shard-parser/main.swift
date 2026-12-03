@@ -248,7 +248,7 @@ try PanelStickerPageUpdates.forEachPage(indexes: fullPages, updates: fullUpdates
     outputRecordCount += committed.records.count
 }
 check(outputRecordCount == 12000 && outputPageCount <= fullPages.count + 1, "full collection did not pack new records")
-let beyondUpdate = PanelStickerIndexUpdate(id: StickerRankFileId(namespace: 9, id: 12000), description: replacementDescription, primaryLanguage: "en", timestamp: 1, primary: nil, english: nil)
+let beyondUpdate = PanelStickerIndexUpdate(id: StickerRankFileId(namespace: 9, id: 12000), description: replacementDescription, primaryLanguage: nil, timestamp: 1, primary: nil, english: nil)
 var beyondPages: [DocumentStickerIndex] = []
 try PanelStickerPageUpdates.forEachPage(indexes: committedPages, updates: [beyondUpdate], dimension: 0, modelRevision: 0) { page in
     switch page {
@@ -259,6 +259,7 @@ try PanelStickerPageUpdates.forEachPage(indexes: committedPages, updates: [beyon
 let beyondCatalog = try PanelStickerPageCatalog(pages: beyondPages.map(PanelStickerPageHeader.init))
 check(beyondPages.reduce(0, { $0 + $1.records.count }) == 12001, "paged update rejected or lost a record over 12000")
 check(beyondCatalog.page(for: beyondUpdate.id) != nil, "catalog lost a record over 12000")
+check(beyondPages.flatMap(\.records).first { $0.fileId.id == 12000 }?.primaryLanguage == nil, "JSONL import invented a language")
 let rankCandidates = (0..<240).map { value in
     StickerRankCandidate(fileId: StickerRankFileId(namespace: 1, id: Int64(value)), vector: [Float(value % 100) / 100, 0], tags: value % 7 == 0 ? ["cat"] : ["dog"])
 }
@@ -583,6 +584,20 @@ let afterCorruption = try corruptedStore.open()
 check(afterCorruption.manifest == corruptedSnapshot.manifest, "failed backup changed current")
 let rebuildPinnedAfter = try Data(contentsOf: rebuildRoot.appendingPathComponent("import-backup/page-00000"))
 check(rebuildPinned == rebuildPinnedAfter, "rebuild series damaged pinned import")
+let jsonlBackupRoot = migrationRoot.appendingPathComponent("jsonl-backup", isDirectory: true)
+let jsonlBackupStore = PanelStickerAtomicPages(root: jsonlBackupRoot)
+try jsonlBackupStore.publish(expected: nil) { try $0(.data(shard)) }
+let beforeJSONL = try jsonlBackupStore.open()
+let beforeJSONLManifest = DocumentWire.decode(DocumentStickerPageManifest.self, data: DocumentStickerPageManifestParser.parse(beforeJSONL.manifest)!)!
+let afterJSONL = try jsonlBackupStore.prepare(expected: beforeJSONL.identity()) { try $0(.data(largeWire)) }
+do {
+    try afterJSONL.commit(retainPrevious: false, preservePrevious: (beforeJSONL, beforeJSONLManifest), afterCurrentPublication: { throw PinInterrupted.afterSwap })
+    fatalError("interrupted JSONL publication was reported successful")
+} catch PanelStickerAtomicShardsError.publishedButSyncFailed {}
+let jsonlRecovery = try jsonlBackupStore.openRecovery(name: "rebuild-backup")
+let originalFile = try jsonlRecovery.openPage(0)
+check(originalFile.readDataToEndOfFile() == shard, "interrupted JSONL publication lost the original index")
+originalFile.closeFile()
 let seriesRoot = migrationRoot.appendingPathComponent("partial-full-partial", isDirectory: true)
 let seriesPages = PanelStickerAtomicPages(root: seriesRoot)
 let seriesShards = PanelStickerAtomicShards(root: seriesRoot)

@@ -33,9 +33,16 @@ final class StickersPanelFlowTests: XCTestCase {
     func testImportIndexButtonOpensThePicker() throws {
         let flow = try Flow()
         try flow.tap("stickerSearchOptions")
-        XCTAssertEqual(flow.menuIds(), ["import", "restore", "deleteRecovery", "rebuild", "export"])
+        XCTAssertEqual(flow.menuIds(), ["import", "importDescriptions", "restore", "deleteRecovery", "rebuild", "export"])
         flow.pick("import")
         XCTAssertEqual(flow.stub.calls.filter { $0 == "importSemanticIndex" }, ["importSemanticIndex"])
+    }
+
+    func testImportDescriptionsOpensPicker() throws {
+        let flow = try Flow()
+        try flow.tap("stickerSearchOptions")
+        flow.pick("importDescriptions")
+        XCTAssertTrue(flow.stub.calls.contains("importStickerDescriptions"))
     }
 
     func testRestoreIndexChoosesGeneration() throws {
@@ -611,6 +618,7 @@ final class StickersPanelFlowTests: XCTestCase {
             libraries.implementAction("stickerPanel.favoriteLimitNotice") { _, _ in stub.calls.append("favoriteLimitNotice") }
             libraries.implementAction("stickerPanel.createSticker") { _, _ in stub.calls.append("createSticker") }
             libraries.implementAction("stickerPanel.importSemanticIndex") { _, _ in stub.calls.append("importSemanticIndex") }
+            libraries.implementAction("stickerPanel.importStickerDescriptions") { _, _ in stub.calls.append("importStickerDescriptions") }
             libraries.implementAction("stickerPanel.semanticRecoveryNames") { args, call in
                 call.send(args[0].text, [.list([.record(["id": .string("import-backup"), "title": .string("Last import")])])])
             }

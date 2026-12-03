@@ -173,6 +173,12 @@ enum L {
         static var semanticImportFailed: String { Localization.translate(key: "Stickers.Semantic.ImportFailed", hash: 0x9397fff74d300b0a) }
         static var semanticImportIndex: String { Localization.translate(key: "Stickers.Semantic.ImportIndex", hash: 0xce6d027517512740) }
         static var semanticImported: String { Localization.translate(key: "Stickers.Semantic.Imported", hash: 0xc5bd94dc8a8f046d) }
+        static var semanticJSONLFailed: String { Localization.translate(key: "Stickers.Semantic.JSONLFailed", hash: 0xd5e6979a11b91848) }
+        static var semanticJSONLImport: String { Localization.translate(key: "Stickers.Semantic.JSONLImport", hash: 0xf37b2b4fb8616023) }
+        static func semanticJSONLImported(_ p1: String, _ p2: String, _ p3: String) -> String { Localization.translate(key: "Stickers.Semantic.JSONLImported", hash: 0x24997a4aa3a7b300, [p1, p2, p3]) }
+        static func semanticJSONLPartial(_ p1: String) -> String { Localization.translate(key: "Stickers.Semantic.JSONLPartial", hash: 0xf9ce9ad36dff1cf5, [p1]) }
+        static var semanticJSONLTruncated: String { Localization.translate(key: "Stickers.Semantic.JSONLTruncated", hash: 0x8765de989b7d7238) }
+        static func semanticJSONLUncertain(_ p1: String) -> String { Localization.translate(key: "Stickers.Semantic.JSONLUncertain", hash: 0x74937f2d82d4fadd, [p1]) }
         static var semanticNoRecovery: String { Localization.translate(key: "Stickers.Semantic.NoRecovery", hash: 0x08d1eb929952d253) }
         static var semanticOptions: String { Localization.translate(key: "Stickers.Semantic.Options", hash: 0x3fbaa238d839aba4) }
         static var semanticRebuild: String { Localization.translate(key: "Stickers.Semantic.Rebuild", hash: 0xaebf34ede7191091) }
