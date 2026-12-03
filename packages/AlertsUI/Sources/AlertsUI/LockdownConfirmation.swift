@@ -121,7 +121,7 @@ final class ConfirmationSlider: NSView {
     private var particleDrawing = false
     private var particleGeneration = 0
     private var particleLink: AnyObject?
-    private var particleTimer: Timer?
+    private var particleTimer: Foundation.Timer?
     private var particlesStopped = false
     private var lastParticleTime: CFTimeInterval?
     private var pendingParticleTime: CFTimeInterval = 0
@@ -308,7 +308,7 @@ final class ConfirmationSlider: NSView {
             link.add(to: .main, forMode: .common)
             particleLink = link
         } else {
-            let timer = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] _ in self?.particleTick() }
+            let timer = Foundation.Timer(timeInterval: 1 / 60, repeats: true) { [weak self] _ in self?.particleTick() }
             RunLoop.main.add(timer, forMode: .common)
             particleTimer = timer
         }

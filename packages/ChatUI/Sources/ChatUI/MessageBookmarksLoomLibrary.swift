@@ -102,7 +102,8 @@ enum MessageBookmarksLoomLibrary {
                 } else {
                     location = .peer(messageId.peerId)
                 }
-                ChatHistoryUIHooks.shared.navigateToChatAuthorized?(context, location, ChatFocusTarget(messageId: messageId), {
+                guard let target = ChatFocusTarget(messageId: messageId) else { return }
+                ChatHistoryUIHooks.shared.navigateToChatAuthorized?(context, location, target, {
                     scope.permits(accessToken) && canAccess(context, peerId: messageId.peerId, generation: generation)
                 })
             }
@@ -151,6 +152,7 @@ enum MessageBookmarksLoomLibrary {
         }
 
         func observe(_ update: @escaping (Value) -> Void) -> () -> Void {
+            let context = self.context
             let updates = state.get().start(next: update)
             let postbox = context.account.postbox
             let hidden = HiddenChatsContext.context(for: context.account)
@@ -305,6 +307,7 @@ enum MessageBookmarksLoomLibrary {
         }
 
         private func update(_ id: LocalMessageBookmark.ID, token: BookmarkNavigationToken, editor: BookmarkEditorToken? = nil, _ change: @escaping (Transaction, inout LocalMessageBookmarks) -> Bool) {
+            let context = self.context
             guard !writeInFlight, let archive = AppActions.perform(.archiveLockSession, context) else { return }
             let generation = token.archiveGeneration
             let accessToken = token.access

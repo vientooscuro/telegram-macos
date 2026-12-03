@@ -1,5 +1,6 @@
 import InAppSettings
 import Postbox
+import TelegramCore
 
 enum BookmarkArchiveAccess {
     static func allows(_ state: ArchiveLockSession.State, accountId: AccountRecordId, generation: UInt64? = nil) -> Bool {

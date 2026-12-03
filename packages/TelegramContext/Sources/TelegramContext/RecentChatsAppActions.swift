@@ -1,6 +1,7 @@
 import InAppSettings
 import Postbox
 import SwiftSignalKit
+import TelegramCore
 
 public extension AppAction where Input == Void, Output == Bool {
     static var recentChatsAppUnlocked: Self { .init("recentChats.appUnlocked") }
