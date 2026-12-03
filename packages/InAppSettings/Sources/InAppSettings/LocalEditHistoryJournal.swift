@@ -189,6 +189,13 @@ public final class LocalEditHistoryJournal {
         observedDataVersion = current
     }
 
+    func notifyExternalRestore() {
+        queue.async { [weak self] in
+            guard let self, let database = self.database, !self.failed else { return }
+            try? self.refreshExternalChange(database)
+        }
+    }
+
     private func publishChange() {
         revisionNumber &+= 1
         revision.set(revisionNumber)

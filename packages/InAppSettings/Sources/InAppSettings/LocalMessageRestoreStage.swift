@@ -298,6 +298,73 @@ public final class LocalMessageRestoreStage {
         }
     }
 
+    public func validatePrepared(isAllowed: () -> Bool) throws {
+        try queue.sync { try validatePreparedLocked(isAllowed: isAllowed) }
+    }
+
+    func withVerifiedStage<T>(isAllowed: @escaping () -> Bool, _ body: (URL, Int64, String, () throws -> Void) throws -> T) throws -> T {
+        try queue.sync {
+            try validatePreparedLocked(isAllowed: isAllowed)
+            let session = directory.lastPathComponent
+            guard session.hasPrefix("message-restore-"), UUID(uuidString: String(session.dropFirst("message-restore-".count))) != nil else { throw Failure.storage }
+            return try body(directory.appendingPathComponent("stage.sqlite3"), account, session, { try self.validatePreparedLocked(isAllowed: isAllowed) })
+        }
+    }
+
+    private func validatePreparedLocked(isAllowed: () -> Bool) throws {
+        guard complete else { throw Failure.incomplete }
+        guard isAllowed() else { throw Failure.accessChanged }
+        guard try Self.identity(source.fileDescriptor) == sourceIdentity else { throw Failure.sourceChanged }
+        let state = try prepare("select attachments_ready, source_root, target_root, source_directory_id, target_directory_id from stage_state")
+        guard sqlite3_step(state) == SQLITE_ROW, sqlite3_column_int(state, 0) == 1 else { sqlite3_finalize(state); throw Failure.incomplete }
+        let values = (1...4).map { sqlite3_column_text(state, Int32($0)).map { String(cString: $0) } }
+        sqlite3_finalize(state)
+        let count = try prepare("select count(*) from stage_records where attachment is not null")
+        guard sqlite3_step(count) == SQLITE_ROW else { sqlite3_finalize(count); throw Failure.storage }
+        let hasAttachments = sqlite3_column_int64(count, 0) > 0
+        sqlite3_finalize(count)
+        guard hasAttachments else { return }
+        guard let sourceRoot = values[0], let targetRoot = values[1], let sourceID = values[2], let targetID = values[3] else { throw Failure.storage }
+        let sourceFD = open(sourceRoot, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard sourceFD >= 0 else { throw Failure.attachmentUnavailable }
+        defer { close(sourceFD) }
+        let targetFD = open(targetRoot, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard targetFD >= 0 else { throw Failure.attachmentUnavailable }
+        defer { close(targetFD) }
+        guard try Self.directoryIdentity(sourceFD) == sourceID, try Self.directoryIdentity(targetFD) == targetID else { throw Failure.sourceChanged }
+        let missing = try prepare("select 1 from stage_records r left join stage_attachments a on a.source_name = r.attachment where r.attachment is not null and (a.source_name is null or a.copied != 1) limit 1")
+        let missingStatus = sqlite3_step(missing)
+        sqlite3_finalize(missing)
+        guard missingStatus == SQLITE_DONE else { throw Failure.incomplete }
+        let query = try prepare("select source_name, target_name, source_stamp, target_stamp from stage_attachments where copied = 1")
+        defer { sqlite3_finalize(query) }
+        while true {
+            guard isAllowed() else { throw Failure.accessChanged }
+            let status = sqlite3_step(query)
+            if status == SQLITE_DONE { break }
+            guard status == SQLITE_ROW, let sourceName = sqlite3_column_text(query, 0), let targetName = sqlite3_column_text(query, 1), let sourceStamp = sqlite3_column_text(query, 2), let targetStamp = sqlite3_column_text(query, 3) else { throw Failure.storage }
+            let input = openat(sourceFD, String(cString: sourceName), O_RDONLY | O_NOFOLLOW)
+            guard input >= 0 else { throw Failure.attachmentUnavailable }
+            let output = openat(targetFD, String(cString: targetName), O_RDONLY | O_NOFOLLOW)
+            if output < 0 { close(input); throw Failure.attachmentUnavailable }
+            let currentSource: String
+            let currentTarget: String
+            do {
+                currentSource = try Self.fileStamp(input)
+                currentTarget = try Self.fileStamp(output)
+            } catch {
+                close(input)
+                close(output)
+                throw error
+            }
+            close(input)
+            close(output)
+            guard currentSource == String(cString: sourceStamp), currentTarget == String(cString: targetStamp) else { throw Failure.sourceChanged }
+        }
+        guard isAllowed() else { throw Failure.accessChanged }
+        guard try Self.identity(source.fileDescriptor) == sourceIdentity else { throw Failure.sourceChanged }
+    }
+
     private func recordRoots(sourceRoot: String, targetRoot: String, sourceID: String, targetID: String) throws {
         let query = try prepare("select source_root, target_root, source_directory_id, target_directory_id from stage_state")
         guard sqlite3_step(query) == SQLITE_ROW else { sqlite3_finalize(query); throw Failure.storage }

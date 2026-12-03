@@ -20,6 +20,19 @@ public final class LocalDeletedMessagesJournal {
     public static let shared = LocalDeletedMessagesJournal()
 
     public enum StorageError: Error { case unavailable, changed }
+    public enum RestoreError: Error { case unavailable, changed, invalidStage, accessChanged }
+    public enum RestoreMode { case merge, replace }
+    public enum RestoreOutcome { case applied, alreadyApplied }
+
+    public struct RestoreCheckpoint {
+        let account: Int64
+        let revision: Int
+        let connection: UUID
+        let databaseId: String
+        let dataVersion: Int32
+        let deletedFingerprint: String
+        let editsFingerprint: String
+    }
 
     public struct Page {
         public let records: [MessageSavingRecord]
@@ -110,6 +123,7 @@ public final class LocalDeletedMessagesJournal {
     private let scopedRevision = ValuePromise<LocalDeletedMessagesChange>(LocalDeletedMessagesChange(revision: 0, peers: nil), ignoreRepeated: true)
     private var revisionNumber = 0
     private var database: LocalDeletedMessagesDatabase?
+    private var databaseConnection = UUID()
     private var directory: URL?
     private var operations: [Operation] = []
     private var retryWork: DispatchWorkItem?
@@ -256,6 +270,42 @@ public final class LocalDeletedMessagesJournal {
         queue.async { [self] in drain() }
     }
 
+    public func restoreCheckpoint(account: Int64, edits: LocalEditHistoryJournal) throws -> RestoreCheckpoint {
+        guard edits.flush() else { throw RestoreError.unavailable }
+        return try queue.sync {
+            drain()
+            guard let database, !failed, operations.isEmpty else { throw RestoreError.unavailable }
+            do {
+                let fingerprints = try database.restoreFingerprints()
+                return .init(account: account, revision: revisionNumber, connection: databaseConnection, databaseId: database.identity, dataVersion: try database.dataVersion(), deletedFingerprint: fingerprints.deleted, editsFingerprint: fingerprints.edits)
+            } catch { throw RestoreError.unavailable }
+        }
+    }
+
+    public func applyRestore(stage: LocalMessageRestoreStage, checkpoint: RestoreCheckpoint, mode: RestoreMode, edits: LocalEditHistoryJournal, gate: LocalMessageRestoreAccessGate, isPeerAllowed: @escaping (Int64) -> Bool, isAllowed: @escaping () -> Bool) throws -> RestoreOutcome {
+        let securedAllowed = { gate.isValid && isAllowed() }
+        let result = try stage.withVerifiedStage(isAllowed: securedAllowed) { stageURL, account, session, verify in
+            guard account == checkpoint.account else { throw RestoreError.invalidStage }
+            return try queue.sync {
+                guard let database, !failed, operations.isEmpty else { throw RestoreError.unavailable }
+                let result = try database.applyRestore(stageURL: stageURL, session: session, checkpoint: checkpoint, currentRevision: revisionNumber, currentConnection: databaseConnection, mode: mode, gate: gate, verify: verify, isPeerAllowed: isPeerAllowed, isAllowed: securedAllowed)
+                if result == .applied { publishChange() }
+                return result
+            }
+        }
+        if result == .applied { edits.notifyExternalRestore() }
+        return result
+    }
+
+    public func wasRestoreApplied(session: String, account: Int64) -> Result<Bool, StorageError> {
+        queue.sync {
+            do {
+                guard let database, !failed else { return .failure(.unavailable) }
+                return .success(try database.wasRestoreApplied(session: session, account: account))
+            } catch { return .failure(.unavailable) }
+        }
+    }
+
     @discardableResult
     public func flush() -> Bool {
         queue.sync {
@@ -269,7 +319,10 @@ public final class LocalDeletedMessagesJournal {
         retryWork?.cancel()
         retryWork = nil
         do {
-            if database == nil { database = try LocalDeletedMessagesDatabase(directory: directory) }
+            if database == nil {
+                database = try LocalDeletedMessagesDatabase(directory: directory)
+                databaseConnection = UUID()
+            }
             guard let database else { throw StorageError.unavailable }
             var count = 0
             let legacyChanged = try database.refreshLegacy()

@@ -59,6 +59,12 @@ let preparedBytes = try Data(contentsOf: targetAttachments.appendingPathComponen
 precondition(preparedBytes == Data("source photo".utf8))
 let repeatedPreparation = try stage.prepareAttachments(from: sourceAttachments, to: targetAttachments, isAllowed: { true })
 precondition(repeatedPreparation == 1)
+try stage.validatePrepared(isAllowed: { true })
+try Data("changed copy".utf8).write(to: targetAttachments.appendingPathComponent(preparedName), options: .atomic)
+do {
+    try stage.validatePrepared(isAllowed: { true })
+    fatalError("changed prepared attachment accepted")
+} catch LocalMessageRestoreStage.Failure.sourceChanged {}
 try FileManager.default.removeItem(at: sourceAttachments.appendingPathComponent("photo.jpg"))
 try FileManager.default.createSymbolicLink(at: sourceAttachments.appendingPathComponent("photo.jpg"), withDestinationURL: input)
 do {

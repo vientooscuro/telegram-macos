@@ -423,4 +423,145 @@ let totalEdits = try LocalMessageBackupExporter.export(account: 1, to: largeExpo
 try check(totalEdits == 5100)
 let largeRecords = try JSONDecoder().decode([MessageSavingRecord].self, from: Data(contentsOf: largeExport.appendingPathComponent("records.json")))
 try check(largeRecords.count == 5100 && largeRecords.first?.id == "large-0" && largeRecords.last?.id == "large-5099")
+let restoreDirectory = directory.appendingPathComponent("restore")
+try FileManager.default.createDirectory(at: restoreDirectory, withIntermediateDirectories: true)
+let restoreSource = restoreDirectory.appendingPathComponent("input.json")
+try Data("[{}]".utf8).write(to: restoreSource)
+let restoreHandle = try FileHandle(forReadingFrom: restoreSource)
+defer { restoreHandle.closeFile() }
+let restoreDeleted = LocalDeletedMessagesJournal()
+let restoreEdits = LocalEditHistoryJournal()
+restoreDeleted.start(in: restoreDirectory)
+restoreEdits.start(in: restoreDirectory)
+restoreDeleted.append(.init(id: "old-deleted", accountPeerId: 1, peerId: 1, messageId: 1, date: 1, text: "old"))
+restoreDeleted.append(.init(id: "other-deleted", accountPeerId: 2, peerId: 1, messageId: 1, date: 1, text: "other"))
+restoreDeleted.append(.init(id: "hidden-deleted", accountPeerId: 1, peerId: 9, messageId: 1, date: 1, text: "hidden"))
+restoreEdits.append(.init(id: "old-edit", accountPeerId: 1, peerId: 1, messageId: 1, date: 1, text: "before", kind: .edited))
+restoreEdits.append(.init(id: "other-edit", accountPeerId: 2, peerId: 1, messageId: 1, date: 1, text: "other", kind: .edited))
+try check(restoreDeleted.flush() && restoreEdits.flush())
+let restoreStage = try LocalMessageRestoreStage(directory: restoreDirectory, account: 1, source: restoreHandle)
+_ = try restoreStage.append(.init(identity: restoreStage.sourceIdentity, fromOffset: 0, nextOffset: 4, fromState: .start, nextState: .trailing, complete: true, records: [.init(id: "new-deleted", accountPeerId: 1, peerId: 1, messageId: 2, date: 2, text: "new"), .init(id: "new-edit", accountPeerId: 1, peerId: 1, messageId: 2, date: 2, text: "edit", kind: .edited)]))
+_ = try restoreStage.prepareAttachments(from: nil, to: restoreDirectory, isAllowed: { true })
+let oldCheckpoint = try restoreDeleted.restoreCheckpoint(account: 1, edits: restoreEdits)
+restoreDeleted.append(.init(id: "concurrent", accountPeerId: 1, peerId: 1, messageId: 3, date: 3, text: "new arrival"))
+try check(restoreDeleted.flush())
+do {
+    _ = try restoreDeleted.applyRestore(stage: restoreStage, checkpoint: oldCheckpoint, mode: .replace, edits: restoreEdits, gate: LocalMessageRestoreAccessGate(), isPeerAllowed: { _ in true }, isAllowed: { true })
+    throw TestFailure.failed
+} catch LocalDeletedMessagesJournal.RestoreError.changed {}
+try check(try restoreDeleted.records(account: 1, peer: 1).get().count == 2)
+let restoreCheckpoint = try restoreDeleted.restoreCheckpoint(account: 1, edits: restoreEdits)
+var accessChecks = 0
+do {
+    _ = try restoreDeleted.applyRestore(stage: restoreStage, checkpoint: restoreCheckpoint, mode: .replace, edits: restoreEdits, gate: LocalMessageRestoreAccessGate(), isPeerAllowed: { _ in true }, isAllowed: {
+        accessChecks += 1
+        return accessChecks < 5
+    })
+    throw TestFailure.failed
+} catch LocalDeletedMessagesJournal.RestoreError.accessChanged {}
+try check(try restoreDeleted.records(account: 1, peer: 1).get().count == 2)
+try check(restoreEdits.edits(account: 1, peer: 1, namespace: 0, message: 1).map(\.id) == ["old-edit"])
+try check(!(try restoreDeleted.wasRestoreApplied(session: restoreStage.directory.lastPathComponent, account: 1).get()))
+do {
+    _ = try restoreDeleted.applyRestore(stage: restoreStage, checkpoint: restoreCheckpoint, mode: .replace, edits: restoreEdits, gate: LocalMessageRestoreAccessGate(), isPeerAllowed: { _ in false }, isAllowed: { true })
+    throw TestFailure.failed
+} catch LocalDeletedMessagesJournal.RestoreError.accessChanged {}
+try check(try restoreDeleted.records(account: 1, peer: 1).get().count == 2)
+do {
+    _ = try restoreDeleted.applyRestore(stage: restoreStage, checkpoint: restoreCheckpoint, mode: .replace, edits: restoreEdits, gate: LocalMessageRestoreAccessGate(), isPeerAllowed: { $0 != 9 }, isAllowed: { true })
+    throw TestFailure.failed
+} catch LocalDeletedMessagesJournal.RestoreError.accessChanged {}
+try check(try restoreDeleted.records(account: 1, peer: 9).get().map(\.id) == ["hidden-deleted"])
+let outcome = try restoreDeleted.applyRestore(stage: restoreStage, checkpoint: restoreCheckpoint, mode: .replace, edits: restoreEdits, gate: LocalMessageRestoreAccessGate(), isPeerAllowed: { _ in true }, isAllowed: { true })
+try check(outcome == .applied)
+try check(try restoreDeleted.records(account: 1, peer: 1).get().map(\.id) == ["new-deleted"])
+try check(restoreEdits.edits(account: 1, peer: 1, namespace: 0, message: 1).isEmpty)
+try check(restoreEdits.edits(account: 1, peer: 1, namespace: 0, message: 2).map(\.id) == ["new-edit"])
+try check(try restoreDeleted.records(account: 2, peer: 1).get().map(\.id) == ["other-deleted"])
+try check(restoreEdits.edits(account: 2, peer: 1, namespace: 0, message: 1).map(\.id) == ["other-edit"])
+let duplicateOutcome = try restoreDeleted.applyRestore(stage: restoreStage, checkpoint: restoreCheckpoint, mode: .replace, edits: restoreEdits, gate: LocalMessageRestoreAccessGate(), isPeerAllowed: { _ in true }, isAllowed: { true })
+try check(duplicateOutcome == .alreadyApplied)
+let restartedDeleted = LocalDeletedMessagesJournal()
+restartedDeleted.start(in: restoreDirectory)
+try check(restartedDeleted.flush())
+try check(try restartedDeleted.wasRestoreApplied(session: restoreStage.directory.lastPathComponent, account: 1).get())
+let conflictStage = try LocalMessageRestoreStage(directory: restoreDirectory, account: 1, source: restoreHandle)
+_ = try conflictStage.append(.init(identity: conflictStage.sourceIdentity, fromOffset: 0, nextOffset: 4, fromState: .start, nextState: .trailing, complete: true, records: [.init(id: "new-deleted", accountPeerId: 1, peerId: 1, messageId: 2, date: 2, text: "conflicting")]))
+_ = try conflictStage.prepareAttachments(from: nil, to: restoreDirectory, isAllowed: { true })
+let conflictCheckpoint = try restoreDeleted.restoreCheckpoint(account: 1, edits: restoreEdits)
+do {
+    _ = try restoreDeleted.applyRestore(stage: conflictStage, checkpoint: conflictCheckpoint, mode: .merge, edits: restoreEdits, gate: LocalMessageRestoreAccessGate(), isPeerAllowed: { _ in true }, isAllowed: { true })
+    throw TestFailure.failed
+} catch LocalDeletedMessagesJournal.RestoreError.invalidStage {}
+try check(try restoreDeleted.records(account: 1, peer: 1).get().first?.text == "new")
+try check(!(try restoreDeleted.wasRestoreApplied(session: conflictStage.directory.lastPathComponent, account: 1).get()))
+let mergeStage = try LocalMessageRestoreStage(directory: restoreDirectory, account: 1, source: restoreHandle)
+_ = try mergeStage.append(.init(identity: mergeStage.sourceIdentity, fromOffset: 0, nextOffset: 4, fromState: .start, nextState: .trailing, complete: true, records: [.init(id: "merge-deleted", accountPeerId: 1, peerId: 1, messageId: 4, date: 4, text: "merge"), .init(id: "merge-edit", accountPeerId: 1, peerId: 1, messageId: 4, date: 4, text: "merge", kind: .edited)]))
+_ = try mergeStage.prepareAttachments(from: nil, to: restoreDirectory, isAllowed: { true })
+let editCheckpoint = try restoreDeleted.restoreCheckpoint(account: 1, edits: restoreEdits)
+restoreEdits.append(.init(id: "concurrent-edit", accountPeerId: 1, peerId: 1, messageId: 5, date: 5, text: "new", kind: .edited))
+try check(restoreEdits.flush())
+do {
+    _ = try restoreDeleted.applyRestore(stage: mergeStage, checkpoint: editCheckpoint, mode: .merge, edits: restoreEdits, gate: LocalMessageRestoreAccessGate(), isPeerAllowed: { _ in true }, isAllowed: { true })
+    throw TestFailure.failed
+} catch LocalDeletedMessagesJournal.RestoreError.changed {}
+try check(try restoreDeleted.records(account: 1, peer: 1).get().map(\.id) == ["new-deleted"])
+let legacyCheckpoint = try restoreDeleted.restoreCheckpoint(account: 1, edits: restoreEdits)
+let editLegacyURL = restoreDirectory.appendingPathComponent("message-edit-history-v1.json")
+try JSONEncoder().encode([MessageSavingRecord]()).write(to: editLegacyURL, options: .atomic)
+do {
+    _ = try restoreDeleted.applyRestore(stage: mergeStage, checkpoint: legacyCheckpoint, mode: .merge, edits: restoreEdits, gate: LocalMessageRestoreAccessGate(), isPeerAllowed: { _ in true }, isAllowed: { true })
+    throw TestFailure.failed
+} catch LocalDeletedMessagesJournal.RestoreError.changed {}
+try check(try restoreDeleted.records(account: 1, peer: 1).get().map(\.id) == ["new-deleted"])
+try check(restoreEdits.flush())
+let mergeCheckpoint = try restoreDeleted.restoreCheckpoint(account: 1, edits: restoreEdits)
+try check(try restoreDeleted.applyRestore(stage: mergeStage, checkpoint: mergeCheckpoint, mode: .merge, edits: restoreEdits, gate: LocalMessageRestoreAccessGate(), isPeerAllowed: { _ in true }, isAllowed: { true }) == .applied)
+try check(Set(try restoreDeleted.records(account: 1, peer: 1).get().map(\.id)) == Set(["new-deleted", "merge-deleted"]))
+try check(restoreEdits.edits(account: 1, peer: 1, namespace: 0, message: 2).map(\.id) == ["new-edit"])
+try check(restoreEdits.edits(account: 1, peer: 1, namespace: 0, message: 4).map(\.id) == ["merge-edit"])
+let restoreMediaRoot = restoreDirectory.appendingPathComponent("source-media")
+let restoreMediaTarget = restoreDirectory.appendingPathComponent("target-media")
+try FileManager.default.createDirectory(at: restoreMediaRoot, withIntermediateDirectories: true)
+try FileManager.default.createDirectory(at: restoreMediaTarget, withIntermediateDirectories: true)
+try Data("attachment".utf8).write(to: restoreMediaRoot.appendingPathComponent("photo.jpg"))
+let mediaStage = try LocalMessageRestoreStage(directory: restoreDirectory, account: 1, source: restoreHandle)
+_ = try mediaStage.append(.init(identity: mediaStage.sourceIdentity, fromOffset: 0, nextOffset: 4, fromState: .start, nextState: .trailing, complete: true, records: [.init(id: "media-deleted", accountPeerId: 1, peerId: 1, messageId: 6, date: 6, text: "photo", mediaPath: "photo.jpg")]))
+_ = try mediaStage.prepareAttachments(from: restoreMediaRoot, to: restoreMediaTarget, isAllowed: { true })
+let mediaCheckpoint = try restoreDeleted.restoreCheckpoint(account: 1, edits: restoreEdits)
+try check(try restoreDeleted.applyRestore(stage: mediaStage, checkpoint: mediaCheckpoint, mode: .merge, edits: restoreEdits, gate: LocalMessageRestoreAccessGate(), isPeerAllowed: { _ in true }, isAllowed: { true }) == .applied)
+let restoredMedia = try restoreDeleted.records(account: 1, peer: 1).get().first { $0.id == "media-deleted" }
+try check(restoredMedia?.mediaPath != nil)
+try check(try Data(contentsOf: URL(fileURLWithPath: restoredMedia!.mediaPath!)) == Data("attachment".utf8))
+let racingStage = try LocalMessageRestoreStage(directory: restoreDirectory, account: 1, source: restoreHandle)
+_ = try racingStage.append(.init(identity: racingStage.sourceIdentity, fromOffset: 0, nextOffset: 4, fromState: .start, nextState: .trailing, complete: true, records: [.init(id: "race-import", accountPeerId: 1, peerId: 1, messageId: 7, date: 7, text: "import")]))
+_ = try racingStage.prepareAttachments(from: nil, to: restoreDirectory, isAllowed: { true })
+let racingCheckpoint = try restoreDeleted.restoreCheckpoint(account: 1, edits: restoreEdits)
+var racingChecks = 0
+try check(try restoreDeleted.applyRestore(stage: racingStage, checkpoint: racingCheckpoint, mode: .replace, edits: restoreEdits, gate: LocalMessageRestoreAccessGate(), isPeerAllowed: { _ in true }, isAllowed: {
+    racingChecks += 1
+    if racingChecks == 2 {
+        restoreEdits.append(.init(id: "arrived-during-restore", accountPeerId: 1, peerId: 1, messageId: 8, date: 8, text: "concurrent", kind: .edited))
+    }
+    return true
+}) == .applied)
+try check(restoreEdits.flush())
+try check(restoreEdits.edits(account: 1, peer: 1, namespace: 0, message: 8).map(\.id) == ["arrived-during-restore"])
+let gateStage = try LocalMessageRestoreStage(directory: restoreDirectory, account: 1, source: restoreHandle)
+_ = try gateStage.append(.init(identity: gateStage.sourceIdentity, fromOffset: 0, nextOffset: 4, fromState: .start, nextState: .trailing, complete: true, records: [.init(id: "gate-import", accountPeerId: 1, peerId: 1, messageId: 9, date: 9, text: "guarded")]))
+_ = try gateStage.prepareAttachments(from: nil, to: restoreDirectory, isAllowed: { true })
+let gateCheckpoint = try restoreDeleted.restoreCheckpoint(account: 1, edits: restoreEdits)
+let accessGate = LocalMessageRestoreAccessGate()
+var gateChecks = 0
+do {
+    _ = try restoreDeleted.applyRestore(stage: gateStage, checkpoint: gateCheckpoint, mode: .merge, edits: restoreEdits, gate: accessGate, isPeerAllowed: { _ in true }, isAllowed: {
+        gateChecks += 1
+        if gateChecks == 5 { accessGate.invalidate() }
+        return true
+    })
+    throw TestFailure.failed
+} catch LocalDeletedMessagesJournal.RestoreError.accessChanged {}
+try check(gateChecks == 5)
+try check(!(try restoreDeleted.wasRestoreApplied(session: gateStage.directory.lastPathComponent, account: 1).get()))
+try check(!(try restoreDeleted.records(account: 1, peer: 1).get().contains { $0.id == "gate-import" }))
 print("local deleted store synthetic tests passed")
