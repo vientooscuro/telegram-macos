@@ -9,16 +9,36 @@ import ui
 
 state data = ["configured": false] from relayArchiveSettings.state()
 state error = ""
+state checking = false
 
-on primary() { relayArchiveSettings.save("completed") }
-on completed(result) {
+exclusive on primary() {
+    error = ""
+    checking = true
+    try {
+        let result = await(timeout: 25) relayArchiveSettings.save()
+        handleResult(result)
+    } catch {
+        handleResult("unavailable")
+    }
+}
+
+on completed(result) { handleResult(result) }
+
+func handleResult(result) {
+    checking = false
     if result == "saved" || result == "removed" {
         ui.done()
     } else if result == "invalidOrigin" {
         error = l10n("RelayArchiveSettings.InvalidOrigin")
     } else if result == "invalidToken" {
         error = l10n("RelayArchiveSettings.InvalidToken")
-    } else {
+    } else if result == "unauthorized" {
+        error = l10n("RelayArchiveSettings.Unauthorized")
+    } else if result == "notObserved" {
+        error = l10n("RelayArchiveSettings.NotObserved")
+    } else if result == "unavailable" {
+        error = l10n("RelayArchiveSettings.Unavailable")
+    } else if result != "changed" {
         error = l10n("RelayArchiveSettings.KeychainError")
     }
 }
@@ -36,13 +56,14 @@ Screen {
         SecretInputRow(secret: "relayArchive.token", id: "archive_token", placeholder: l10n("RelayArchiveSettings.TokenPlaceholder"), limit: 512)
     }
     Footer(text: l10n("RelayArchiveSettings.Info"))
+    if checking { Footer(text: l10n("RelayArchiveSettings.Checking")) }
     if error != "" { Footer(text: error).accessibility(error) }
-    if data.configured {
+    if data.configured && !checking {
         SectionGap()
         Card {
             ActionRow(title: l10n("RelayArchiveSettings.Remove"), id: "remove_archive", color: "red").onTap(exclusive: true) {
                 if await ui.confirm(l10n("RelayArchiveSettings.Remove"), l10n("RelayArchiveSettings.RemoveInfo")) {
-                    relayArchiveSettings.remove("completed")
+                    if !checking { relayArchiveSettings.remove("completed") }
                 }
             }
         }

@@ -2050,7 +2050,7 @@ public enum LoomTelegramLibraries {
 
     public static let relayArchiveSettings = LoomLibrary(name: "relayArchiveSettings", summary: "Local Keychain configuration for manually loading a deleted-message archive.", functions: [
         LoomFunction("state", kind: .source, access: .app, summary: "Reports whether local archive credentials exist for the current account; never returns credential values."),
-        LoomFunction("save", ["event"], kind: .action, access: .app, summary: "Validates the HTTPS origin and individual account token from native secret fields, and saves them locally without contacting the server."),
+        LoomFunction("save", kind: .async, access: .app, summary: "Verifies archive access for this account with the individual token from native secret fields, then saves the configuration to Keychain."),
         LoomFunction("remove", ["event"], kind: .action, access: .app, summary: "Removes this account's local archive configuration after confirmation; makes no network request."),
     ])
 

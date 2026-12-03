@@ -1,0 +1,25 @@
+{
+  "scenarios": {
+    "rejected": {
+      "libraries": {
+        "relayArchiveSettings.save": {
+          "value": "unauthorized"
+        }
+      }
+    },
+    "verified": {
+      "libraries": {
+        "relayArchiveSettings.save": {
+          "value": "saved"
+        }
+      }
+    },
+    "timeout": {
+      "libraries": {
+        "relayArchiveSettings.save": {
+          "error": "timeout"
+        }
+      }
+    }
+  }
+}

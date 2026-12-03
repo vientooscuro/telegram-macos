@@ -1,0 +1,28 @@
+test "relay rejection keeps the form open and permits a retry" {
+    scenario("rejected")
+    handle("primary")
+    expectCall("relayArchiveSettings.save", count: 1)
+    expect(state("checking") == false)
+    expect(state("error") != "")
+    expectCall("ui.done", count: 0)
+    handle("primary")
+    expectCall("relayArchiveSettings.save", count: 2)
+}
+
+test "verified credentials close the form" {
+    scenario("verified")
+    handle("primary")
+    expectCall("relayArchiveSettings.save", count: 1)
+    expect(state("error") == "")
+    expectCall("ui.done", count: 1)
+}
+
+test "a failed await clears progress and leaves the form open" {
+    scenario("timeout")
+    handle("primary")
+    expect(state("checking") == false)
+    expect(state("error") != "")
+    expectCall("ui.done", count: 0)
+    handle("primary")
+    expectCall("relayArchiveSettings.save", count: 2)
+}
