@@ -130,7 +130,7 @@ open class LoomModalController: ModalViewController, LoomPageHost, ModalDefaultB
     private var acceptsPages = true
     private var isDismissing = false
     private let appearanceDisposable = MetaDisposable()
-    private var appliedThemeAndLanguage: (theme: ObjectIdentifier, language: ObjectIdentifier)?
+    private var appliedThemeAndLanguage: (theme: ObjectIdentifier, language: ObjectIdentifier, peerColorSaturation: Int)?
     private var appliedAppearance: Appearance?
     public var presentation: TelegramPresentationTheme?
     private var activeTheme: TelegramPresentationTheme { presentation ?? theme }
@@ -431,7 +431,6 @@ open class LoomModalController: ModalViewController, LoomPageHost, ModalDefaultB
         }
         ready.set(screen.ready.get())
         modal?.updateLocalizationAndTheme(theme: activeTheme)
-        guard presentation == nil else { return }
         appliedAppearance = appAppearance
         appearanceDisposable.set(appearanceSignal.start(next: { [weak self] appearance in
             guard let self, self.appliedAppearance != appearance else { return }
@@ -768,7 +767,7 @@ open class LoomModalController: ModalViewController, LoomPageHost, ModalDefaultB
 
     open override func updateLocalizationAndTheme(theme: PresentationTheme) {
         let theme = presentation ?? theme
-        let applied = (theme: ObjectIdentifier(theme), language: ObjectIdentifier(appAppearance.language))
+        let applied = (theme: ObjectIdentifier(theme), language: ObjectIdentifier(appAppearance.language), peerColorSaturation: appAppearance.peerColorSaturation)
         if let last = appliedThemeAndLanguage, last == applied { return }
         appliedThemeAndLanguage = applied
         super.updateLocalizationAndTheme(theme: theme)

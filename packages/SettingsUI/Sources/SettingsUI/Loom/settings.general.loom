@@ -8,6 +8,7 @@ import generalSettings
 
 state deletedMessageMark = "🧹" from generalSettings.deletedMessageMark()
 state editedMessageMark = "" from generalSettings.editedMessageMark()
+state peerColorSaturation = "100" from generalSettings.peerColorSaturation()
 state hideBotAutomation = false from generalSettings.hideBotAutomation()
 state hideBirthdayNotifications = false from generalSettings.hideBirthdayNotifications()
 state channelBottomDiscuss = false from generalSettings.channelBottomDiscuss()
@@ -101,6 +102,19 @@ SettingsScreen {
             CheckRow(title: l10n("GeneralSettings.OutgoingPhotoQuality.Maximum"), id: "photoQuality2", on: data.outgoingPhotoQuality == "2").onTap { generalSettings.setOutgoingPhotoQuality("2") }
         }
         SectionGap().frame(height: 16)
+        SectionGap().frame(height: 16)
+        TableHeader(text: l10n("GeneralSettings.PeerColorSaturation") + " (" + peerColorSaturation + "%)")
+        Card {
+            CheckRow(title: "0%", id: "peerColorSaturation0", on: peerColorSaturation == "0").onTap { generalSettings.setPeerColorSaturation("0") }
+            RowSeparator()
+            CheckRow(title: "25%", id: "peerColorSaturation25", on: peerColorSaturation == "25").onTap { generalSettings.setPeerColorSaturation("25") }
+            RowSeparator()
+            CheckRow(title: "50%", id: "peerColorSaturation50", on: peerColorSaturation == "50").onTap { generalSettings.setPeerColorSaturation("50") }
+            RowSeparator()
+            CheckRow(title: "75%", id: "peerColorSaturation75", on: peerColorSaturation == "75").onTap { generalSettings.setPeerColorSaturation("75") }
+            RowSeparator()
+            CheckRow(title: "100%", id: "peerColorSaturation100", on: peerColorSaturation == "100").onTap { generalSettings.setPeerColorSaturation("100") }
+        }
         TableHeader(text: l10n("GeneralSettings.DefaultSendFormatting"))
         Card {
             CheckRow(title: l10n("GlobalTimer.Off"), id: "sendFormatting0", on: data.defaultSendFormatting == "0").onTap { generalSettings.setDefaultSendFormatting("0") }

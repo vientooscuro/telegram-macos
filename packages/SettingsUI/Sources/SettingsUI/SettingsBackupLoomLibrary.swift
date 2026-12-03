@@ -145,7 +145,13 @@ enum SettingsBackupLoomLibrary {
                 "busy": .bool(busy),
                 "hasPreview": .bool(plan != nil),
                 "count": .int(changes.count),
-                "changes": .string(changes.map { $0 == .outgoingPhotoQuality ? L.generalSettings.outgoingPhotoQuality : $0.rawValue }.joined(separator: ", ")),
+                "changes": .string(changes.map { field in
+                    switch field {
+                    case .outgoingPhotoQuality: return L.generalSettings.outgoingPhotoQuality
+                    case .accentColorSaturation: return L.generalSettings.peerColorSaturation
+                    default: return field.rawValue
+                    }
+                }.joined(separator: ", ")),
                 "unsupportedCount": .int(plan?.unsupported.count ?? 0),
                 "unsupported": .string(plan?.unsupported.joined(separator: ", ") ?? ""),
                 "invalidCount": .int(plan?.invalid.count ?? 0),

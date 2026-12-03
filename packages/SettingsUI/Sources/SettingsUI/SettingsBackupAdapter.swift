@@ -101,6 +101,7 @@ enum SettingsBackupAdapter {
         values[.macOutgoingPhotoQualityState] = .integer(FastSettings.outgoingPhotoQualityState.backupValue)
         values[.doubleTapSeekSeconds] = .integer(VideoDoubleClickSeekSetting.seconds)
         values[.stickerSizePercent] = .integer(StickerSizePreference.current)
+        values[.accentColorSaturation] = .integer(PeerColorSaturation.current)
         values[.deletedMessageMark] = .text(MessageMarkerPreferences.current.deleted)
         values[.editedMessageMark] = .text(MessageMarkerPreferences.current.edited)
         switch FastSettings.videoQuality {
@@ -194,6 +195,9 @@ enum SettingsBackupAdapter {
         }
         if case let .integer(style)? = changes[.defaultSendFormatting], let formatting = DefaultSendFormatting(rawValue: style) {
             DefaultSendFormatting.current = formatting
+        }
+        if case let .integer(percent)? = changes[.accentColorSaturation] {
+            PeerColorSaturation.update(percent)
         }
         if case let .integer(size)? = changes[.stickerSizePercent] {
             StickerSizePreference.update(size)

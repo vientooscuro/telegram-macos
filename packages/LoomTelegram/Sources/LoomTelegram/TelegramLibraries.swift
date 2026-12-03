@@ -2024,6 +2024,8 @@ public enum LoomTelegramLibraries {
         LoomFunction("editedMessageMark", kind: .source, access: .app, summary: "The marker for edited messages."),
         LoomFunction("hideBirthdayNotifications", kind: .source, access: .app, summary: "Whether birthday notices are hidden."),
         LoomFunction("channelBottomDiscuss", kind: .source, access: .app, summary: "Whether to show the channel discussion button."),
+        LoomFunction("peerColorSaturation", kind: .source, access: .app, summary: "The saturation of peer name and profile colors."),
+        LoomFunction("setPeerColorSaturation", ["percent"], kind: .action, access: .app, summary: "Changes the saturation of peer colors."),
         LoomFunction("hideBotAutomation", kind: .source, access: .app, summary: "Whether the business bot automation panel is hidden."),
         LoomFunction("setMessageMark", ["kind", "value"], kind: .action, access: .app, summary: "Changes a message marker."),
         LoomFunction("open", ["page"], kind: .action, access: .app, summary: "Pushes a related settings page: liteMode (Power Saving), shortcuts (Keyboard Shortcuts) or calls (Call Settings)."),

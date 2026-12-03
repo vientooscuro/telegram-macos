@@ -560,7 +560,7 @@ enum ChatListLoomRows {
     }
 
     private static func folderTagAccent(_ index: Int, palette: ColorPalette) -> NSColor {
-        index == folderTagOverflowColor ? palette.grayIcon : palette.peerColors(index).bottom
+        index == folderTagOverflowColor ? palette.grayIcon : PeerColorSaturationAdjustment.apply(palette.peerColors(index).bottom, percent: PeerColorSaturation.current)
     }
 
     private static func folderTagFill(_ index: Int) -> String {

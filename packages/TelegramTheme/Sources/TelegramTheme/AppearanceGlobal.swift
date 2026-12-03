@@ -5,13 +5,16 @@ import Localization
 import Postbox
 import SwiftSignalKit
 import TGUIKit
+import InAppSettings
 
 public final class Appearance : Equatable {
     public let language: TelegramLocalization
     public var presentation: TelegramPresentationTheme
-    public init(language: TelegramLocalization, presentation: TelegramPresentationTheme) {
+    public let peerColorSaturation: Int
+    public init(language: TelegramLocalization, presentation: TelegramPresentationTheme, peerColorSaturation: Int = PeerColorSaturation.current) {
         self.language = language
         self.presentation = presentation
+        self.peerColorSaturation = peerColorSaturation
     }
     
     public var languageCode: String {
@@ -24,7 +27,7 @@ public final class Appearance : Equatable {
 }
 
 public func ==(lhs:Appearance, rhs:Appearance) -> Bool {
-    return lhs.language === rhs.language && lhs.presentation === rhs.presentation
+    return lhs.language === rhs.language && lhs.presentation === rhs.presentation && lhs.peerColorSaturation == rhs.peerColorSaturation
 }
 
 public var theme: TelegramPresentationTheme {
@@ -100,8 +103,8 @@ public var appearanceSignal:Signal<Appearance, NoError> {
     
     let updateSignal = AppearanceDayContext.shared.day.get() |> map { _ in true }
     
-    return combineLatest(languageSignal, themeSignal, updateSignal |> deliverOnMainQueue) |> map {
-        return Appearance(language: $0.0, presentation: $0.1)
+    return combineLatest(languageSignal, themeSignal, updateSignal |> deliverOnMainQueue, PeerColorSaturation.changed |> deliverOnMainQueue) |> map {
+        return Appearance(language: $0.0, presentation: $0.1, peerColorSaturation: $0.3)
     }
 }
 

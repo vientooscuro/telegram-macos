@@ -162,6 +162,14 @@ enum GeneralSettingsLoomLibrary {
             let disposable = (ForkChatDiagnosticPreference.changed |> map { $0.contains(.channelBottomDiscuss) } |> distinctUntilChanged |> deliverOnMainQueue).start(next: { update(.bool($0)) })
             return { disposable.dispose() }
         }
+        libraries.implementSource("generalSettings.peerColorSaturation") { _, _, update in
+            let disposable = (PeerColorSaturation.changed |> deliverOnMainQueue).start(next: { update(.string(String($0))) })
+            return { disposable.dispose() }
+        }
+        libraries.implementAction("generalSettings.setPeerColorSaturation") { args, _ in
+            guard let text = args.first?.text, let percent = Int(text), [0, 25, 50, 75, 100].contains(percent) else { return }
+            PeerColorSaturation.update(percent)
+        }
         libraries.implementSource("generalSettings.hideBotAutomation") { _, _, update in
             let disposable = (ForkChatDiagnosticPreference.changed |> map { $0.contains(.hideBotAutomation) } |> distinctUntilChanged |> deliverOnMainQueue).start(next: { update(.bool($0)) })
             return { disposable.dispose() }

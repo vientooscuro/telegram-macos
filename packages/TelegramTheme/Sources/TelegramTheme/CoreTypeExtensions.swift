@@ -3,6 +3,7 @@ import TelegramCore
 import Postbox
 import ColorPalette
 import TGUIKit
+import InAppSettings
 
 public extension Peer {
     var namePeerColor: PeerNameColor? {
@@ -22,11 +23,11 @@ public extension Peer {
 public extension PeerNameColors {
     func get(_ color: PeerNameColor, dark: Bool = false) -> Colors {
         if dark, let colors = self.darkColors[color.rawValue] {
-            return colors
+            return colors.adjustingSaturation(PeerColorSaturation.current)
         } else if let colors = self.colors[color.rawValue] {
-            return colors
+            return colors.adjustingSaturation(PeerColorSaturation.current)
         } else {
-            return PeerNameColors.defaultSingleColors[5]!
+            return PeerNameColors.defaultSingleColors[5]!.adjustingSaturation(PeerColorSaturation.current)
         }
     }
 }

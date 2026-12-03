@@ -474,6 +474,7 @@ enum L {
         static var outgoingPhotoQualityMaximum: String { Localization.translate(key: "GeneralSettings.OutgoingPhotoQuality.Maximum", hash: 0xac040fccb3442f02) }
         static var outgoingPhotoQualityNormal: String { Localization.translate(key: "GeneralSettings.OutgoingPhotoQuality.Normal", hash: 0x09ba9dec53e4a0f3) }
         static var parallelDownloads: String { Localization.translate(key: "GeneralSettings.ParallelDownloads", hash: 0x272c8fadce536e4e) }
+        static var peerColorSaturation: String { Localization.translate(key: "GeneralSettings.PeerColorSaturation", hash: 0x6dab23ec1ffeae4a) }
         static var pinBeyondLimit: String { Localization.translate(key: "GeneralSettings.PinBeyondLimit", hash: 0xf10df6a620437fd0) }
         static var pinBeyondLimitInfo: String { Localization.translate(key: "GeneralSettings.PinBeyondLimit.Info", hash: 0x9b0e571736ab6ccb) }
         static var pollResultsBeforeVoting: String { Localization.translate(key: "GeneralSettings.PollResultsBeforeVoting", hash: 0x9d7f0616f179d193) }

@@ -704,7 +704,7 @@ open class LoomScreenController: ViewController {
         syncPublishedRuntime(view.runtime)
         LoomScreenController.live.add(self)
         appliedAppearance = appAppearance
-        appliedThemeAndLanguage = (ObjectIdentifier(appAppearance.presentation), ObjectIdentifier(appAppearance.language))
+        appliedThemeAndLanguage = (ObjectIdentifier(appAppearance.presentation), ObjectIdentifier(appAppearance.language), appAppearance.peerColorSaturation)
         appearanceDisposable.set(appearanceSignal.start(next: { [weak self] appearance in
             guard let self, !self.isModalScreen, self.hostModal == nil, self.appliedAppearance != appearance else { return }
             self.appliedAppearance = appearance
@@ -906,7 +906,7 @@ open class LoomScreenController: ViewController {
 
     private let appearanceDisposable = MetaDisposable()
     private var appliedAppearance: Appearance?
-    private var appliedThemeAndLanguage: (theme: ObjectIdentifier, language: ObjectIdentifier)?
+    private var appliedThemeAndLanguage: (theme: ObjectIdentifier, language: ObjectIdentifier, peerColorSaturation: Int)?
 
     deinit {
         loomView?.runtime.cancelPendingAwaits()
@@ -1299,7 +1299,7 @@ open class LoomScreenController: ViewController {
 
     open override func updateLocalizationAndTheme(theme: PresentationTheme) {
         let language = ObjectIdentifier(appAppearance.language)
-        let applied = (theme: ObjectIdentifier(theme), language: language)
+        let applied = (theme: ObjectIdentifier(theme), language: language, peerColorSaturation: appAppearance.peerColorSaturation)
         if let last = appliedThemeAndLanguage, last == applied, loomView != nil { return }
         let languageChanged = appliedThemeAndLanguage.map { $0.language != language } ?? true
         appliedThemeAndLanguage = applied

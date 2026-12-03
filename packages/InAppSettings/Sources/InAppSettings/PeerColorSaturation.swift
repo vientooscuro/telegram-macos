@@ -1,0 +1,20 @@
+import Foundation
+import SwiftSignalKit
+
+public enum PeerColorSaturation {
+    private static let key = "accentColorSaturation"
+    private static let value = ValuePromise<Int>(load(), ignoreRepeated: true)
+
+    private static func load() -> Int {
+        min(100, max(0, UserDefaults.standard.object(forKey: key) as? Int ?? 100))
+    }
+
+    public static var current: Int { load() }
+    public static var changed: Signal<Int, NoError> { value.get() }
+
+    public static func update(_ percent: Int) {
+        let percent = min(100, max(0, percent))
+        UserDefaults.standard.set(percent, forKey: key)
+        value.set(percent)
+    }
+}

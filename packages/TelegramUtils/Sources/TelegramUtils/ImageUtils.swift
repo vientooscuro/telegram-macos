@@ -4,6 +4,7 @@ import TelegramCore
 import SwiftSignalKit
 import TGUIKit
 import ColorPalette
+import InAppSettings
 #if !SHARE
 import TelegramMediaResources
 #if SHARE
@@ -49,27 +50,27 @@ extension PeerNameColors {
         switch subject {
         case .background:
             if dark, let colors = self.profileDarkColors[color.rawValue] {
-                return colors
+                return colors.adjustingSaturation(PeerColorSaturation.current)
             } else if let colors = self.profileColors[color.rawValue] {
-                return colors
+                return colors.adjustingSaturation(PeerColorSaturation.current)
             } else if fallbackToRawColor, case let .other(value) = color {
-                return Colors(main: NSColor(UInt32(bitPattern: value)))
+                return Colors(main: NSColor(UInt32(bitPattern: value))).adjustingSaturation(PeerColorSaturation.current)
             } else {
-                return Colors(main: NSColor(rgb: 0xcc5049))
+                return Colors(main: NSColor(rgb: 0xcc5049)).adjustingSaturation(PeerColorSaturation.current)
             }
         case .palette:
             if dark, let colors = self.profilePaletteDarkColors[color.rawValue] {
-                return colors
+                return colors.adjustingSaturation(PeerColorSaturation.current)
             } else if let colors = self.profilePaletteColors[color.rawValue] {
-                return colors
+                return colors.adjustingSaturation(PeerColorSaturation.current)
             } else {
                 return self.getProfile(color, dark: dark, fallbackToRawColor: fallbackToRawColor)
             }
         case .stories:
             if dark, let colors = self.profileStoryDarkColors[color.rawValue] {
-                return colors
+                return colors.adjustingSaturation(PeerColorSaturation.current)
             } else if let colors = self.profileStoryColors[color.rawValue] {
-                return colors
+                return colors.adjustingSaturation(PeerColorSaturation.current)
             } else {
                 return self.getProfile(color, dark: dark, fallbackToRawColor: fallbackToRawColor)
             }
