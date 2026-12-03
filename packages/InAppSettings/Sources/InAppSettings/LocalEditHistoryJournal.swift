@@ -4,6 +4,7 @@ import TelegramCore
 
 public final class LocalEditHistoryJournal {
     public static let shared = LocalEditHistoryJournal()
+    public enum BackupError: Error { case unavailable }
 
     private struct Key: Hashable {
         let account: Int64
@@ -35,6 +36,7 @@ public final class LocalEditHistoryJournal {
     private var url: URL?
     private var pendingWrite: DispatchWorkItem?
     private var dirty = false
+    private var loadFailed = false
 
     public init() {}
 
@@ -45,8 +47,12 @@ public final class LocalEditHistoryJournal {
             guard url == nil else { return }
             let destination = directory.appendingPathComponent("message-edit-history-v1.json", isDirectory: false)
             url = destination
+            guard FileManager.default.fileExists(atPath: destination.path) else { return }
             guard let data = try? Data(contentsOf: destination),
-                  let saved = try? JSONDecoder().decode([MessageSavingRecord].self, from: data) else { return }
+                  let saved = try? JSONDecoder().decode([MessageSavingRecord].self, from: data) else {
+                loadFailed = true
+                return
+            }
             for record in saved.suffix(5000) where record.kind == .edited {
                 _ = insert(record, suppressDuplicate: false)
             }
@@ -87,6 +93,13 @@ public final class LocalEditHistoryJournal {
     public func edits(account: Int64, peer: Int64, namespace: Int32, message: Int32) -> [MessageSavingRecord] {
         let key = Key(account: account, peer: peer, namespace: namespace, message: message)
         return index.with { $0.records[key].map { Array($0.reversed()) } ?? [] }
+    }
+
+    public func backupSnapshot(account: Int64) -> Result<[MessageSavingRecord], BackupError> {
+        queue.sync {
+            guard url != nil, !loadFailed else { return .failure(.unavailable) }
+            return .success(records.filter { $0.accountPeerId == account })
+        }
     }
 
     public func flush() {
