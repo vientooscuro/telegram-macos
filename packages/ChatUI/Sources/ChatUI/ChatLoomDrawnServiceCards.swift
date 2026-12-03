@@ -460,8 +460,11 @@ extension ChatLoomDrawnCard {
             case let .bubble(backdrop, fillMode):
                 guard let fill = store.admit(backdrop.fill, key: key, revision: revision),
                       let mask = store.admit(backdrop.mask, key: key, revision: revision) else { return nil }
-                return layer("bubble", backdrop.frame, source: .string(fill), mask: .string(mask), fillMode: .string(fillMode),
-                             slice: .string(backdrop.slice), assetScale: backdrop.assetScale, direct: owner.shape == .direct)
+                let value = layer("bubble", backdrop.frame, source: .string(fill), mask: .string(mask), fillMode: .string(fillMode),
+                                  slice: .string(backdrop.slice), assetScale: backdrop.assetScale, direct: owner.shape == .direct)
+                guard let glass = backdrop.nativeGlassValue(images: owner.images), case var .record(fields) = value else { return value }
+                fields["glass"] = glass
+                return .record(fields)
             case let .radial(rect, progress, background, foreground):
                 return layer("radial", rect, color: .string(ChatLoomTextBubble.color(background)),
                              secondary: .string(ChatLoomTextBubble.color(foreground)), progress: progress)

@@ -1,0 +1,9 @@
+component GlassBubbleBackdrop(b) {
+    ZStack(alignment: .topLeading) {
+        if !b.glass.available && b.fill {
+            Image(b.fill).contentMode(b.fm ?? "stretch").frame(width: b.w, height: b.h)
+                .mask(image: b.mask, slice: b.slice, assetScale: b.assetScale, flipOwner: true)
+        }
+        Media(b.glass.source).frame(width: b.w, height: b.h)
+    }.frame(width: b.w, height: b.h).offset(x: b.x, y: b.y)
+}

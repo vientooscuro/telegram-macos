@@ -149,6 +149,11 @@ enum SettingsBackupLoomLibrary {
                     switch field {
                     case .outgoingPhotoQuality: return L.generalSettings.outgoingPhotoQuality
                     case .accentColorSaturation: return L.generalSettings.peerColorSaturation
+                    case .glassBubbles: return L.generalSettings.glassBubbles
+                    case .glassBubbleTint: return L.generalSettings.glassBubblesTint
+                    case .glassBubbleRimTop: return L.generalSettings.glassBubblesRimTop
+                    case .glassBubbleRimSides: return L.generalSettings.glassBubblesRimSides
+                    case .glassBubbleRimBottom: return L.generalSettings.glassBubblesRimBottom
                     default: return field.rawValue
                     }
                 }.joined(separator: ", ")),

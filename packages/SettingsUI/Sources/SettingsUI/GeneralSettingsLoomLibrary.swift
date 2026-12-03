@@ -209,6 +209,38 @@ enum GeneralSettingsLoomLibrary {
             let disposable = (ForkChatDiagnosticPreference.changed |> map { $0.contains(.channelBottomDiscuss) } |> distinctUntilChanged |> deliverOnMainQueue).start(next: { update(.bool($0)) })
             return { disposable.dispose() }
         }
+        let glassLevels = [0, 10, 20, 25, 40, 50, 55, 60, 75, 80, 95, 100]
+        libraries.implementSource("generalSettings.glassBubbles") { _, _, update in
+            let disposable = (GlassBubblePreferences.changed |> deliverOnMainQueue).start(next: { style in
+                func index(_ value: Int) -> Int {
+                    glassLevels.indices.min(by: { abs(glassLevels[$0] - value) < abs(glassLevels[$1] - value) }) ?? 0
+                }
+                update(.record(LoomRecord([
+                    "enabled": .bool(style.enabled), "available": .bool(System.liquidGlassAvailable),
+                    "tint": .int(style.tint), "top": .int(style.rimTop), "sides": .int(style.rimSides), "bottom": .int(style.rimBottom),
+                    "tintIndex": .int(index(style.tint)), "topIndex": .int(index(style.rimTop)),
+                    "sidesIndex": .int(index(style.rimSides)), "bottomIndex": .int(index(style.rimBottom))
+                ])))
+            })
+            return { disposable.dispose() }
+        }
+        libraries.implementAction("generalSettings.toggleGlassBubbles") { _, _ in
+            let old = GlassBubblePreferences.current
+            GlassBubblePreferences.update(GlassBubbleStyle(enabled: !old.enabled, tint: old.tint, rimTop: old.rimTop, rimSides: old.rimSides, rimBottom: old.rimBottom))
+        }
+        libraries.implementAction("generalSettings.setGlassBubbleLevel") { args, _ in
+            guard args.count == 2, let index = args[1].asInt, glassLevels.indices.contains(index) else { return }
+            let field = args[0].text
+            let old = GlassBubblePreferences.current
+            let level = glassLevels[index]
+            switch field {
+            case "tint": GlassBubblePreferences.update(GlassBubbleStyle(enabled: old.enabled, tint: level, rimTop: old.rimTop, rimSides: old.rimSides, rimBottom: old.rimBottom))
+            case "top": GlassBubblePreferences.update(GlassBubbleStyle(enabled: old.enabled, tint: old.tint, rimTop: level, rimSides: old.rimSides, rimBottom: old.rimBottom))
+            case "sides": GlassBubblePreferences.update(GlassBubbleStyle(enabled: old.enabled, tint: old.tint, rimTop: old.rimTop, rimSides: level, rimBottom: old.rimBottom))
+            case "bottom": GlassBubblePreferences.update(GlassBubbleStyle(enabled: old.enabled, tint: old.tint, rimTop: old.rimTop, rimSides: old.rimSides, rimBottom: level))
+            default: break
+            }
+        }
         libraries.implementSource("generalSettings.peerColorSaturation") { _, _, update in
             let disposable = (PeerColorSaturation.changed |> deliverOnMainQueue).start(next: { update(.string(String($0))) })
             return { disposable.dispose() }

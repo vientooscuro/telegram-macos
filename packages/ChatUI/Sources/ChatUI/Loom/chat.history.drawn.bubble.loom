@@ -1,3 +1,4 @@
+import "./chat.history.drawn.glass.loom"
 import "./chat.history.drawn.hosttext.loom"
 import "./chat.history.drawn.chrome.loom"
 import "./chat.history.drawn.interaction.loom"
@@ -19,10 +20,13 @@ component BubbleMasked(b, m = null) {
 component BubbleBackdrop(b, m = null) {
     if b.hosted {
         ZStack(alignment: .topLeading) {
+            if b.glass {
+                GlassBubbleBackdrop(b: ["w": b.w, "h": b.h, "x": 0, "y": 0, "mask": b.mask, "slice": b.slice, "assetScale": b.assetScale, "glass": b.glass])
+            }
             ZStack(alignment: .topLeading) {
-                Image(b.fill).contentMode("stretch").frame(width: b.w, height: b.h).id("bubbleFill")
+                Image(b.fill).contentMode("stretch").frame(width: b.w, height: b.h).opacity(b.glass && b.glass.available ? 0 : 1).id("bubbleFill")
             }.frame(width: b.w, height: b.h).background("clear").id("bubbleGradient")
-        }.frame(width: b.w, height: b.h).background(b.base)
+        }.frame(width: b.w, height: b.h).background(b.glass && b.glass.available ? "clear" : b.base)
             .mask(image: b.mask, slice: b.slice, assetScale: b.assetScale)
             .offset(x: b.x, y: b.y).id("bubbleBackdrop\(b.r)")
     } else if b.direct {
@@ -45,7 +49,9 @@ component BubbleBox(x, m = null) {
 component TextBubble(b, hovered = false, x = null, ins = 0, upd = null, tk = nil) {
     ZStack(alignment: .topLeading) {
         if !b.list {
-            if b.direct && !b.hosted {
+            if b.glass && !b.hosted {
+                GlassBubbleBackdrop(b: b)
+            } else if b.direct && !b.hosted {
                 BubbleDirect(b: b, m: upd)
             } else if !b.hosted {
                 BubbleMasked(b: b, m: upd)
@@ -65,18 +71,18 @@ component TextBubble(b, hovered = false, x = null, ins = 0, upd = null, tk = nil
             }
         }
         if !b.hb && !b.tf.block {
-            HostTextBlock(s: b.text, x: b.tx, y: b.ty, f: b.tf, m: upd, fade: !b.tf, ins: ins)
+            HostTextBlock(s: b.text, x: b.tx, y: b.ty, f: b.tf, m: upd, fade: !b.tf, ins: ins, raise: b.glass != nil)
         }
         for m, i in (b.chrome ? b.chrome.um : nil) ?? [] key i {
             Image(m.n).frame(width: m.w, height: m.h).offset(x: m.x, y: m.y).animation(upd)
         }
         if b.blocks {
             for p in b.blocks key p.f.block {
-                HostTextBlock(s: p.s, x: p.x, y: p.y, f: p.f, m: upd, ins: ins)
+                HostTextBlock(s: p.s, x: p.x, y: p.y, f: p.f, m: upd, ins: ins, raise: b.glass != nil)
             }
         }
         for p, i in b.parts key (p.f.mf ?? i) {
-            HostTextBlock(s: p.s, x: p.x, y: p.y, f: p.f, m: upd)
+            HostTextBlock(s: p.s, x: p.x, y: p.y, f: p.f, m: upd, raise: b.glass != nil)
         }
         if b.x6 || b.marks {
             for e in b.x6 ?? [] key e.i {
@@ -86,10 +92,10 @@ component TextBubble(b, hovered = false, x = null, ins = 0, upd = null, tk = nil
                 Image(m.n).frame(width: m.w, height: m.h).offset(x: m.x, y: m.y).animation(upd)
             }
         }
-        Text(spans: b.time).offset(x: b.dx, y: b.dy).animation(upd).contentTransition("textMorph")
+        Text(spans: b.time).offset(x: b.dx, y: b.dy).animation(upd).contentTransition("textMorph").aboveNatives(b.glass != nil)
         if b.edit || b.state || b.read {
             if b.edit {
-                Text(spans: b.edit).offset(x: b.ex, y: b.ey).animation(upd).contentTransition("textMorph")
+                Text(spans: b.edit).offset(x: b.ex, y: b.ey).animation(upd).contentTransition("textMorph").aboveNatives(b.glass != nil)
             }
             if b.state {
                 Image(b.state).frame(width: b.sw, height: b.sh).offset(x: b.sx, y: b.sy)

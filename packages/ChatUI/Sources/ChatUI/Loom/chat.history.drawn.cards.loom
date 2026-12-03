@@ -1,3 +1,4 @@
+import "./chat.history.drawn.glass.loom"
 import "./chat.history.drawn.chrome.loom"
 component CardKeys(k) {
     ZStack(alignment: .topLeading) {
@@ -61,6 +62,8 @@ component CardLayer(l) {
                     }
                 }.frame(width: l.cw, height: l.h)
             }.frame(width: l.w, height: l.h).offset(x: l.x, y: l.y)
+        } else if l.t == "bubble" && l.glass {
+            GlassBubbleBackdrop(b: ["w": l.w, "h": l.h, "x": l.x, "y": l.y, "fill": l.s, "fm": l.fm, "mask": l.m, "slice": l.slice, "assetScale": l.assetScale, "glass": l.glass])
         } else if l.t == "bubble" && l.direct {
             Image(l.s).contentMode(l.fm).frame(width: l.w, height: l.h)
                 .mask(image: l.m, slice: l.slice, assetScale: l.assetScale, flipOwner: true).offset(x: l.x, y: l.y)

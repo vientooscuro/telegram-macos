@@ -167,6 +167,11 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case hideAIButton
     case defaultSendFormatting
     case accentColorSaturation
+    case glassBubbles
+    case glassBubbleTint
+    case glassBubbleRimTop
+    case glassBubbleRimSides
+    case glassBubbleRimBottom
 
     public func accepts(_ value: DocumentSettingsBackupValue) -> Bool {
         switch self {
@@ -179,7 +184,7 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
         case .transcriptionBackend:
             guard case let .text(backend) = value else { return false }
             return backend == "default" || backend == "apple"
-        case .accentColorSaturation:
+        case .accentColorSaturation, .glassBubbleTint, .glassBubbleRimTop, .glassBubbleRimSides, .glassBubbleRimBottom:
             guard case let .integer(percent) = value else { return false }
             return (0...100).contains(percent)
         case .stickerSizePercent:

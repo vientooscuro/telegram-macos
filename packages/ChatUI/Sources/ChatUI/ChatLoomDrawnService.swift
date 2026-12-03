@@ -56,6 +56,7 @@ struct ChatLoomDrawnService {
 
     indirect enum Layer {
         case fill(CGRect, NSColor, radius: CGFloat)
+        case glassBubble(CGRect, ChatGlassBubbleAppearance, radius: CGFloat)
         case blur(CGRect, tint: NSColor, radius: CGFloat, material: String, mask: CGImage?, opacity: CGFloat = 1)
         case picture(CGImage, CGRect, flipped: Bool)
         case text(String, TextViewLayout, CGPoint)
@@ -72,6 +73,7 @@ struct ChatLoomDrawnService {
         layers.map { layer in
             switch layer {
             case let .fill(rect, color, radius): return .fill(rect.offsetBy(dx: -point.x, dy: -point.y), color, radius: radius)
+            case let .glassBubble(rect, appearance, radius): return .glassBubble(rect.offsetBy(dx: -point.x, dy: -point.y), appearance, radius: radius)
             case let .blur(rect, tint, radius, material, mask, opacity): return .blur(rect.offsetBy(dx: -point.x, dy: -point.y), tint: tint, radius: radius, material: material, mask: mask, opacity: opacity)
             case let .picture(image, rect, flipped): return .picture(image, rect.offsetBy(dx: -point.x, dy: -point.y), flipped: flipped)
             case let .text(suffix, layout, origin): return .text(suffix, layout, CGPoint(x: origin.x - point.x, y: origin.y - point.y))
@@ -505,6 +507,12 @@ struct ChatLoomDrawnService {
                 switch item {
                 case let .fill(rect, color, radius):
                     values.append(layer("fill", rect, color: .string(ChatLoomTextBubble.color(color)), radius: radius))
+                case let .glassBubble(rect, appearance, radius):
+                    let base = layer("glassBubble", rect, color: .string(ChatLoomTextBubble.color(appearance.tint)), radius: radius)
+                    guard case var .record(fields) = base else { return nil }
+                    let source = owner.images.admitGlass(appearance, shape: nil, insets: NSEdgeInsets(), scale: 1, radius: radius)
+                    fields["glass"] = .record(LoomRecord(["source": .string(source), "available": .bool(owner.images.glassAvailable(source))]))
+                    values.append(.record(fields))
                 case let .blur(rect, tint, radius, material, mask, opacity):
                     if let mask {
                         guard let name = store.admit(mask, key: key, revision: revision) else { return nil }

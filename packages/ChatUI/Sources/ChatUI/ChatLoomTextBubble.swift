@@ -12,6 +12,7 @@ import TelegramMediaUtils
 import TelegramMediaResources
 import TelegramTheme
 import HostedRows
+import InAppSettings
 import TGUIKit
 
 enum ChatLoomBubbleShape: String {
@@ -153,6 +154,54 @@ final class ChatLoomBubbleImages {
     private var names: [ObjectIdentifier: String] = [:]
     private var entries: [String: Entry] = [:]
     private var scopes: [[String]] = []
+    private var glassScopes: [[String]] = []
+    private var glassSources: [String: (ChatGlassBubbleAppearance, CGImage?, NSEdgeInsets, CGFloat, CGFloat)] = [:]
+    private var glassSlots: [String: GlassSlot] = [:]
+    private var glassAvailability: [GlassSlot: Bool] = [:]
+    private var glassScopeKeys: [Int?] = []
+    var glassAvailabilityChanged: ((Int) -> Void)?
+
+    private struct GlassSlot: Hashable {
+        let row: Int
+        let index: Int
+        let hosted: Bool
+    }
+
+    func admitGlass(_ appearance: ChatGlassBubbleAppearance, shape: CGImage?, insets: NSEdgeInsets, scale: CGFloat, radius: CGFloat = 0, hosted: Bool = false) -> String {
+        serial += 1
+        let source = "chat-glass:\(prefix)\(serial)"
+        glassSources[source] = (appearance, shape, insets, scale, radius)
+        if let row = glassScopeKeys.last ?? nil {
+            glassSlots[source] = GlassSlot(row: row, index: glassScopes.last?.count ?? 0, hosted: hosted)
+        }
+        if !glassScopes.isEmpty { glassScopes[glassScopes.count - 1].append(source) }
+        return source
+    }
+
+    func glassControl(_ source: String) -> LoomNativeControl? {
+        guard glassSources[source] != nil else { return nil }
+        return ChatGlassBubbleNativeControl(source: source, resolve: { [weak self] source in self?.glassSources[source] }, availabilityChanged: { [weak self] source, available in
+            guard let self, let slot = self.glassSlots[source], self.glassAvailability[slot] != available else { return }
+            self.glassAvailability[slot] = available
+            self.glassAvailabilityChanged?(slot.row)
+        })
+    }
+
+    func glassAvailable(_ source: String) -> Bool {
+        glassSlots[source].flatMap { glassAvailability[$0] } ?? false
+    }
+
+    func glassAvailable(row: Int) -> Bool { glassAvailability[GlassSlot(row: row, index: 0, hosted: true)] ?? false }
+
+    func releaseGlass(_ sources: [String]) {
+        for source in sources { glassSources[source] = nil; glassSlots[source] = nil }
+    }
+
+    func forgetGlass(row: Int) { glassAvailability = glassAvailability.filter { $0.key.row != row } }
+    func forgetHostedGlass(row: Int) { glassAvailability = glassAvailability.filter { $0.key.row != row || !$0.key.hosted } }
+
+    func endGlassScope() -> [String] { _ = glassScopeKeys.popLast(); return glassScopes.popLast() ?? [] }
+
     private(set) var referenced = 0
     private(set) var evictions = 0
     let chrome = ChatLoomDrawnChromeAvatars()
@@ -297,8 +346,12 @@ final class ChatLoomBubbleImages {
         if released { trimIdle() }
     }
 
-    func beginScope() {
+    func beginScope(glassRow: Int? = nil) {
         scopes.append([])
+        if let glassRow {
+            glassScopes.append([])
+            glassScopeKeys.append(glassRow)
+        }
     }
 
     func endScope() -> [String] {
@@ -459,6 +512,7 @@ struct ChatLoomBubbleBackdrop {
     let slice: String
     let assetScale: CGFloat
     var maskName: String? = nil
+    var glass: ChatGlassBubbleAppearance? = nil
 
     static func make(mask: CGImage, insets: NSEdgeInsets, frame: CGRect, incoming: Bool, presentation: TelegramPresentationTheme) -> Self? {
         let assetScale = CGFloat(mask.width) / (insets.left + insets.right + 1)
@@ -468,7 +522,21 @@ struct ChatLoomBubbleBackdrop {
         guard frame.minX.isFinite, frame.minY.isFinite, frame.maxX.isFinite, frame.maxY.isFinite,
               frame.width > 0, frame.height > 0 else { return nil }
         let fill = incoming ? presentation.icons.chatGradientBubble_incoming : presentation.icons.chatGradientBubble_outgoing
-        return Self(frame: frame, fill: fill, mask: mask, slice: "slice \(insets.top) \(insets.left) \(insets.bottom) \(insets.right)", assetScale: assetScale)
+        let glass = ChatGlassBubbleAppearance.make(style: GlassBubblePreferences.current,
+                                                   bubbleMode: presentation.bubbled,
+                                                   glassAvailable: System.liquidGlassAvailable,
+                                                   tint: incoming ? presentation.colors.bubbleBackground_incoming : (presentation.colors.bubbleBackground_outgoing.first ?? presentation.colors.blendedOutgoingColors),
+                                                   dark: presentation.colors.isDark, shape: mask, scale: assetScale)
+        return Self(frame: frame, fill: fill, mask: mask, slice: "slice \(insets.top) \(insets.left) \(insets.bottom) \(insets.right)", assetScale: assetScale, glass: glass)
+    }
+
+    func nativeGlassValue(images: ChatLoomBubbleImages) -> Value? {
+        guard let glass else { return nil }
+        let values = slice.split(separator: " ").dropFirst().compactMap { Double($0) }
+        guard values.count == 4 else { return nil }
+        let insets = NSEdgeInsets(top: values[0], left: values[1], bottom: values[2], right: values[3])
+        let source = images.admitGlass(glass, shape: mask, insets: insets, scale: assetScale)
+        return .record(LoomRecord(["source": .string(source), "available": .bool(images.glassAvailable(source))]))
     }
 
     private static let hostedShape = LoomShape.of(sorted: ["assetScale", "base", "fill", "h", "hosted", "mask", "r", "slice", "w", "x", "y"])
@@ -476,11 +544,12 @@ struct ChatLoomBubbleBackdrop {
     func hostedValue(revision: Int, baseColor: NSColor, images: ChatLoomBubbleImages) -> Value? {
         guard let names = images.admit([fill, mask]) else { return nil }
         let color = ChatInputAccessoryLoomContent.color(baseColor)
-        return .record(LoomRecord(shape: Self.hostedShape, values: [
+        let value = LoomRecord(shape: Self.hostedShape, values: [
             ChatLoomDrawnRecord.number(assetScale), .string(color), .string(names[0]), ChatLoomDrawnRecord.number(frame.height),
             .bool(true), .string(names[1]), .int(revision), .string(slice), ChatLoomDrawnRecord.number(frame.width),
             ChatLoomDrawnRecord.number(frame.minX), ChatLoomDrawnRecord.number(frame.minY)
-        ]))
+        ])
+        return .record(value)
     }
 }
 
@@ -1097,6 +1166,9 @@ struct ChatLoomTextBubble {
             ChatLoomDrawnRecord.number(body.origin.y), ChatLoomDrawnRecord.number(frame.width),
             ChatLoomDrawnRecord.number(frame.minX), ChatLoomDrawnRecord.number(frame.minY)
         ])
+        if let glass = backdrop.nativeGlassValue(images: images) {
+            record["glass"] = glass
+        }
         let appearing = images.checksAppearing(key: key, state: stateIndex != nil, read: readIndex != nil)
         record["sg"] = .bool(appearing.state)
         record["rg"] = .bool(appearing.read)
@@ -1144,6 +1216,7 @@ final class ChatLoomDrawnRows {
         case staleWidth
         case bubble(ChatLoomTextBubble)
         case hostedBackdrop(ObjectIdentifier, NSColor, CGFloat, ChatLoomBubbleBackdrop)
+        case hostedGlass(ChatGlassBubbleAppearance, CGRect)
         case service(ChatLoomDrawnService)
         case unsupportedWarning(ChatUnsupportedWarningLoomLibrary.Artwork)
         case visual(ChatLoomVisualBubble)
@@ -1158,6 +1231,7 @@ final class ChatLoomDrawnRows {
         case capacityRejected
         case drawn(ChatLoomTextBubble.Registered)
         case hostedBackdrop(ChatLoomHostedBackdrop)
+        case hostedGlass(Value)
 
         var registration: ChatLoomTextBubble.Registered? {
             if case let .drawn(row) = self { return row }
@@ -1170,7 +1244,8 @@ final class ChatLoomDrawnRows {
         }
 
         var value: Value {
-            registration?.value ?? backdrop?.value ?? .null
+            if case let .hostedGlass(value) = self { return value }
+            return registration?.value ?? backdrop?.value ?? .null
         }
 
     }
@@ -1184,6 +1259,7 @@ final class ChatLoomDrawnRows {
         let presentation: Presentation
         let decision: Decision
         var images: [String] = []
+        var glassSources: [String] = []
     }
 
     let scope = "chathistory-\(UUID().uuidString)"
@@ -1268,6 +1344,9 @@ final class ChatLoomDrawnRows {
         self.committedEntryLimit = entryLimit / 2
         self.committedCostLimit = costLimit / 2
         self.images = ChatLoomBubbleImages(limit: options.imageLimit)
+        self.images.glassAvailabilityChanged = { [weak self] key in
+            if let item = self?.rowItem?(key) { ChatLoomDrawnRichTextRefresh.invalidate(item) }
+        }
     }
 
     func libraries() -> LoomLibraries {
@@ -1297,6 +1376,11 @@ final class ChatLoomDrawnRows {
 
     func hostedBackdrop(for key: Int) -> ChatLoomHostedBackdrop? {
         current[key].flatMap { leases[$0]?.decision.backdrop }
+    }
+
+    func hostedGlassAvailable(for key: Int) -> Bool {
+        guard let lease = current[key].flatMap({ leases[$0] }), case .hostedGlass = lease.decision else { return false }
+        return images.glassAvailable(row: key)
     }
 
     func accepts(_ bubble: ChatLoomTextBubble) -> Bool {
@@ -1399,6 +1483,7 @@ final class ChatLoomDrawnRows {
     }
 
     func mediaControl(source: String, size: NSSize) -> LoomNativeControl? {
+        if let glass = images.glassControl(source) { return glass }
         if source == ChatLoomDrawnStarsReactionEffect.source { return ChatLoomDrawnStarsReactionEffect() }
         if let control = ChatLoomDrawnRowChrome.control(source: source, owner: self, size: size) { return control }
         if let control = ChatLoomDrawnService.mediaControl(owner: self, source: source, size: size) { return control }
@@ -1456,6 +1541,7 @@ final class ChatLoomDrawnRows {
             if let registration = lease.decision.registration { release(registration) }
             lease.decision.backdrop?.retire()
             images.release(lease.images)
+            images.releaseGlass(lease.glassSources)
         }
         replacing.removeAll(keepingCapacity: true)
         if registry.count < previousCount || registry.cost < previousCost { didFreeCapacity() }
@@ -1475,10 +1561,16 @@ final class ChatLoomDrawnRows {
         }
         lease.decision.backdrop?.retire()
         images.release(lease.images)
+        images.releaseGlass(lease.glassSources)
+        if current[key] == nil { images.forgetGlass(row: key) }
     }
 
     private func lease(_ presentation: Presentation, _ candidate: Candidate, palette: Int) -> Lease {
-        images.beginScope()
+        if case .hostedGlass = candidate {
+            let previous = current[presentation.key].flatMap { leases[$0] } ?? replacing.values.first { $0.presentation.key == presentation.key }
+            if let previous, case .hostedGlass = previous.decision {} else { images.forgetHostedGlass(row: presentation.key) }
+        }
+        images.beginScope(glassRow: presentation.key)
         var decision = prepare(candidate, for: presentation, palette: palette)
         if case var .drawn(row) = decision, let reply = (rowItem?(presentation.key) as? ChatHistoryMessageRow)?.compactReply,
            ChatLoomTextBubble.valid(reply.frame), case var .record(value) = row.value {
@@ -1506,6 +1598,7 @@ final class ChatLoomDrawnRows {
             decision = .drawn(row)
         }
         let names = images.endScope()
+        let glassSources = images.endGlassScope()
         #if DEBUG || LOOM_BENCH
         if ChatHistoryTrace.enabled {
             let outcome: String
@@ -1515,15 +1608,17 @@ final class ChatLoomDrawnRows {
             case .staleWidth: outcome = "staleWidth"
             case .capacityRejected: outcome = "capacity"
             case .hostedBackdrop: outcome = "backdrop"
+            case .hostedGlass: outcome = "hostedGlass"
             }
             ChatHistoryTrace.log("drawn.lease key=\(presentation.key) rev=\(presentation.revision) decision=\(outcome)\(rejection.isEmpty ? "" : " reason=" + rejection)")
         }
         #endif
-        guard decision.registration != nil || decision.backdrop != nil else {
+        guard decision.registration != nil || decision.backdrop != nil || { if case .hostedGlass = decision { return true }; return false }() else {
             images.release(names)
+            images.releaseGlass(glassSources)
             return Lease(presentation: presentation, decision: decision)
         }
-        return Lease(presentation: presentation, decision: decision, images: names)
+        return Lease(presentation: presentation, decision: decision, images: names, glassSources: glassSources)
     }
 
     private func install(_ lease: Lease, token: ObjectIdentifier) {
@@ -1544,7 +1639,7 @@ final class ChatLoomDrawnRows {
             #if DEBUG || LOOM_BENCH
             noteCompactHosted(key, "capacity")
             #endif
-        case .hosted, .hostedBackdrop:
+        case .hosted, .hostedBackdrop, .hostedGlass:
             #if DEBUG || LOOM_BENCH
             noteCompactHosted(key, "hosted")
             #endif
@@ -1583,6 +1678,9 @@ final class ChatLoomDrawnRows {
         case .hosted:
             rejection = "candidate"
             return .hosted
+        case let .hostedGlass(appearance, frame):
+            let source = images.admitGlass(appearance, shape: nil, insets: NSEdgeInsets(), scale: 1, radius: 12, hosted: true)
+            return .hostedGlass(.record(LoomRecord(["hostedGlass": .bool(true), "glass": .record(LoomRecord(["source": .string(source)])), "x": ChatLoomDrawnRecord.number(frame.minX), "y": ChatLoomDrawnRecord.number(frame.minY), "w": ChatLoomDrawnRecord.number(frame.width), "h": ChatLoomDrawnRecord.number(frame.height)])))
         case .staleWidth:
             return .staleWidth
         case let .hostedBackdrop(identity, baseColor, width, backdrop):

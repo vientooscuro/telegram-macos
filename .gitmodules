@@ -37,7 +37,7 @@ url=git@github.com:TelegramMessenger/libprisma.git
 	url = git@github.com:dkaraush/tinyasr.git
 [submodule "packages/Loom"]
 	path = packages/Loom
-	url = git@github.com:TelegramMessenger/Loom.git
+	url = https://github.com/vientooscuro/Loom.git
 [submodule "tools/agent-harness"]
 	path = tools/agent-harness
 	url = git@github.com:TelegramMessenger/Dictator.git

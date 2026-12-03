@@ -23,7 +23,14 @@ component ServiceLayer(l, ins = 0) {
             Image(l.s).contentMode("stretch").frame(width: l.w, height: l.h).offset(x: l.x, y: l.y)
         }
     } else {
-        if l.t == "clip" {
+        if l.t == "glassBubble" {
+            ZStack(alignment: .topLeading) {
+                if !l.glass.available {
+                    Rect().background(l.c).frame(width: l.w, height: l.h).cornerRadius(l.r, curve: "continuous")
+                }
+                Media(l.glass.source).frame(width: l.w, height: l.h)
+            }.frame(width: l.w, height: l.h).offset(x: l.x, y: l.y)
+        } else if l.t == "clip" {
             GiftClip(l: l, ins: ins)
         } else if l.t == "asset" {
             Image(l.s).contentMode("stretch").frame(width: l.w, height: l.h).cornerRadius(l.r).offset(x: l.x, y: l.y)

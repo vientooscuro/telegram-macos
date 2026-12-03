@@ -1,8 +1,11 @@
+import "./chat.history.drawn.glass.loom"
 import "./chat.history.drawn.interaction.loom"
 import "./chat.history.drawn.chrome.loom"
 import "./chat.history.drawn.markup.loom"
 component VisualBackdrop(d, m = null) {
-    if d.direct {
+    if d.glass {
+        GlassBubbleBackdrop(b: d)
+    } else if d.direct {
         Image(d.fill).contentMode(d.fm).frame(width: d.w, height: d.h).animation(m)
             .mask(image: d.mask, slice: d.slice, assetScale: d.assetScale, flipOwner: true).offset(x: d.x, y: d.y)
     } else {
@@ -148,7 +151,7 @@ component VisualBubble(b, hovered = false, x = null, ins = 0, upd = null) {
             Image(m.n).frame(width: m.w, height: m.h).offset(x: m.x, y: m.y).animation(upd)
         }
         for p in b.parts key p.k {
-            Text(spans: p.s).offset(x: p.x, y: p.y).animation(upd).contentTransition("textMorph")
+            Text(spans: p.s).offset(x: p.x, y: p.y).animation(upd).contentTransition("textMorph").aboveNatives(b.bd && b.bd.glass)
         }
         for m, i in b.marks key i {
             Image(m.n).frame(width: m.w, height: m.h).offset(x: m.x, y: m.y).animation(upd)

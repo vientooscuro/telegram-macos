@@ -426,6 +426,12 @@ enum L {
         static var forceTouchHeader: String { Localization.translate(key: "GeneralSettings.ForceTouchHeader", hash: 0x7b4390101637c832) }
         static var forceTouchReact: String { Localization.translate(key: "GeneralSettings.ForceTouch.React", hash: 0xda44358950c54ee7) }
         static var forceTouchReply: String { Localization.translate(key: "GeneralSettings.ForceTouch.Reply", hash: 0x70ee17a473ba6030) }
+        static var glassBubbles: String { Localization.translate(key: "GeneralSettings.GlassBubbles", hash: 0x28ab79138fd77380) }
+        static var glassBubblesRimBottom: String { Localization.translate(key: "GeneralSettings.GlassBubbles.RimBottom", hash: 0x58a5278c690b4391) }
+        static var glassBubblesRimSides: String { Localization.translate(key: "GeneralSettings.GlassBubbles.RimSides", hash: 0x4a4378127c5e48c8) }
+        static var glassBubblesRimTop: String { Localization.translate(key: "GeneralSettings.GlassBubbles.RimTop", hash: 0x7479dea46f64bde0) }
+        static var glassBubblesTint: String { Localization.translate(key: "GeneralSettings.GlassBubbles.Tint", hash: 0xaf879d8421f7a750) }
+        static var glassBubblesUnavailable: String { Localization.translate(key: "GeneralSettings.GlassBubbles.Unavailable", hash: 0xa4ff60232497e1e8) }
         static var hashtagsPreferCurrentChat: String { Localization.translate(key: "GeneralSettings.HashtagsPreferCurrentChat", hash: 0x22f6c3812b7f2423) }
         static var hideAIButton: String { Localization.translate(key: "GeneralSettings.HideAIButton", hash: 0xeaee891ba08f037e) }
         static var hideAllChats: String { Localization.translate(key: "GeneralSettings.HideAllChats", hash: 0x4762d5dff5d4335e) }

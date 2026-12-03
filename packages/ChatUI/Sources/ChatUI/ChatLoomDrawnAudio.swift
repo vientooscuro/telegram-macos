@@ -539,7 +539,7 @@ struct ChatLoomDrawnAudio {
 
         let audioValue: Value = .record(LoomRecord(audio))
         let bubbleValue: Value? = backdrop.map {
-            ChatLoomDrawnRecord.backdrop($0, fill: names[0], mask: names[1], direct: shape == .direct, fillMode: fillMode)
+            ChatLoomDrawnRecord.backdrop($0, fill: names[0], mask: names[1], direct: shape == .direct, fillMode: fillMode, images: images)
         }
         let textsValue: Value = .list(entries.filter(\.placed).map { entry in
             .record(LoomRecord(shape: Self.textShape, values: [

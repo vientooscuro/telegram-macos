@@ -890,7 +890,7 @@ struct ChatLoomVisualBubble {
             ]))
         } ?? .null
         let backdropValue: Value = backdrop.map {
-            ChatLoomDrawnRecord.backdrop($0, fill: names[0], mask: names[1], direct: shape == .direct, fillMode: fillMode)
+            ChatLoomDrawnRecord.backdrop($0, fill: names[0], mask: names[1], direct: shape == .direct, fillMode: fillMode, images: images)
         } ?? .null
         let plateValues = plates.map { plate -> Value in
             .record(LoomRecord(shape: Self.plateShape, values: [

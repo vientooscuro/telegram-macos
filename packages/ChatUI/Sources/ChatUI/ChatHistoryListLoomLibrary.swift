@@ -876,6 +876,12 @@ final class ChatLoomHistoryList {
             if fallback.oldWidth != width { measureCompact(fallback, width: width) }
             return .service(fallback.drawn())
         }
+        if let fallback = item as? ChatHistoryContentFallbackItem, let appearance = fallback.glassAppearance {
+            let width = drawnWidth?.points ?? root.bounds.width
+            if fallback.oldWidth != width { measureCompact(fallback, width: width) }
+            guard ChatLoomDrawnRecord.validRect(fallback.contentFrame) else { return .hosted }
+            return .hostedGlass(appearance, fallback.contentFrame)
+        }
         if let item, Self.isCompactMessageRow(item) {
             return compactCandidate(for: key, item: item)
         }
@@ -1425,6 +1431,7 @@ final class ChatLoomHistoryListRowControl: LoomNativeControl {
         guard let host, let item = host.item(for: key) else { return }
         let size = NSMakeSize(size.width > 0 ? size.width : item.width, size.height > 0 ? size.height : ChatLoomHistoryList.height(item))
         if row.item === item {
+            (row as? ChatHistoryContentFallbackView)?.useGlassUnderlay(host.drawnRows?.hostedGlassAvailable(for: key) == true)
             if row.frame.size != size {
                 row.setFrameSize(size)
                 row.updateLayout(size: size, transition: .immediate)
@@ -1446,12 +1453,14 @@ final class ChatLoomHistoryListRowControl: LoomNativeControl {
             #endif
             row.set(item: item, animated: false)
             row.updateLayout(size: size, transition: .immediate)
+            (row as? ChatHistoryContentFallbackView)?.useGlassUnderlay(host.drawnRows?.hostedGlassAvailable(for: key) == true)
             (item.owner as? ChatLoomHistoryModel)?.afterSetupItem?(row, item)
             row.needsLayout = true
             return
         }
         row.set(item: item, animated: false)
         row.updateLayout(size: size, transition: .immediate)
+        (row as? ChatHistoryContentFallbackView)?.useGlassUnderlay(host.drawnRows?.hostedGlassAvailable(for: key) == true)
         row.needsLayout = true
     }
 }

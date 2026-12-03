@@ -1,6 +1,7 @@
 import Cocoa
 import ChatHistoryModel
 import HostedRows
+import InAppSettings
 import Localization
 import MessageTextUtils
 import MessageUtils
@@ -150,10 +151,22 @@ final class ChatHistoryContentFallbackItem: HostedRowItem, ChatHistoryMessageRow
         }
     }
 
+    var glassAppearance: ChatGlassBubbleAppearance? {
+        ChatGlassBubbleAppearance.make(style: GlassBubblePreferences.current, bubbleMode: isBubbled,
+                                       glassAvailable: System.liquidGlassAvailable,
+                                       tint: isIncoming ? presentation.colors.bubbleBackground_incoming : (presentation.colors.bubbleBackground_outgoing.first ?? presentation.colors.blendedOutgoingColors),
+                                       dark: presentation.colors.isDark,
+                                       shape: nil, scale: presentation.scaleFactor)
+    }
+
     func drawn() -> ChatLoomDrawnService {
         let origin = CGPoint(x: contentFrame.minX + textOrigin.x, y: contentFrame.minY + textOrigin.y)
         var result = ChatLoomDrawnService(kind: .service)
-        if isBubbled { result.layers.append(.fill(contentFrame, bubbleColor, radius: 12)) }
+        if let glassAppearance {
+            result.layers.append(.glassBubble(contentFrame, glassAppearance, radius: 12))
+        } else if isBubbled {
+            result.layers.append(.fill(contentFrame, bubbleColor, radius: 12))
+        }
         result.layers.append(.text("body", textLayout, origin))
         if let updateLayout {
             let action = updateFrame.offsetBy(dx: contentFrame.minX, dy: contentFrame.minY)
@@ -190,10 +203,12 @@ final class ChatHistoryContentFallbackItem: HostedRowItem, ChatHistoryMessageRow
     override func viewClass() -> AnyClass { ChatHistoryContentFallbackView.self }
 }
 
-private final class ChatHistoryContentFallbackView: HostedRowView {
+final class ChatHistoryContentFallbackView: HostedRowView {
     private let bubble = View(frame: .zero)
     private let text = TextView()
     private let update = TextView()
+    private var glass: LiquidGlassView?
+    private var glassUnderlay = false
 
     required init(frame: CGRect) {
         super.init(frame: frame)
@@ -206,19 +221,62 @@ private final class ChatHistoryContentFallbackView: HostedRowView {
     override var backdorColor: NSColor { .clear }
 
     override func set(item: HostedRowItem, animated: Bool) {
+        if self.item !== item { glassUnderlay = false }
         super.set(item: item, animated: animated)
         guard let item = item as? ChatHistoryContentFallbackItem else { return }
-        bubble.backgroundColor = item.bubbleColor
+        updateBubble(item)
         text.update(item.textLayout)
         update.update(item.updateLayout)
         update.isHidden = item.updateLayout == nil
         needsLayout = true
     }
 
+    func useGlassUnderlay(_ available: Bool) {
+        guard glassUnderlay != available else { return }
+        glassUnderlay = available
+        if let item = item as? ChatHistoryContentFallbackItem { updateBubble(item); needsLayout = true }
+    }
+
+    private func updateBubble(_ item: ChatHistoryContentFallbackItem) {
+        if glassUnderlay {
+            glass?.removeFromSuperview()
+            glass = nil
+            bubble.backgroundColor = .clear
+            bubble.layer?.borderWidth = 0
+            bubble.layer?.masksToBounds = true
+            return
+        }
+        if let appearance = item.glassAppearance {
+            let glass: LiquidGlassView
+            if let current = self.glass {
+                glass = current
+            } else {
+                glass = LiquidGlassView(frame: .zero, cornerRadius: 0, hasShadow: false, hasBorder: false)
+                bubble.addSubview(glass, positioned: .below, relativeTo: text)
+                self.glass = glass
+            }
+            glass.forceAppearance = appearance.dark ? .forceDark : .forceLight
+            glass.customTint = appearance.tint.withAlphaComponent(appearance.tintAlpha)
+            if #available(macOS 26.0, *), let native = glass.effectView as? NSGlassEffectView { native.style = .clear }
+            bubble.backgroundColor = .clear
+            bubble.layer?.masksToBounds = true
+            bubble.layer?.borderWidth = appearance.rimAlpha > 0 ? 1 : 0
+            bubble.layer?.borderColor = NSColor.white.withAlphaComponent(appearance.rimAlpha).cgColor
+        } else {
+            glass?.removeFromSuperview()
+            glass = nil
+            bubble.backgroundColor = item.bubbleColor
+            bubble.layer?.masksToBounds = false
+            bubble.layer?.borderWidth = 0
+        }
+    }
+
     override func layout() {
         super.layout()
         guard let item = item as? ChatHistoryContentFallbackItem else { return }
         bubble.frame = item.contentFrame
+        let glassHeight = max(100, bubble.bounds.height)
+        glass?.frame = CGRect(x: 0, y: (bubble.bounds.height - glassHeight) / 2, width: bubble.bounds.width, height: glassHeight)
         text.frame = CGRect(origin: item.textOrigin, size: item.textLayout.layoutSize)
         update.frame = item.updateFrame
     }

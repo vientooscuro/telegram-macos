@@ -1,8 +1,11 @@
+import "./chat.history.drawn.glass.loom"
 import "./chat.history.drawn.interaction.loom"
 import "./chat.history.drawn.chrome.loom"
 import "./chat.history.drawn.dots.loom"
 component AudioBackdrop(b) {
-    if b.direct {
+    if b.glass {
+        GlassBubbleBackdrop(b: b)
+    } else if b.direct {
         Image(b.fill).contentMode(b.fm).frame(width: b.w, height: b.h)
             .mask(image: b.mask, slice: b.slice, assetScale: b.assetScale, flipOwner: true).offset(x: b.x, y: b.y)
     } else {
@@ -254,9 +257,9 @@ component AudioRow(b, s, all = nil, x = nil, hovered = false, ins = 0) {
         }
         for p in b.texts key p.k {
             if p.sh {
-                Text(spans: p.s).mask("shimmer").offset(x: p.x, y: p.y)
+                Text(spans: p.s).mask("shimmer").offset(x: p.x, y: p.y).aboveNatives(b.bubble && b.bubble.glass)
             } else {
-                Text(spans: p.s).contentTransition("textMorph").offset(x: p.x, y: p.y)
+                Text(spans: p.s).contentTransition("textMorph").offset(x: p.x, y: p.y).aboveNatives(b.bubble && b.bubble.glass)
             }
         }
         content

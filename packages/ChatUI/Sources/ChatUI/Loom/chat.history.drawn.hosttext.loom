@@ -1,4 +1,4 @@
-component HostTextBlock(s, x, y, f, m = null, fade = false, ins = 0) {
+component HostTextBlock(s, x, y, f, m = null, fade = false, ins = 0, raise = false) {
     let textFade = f.block || fade ? (ins ? "none|fade/0.2/easeOut" : "fade/0.2/easeOut|fade/0.2/easeOut") : ""
     if f && (f.h || f.rd || f.th || (f.sm && !f.mf)) {
         if f.h {
@@ -15,19 +15,19 @@ component HostTextBlock(s, x, y, f, m = null, fade = false, ins = 0) {
                     Text(spans: s)
                 }
             }.frame(width: f.w, height: f.h).cornerRadius(f.r).clip().offset(x: x, y: y)
-                .animation(m).id(f.block ?? f.k).transition(textFade)
+                .animation(m).id(f.block ?? f.k).transition(textFade).aboveNatives(raise)
         } else if f.rd && f.th {
             ZStack(alignment: .topLeading) {
                 Text(spans: s).keyframes(reveal: [f.rf, f.rt], duration: f.rd, restart: f.rs)
-            }.mask("shimmer").offset(x: x, y: y)
+            }.mask("shimmer").offset(x: x, y: y).aboveNatives(raise)
         } else if f.rd {
-            Text(spans: s).keyframes(reveal: [f.rf, f.rt], duration: f.rd, restart: f.rs).offset(x: x, y: y)
+            Text(spans: s).keyframes(reveal: [f.rf, f.rt], duration: f.rd, restart: f.rs).offset(x: x, y: y).aboveNatives(raise)
         } else if f.th {
-            Text(spans: s).mask("shimmer").offset(x: x, y: y)
+            Text(spans: s).mask("shimmer").offset(x: x, y: y).aboveNatives(raise)
         } else {
-            Text(spans: s).smoothFonts().offset(x: x, y: y).animation(m).contentTransition("textMorph")
+            Text(spans: s).smoothFonts().offset(x: x, y: y).animation(m).contentTransition("textMorph").aboveNatives(raise)
         }
     } else {
-        Text(spans: s).offset(x: x, y: y).animation(m).contentTransition("textMorph").id(f.block).transition(textFade)
+        Text(spans: s).offset(x: x, y: y).animation(m).contentTransition("textMorph").id(f.block).transition(textFade).aboveNatives(raise)
     }
 }

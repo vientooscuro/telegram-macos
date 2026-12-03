@@ -12,6 +12,24 @@ import TelegramUtils
 import HostedRows
 import TGUIKit
 
+private func previewGlassAvailability(_ value: Value, available: (String) -> Bool) -> Value {
+    switch value {
+    case let .record(original):
+        var fields = original
+        for key in original.keys {
+            if let child = original[key] { fields[key] = previewGlassAvailability(child, available: available) }
+        }
+        if case let .string(source)? = original["source"], source.hasPrefix("chat-glass:") {
+            fields["available"] = .bool(available(source))
+        }
+        return .record(fields)
+    case let .list(values):
+        return .list(values.map { previewGlassAvailability($0, available: available) })
+    default:
+        return value
+    }
+}
+
 public final class ChatLoomAppearancePreview {
     public enum Layout {
         case settings
@@ -122,6 +140,8 @@ public final class ChatLoomAppearancePreview {
                                     owner?.mediaControl(source: element.style.image, size: element.frame.size)
                                 }, trust: .app, rendersInitially: false, hostTextRegistry: owner.registry)
             self.loom = loom
+            loom.allowsRootNativeUnderlays = true
+            owner.images.glassAvailabilityChanged = { [weak self] key in self?.refreshGlassAvailability(row: key) }
             owner.installHostedLayers(on: loom)
             loom.backgroundToken = "clear"
             loom.acceptsFocus = preview.layout == .wallpaper
@@ -158,6 +178,15 @@ public final class ChatLoomAppearancePreview {
 
         deinit {
             sampleMenu.dispose()
+        }
+
+        private func refreshGlassAvailability(row: Int) {
+            guard case var .list(values)? = loom.runtime.value(of: "rows"), values.indices.contains(row) else { return }
+            let value = previewGlassAvailability(values[row]) { [weak owner] source in owner?.images.glassAvailable(source) ?? false }
+            guard value != values[row] else { return }
+            values[row] = value
+            loom.runtime.set("rows", .list(values))
+            loom.updateNow()
         }
 
         func update(_ element: Element, theme: LoomTheme, animated: Bool) {

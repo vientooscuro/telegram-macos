@@ -9,6 +9,7 @@ import generalSettings
 state deletedMessageMark = "🧹" from generalSettings.deletedMessageMark()
 state editedMessageMark = "" from generalSettings.editedMessageMark()
 state peerColorSaturation = "100" from generalSettings.peerColorSaturation()
+state glassBubble = ["enabled": false, "available": false, "tint": 25, "top": 95, "sides": 20, "bottom": 55, "tintIndex": 3, "topIndex": 10, "sidesIndex": 2, "bottomIndex": 6] from generalSettings.glassBubbles()
 state hideBotAutomation = false from generalSettings.hideBotAutomation()
 state hideBirthdayNotifications = false from generalSettings.hideBirthdayNotifications()
 state expireTtlButton = true from generalSettings.expireTtlButton()
@@ -123,6 +124,20 @@ SettingsScreen {
             CheckRow(title: l10n("GeneralSettings.OutgoingPhotoQuality.Maximum"), id: "photoQuality2", on: data.outgoingPhotoQuality == "2").onTap { generalSettings.setOutgoingPhotoQuality("2") }
         }
         SectionGap().frame(height: 16)
+        SectionGap().frame(height: 16)
+        TableHeader(text: l10n("GeneralSettings.GlassBubbles"))
+        Card { SwitchRow(title: l10n("GeneralSettings.GlassBubbles"), on: glassBubble.enabled, id: "glassBubbles").onTap { generalSettings.toggleGlassBubbles() } }
+        if !glassBubble.available { Footer(text: l10n("GeneralSettings.GlassBubbles.Unavailable")) }
+        if glassBubble.enabled {
+            TableHeader(text: l10n("GeneralSettings.GlassBubbles.Tint") + " (" + str(glassBubble.tint) + "%)")
+            Card { StepSliderRow(value: glassBubble.tintIndex, steps: map([0, 10, 20, 25, 40, 50, 55, 60, 75, 80, 95, 100], n => ["label": str(n)]), id: "glassTint").onChange { generalSettings.setGlassBubbleLevel("tint", newValue) } }
+            TableHeader(text: l10n("GeneralSettings.GlassBubbles.RimTop") + " (" + str(glassBubble.top) + "%)")
+            Card { StepSliderRow(value: glassBubble.topIndex, steps: map([0, 10, 20, 25, 40, 50, 55, 60, 75, 80, 95, 100], n => ["label": str(n)]), id: "glassTop").onChange { generalSettings.setGlassBubbleLevel("top", newValue) } }
+            TableHeader(text: l10n("GeneralSettings.GlassBubbles.RimSides") + " (" + str(glassBubble.sides) + "%)")
+            Card { StepSliderRow(value: glassBubble.sidesIndex, steps: map([0, 10, 20, 25, 40, 50, 55, 60, 75, 80, 95, 100], n => ["label": str(n)]), id: "glassSides").onChange { generalSettings.setGlassBubbleLevel("sides", newValue) } }
+            TableHeader(text: l10n("GeneralSettings.GlassBubbles.RimBottom") + " (" + str(glassBubble.bottom) + "%)")
+            Card { StepSliderRow(value: glassBubble.bottomIndex, steps: map([0, 10, 20, 25, 40, 50, 55, 60, 75, 80, 95, 100], n => ["label": str(n)]), id: "glassBottom").onChange { generalSettings.setGlassBubbleLevel("bottom", newValue) } }
+        }
         SectionGap().frame(height: 16)
         TableHeader(text: l10n("GeneralSettings.PeerColorSaturation") + " (" + peerColorSaturation + "%)")
         Card {

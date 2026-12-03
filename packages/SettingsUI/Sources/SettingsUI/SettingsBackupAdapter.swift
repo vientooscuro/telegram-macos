@@ -103,6 +103,12 @@ enum SettingsBackupAdapter {
         values[.doubleTapSeekSeconds] = .integer(VideoDoubleClickSeekSetting.seconds)
         values[.stickerSizePercent] = .integer(StickerSizePreference.current)
         values[.accentColorSaturation] = .integer(PeerColorSaturation.current)
+        let glass = GlassBubblePreferences.current
+        values[.glassBubbles] = .flag(glass.enabled)
+        values[.glassBubbleTint] = .integer(glass.tint)
+        values[.glassBubbleRimTop] = .integer(glass.rimTop)
+        values[.glassBubbleRimSides] = .integer(glass.rimSides)
+        values[.glassBubbleRimBottom] = .integer(glass.rimBottom)
         values[.deletedMessageMark] = .text(MessageMarkerPreferences.current.deleted)
         values[.editedMessageMark] = .text(MessageMarkerPreferences.current.edited)
         switch FastSettings.videoQuality {
@@ -196,6 +202,24 @@ enum SettingsBackupAdapter {
         }
         if case let .integer(style)? = changes[.defaultSendFormatting], let formatting = DefaultSendFormatting(rawValue: style) {
             DefaultSendFormatting.current = formatting
+        }
+        if [.glassBubbles, .glassBubbleTint, .glassBubbleRimTop, .glassBubbleRimSides, .glassBubbleRimBottom].contains(where: { changes[$0] != nil }) {
+            let current = GlassBubblePreferences.current
+            func flag(_ field: Field, fallback: Bool) -> Bool {
+                if case let .flag(value)? = changes[field] { return value }
+                return fallback
+            }
+            func integer(_ field: Field, fallback: Int) -> Int {
+                if case let .integer(value)? = changes[field] { return value }
+                return fallback
+            }
+            GlassBubblePreferences.update(GlassBubbleStyle(
+                enabled: flag(.glassBubbles, fallback: current.enabled),
+                tint: integer(.glassBubbleTint, fallback: current.tint),
+                rimTop: integer(.glassBubbleRimTop, fallback: current.rimTop),
+                rimSides: integer(.glassBubbleRimSides, fallback: current.rimSides),
+                rimBottom: integer(.glassBubbleRimBottom, fallback: current.rimBottom)
+            ))
         }
         if case let .integer(percent)? = changes[.accentColorSaturation] {
             PeerColorSaturation.update(percent)

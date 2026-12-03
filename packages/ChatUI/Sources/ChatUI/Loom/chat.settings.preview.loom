@@ -4,6 +4,7 @@ meta structuralAnimation = 0
 meta textInteractionOccluder = "settingsPreviewReplyHit"
 
 import "./chat.history.drawn.bubble.loom"
+import "./chat.history.drawn.glass.loom"
 import "./chat.history.drawn.service.loom"
 
 state rows = []
@@ -26,7 +27,8 @@ component PreviewBubble(b, fill, scrollY, editorY) {
 
 component PreviewContent(row, scrollY, editorY) {
     ZStack(alignment: .topLeading) {
-        if row.fill { PreviewBubble(b: row.bubble, fill: row.fill, scrollY: scrollY, editorY: editorY) }
+        if row.bubble.glass { GlassBubbleBackdrop(b: row.bubble) }
+        if row.fill && (!row.bubble.glass || !row.bubble.glass.available) { PreviewBubble(b: row.bubble, fill: row.fill, scrollY: scrollY, editorY: editorY) }
         if row.bubble { TextBubble(b: row.bubble).accessibility("", role: row.ax ? "none" : "") }
         if row.selectableBody {
             HStack(spacing: 0, alignment: .top) {

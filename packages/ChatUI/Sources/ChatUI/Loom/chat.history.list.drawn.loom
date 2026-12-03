@@ -77,9 +77,13 @@ ScrollView(anchor: .bottom) {
                 }
             } else if b {
                 ZStack(alignment: .topLeading) {
-                    ZStack(alignment: .topLeading) {
-                        BubbleBackdrop(b: b)
-                    }.frame(height: height).fillWidth().opacity(0)
+                    if b.hostedGlass {
+                        Media(b.glass.source).frame(width: b.w, height: b.h).offset(x: b.x, y: b.y)
+                    } else {
+                        ZStack(alignment: .topLeading) {
+                            BubbleBackdrop(b: b)
+                        }.frame(height: height).fillWidth().opacity(0)
+                    }
                     Media("chathistory:\(row.k)").frame(height: height).fillWidth()
                 }.frame(height: height).fillWidth().id("m\(row.k)")
             } else if row.spacer {

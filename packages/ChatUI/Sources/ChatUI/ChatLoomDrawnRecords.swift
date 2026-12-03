@@ -59,12 +59,14 @@ enum ChatLoomDrawnRecord {
     }
 
     @inline(__always)
-    static func backdrop(_ backdrop: ChatLoomBubbleBackdrop, fill: String, mask: String, direct: Bool, fillMode: String) -> Value {
-        .record(LoomRecord(shape: backdropShape, values: [
+    static func backdrop(_ backdrop: ChatLoomBubbleBackdrop, fill: String, mask: String, direct: Bool, fillMode: String, images: ChatLoomBubbleImages) -> Value {
+        var value = LoomRecord(shape: backdropShape, values: [
             number(backdrop.assetScale), .bool(direct), .string(fill), .string(fillMode),
             number(backdrop.frame.height), .string(mask), .string(backdrop.slice),
             number(backdrop.frame.width), number(backdrop.frame.minX), number(backdrop.frame.minY)
-        ]))
+        ])
+        if let glass = backdrop.nativeGlassValue(images: images) { value["glass"] = glass }
+        return .record(value)
     }
 
     @inline(__always)
