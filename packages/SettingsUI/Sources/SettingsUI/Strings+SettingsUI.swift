@@ -1157,11 +1157,11 @@ enum L {
 
     enum relayArchiveSettings {
         static var approvalFailed: String { Localization.translate(key: "RelayArchiveSettings.ApprovalFailed", hash: 0xd474f2bf25453626) }
+        static var busy: String { Localization.translate(key: "RelayArchiveSettings.Busy", hash: 0xfe3efc7ffe519b48) }
         static var checking: String { Localization.translate(key: "RelayArchiveSettings.Checking", hash: 0x44ad3b4d896a9706) }
         static var connect: String { Localization.translate(key: "RelayArchiveSettings.Connect", hash: 0xce345b492fe8efb1) }
         static var info: String { Localization.translate(key: "RelayArchiveSettings.Info", hash: 0xfc2f3bb41843035e) }
         static var keychainError: String { Localization.translate(key: "RelayArchiveSettings.KeychainError", hash: 0xa7f2336078061a28) }
-        static var missingCredential: String { Localization.translate(key: "RelayArchiveSettings.MissingCredential", hash: 0x6b086e4d90de756a) }
         static var origin: String { Localization.translate(key: "RelayArchiveSettings.Origin", hash: 0x37fd947acd6ce7b6) }
         static var password: String { Localization.translate(key: "RelayArchiveSettings.Password", hash: 0xfa2ec68cda5daad9) }
         static var passwordEmpty: String { Localization.translate(key: "RelayArchiveSettings.PasswordEmpty", hash: 0xef5de1522cba13c4) }

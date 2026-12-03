@@ -9,8 +9,8 @@ test "the relay can request a two-step password before connection completes" {
     expectCall("ui.done", count: 1)
 }
 
-test "a missing provisioning key keeps the form open" {
-    scenario("missing-key")
+test "a busy relay keeps the form open" {
+    scenario("busy")
     handle("primary")
     expectCall("relayArchiveSettings.connect", count: 1)
     expect(!element("relay_password").exists)

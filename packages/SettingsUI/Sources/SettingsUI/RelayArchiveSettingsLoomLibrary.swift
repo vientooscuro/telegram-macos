@@ -4,32 +4,17 @@ import InAppSettings
 import LoomCore
 import LoomTelegram
 import LoomUI
-import Security
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
 
 enum RelayArchiveSettingsLoomLibrary {
-    private static func provisioningCredential() -> String? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "dev.gelfand.telegram-relay.provisioning",
-            kSecAttrAccount as String: "push.gelfand.dev",
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data, !data.isEmpty, data.count <= 512 else { return nil }
-        return String(data: data, encoding: .utf8)
-    }
-
     static func make(context: any AccountContextProtocol) -> LoomLibraries {
         let libraries = LoomLibraries([LoomTelegramLibraries.relayArchiveSettings])
         let recordID = context.account.id.int64
         let userID = context.peerId.id._internalGetInt64Value()
         let origin = DocumentRelayProvisioningClient.origin.absoluteString
-        var pending: (client: DocumentRelayProvisioningClient, id: String)?
+        var pendingID: String?
         var issuedToken: String?
 
         func save(_ token: String, call: LoomCall) {
@@ -78,10 +63,6 @@ enum RelayArchiveSettingsLoomLibrary {
                 save(issuedToken, call: call)
                 return
             }
-            guard let credential = provisioningCredential() else {
-                call.reply(.string("missingCredential"))
-                return
-            }
             do {
                 _ = try RelayArchiveKeychain.containsConfiguration(recordID: recordID, userID: userID)
             } catch {
@@ -89,10 +70,9 @@ enum RelayArchiveSettingsLoomLibrary {
                 return
             }
 
-            let client = DocumentRelayProvisioningClient(credential: credential)
             let operation = DisposableSet()
             call.onCancel { operation.dispose() }
-            let request = client.request(.begin) { result in
+            let request = DocumentRelayProvisioningClient.request(.begin(userID: userID)) { result in
                 guard !call.isCancelled, context.isCurrent else {
                     operation.dispose()
                     call.reply(.string("unavailable"))
@@ -100,8 +80,8 @@ enum RelayArchiveSettingsLoomLibrary {
                 }
                 guard case let .success(.challenge(id, token)) = result else {
                     operation.dispose()
-                    if case .failure(.unauthorized) = result {
-                        call.reply(.string("rejected"))
+                    if case .failure(.serverStatus(429)) = result {
+                        call.reply(.string("busy"))
                     } else {
                         call.reply(.string("unavailable"))
                     }
@@ -114,14 +94,14 @@ enum RelayArchiveSettingsLoomLibrary {
                         call.reply(.string("unavailable"))
                         return
                     }
-                    let complete = client.request(.complete(id: id)) { result in
+                    let complete = DocumentRelayProvisioningClient.request(.complete(id: id)) { result in
                         defer { operation.dispose() }
                         guard !call.isCancelled, context.isCurrent else {
                             call.reply(.string("unavailable"))
                             return
                         }
                         if case .failure(.serverStatus(428)) = result {
-                            pending = (client, id)
+                            pendingID = id
                             call.reply(.string("passwordRequired"))
                         } else {
                             finish(result, call: call)
@@ -138,7 +118,7 @@ enum RelayArchiveSettingsLoomLibrary {
 
         libraries.implementAsync("relayArchiveSettings.submitPassword") { _, call in
             guard context.isCurrent, !context.isExternal, !context.isSupport,
-                  let login = pending, let view = call.origin as? LoomView else {
+                  let loginID = pendingID, let view = call.origin as? LoomView else {
                 call.reply(.string("unavailable"))
                 return
             }
@@ -149,8 +129,8 @@ enum RelayArchiveSettingsLoomLibrary {
                 return
             }
             field.clear()
-            pending = nil
-            let request = login.client.request(.password(id: login.id, password: password)) { result in
+            pendingID = nil
+            let request = DocumentRelayProvisioningClient.request(.password(id: loginID, password: password)) { result in
                 finish(result, call: call)
             }
             call.onCancel { request.cancel() }

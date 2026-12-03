@@ -6,9 +6,9 @@
         "relayArchiveSettings.submitPassword": { "value": "saved" }
       }
     },
-    "missing-key": {
+    "busy": {
       "libraries": {
-        "relayArchiveSettings.connect": { "value": "missingCredential" }
+        "relayArchiveSettings.connect": { "value": "busy" }
       }
     },
     "connected": {

@@ -35,8 +35,8 @@ func handleResult(result) {
     passwordRequired = result == "passwordRequired" || result == "passwordEmpty"
     if result == "saved" || result == "removed" {
         ui.done()
-    } else if result == "missingCredential" {
-        error = l10n("RelayArchiveSettings.MissingCredential")
+    } else if result == "busy" {
+        error = l10n("RelayArchiveSettings.Busy")
     } else if result == "approvalFailed" {
         error = l10n("RelayArchiveSettings.ApprovalFailed")
     } else if result == "rejected" {
