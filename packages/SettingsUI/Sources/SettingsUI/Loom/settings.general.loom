@@ -8,6 +8,7 @@ import generalSettings
 import ui
 
 state focus = ""
+state generalSearch = ""
 
 state deletedMessageMark = "🧹" from generalSettings.deletedMessageMark()
 state editedMessageMark = "" from generalSettings.editedMessageMark()
@@ -50,6 +51,173 @@ on change(name) {
     if name == "data" && data.ready && focus != "" { ui.reveal(focus); focus = "" }
 }
 
+func generalSearchItems() = [
+    ["id": "liteMode", "title": l10n("GeneralSettings.LiteMode"), "visible": true],
+    ["id": "spellWhileTyping", "title": l10n("GeneralSettings.Spelling.CheckWhileTyping"), "visible": true],
+    ["id": "spellGrammar", "title": l10n("GeneralSettings.Spelling.CheckGrammarSpelling"), "visible": true],
+    ["id": "spellAuto", "title": l10n("GeneralSettings.Spelling.CheckSpellingAutomatically"), "visible": true],
+    ["id": "emojiReplacements", "title": l10n("GeneralSettings.EmojiReplacements"), "visible": true],
+    ["id": "predictEmoji", "title": l10n("GeneralSettings.EmojiPrediction"), "visible": !data.predictEmoji],
+    ["id": "bigEmoji", "title": l10n("GeneralSettings.BigEmoji"), "visible": true],
+    ["id": "contactsTab", "title": l10n("GeneralSettings.ShowContactsTab"), "visible": !data.showAssistant],
+    ["id": "callsTab", "title": l10n("GeneralSettings.ShowCallsTab"), "visible": true],
+    ["id": "statusBar", "title": l10n("GeneralSettings.StatusBarItem"), "visible": true],
+    ["id": "previewChats", "title": l10n("GeneralSettings.PreviewChats.Text"), "visible": true],
+    ["id": "shortcuts", "title": l10n("GeneralSettings.Shortcuts"), "visible": true],
+    ["id": "rtf", "title": l10n("GeneralSettings.CopyRTF"), "visible": true],
+    ["id": "largePhotos", "title": l10n("GeneralSettings.SendLargePhotos"), "visible": true],
+    ["id": "photoQuality0", "title": l10n("GeneralSettings.OutgoingPhotoQuality.Normal"), "visible": true],
+    ["id": "photoQuality1", "title": l10n("GeneralSettings.OutgoingPhotoQuality.Better"), "visible": true],
+    ["id": "photoQuality2", "title": l10n("GeneralSettings.OutgoingPhotoQuality.Maximum"), "visible": true],
+    ["id": "glassBubbles", "title": l10n("GeneralSettings.GlassBubbles"), "visible": true],
+    ["id": "sendFormatting0", "title": l10n("GlobalTimer.Off"), "visible": true],
+    ["id": "sendFormatting1", "title": l10n("RichTextEditor.Menu.Bold"), "visible": true],
+    ["id": "sendFormatting2", "title": l10n("RichTextEditor.Menu.Italic"), "visible": true],
+    ["id": "sendFormatting3", "title": l10n("RichTextEditor.Menu.Underline"), "visible": true],
+    ["id": "sendFormatting4", "title": l10n("TextView.Transform.Strikethrough"), "visible": true],
+    ["id": "sendFormatting5", "title": l10n("TextView.Transform.Spoiler"), "visible": true],
+    ["id": "hideViaBot", "title": l10n("GeneralSettings.HideViaBot"), "visible": true],
+    ["id": "hideBotAutomation", "title": l10n("GeneralSettings.HideBotAutomation"), "visible": true],
+    ["id": "hideBirthdayNotifications", "title": l10n("GeneralSettings.HideBirthdayNotifications"), "visible": true],
+    ["id": "channelBottomDiscuss", "title": l10n("GeneralSettings.ChannelBottomDiscuss"), "visible": true],
+    ["id": "expireTtlButton", "title": l10n("GeneralSettings.ExpireTtlButton"), "visible": true],
+    ["id": "hidePaidReactions", "title": l10n("GeneralSettings.HidePaidReactions"), "visible": true],
+    ["id": "hideReactionsBar", "title": l10n("GeneralSettings.HideReactionsBar"), "visible": true],
+    ["id": "hideChannelPostReactions", "title": l10n("GeneralSettings.HideChannelPostReactions"), "visible": true],
+    ["id": "confirmReactionsInUnjoinedChats", "title": l10n("GeneralSettings.ConfirmReactionsInUnjoinedChats"), "visible": true],
+    ["id": "stayAtLatestMessageAfterRefresh", "title": l10n("GeneralSettings.StayAtLatestMessageAfterRefresh"), "visible": true],
+    ["id": "useRecentEmojiInReactions", "title": l10n("GeneralSettings.UseRecentEmojiInReactions"), "visible": true],
+    ["id": "showChannelForwardCount", "title": l10n("GeneralSettings.ShowChannelForwardCount"), "visible": true],
+    ["id": "hideEmptyReplyDrafts", "title": l10n("GeneralSettings.HideEmptyReplyDrafts"), "visible": true],
+    ["id": "hideFolderUnreadCount", "title": l10n("GeneralSettings.HideFolderUnreadCount"), "visible": true],
+    ["id": "compactFolderNames", "title": l10n("GeneralSettings.CompactFolderNames"), "visible": true],
+    ["id": "hideArchive", "title": l10n("GeneralSettings.HideArchive"), "visible": true],
+    ["id": "wideChannelPosts", "title": l10n("GeneralSettings.WideChannelPosts"), "visible": true],
+    ["id": "hideAllChats", "title": l10n("GeneralSettings.HideAllChats"), "visible": true],
+    ["id": "rememberLastFolder", "title": l10n("GeneralSettings.RememberLastFolder"), "visible": true],
+    ["id": "hideShareButton", "title": l10n("GeneralSettings.HideShareButton"), "visible": true],
+    ["id": "hideGiftButton", "title": l10n("GeneralSettings.HideGiftButton"), "visible": true],
+    ["id": "hideChannelBottomButton", "title": l10n("GeneralSettings.HideChannelBottomButton"), "visible": true],
+    ["id": "hideRichTextEditor", "title": l10n("GeneralSettings.HideRichTextEditor"), "visible": true],
+    ["id": "hideGreetingSticker", "title": l10n("GeneralSettings.HideGreetingSticker"), "visible": true],
+    ["id": "mentionAvatars", "title": l10n("GeneralSettings.MentionAvatars"), "visible": true],
+    ["id": "avatarLongPressMention", "title": l10n("GeneralSettings.AvatarLongPressMention"), "visible": true],
+    ["id": "commaAfterMention", "title": l10n("GeneralSettings.CommaAfterMention"), "visible": true],
+    ["id": "hidePremiumStatuses", "title": l10n("GeneralSettings.HidePremiumStatuses"), "visible": true],
+    ["id": "hideVerification", "title": l10n("GeneralSettings.HideVerification"), "visible": true],
+    ["id": "hidePrivateChatActivities", "title": l10n("GeneralSettings.HidePrivateChatActivities"), "visible": true],
+    ["id": "hideBlockedMessages", "title": l10n("GeneralSettings.HideBlockedMessages"), "visible": true],
+    ["id": "hidePhoneNumberInChatTitle", "title": l10n("GeneralSettings.HidePhoneNumberInChatTitle"), "visible": true],
+    ["id": "keepBannedChats", "title": l10n("GeneralSettings.KeepBannedChats"), "visible": true],
+    ["id": "hashtagsPreferCurrentChat", "title": l10n("GeneralSettings.HashtagsPreferCurrentChat"), "visible": true],
+    ["id": "hideMentionNotifications", "title": l10n("GeneralSettings.HideMentionNotifications"), "visible": true],
+    ["id": "disableStoryCreation", "title": l10n("GeneralSettings.DisableStoryCreation"), "visible": true],
+    ["id": "hidePinnedNotifications", "title": l10n("GeneralSettings.HidePinnedNotifications"), "visible": true],
+    ["id": "confirmBeforeCall", "title": l10n("GeneralSettings.ConfirmBeforeCall"), "visible": true],
+    ["id": "removePings", "title": l10n("GeneralSettings.RemovePings"), "visible": true],
+    ["id": "showMessagesFromMember", "title": l10n("GeneralSettings.ShowMessagesFromMember"), "visible": true],
+    ["id": "confirmChatPreviewEntry", "title": l10n("GeneralSettings.ConfirmChatPreviewEntry"), "visible": true],
+    ["id": "exactLastSeen", "title": l10n("GeneralSettings.ExactLastSeen"), "visible": true],
+    ["id": "relativeLastSeen", "title": l10n("GeneralSettings.RelativeLastSeen"), "visible": true],
+    ["id": "showsOfflineDot", "title": l10n("GeneralSettings.ShowsOfflineDot"), "visible": true],
+    ["id": "forceTouchReply", "title": l10n("GeneralSettings.ForceTouch.Reply"), "visible": true],
+    ["id": "forceTouchEdit", "title": l10n("GeneralSettings.ForceTouch.Edit"), "visible": true],
+    ["id": "forceTouchForward", "title": l10n("GeneralSettings.ForceTouch.Forward"), "visible": true],
+    ["id": "forceTouchReact", "title": l10n("GeneralSettings.ForceTouch.React"), "visible": true],
+    ["id": "sendEnter", "title": l10n("GeneralSettings.SendByEnter"), "visible": true],
+    ["id": "sendCmdEnter", "title": l10n("GeneralSettings.SendByCmdEnter"), "visible": true],
+    ["id": "translation", "title": l10n("TranslationSettings.Title"), "visible": true],
+    ["id": "ghostMode", "title": l10n("GhostMode.Title"), "visible": true],
+    ["id": "calls", "title": l10n("GeneralSettings.CallSettings.Text"), "visible": true],
+    ["id": "parallelDownloads", "title": l10n("GeneralSettings.ParallelDownloads"), "visible": true],
+    ["id": "accelerateUpload", "title": l10n("GeneralSettings.AccelerateUpload"), "visible": true],
+    ["id": "downloadSpeedBoost", "title": l10n("GeneralSettings.DownloadSpeedBoost"), "visible": true],
+    ["id": "autoPauseMediaInBackground", "title": l10n("GeneralSettings.AutoPauseMediaInBackground"), "visible": true],
+    ["id": "autoRevealSpoilers", "title": l10n("GeneralSettings.AutoRevealSpoilers"), "visible": true],
+    ["id": "disableProfileMusicAutoplay", "title": l10n("GeneralSettings.DisableProfileMusicAutoplay"), "visible": true],
+    ["id": "stopAfterVoice", "title": l10n("GeneralSettings.StopAfterVoice"), "visible": true],
+    ["id": "appleVoiceTranscription", "title": l10n("GeneralSettings.AppleVoiceTranscription"), "visible": true],
+    ["id": "stopAfterRoundVideo", "title": l10n("GeneralSettings.StopAfterRoundVideo"), "visible": true],
+    ["id": "roundVideoCountdown", "title": l10n("Video.RoundCountdown"), "visible": true],
+    ["id": "roundVideoRecordAt60FPS", "title": l10n("Video.RoundRecordAt60FPS"), "visible": true],
+    ["id": "roundVideoMaximumQuality", "title": l10n("Video.RoundMaximumQuality"), "visible": true],
+    ["id": "forceBuiltInMic", "title": l10n("GeneralSettings.ForceBuiltInMic"), "visible": true],
+    ["id": "downloadTikTok", "title": l10n("LinkDownload.TikTok"), "visible": true],
+    ["id": "downloadYouTubeShorts", "title": l10n("LinkDownload.YouTube"), "visible": true],
+    ["id": "downloadInstagramReels", "title": l10n("LinkDownload.Instagram"), "visible": true],
+    ["id": "signDownloadedMedia", "title": l10n("LinkDownload.SourceLink"), "visible": true],
+    ["id": "infiniteRecentStickers", "title": l10n("GeneralSettings.InfiniteRecentStickers"), "visible": true],
+    ["id": "smartStickerSearch", "title": l10n("GeneralSettings.SmartStickerSearch"), "visible": true],
+    ["id": "smartStickerIndexStatus", "title": l10n("SmartStickerIndex.Status"), "visible": true],
+    ["id": "keepStickerCache", "title": l10n("GeneralSettings.KeepStickerCache"), "visible": true],
+    ["id": "onlyAddedStickers", "title": l10n("GeneralSettings.OnlyAddedStickers"), "visible": true],
+    ["id": "hideStickerReplyColors", "title": l10n("GeneralSettings.HideStickerReplyColors"), "visible": true],
+    ["id": "hideStickerReplyEmoji", "title": l10n("GeneralSettings.HideStickerReplyEmoji"), "visible": true],
+    ["id": "hideStickerReplyBackground", "title": l10n("GeneralSettings.HideStickerReplyBackground"), "visible": true],
+    ["id": "hidePremiumReplyEmoji", "title": l10n("GeneralSettings.HidePremiumReplyEmoji"), "visible": true],
+    ["id": "disableColoredReplies", "title": l10n("GeneralSettings.DisableColoredReplies"), "visible": true],
+    ["id": "disableCustomBackgrounds", "title": l10n("GeneralSettings.DisableCustomBackgrounds"), "visible": true],
+    ["id": "hideStickerStatus", "title": l10n("GeneralSettings.HideStickerStatus"), "visible": true],
+    ["id": "hideStickerChecks", "title": l10n("GeneralSettings.HideStickerChecks"), "visible": true],
+    ["id": "localPremium", "title": l10n("GeneralSettings.LocalPremium"), "visible": true],
+    ["id": "profileId", "title": l10n("GeneralSettings.ShowProfileId.Text"), "visible": true],
+    ["id": "botAPIProfileIDs", "title": l10n("GeneralSettings.BotAPIProfileIDs"), "visible": data.profileId],
+    ["id": "showMutualContact", "title": l10n("GeneralSettings.ShowMutualContact"), "visible": true],
+    ["id": "showGroupJoinDate", "title": l10n("GeneralSettings.ShowGroupJoinDate"), "visible": true],
+    ["id": "showHiddenAdminBadges", "title": l10n("GeneralSettings.ShowHiddenAdminBadges"), "visible": true],
+    ["id": "exactCounts", "title": l10n("GeneralSettings.ExactCounts"), "visible": true],
+    ["id": "showMessageSeconds", "title": l10n("GeneralSettings.ShowMessageSeconds"), "visible": true],
+    ["id": "showMessageId", "title": l10n("GeneralSettings.ShowMessageId"), "visible": true],
+    ["id": "showChatCreationDate", "title": l10n("GeneralSettings.ShowChatCreationDate"), "visible": true],
+    ["id": "showProfilePhotoDatacenter", "title": l10n("GeneralSettings.ShowProfilePhotoDatacenter"), "visible": true],
+    ["id": "showSessionAPIIDs", "title": l10n("GeneralSettings.ShowSessionAPIIDs"), "visible": true],
+    ["id": "stripTrackingParameters", "title": l10n("GeneralSettings.StripTrackingParameters"), "visible": true],
+    ["id": "jumpToStartInChatMenu", "title": l10n("GeneralSettings.JumpToStartInChatMenu"), "visible": true],
+    ["id": "showOriginalForwardDate", "title": l10n("GeneralSettings.ShowOriginalForwardDate"), "visible": true],
+    ["id": "previewRecordingBeforeSend", "title": l10n("GeneralSettings.PreviewRecordingBeforeSend"), "visible": true],
+    ["id": "saveStickerToPhotos", "title": l10n("GeneralSettings.SaveStickerToPhotos"), "visible": true],
+    ["id": "hideAIButton", "title": l10n("GeneralSettings.HideAIButton"), "visible": true],
+    ["id": "messageBookmarks", "title": l10n("GeneralSettings.MessageBookmarks"), "visible": true],
+    ["id": "removeLinkPreviews", "title": l10n("GeneralSettings.RemoveLinkPreviews"), "visible": true],
+    ["id": "fixLinkPreviews", "title": l10n("GeneralSettings.FixLinkPreviews"), "visible": true],
+    ["id": "recentChatsMenu", "title": l10n("GeneralSettings.RecentChatsMenu"), "visible": true],
+    ["id": "chooseFolderAfterJoin", "title": l10n("GeneralSettings.ChooseFolderAfterJoin"), "visible": true],
+    ["id": "pinBeyondLimit", "title": l10n("GeneralSettings.PinBeyondLimit"), "visible": true],
+    ["id": "messageFilters", "title": l10n("MessageFilters.Title"), "visible": true],
+    ["id": "messageMenu", "title": l10n("MessageMenu.Title"), "visible": true],
+    ["id": "forkUpdates", "title": l10n("ForkUpdates.Title"), "visible": true],
+    ["id": "backup", "title": l10n("SettingsBackup.Title"), "visible": true],
+    ["id": "showDeletedMessages", "title": l10n("GeneralSettings.ShowDeletedMessages"), "visible": true],
+    ["id": "saveMyDeletedMessages", "title": l10n("GeneralSettings.SaveMyDeletedMessages"), "visible": true],
+    ["id": "quoteRepliesToDeleted", "title": l10n("GeneralSettings.QuoteRepliesToDeleted"), "visible": true],
+    ["id": "pollResultsBeforeVoting", "title": l10n("GeneralSettings.PollResultsBeforeVoting"), "visible": true],
+    ["id": "saveMedia", "title": l10n("GeneralSettings.SaveDeletedMedia"), "visible": true],
+    ["id": "proactiveSaveMedia", "title": l10n("GeneralSettings.ProactiveSaveDeletedMedia"), "visible": true],
+    ["id": "saveMessageEditHistory", "title": l10n("GeneralSettings.SaveMessageEditHistory"), "visible": true],
+    ["id": "saveEditHistoryForBots", "title": l10n("GeneralSettings.SaveMessageEditHistoryForBots"), "visible": true],
+    ["id": "relayArchive", "title": l10n("RelayArchiveSettings.Title"), "visible": true],
+    ["id": "deletedCatalog", "title": l10n("Chat.DeletedCatalog.Title"), "visible": true],
+    ["id": "deletedMessageMark", "title": l10n("GeneralSettings.DeletedMessageMark"), "visible": true],
+    ["id": "editedMessageMark", "title": l10n("GeneralSettings.EditedMessageMark"), "visible": true],
+    ["id": "blockQRDeviceLogin", "title": l10n("Protection.BlockQRDeviceLogin"), "visible": true],
+    ["id": "guardRecentLoginCodes", "title": l10n("Protection.GuardLoginCodes"), "visible": true],
+    ["id": "blockPhoneSharing", "title": l10n("Protection.BlockPhoneSharing"), "visible": true],
+    ["id": "warnMiniApps", "title": l10n("Protection.WarnMiniApps"), "visible": true],
+    ["id": "flagFakeSupport", "title": l10n("Protection.FlagFakeSupport"), "visible": true],
+    ["id": "confirmExternalLinks", "title": l10n("Protection.ConfirmExternalLinks"), "visible": true],
+    ["id": "confirmTelegramLinks", "title": l10n("Protection.ConfirmTelegramLinks"), "visible": true],
+    ["id": "confirmShareLinks", "title": l10n("Protection.ConfirmShareLinks"), "visible": true],
+    ["id": "plugins", "title": l10n("Plugins.Manage"), "visible": data.plugins],
+    ["id": "photoQuality0", "title": l10n("GeneralSettings.OutgoingPhotoQuality"), "visible": true],
+    ["id": "peerColorSaturation0", "title": l10n("GeneralSettings.PeerColorSaturation"), "visible": true],
+    ["id": "stickerSize100", "title": l10n("GeneralSettings.StickerSize"), "visible": true],
+    ["id": "glassTint", "title": l10n("GeneralSettings.GlassBubbles.Tint"), "visible": glassBubble.enabled],
+    ["id": "glassTop", "title": l10n("GeneralSettings.GlassBubbles.RimTop"), "visible": glassBubble.enabled],
+    ["id": "glassSides", "title": l10n("GeneralSettings.GlassBubbles.RimSides"), "visible": glassBubble.enabled],
+    ["id": "glassBottom", "title": l10n("GeneralSettings.GlassBubbles.RimBottom"), "visible": glassBubble.enabled]
+]
+func generalSearchResults() = filter(generalSearchItems(), item => item.visible && contains(lower(item.title), lower(generalSearch)))
+
 component CheckRow(title, id, on) {
     Row(id: id) { RowTitle(text: title); Spacer(); RowCheck(on: on) }
 }
@@ -64,6 +232,23 @@ component TableFooter(text) {
 
 SettingsScreen {
     if data.ready {
+        SectionGap()
+        Card { InputRow(text: $generalSearch, id: "generalSettingsSearch", placeholder: l10n("GeneralSettings.Search.Placeholder")) }
+        if generalSearch != "" {
+            SectionGap()
+            if count(generalSearchResults()) == 0 {
+                Footer(l10n("GeneralSettings.Search.Empty")).id("generalSettingsSearchEmpty")
+            } else {
+                Card {
+                    VStack(spacing: 0) {
+                        for item, index in generalSearchResults() key item.id + "." + item.title {
+                            if index > 0 { RowSeparator() }
+                            Row(id: "generalSearchResult." + item.id) { RowTitle(text: item.title); Spacer(); RowNext() }.onTap { generalSearch = ""; ui.reveal(item.id) }
+                        }
+                    }
+                }
+            }
+        } else {
         SectionGap().frame(height: 16)
         TableHeader(text: l10n("GeneralSettings.EnergySaving"))
         Card {
@@ -487,6 +672,7 @@ SettingsScreen {
             Card {
                 LinkRow(title: l10n("Plugins.Manage"), id: "plugins").onTap { generalSettings.open("plugins") }
             }
+        }
         }
     }
 }

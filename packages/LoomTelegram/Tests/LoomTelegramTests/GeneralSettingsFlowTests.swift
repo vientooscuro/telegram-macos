@@ -79,6 +79,38 @@ final class GeneralSettingsFlowTests: XCTestCase {
         XCTAssertTrue(h.calls.contains("reveal smartStickerSearch"))
     }
 
+    func testGeneralSettingsSearchFindsAndRevealsMatchingRow() throws {
+        let h = Harness()
+        let runtime = try runtime(h)
+        h.push?(Self.state())
+        runtime.set("generalSearch", .string("smart"))
+        pump(runtime)
+        XCTAssertTrue(ids(runtime).contains("generalSearchResult.smartStickerSearch"))
+        XCTAssertFalse(ids(runtime).contains("generalSearchResult.stopAfterVoice"))
+        runtime.set("generalSearch", .string("no-such-setting-xyz"))
+        pump(runtime)
+        XCTAssertTrue(ids(runtime).contains("generalSettingsSearchEmpty"))
+        runtime.set("generalSearch", .string("smart"))
+        pump(runtime)
+        try tap(runtime, "generalSearchResult.smartStickerSearch")
+        pump(runtime)
+        XCTAssertEqual(runtime.value(of: "generalSearch"), .string(""))
+        XCTAssertTrue(h.calls.contains("reveal smartStickerSearch"))
+    }
+
+    func testGeneralSearchCoversNamedSettings() throws {
+        let source = try source()
+        let regex = try NSRegularExpression(pattern: #"(?:SwitchRow|LinkRow)\(title: l10n\("([^"]+)"\).*?id: "([^"]+)""#)
+        let ns = source as NSString
+        let matches = regex.matches(in: source, range: NSRange(location: 0, length: ns.length))
+        XCTAssertGreaterThan(matches.count, 100)
+        for match in matches {
+            let key = ns.substring(with: match.range(at: 1))
+            let id = ns.substring(with: match.range(at: 2))
+            XCTAssertTrue(source.contains("[\"id\": \"\(id)\", \"title\": l10n(\"\(key)\")"), id)
+        }
+    }
+
     func testCompilesOnlyForApps() throws {
         XCTAssertThrowsError(try LoomCompiler.compile(try source(), prelude: LoomPrelude.telegram, libraries: LoomTelegramLibraries.registry(), trust: .user))
     }
