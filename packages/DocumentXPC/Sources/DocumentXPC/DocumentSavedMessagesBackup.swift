@@ -28,8 +28,9 @@ public struct DocumentSavedMessageRecord: Codable, Equatable {
     public let mediaWidth: Int32?
     public let mediaHeight: Int32?
     public let mediaDuration: Double?
+    public let isSyntheticText: Bool
 
-    public init(id: String, accountPeerId: Int64, peerId: Int64, messageId: Int32, namespace: Int32, date: Int32, authorId: Int64?, authorName: String, text: String, kind: DocumentSavedMessageKind, savedAt: Int32, topicId: Int64, attachmentName: String?, mediaKind: DocumentSavedMessageMediaKind?, mediaMimeType: String?, mediaEmoji: String?, mediaWidth: Int32?, mediaHeight: Int32?, mediaDuration: Double?) {
+    public init(id: String, accountPeerId: Int64, peerId: Int64, messageId: Int32, namespace: Int32, date: Int32, authorId: Int64?, authorName: String, text: String, kind: DocumentSavedMessageKind, savedAt: Int32, topicId: Int64, attachmentName: String?, mediaKind: DocumentSavedMessageMediaKind?, mediaMimeType: String?, mediaEmoji: String?, mediaWidth: Int32?, mediaHeight: Int32?, mediaDuration: Double?, isSyntheticText: Bool = false) {
         self.id = id
         self.accountPeerId = accountPeerId
         self.peerId = peerId
@@ -49,6 +50,36 @@ public struct DocumentSavedMessageRecord: Codable, Equatable {
         self.mediaWidth = mediaWidth
         self.mediaHeight = mediaHeight
         self.mediaDuration = mediaDuration
+        self.isSyntheticText = isSyntheticText
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, accountPeerId, peerId, messageId, namespace, date, authorId, authorName, text, kind, savedAt, topicId
+        case attachmentName, mediaKind, mediaMimeType, mediaEmoji, mediaWidth, mediaHeight, mediaDuration, isSyntheticText
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(id: try values.decode(String.self, forKey: .id),
+                  accountPeerId: try values.decode(Int64.self, forKey: .accountPeerId),
+                  peerId: try values.decode(Int64.self, forKey: .peerId),
+                  messageId: try values.decode(Int32.self, forKey: .messageId),
+                  namespace: try values.decode(Int32.self, forKey: .namespace),
+                  date: try values.decode(Int32.self, forKey: .date),
+                  authorId: try values.decodeIfPresent(Int64.self, forKey: .authorId),
+                  authorName: try values.decode(String.self, forKey: .authorName),
+                  text: try values.decode(String.self, forKey: .text),
+                  kind: try values.decode(DocumentSavedMessageKind.self, forKey: .kind),
+                  savedAt: try values.decode(Int32.self, forKey: .savedAt),
+                  topicId: try values.decode(Int64.self, forKey: .topicId),
+                  attachmentName: try values.decodeIfPresent(String.self, forKey: .attachmentName),
+                  mediaKind: try values.decodeIfPresent(DocumentSavedMessageMediaKind.self, forKey: .mediaKind),
+                  mediaMimeType: try values.decodeIfPresent(String.self, forKey: .mediaMimeType),
+                  mediaEmoji: try values.decodeIfPresent(String.self, forKey: .mediaEmoji),
+                  mediaWidth: try values.decodeIfPresent(Int32.self, forKey: .mediaWidth),
+                  mediaHeight: try values.decodeIfPresent(Int32.self, forKey: .mediaHeight),
+                  mediaDuration: try values.decodeIfPresent(Double.self, forKey: .mediaDuration),
+                  isSyntheticText: try values.decodeIfPresent(Bool.self, forKey: .isSyntheticText) ?? false)
     }
 
     public var isValid: Bool {

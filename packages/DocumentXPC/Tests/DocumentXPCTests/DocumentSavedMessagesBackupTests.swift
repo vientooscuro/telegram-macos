@@ -18,6 +18,7 @@ final class DocumentSavedMessagesBackupTests: XCTestCase {
         var deleted = record("a", account: 7, kind: "deleted")
         deleted["mediaPath"] = "/var/mobile/Containers/Data/Application/id/Saved Attachments/a.png"
         deleted["mediaKind"] = "photo"
+        deleted["isSyntheticText"] = true
         deleted["mediaWidth"] = 1920
         deleted["mediaHeight"] = 1080
         deleted["mediaDuration"] = 2.5
@@ -28,6 +29,16 @@ final class DocumentSavedMessagesBackupTests: XCTestCase {
         XCTAssertEqual(result.records.map(\.kind), [.deleted, .edited])
         XCTAssertEqual(result.records[0].attachmentName, "a.png")
         XCTAssertEqual(result.records[0].mediaKind, .photo)
+        XCTAssertTrue(result.records[0].isSyntheticText)
+        XCTAssertFalse(result.records[1].isSyntheticText)
+        let roundTrip = try JSONDecoder().decode(DocumentSavedMessagesBackup.self, from: JSONEncoder().encode(result))
+        XCTAssertTrue(roundTrip.records[0].isSyntheticText)
+        var oldWire = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(result)) as? [String: Any])
+        var oldRecords = try XCTUnwrap(oldWire["records"] as? [[String: Any]])
+        oldRecords[0].removeValue(forKey: "isSyntheticText")
+        oldWire["records"] = oldRecords
+        let oldResult = try JSONDecoder().decode(DocumentSavedMessagesBackup.self, from: JSONSerialization.data(withJSONObject: oldWire))
+        XCTAssertFalse(oldResult.records[0].isSyntheticText)
         XCTAssertEqual(result.records[0].mediaWidth, 1920)
         XCTAssertEqual(result.records[0].mediaDuration, 2.5)
         XCTAssertNil(result.records[1].attachmentName)

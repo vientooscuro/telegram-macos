@@ -22,6 +22,7 @@ enum DocumentSavedMessagesBackupParser {
         let mediaWidth: Int32?
         let mediaHeight: Int32?
         let mediaDuration: Double?
+        let isSyntheticText: Bool?
 
         func validated() -> DocumentSavedMessageRecord? {
             var name: String?
@@ -33,7 +34,7 @@ enum DocumentSavedMessagesBackupParser {
                 guard DocumentSavedMessagesBackup.isValidAttachmentName(candidate) else { return nil }
                 name = candidate
             }
-            let record = DocumentSavedMessageRecord(id: id, accountPeerId: accountPeerId, peerId: peerId, messageId: messageId, namespace: namespace, date: date, authorId: authorId, authorName: authorName, text: text, kind: kind, savedAt: savedAt, topicId: topicId, attachmentName: name, mediaKind: mediaKind, mediaMimeType: mediaMimeType, mediaEmoji: mediaEmoji, mediaWidth: mediaWidth, mediaHeight: mediaHeight, mediaDuration: mediaDuration)
+            let record = DocumentSavedMessageRecord(id: id, accountPeerId: accountPeerId, peerId: peerId, messageId: messageId, namespace: namespace, date: date, authorId: authorId, authorName: authorName, text: text, kind: kind, savedAt: savedAt, topicId: topicId, attachmentName: name, mediaKind: mediaKind, mediaMimeType: mediaMimeType, mediaEmoji: mediaEmoji, mediaWidth: mediaWidth, mediaHeight: mediaHeight, mediaDuration: mediaDuration, isSyntheticText: isSyntheticText ?? false)
             return record.isValid ? record : nil
         }
     }
