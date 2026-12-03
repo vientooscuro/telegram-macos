@@ -747,12 +747,9 @@ final class PanelStickerSemanticSearch {
             let id = MediaId(namespace: record.fileId.namespace, id: record.fileId.id)
             guard let sticker = collection.files[id], !key.premiumIsBlocked || !sticker.isPremiumSticker else { return nil }
             let relation = PanelStickerLanguagePolicy.relation(stored: record.primaryLanguage, current: key.language)
-            let usePrimary = key.usePrimary && !record.captionPrimary.isEmpty && relation != .different
-            let row = usePrimary ? record.primaryRow : (key.script == .latin ? record.englishRow : -1)
-            let caption = usePrimary ? record.captionPrimary : (key.script == .latin ? record.captionEnglish : "")
-            let tags = StickerTextTokenizer.searchTerms(caption: caption, tags: relation == .different ? [] : record.tags)
+            let selected = PanelStickerSearchTerms.select(record: record, script: key.script, usePrimary: key.usePrimary, relation: relation)
             let rankId = StickerRankFileId(namespace: id.namespace, id: id.id)
-            return StickerRankCandidate(fileId: rankId, vector: key.withVectors ? PanelStickerRankSafety.vector(Self.vector(in: index, row: row)) : nil, tags: tags)
+            return StickerRankCandidate(fileId: rankId, vector: key.withVectors ? PanelStickerRankSafety.vector(Self.vector(in: index, row: selected.row)) : nil, tags: selected.terms)
         }
     }
 
