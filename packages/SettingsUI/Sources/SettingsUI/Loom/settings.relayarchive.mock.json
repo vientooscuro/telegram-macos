@@ -1,24 +1,19 @@
 {
   "scenarios": {
-    "rejected": {
+    "password": {
       "libraries": {
-        "relayArchiveSettings.save": {
-          "value": "unauthorized"
-        }
+        "relayArchiveSettings.connect": { "value": "passwordRequired" },
+        "relayArchiveSettings.submitPassword": { "value": "saved" }
       }
     },
-    "verified": {
+    "missing-key": {
       "libraries": {
-        "relayArchiveSettings.save": {
-          "value": "saved"
-        }
+        "relayArchiveSettings.connect": { "value": "missingCredential" }
       }
     },
-    "timeout": {
+    "connected": {
       "libraries": {
-        "relayArchiveSettings.save": {
-          "error": "timeout"
-        }
+        "relayArchiveSettings.connect": { "value": "saved" }
       }
     }
   }

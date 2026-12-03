@@ -61,6 +61,9 @@ public enum DocumentNativeParser {
         case .settingsBackup:
             guard surface == nil else { return nil }
             return DocumentSettingsBackupParser.parse(data)
+        case .relayProvisioning:
+            guard surface == nil else { return nil }
+            return DocumentRelayProvisioningParser.parse(data)
         case .relayEditHistory:
             guard surface == nil else { return nil }
             return DocumentRelayEditHistoryParser.parse(data)

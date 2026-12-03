@@ -77,19 +77,21 @@ public struct DeletedArchiveRelayClient {
 
 final class DocumentRelayArchiveLoader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let completion: (Result<Data, DocumentRelayArchiveFailure>) -> Void
+    private let maximumBytes: Int
     private var data = Data()
     private var isAccepted = false
     private var failure: DocumentRelayArchiveFailure?
 
     static func load(_ request: URLRequest, cancellation: DocumentCancellation,
+                     maximumBytes: Int = DocumentRelayArchiveWire.maximumInputBytes, resourceTimeout: TimeInterval = 90,
                      completion: @escaping (Result<Data, DocumentRelayArchiveFailure>) -> Void) {
-        let loader = DocumentRelayArchiveLoader(completion: completion)
+        let loader = DocumentRelayArchiveLoader(maximumBytes: maximumBytes, completion: completion)
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.urlCredentialStorage = nil
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
-        config.timeoutIntervalForResource = 90
+        config.timeoutIntervalForResource = resourceTimeout
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
         let session = URLSession(configuration: config, delegate: loader, delegateQueue: queue)
@@ -98,7 +100,8 @@ final class DocumentRelayArchiveLoader: NSObject, URLSessionDataDelegate, @unche
         task.resume()
     }
 
-    init(completion: @escaping (Result<Data, DocumentRelayArchiveFailure>) -> Void) {
+    init(maximumBytes: Int = DocumentRelayArchiveWire.maximumInputBytes, completion: @escaping (Result<Data, DocumentRelayArchiveFailure>) -> Void) {
+        self.maximumBytes = maximumBytes
         self.completion = completion
     }
 
@@ -114,7 +117,7 @@ final class DocumentRelayArchiveLoader: NSObject, URLSessionDataDelegate, @unche
                 case 401, 403:
                     failure = .unauthorized
                 case 200 where response.mimeType?.lowercased() == "application/json":
-                    if response.expectedContentLength > Int64(DocumentRelayArchiveWire.maximumInputBytes) {
+                    if response.expectedContentLength > Int64(maximumBytes) {
                         failure = .responseTooLarge
                     } else {
                         isAccepted = true
@@ -133,7 +136,7 @@ final class DocumentRelayArchiveLoader: NSObject, URLSessionDataDelegate, @unche
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
         guard failure == nil else { return }
-        guard chunk.count <= DocumentRelayArchiveWire.maximumInputBytes - data.count else {
+        guard chunk.count <= maximumBytes - data.count else {
             failure = .responseTooLarge
             data.removeAll(keepingCapacity: false)
             dataTask.cancel()

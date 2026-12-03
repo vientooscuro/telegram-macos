@@ -1,6 +1,6 @@
 title "RelayArchiveSettings.Title"
 meta presentation = "modal"
-meta button = "RelayArchiveSettings.Save"
+meta button = "RelayArchiveSettings.Connect"
 meta closeButton = true
 meta width = 440
 
@@ -10,13 +10,19 @@ import ui
 state data = ["configured": false] from relayArchiveSettings.state()
 state error = ""
 state checking = false
+state passwordRequired = false
 
 exclusive on primary() {
     error = ""
     checking = true
     try {
-        let result = await(timeout: 25) relayArchiveSettings.save()
-        handleResult(result)
+        if passwordRequired {
+            let result = await(timeout: 120) relayArchiveSettings.submitPassword()
+            handleResult(result)
+        } else {
+            let result = await(timeout: 145) relayArchiveSettings.connect()
+            handleResult(result)
+        }
     } catch {
         handleResult("unavailable")
     }
@@ -26,19 +32,20 @@ on completed(result) { handleResult(result) }
 
 func handleResult(result) {
     checking = false
+    passwordRequired = result == "passwordRequired" || result == "passwordEmpty"
     if result == "saved" || result == "removed" {
         ui.done()
-    } else if result == "invalidOrigin" {
-        error = l10n("RelayArchiveSettings.InvalidOrigin")
-    } else if result == "invalidToken" {
-        error = l10n("RelayArchiveSettings.InvalidToken")
-    } else if result == "unauthorized" {
-        error = l10n("RelayArchiveSettings.Unauthorized")
-    } else if result == "notObserved" {
-        error = l10n("RelayArchiveSettings.NotObserved")
+    } else if result == "missingCredential" {
+        error = l10n("RelayArchiveSettings.MissingCredential")
+    } else if result == "approvalFailed" {
+        error = l10n("RelayArchiveSettings.ApprovalFailed")
+    } else if result == "rejected" {
+        error = l10n("RelayArchiveSettings.Rejected")
+    } else if result == "passwordEmpty" {
+        error = l10n("RelayArchiveSettings.PasswordEmpty")
     } else if result == "unavailable" {
         error = l10n("RelayArchiveSettings.Unavailable")
-    } else if result != "changed" {
+    } else if result == "keychainError" {
         error = l10n("RelayArchiveSettings.KeychainError")
     }
 }
@@ -47,23 +54,25 @@ Screen {
     SectionGap()
     Header(text: l10n("RelayArchiveSettings.Origin"))
     Card {
-        TextField(l10n("RelayArchiveSettings.OriginPlaceholder"))
-            .secretField("relayArchive.origin").limit(1024).fillWidth().padding(h: 16, v: 10).id("archive_origin")
-    }
-    SectionGap()
-    Header(text: l10n("RelayArchiveSettings.Token"))
-    Card {
-        SecretInputRow(secret: "relayArchive.token", id: "archive_token", placeholder: l10n("RelayArchiveSettings.TokenPlaceholder"), limit: 512)
+        Row(id: "relay_origin") { RowTitle(text: "push.gelfand.dev") }
     }
     Footer(text: l10n("RelayArchiveSettings.Info"))
+    if passwordRequired {
+        SectionGap()
+        Header(text: l10n("RelayArchiveSettings.Password"))
+        Card {
+            SecretInputRow(secret: "relayArchive.password", id: "relay_password", placeholder: l10n("RelayArchiveSettings.Password"), limit: 512)
+        }
+        Footer(text: l10n("RelayArchiveSettings.PasswordInfo"))
+    }
     if checking { Footer(text: l10n("RelayArchiveSettings.Checking")) }
     if error != "" { Footer(text: error).accessibility(error) }
-    if data.configured && !checking {
+    if data.configured && !checking && !passwordRequired {
         SectionGap()
         Card {
             ActionRow(title: l10n("RelayArchiveSettings.Remove"), id: "remove_archive", color: "red").onTap(exclusive: true) {
                 if await ui.confirm(l10n("RelayArchiveSettings.Remove"), l10n("RelayArchiveSettings.RemoveInfo")) {
-                    if !checking { relayArchiveSettings.remove("completed") }
+                    if !checking && !passwordRequired { relayArchiveSettings.remove("completed") }
                 }
             }
         }
