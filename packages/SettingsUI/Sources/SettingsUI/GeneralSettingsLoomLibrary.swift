@@ -411,6 +411,9 @@ enum GeneralSettingsLoomLibrary {
             case "relayArchive":
                 LoomScreens.open("settings.relayarchive", context: context, presentation: .modal)
                 return
+            case "deletedCatalog":
+                LoomScreens.open("chat.deleted_catalog", context: context, presentation: .modal)
+                return
             case "translation":
                 LoomScreens.open("settings.translation", context: context, presentation: .modal)
                 return

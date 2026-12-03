@@ -1,0 +1,43 @@
+title "Chat.DeletedCatalog.Title"
+meta presentation = "modal"
+meta closeButton = true
+meta width = 460
+meta height = 520
+
+import deletedCatalog
+
+state query = ""
+state data = ["ready": false, "failed": false, "rows": []] from deletedCatalog.state()
+
+on change(name) {
+    if name == "query" { deletedCatalog.search(query) }
+}
+
+Screen {
+    SectionGap()
+    Card {
+        InputRow(text: $query, id: "searchDeletedCatalog", placeholder: l10n("Chat.DeletedCatalog.Search"))
+    }
+    SectionGap()
+    if data.failed {
+        Footer(l10n("Chat.DeletedArchive.Failed"))
+    } else if data.ready && count(data.rows) == 0 {
+        Footer(l10n("Chat.DeletedCatalog.Empty"))
+    } else {
+        Card {
+            List(spacing: 0) {
+                for row, index in data.rows key row.id {
+                    VStack(spacing: 0) {
+                        if index > 0 { RowSeparator() }
+                        VStack(spacing: 5, alignment: .leading) {
+                            Text(row.title).font(.row).color(.text).lineLimit(1)
+                            Text(row.count).font(.body).color(.secondary).lineLimit(1)
+                            if row.preview != "" { Text(row.preview).font(.body).color(.secondary).lineLimit(2) }
+                        }.padding(h: 14, v: 10).fillWidth().onTap { if row.available { deletedCatalog.open(row.id) } }
+                    }
+                }
+            }
+        }
+    }
+    SectionGap()
+}

@@ -214,6 +214,7 @@ enum L {
         static var contextSummarize: String { Localization.translate(key: "Chat.Context.Summarize", hash: 0xb5cb23b5621d990f) }
         static var contextTranslate: String { Localization.translate(key: "Chat.Context.Translate", hash: 0x92283b89b58c2fee) }
         static var contextViewStatistics: String { Localization.translate(key: "Chat.Context.ViewStatistics", hash: 0xbf06278b5dc59ffc) }
+        static var deletedCatalogTitle: String { Localization.translate(key: "Chat.DeletedCatalog.Title", hash: 0xb1fb911bee56c62c) }
         static var editHistoryTitle: String { Localization.translate(key: "Chat.EditHistory.Title", hash: 0x7cfba50add1d578c) }
         static var inputUnblock: String { Localization.translate(key: "Chat.Input.Unblock", hash: 0xe735d306fb7117e2) }
         static func messageDeleteForMeAndPerson(_ p1: String) -> String { Localization.translate(key: "Chat.Message.DeleteForMeAndPerson", hash: 0x90c44c9fcff1f2ae, [p1]) }

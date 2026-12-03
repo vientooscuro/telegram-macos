@@ -277,6 +277,32 @@ final class LocalDeletedMessagesDatabase {
         }
     }
 
+    func catalog(account: Int64, search: String) throws -> [LocalDeletedMessagesJournal.CatalogEntry] {
+        let query = try statement("select r.peer, r.payload, r.media from local_events r where r.account = ? and not exists (select 1 from local_events newer where newer.account = r.account and newer.peer = r.peer and newer.namespace = r.namespace and newer.message = r.message and (newer.event_time > r.event_time or (newer.event_time = r.event_time and newer.source_rank > r.source_rank) or (newer.event_time = r.event_time and newer.source_rank = r.source_rank and newer.rowid > r.rowid))) order by r.date desc, r.message desc, r.rowid desc")
+        defer { sqlite3_finalize(query) }
+        sqlite3_bind_int64(query, 1, account)
+        let search = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        var entries: [Int64: (count: Int, latest: MessageSavingRecord, matched: Bool)] = [:]
+        while true {
+            let result = sqlite3_step(query)
+            if result == SQLITE_DONE { break }
+            guard result == SQLITE_ROW else { throw Failure.sqlite }
+            let peer = sqlite3_column_int64(query, 0)
+            let record = try decode(query, payload: 1, media: 2)
+            let matches = search.isEmpty || record.text.localizedCaseInsensitiveContains(search) || record.authorName.localizedCaseInsensitiveContains(search)
+            if var entry = entries[peer] {
+                entry.count += 1
+                entry.matched = entry.matched || matches
+                entries[peer] = entry
+            } else {
+                entries[peer] = (1, record, matches)
+            }
+        }
+        return entries.map { peer, value in
+            LocalDeletedMessagesJournal.CatalogEntry(peer: peer, count: value.count, latest: value.latest, matchesSearch: value.matched)
+        }.sorted { $0.latest.date > $1.latest.date }
+    }
+
     func preview(account: Int64, peer: Int64, limit: Int) throws -> [MessageSavingRecord] {
         let query = try statement("select r.payload, r.media from local_events r where r.account = ? and r.peer = ? and not exists (select 1 from local_events newer where newer.account = r.account and newer.peer = r.peer and newer.namespace = r.namespace and newer.message = r.message and (newer.event_time > r.event_time or (newer.event_time = r.event_time and newer.source_rank > r.source_rank) or (newer.event_time = r.event_time and newer.source_rank = r.source_rank and newer.rowid > r.rowid))) order by r.date desc, r.message desc, r.rowid desc limit ?")
         defer { sqlite3_finalize(query) }

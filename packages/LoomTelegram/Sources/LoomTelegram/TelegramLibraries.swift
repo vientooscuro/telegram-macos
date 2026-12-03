@@ -1023,6 +1023,12 @@ public enum LoomTelegramLibraries {
         LoomFunction("retryLocal", kind: .action, access: .app, summary: "Retries the local archive after a storage error."),
     ])
 
+    public static let deletedCatalog = LoomLibrary(name: "deletedCatalog", summary: "Local deleted messages grouped by chat for the active account.", functions: [
+        LoomFunction("state", kind: .source, access: .app, summary: "Observes the local archive catalog."),
+        LoomFunction("search", ["text"], kind: .action, access: .app, summary: "Filters chats by name, author, or message text."),
+        LoomFunction("open", ["peer"], kind: .action, access: .app, summary: "Opens the archive of an accessible chat."),
+    ])
+
     public static let messageEditHistory = LoomLibrary(name: "messageEditHistory", summary: "Prior versions of the current message for the active account.", functions: [
         LoomFunction("state", kind: .source, access: .app, summary: "Observes the local and relay versions of the message."),
         LoomFunction("load", kind: .action, access: .app, summary: "Loads the next page of recorded relay versions."),
@@ -3808,6 +3814,7 @@ public enum LoomTelegramLibraries {
         twoStep,
         factCheck,
         deletedArchive,
+        deletedCatalog,
         messageEditHistory,
         messageBookmarks,
         rtmp,

@@ -442,6 +442,8 @@ SettingsScreen {
             SwitchRow(title: l10n("GeneralSettings.SaveMessageEditHistoryForBots"), on: data.saveEditHistoryForBots, id: "saveEditHistoryForBots")
             RowSeparator()
             LinkRow(title: l10n("RelayArchiveSettings.Title"), id: "relayArchive").onTap { generalSettings.open("relayArchive") }
+            RowSeparator()
+            LinkRow(title: l10n("Chat.DeletedCatalog.Title"), id: "deletedCatalog").onTap { generalSettings.open("deletedCatalog") }
         }
         TableFooter(text: l10n("GeneralSettings.ShowDeletedMessages.Info"))
         SectionGap()

@@ -14,6 +14,9 @@ public enum ChatLoomScreens {
             guard let peerId = arguments.native("peerId", as: PeerId.self) else { return nil }
             return DeletedArchiveLoomLibrary.make(context: context, peerId: peerId)
         })
+        LoomScreenRegistry.register("chat.deleted_catalog", bundle: .module, makeLibraries: { context, _ in
+            DeletedCatalogLoomLibrary.make(context: context)
+        })
         LoomScreenRegistry.register("chat.edit_post_suggestion", bundle: .module, makeLibraries: { context, arguments in
             guard let peerId = Self.peerId(from: arguments) else {
                 return nil

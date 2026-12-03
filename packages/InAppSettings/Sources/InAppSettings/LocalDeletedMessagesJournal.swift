@@ -31,6 +31,13 @@ public final class LocalDeletedMessagesJournal {
         public let sourceRanks: [Int32]
     }
 
+    public struct CatalogEntry {
+        public let peer: Int64
+        public let count: Int
+        public let latest: MessageSavingRecord
+        public let matchesSearch: Bool
+    }
+
     private enum Operation {
         case append(MessageSavingRecord)
         case media(account: Int64, peer: Int64, namespace: Int32, message: Int32, path: String)
@@ -91,6 +98,19 @@ public final class LocalDeletedMessagesJournal {
                 guard let database, !failed else { throw StorageError.unavailable }
                 if try database.refreshLegacy() { publishChange() }
                 return .success(try database.preview(account: account, peer: peer, limit: 200))
+            } catch {
+                markFailed()
+                return .failure(.unavailable)
+            }
+        }
+    }
+
+    public func catalog(account: Int64, search: String) -> Result<[CatalogEntry], StorageError> {
+        queue.sync {
+            do {
+                guard let database, !failed else { throw StorageError.unavailable }
+                if try database.refreshLegacy() { publishChange() }
+                return .success(try database.catalog(account: account, search: search))
             } catch {
                 markFailed()
                 return .failure(.unavailable)
