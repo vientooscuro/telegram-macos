@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import TelegramCore
 
 let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -73,6 +74,13 @@ let reopenedAgain = LocalEditHistoryJournal()
 reopenedAgain.start(in: largeDirectory)
 precondition(reopenedAgain.edits(account: 1, peer: 42, namespace: 0, message: 1).count == 5099)
 precondition(!reopenedAgain.hasEdits(account: 1, peer: 42, namespace: 0, message: 99))
+var writer: OpaquePointer?
+let editPath = largeDirectory.appendingPathComponent("message-edit-history-v2.sqlite3").path
+precondition(sqlite3_open(editPath, &writer) == SQLITE_OK)
+precondition(sqlite3_exec(writer, "begin immediate", nil, nil, nil) == SQLITE_OK)
+precondition(reopenedAgain.hasEdits(account: 1, peer: 42, namespace: 0, message: 1))
+precondition(sqlite3_exec(writer, "rollback", nil, nil, nil) == SQLITE_OK)
+precondition(sqlite3_close(writer) == SQLITE_OK)
 let externalDirectory = directory.appendingPathComponent("external")
 try FileManager.default.createDirectory(at: externalDirectory, withIntermediateDirectories: true)
 let firstJournal = LocalEditHistoryJournal()

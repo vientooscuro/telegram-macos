@@ -3,6 +3,33 @@ import Foundation
 import SQLite3
 import TelegramCore
 
+final class LocalEditHistoryLookup {
+    private var db: OpaquePointer?
+
+    init(directory: URL) throws {
+        let path = directory.appendingPathComponent("message-edit-history-v2.sqlite3").path
+        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
+            if let db { sqlite3_close(db) }
+            db = nil
+            throw LocalEditHistoryDatabase.Failure.unavailable
+        }
+        sqlite3_busy_timeout(db, 0)
+    }
+
+    deinit { if let db { sqlite3_close_v2(db) } }
+
+    func hasEdits(account: Int64, peer: Int64, namespace: Int32, message: Int32) -> Bool {
+        var query: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "select 1 from edit_events where account = ? and peer = ? and namespace = ? and message = ? limit 1", -1, &query, nil) == SQLITE_OK, let query else { return false }
+        defer { sqlite3_finalize(query) }
+        sqlite3_bind_int64(query, 1, account)
+        sqlite3_bind_int64(query, 2, peer)
+        sqlite3_bind_int(query, 3, namespace)
+        sqlite3_bind_int(query, 4, message)
+        return sqlite3_step(query) == SQLITE_ROW
+    }
+}
+
 final class LocalEditHistoryDatabase {
     enum Failure: Error { case unavailable, corrupt }
     private var db: OpaquePointer?

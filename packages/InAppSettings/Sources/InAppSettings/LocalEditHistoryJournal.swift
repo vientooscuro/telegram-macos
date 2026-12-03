@@ -22,7 +22,12 @@ public final class LocalEditHistoryJournal {
         case remove(id: String, account: Int64, peer: Int64, namespace: Int32, message: Int32)
     }
 
+    private final class LookupState {
+        var reader: LocalEditHistoryLookup?
+    }
+
     private let queue = DispatchQueue(label: "Telegram.LocalEditHistory", qos: .utility)
+    private let lookup = Atomic(value: LookupState())
     private let revision = ValuePromise<Int>(0, ignoreRepeated: true)
     private var revisionNumber = 0
     private var directory: URL?
@@ -59,10 +64,7 @@ public final class LocalEditHistoryJournal {
     }
 
     public func hasEdits(account: Int64, peer: Int64, namespace: Int32, message: Int32) -> Bool {
-        queue.sync {
-            guard let database, !failed else { return false }
-            return (try? database.hasEdits(account: account, peer: peer, namespace: namespace, message: message)) ?? false
-        }
+        lookup.with { $0.reader?.hasEdits(account: account, peer: peer, namespace: namespace, message: message) ?? false }
     }
 
     public func edits(account: Int64, peer: Int64, namespace: Int32, message: Int32) -> [MessageSavingRecord] {
@@ -131,6 +133,8 @@ public final class LocalEditHistoryJournal {
             if database == nil {
                 database = try LocalEditHistoryDatabase(directory: directory)
                 observedDataVersion = try database?.dataVersion()
+                let reader = try LocalEditHistoryLookup(directory: directory)
+                lookup.with { $0.reader = reader }
             }
             guard let database else { throw BackupError.unavailable }
             var changed = false
@@ -150,6 +154,7 @@ public final class LocalEditHistoryJournal {
         } catch {
             database = nil
             observedDataVersion = nil
+            lookup.with { $0.reader = nil }
             if !failed { failed = true; publishChange() }
             let work = DispatchWorkItem { [weak self] in self?.drain() }
             retryWork = work
