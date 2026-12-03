@@ -20,9 +20,9 @@ public final class LocalDeletedMessagesJournal {
     public static let shared = LocalDeletedMessagesJournal()
 
     public enum StorageError: Error { case unavailable, changed }
-    public enum RestoreError: Error { case unavailable, changed, invalidStage, accessChanged }
+    public enum RestoreError: Error { case unavailable, changed, invalidStage, accessChanged, cleanupPending }
     public enum RestoreMode { case merge, replace }
-    public enum RestoreOutcome { case applied, alreadyApplied }
+    public enum RestoreOutcome { case applied, alreadyApplied, appliedCleanupPending, alreadyAppliedCleanupPending }
 
     public struct RestoreCheckpoint {
         let account: Int64
@@ -282,7 +282,31 @@ public final class LocalDeletedMessagesJournal {
         }
     }
 
-    public func applyRestore(stage: LocalMessageRestoreStage, checkpoint: RestoreCheckpoint, mode: RestoreMode, edits: LocalEditHistoryJournal, gate: LocalMessageRestoreAccessGate, isPeerAllowed: @escaping (Int64) -> Bool, isAllowed: @escaping () -> Bool) throws -> RestoreOutcome {
+    public func applyRestore(stage: LocalMessageRestoreStage, checkpoint: RestoreCheckpoint, mode: RestoreMode, edits: LocalEditHistoryJournal, targetDirectory: URL, gate: LocalMessageRestoreAccessGate, isPeerAllowed: @escaping (Int64) -> Bool, isAllowed: @escaping () -> Bool) throws -> RestoreOutcome {
+        let result: RestoreOutcome
+        do {
+            result = try applyRestoreRetainingStage(stage: stage, checkpoint: checkpoint, mode: mode, edits: edits, gate: gate, isPeerAllowed: isPeerAllowed, isAllowed: isAllowed)
+        } catch {
+            let original = error
+            do {
+                try stage.releaseForRecovery()
+                let cleanup = try LocalMessageRestoreRecovery.recover(stageDirectory: stage.directory, stagingRoot: stage.directory.deletingLastPathComponent(), targetDirectory: targetDirectory, deleted: self)
+                if cleanup == .committed { return .applied }
+                if cleanup == .conflict { throw RestoreError.cleanupPending }
+            } catch { throw RestoreError.cleanupPending }
+            throw original
+        }
+        do {
+            try stage.releaseForRecovery()
+            let cleanup = try LocalMessageRestoreRecovery.recover(stageDirectory: stage.directory, stagingRoot: stage.directory.deletingLastPathComponent(), targetDirectory: targetDirectory, deleted: self)
+            guard cleanup == .committed else { return result == .alreadyApplied ? .alreadyAppliedCleanupPending : .appliedCleanupPending }
+            return result
+        } catch {
+            return result == .alreadyApplied ? .alreadyAppliedCleanupPending : .appliedCleanupPending
+        }
+    }
+
+    func applyRestoreRetainingStage(stage: LocalMessageRestoreStage, checkpoint: RestoreCheckpoint, mode: RestoreMode, edits: LocalEditHistoryJournal, gate: LocalMessageRestoreAccessGate, isPeerAllowed: @escaping (Int64) -> Bool, isAllowed: @escaping () -> Bool) throws -> RestoreOutcome {
         let securedAllowed = { gate.isValid && isAllowed() }
         let result = try stage.withVerifiedStage(isAllowed: securedAllowed) { stageURL, account, session, verify in
             guard account == checkpoint.account else { throw RestoreError.invalidStage }
@@ -303,6 +327,13 @@ public final class LocalDeletedMessagesJournal {
                 guard let database, !failed else { return .failure(.unavailable) }
                 return .success(try database.wasRestoreApplied(session: session, account: account))
             } catch { return .failure(.unavailable) }
+        }
+    }
+
+    func withRestoreRecovery<T>(session: String, account: Int64, _ action: (Bool) throws -> T) throws -> T {
+        try queue.sync {
+            guard let database, !failed, operations.isEmpty else { throw RestoreError.unavailable }
+            return try database.withRestoreRecovery(session: session, account: account, action)
         }
     }
 

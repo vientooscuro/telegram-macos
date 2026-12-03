@@ -229,6 +229,39 @@ final class LocalDeletedMessagesDatabase {
         return true
     }
 
+    func withRestoreRecovery<T>(session: String, account: Int64, _ action: (Bool) throws -> T) throws -> T {
+        var fresh: OpaquePointer?
+        let path = legacy.deletingLastPathComponent().appendingPathComponent("message-deleted-history-v2.sqlite3").path
+        guard sqlite3_open_v2(path, &fresh, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK, let fresh else {
+            if let fresh { sqlite3_close_v2(fresh) }
+            throw Failure.sqlite
+        }
+        defer { sqlite3_close_v2(fresh) }
+        sqlite3_busy_timeout(fresh, 5000)
+        guard sqlite3_exec(fresh, "begin immediate", nil, nil, nil) == SQLITE_OK else { throw Failure.sqlite }
+        do {
+            var identityQuery: OpaquePointer?
+            guard sqlite3_prepare_v2(fresh, "select value from archive_identity where key = 'database'", -1, &identityQuery, nil) == SQLITE_OK, let identityQuery else { throw Failure.sqlite }
+            let identityStatus = sqlite3_step(identityQuery)
+            let freshIdentity = identityStatus == SQLITE_ROW ? sqlite3_column_text(identityQuery, 0).map { String(cString: $0) } : nil
+            sqlite3_finalize(identityQuery)
+            guard freshIdentity == identity else { throw Failure.corrupt }
+            var query: OpaquePointer?
+            guard sqlite3_prepare_v2(fresh, "select account from archive_restore_applied where session_id = ?", -1, &query, nil) == SQLITE_OK, let query else { throw Failure.sqlite }
+            guard sqlite3_bind_text(query, 1, session, -1, transient) == SQLITE_OK else { sqlite3_finalize(query); throw Failure.sqlite }
+            let status = sqlite3_step(query)
+            let stored = status == SQLITE_ROW ? sqlite3_column_int64(query, 0) : nil
+            sqlite3_finalize(query)
+            guard status == SQLITE_ROW || status == SQLITE_DONE, stored == nil || stored == account else { throw Failure.corrupt }
+            let result = try action(stored != nil)
+            guard sqlite3_exec(fresh, "commit", nil, nil, nil) == SQLITE_OK else { throw Failure.sqlite }
+            return result
+        } catch {
+            _ = sqlite3_exec(fresh, "rollback", nil, nil, nil)
+            throw error
+        }
+    }
+
     func restoreFingerprints() throws -> (deleted: String, edits: String) {
         let deleted = try legacyFingerprint()
         let edits = try fingerprint(legacy.deletingLastPathComponent().appendingPathComponent("message-edit-history-v1.json"))
@@ -267,9 +300,9 @@ final class LocalDeletedMessagesDatabase {
             let originalFingerprints: (deleted: String, edits: String)
             do { originalFingerprints = try restoreFingerprints() } catch { throw LocalDeletedMessagesJournal.RestoreError.changed }
             guard originalFingerprints.deleted == checkpoint.deletedFingerprint, originalFingerprints.edits == checkpoint.editsFingerprint else { throw LocalDeletedMessagesJournal.RestoreError.changed }
-            let state = try statement("select account, complete, attachments_ready, selected, target_root from restore_stage.stage_state")
+            let state = try statement("select account, complete, attachments_ready, selected, target_root, cancelled from restore_stage.stage_state")
             guard sqlite3_step(state) == SQLITE_ROW, sqlite3_column_int64(state, 0) == checkpoint.account,
-                  sqlite3_column_int(state, 1) == 1, sqlite3_column_int(state, 2) == 1 else { sqlite3_finalize(state); throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+                  sqlite3_column_int(state, 1) == 1, sqlite3_column_int(state, 2) == 1, sqlite3_column_int(state, 5) == 0 else { sqlite3_finalize(state); throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
             let expected = sqlite3_column_int64(state, 3)
             let targetRoot = sqlite3_column_text(state, 4).map { String(cString: $0) }
             sqlite3_finalize(state)

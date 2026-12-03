@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import SQLite3
 import TelegramCore
@@ -59,6 +60,48 @@ let preparedBytes = try Data(contentsOf: targetAttachments.appendingPathComponen
 precondition(preparedBytes == Data("source photo".utf8))
 let repeatedPreparation = try stage.prepareAttachments(from: sourceAttachments, to: targetAttachments, isAllowed: { true })
 precondition(repeatedPreparation == 1)
+let capacityStage = try LocalMessageRestoreStage(directory: root, account: 1, source: handle)
+_ = try capacityStage.append(.init(identity: capacityStage.sourceIdentity, fromOffset: 0, nextOffset: 100, fromState: .start, nextState: .trailing, complete: true, records: [edited]))
+do {
+    _ = try capacityStage.prepareAttachments(from: sourceAttachments, to: targetAttachments, limits: .init(maximumFileBytes: 2, maximumTotalBytes: 1024, minimumFreeBytes: 0), isAllowed: { true })
+    fatalError("oversized attachment accepted")
+} catch LocalMessageRestoreStage.Failure.capacity {}
+precondition(!capacityStage.attachmentsReady)
+let afterCapacity = try FileManager.default.contentsOfDirectory(atPath: targetAttachments.path)
+precondition(afterCapacity.count == 2)
+do {
+    _ = try capacityStage.prepareAttachments(from: sourceAttachments, to: targetAttachments, limits: .init(maximumFileBytes: 1024, maximumTotalBytes: 2, minimumFreeBytes: 0), isAllowed: { true })
+    fatalError("total attachment limit ignored")
+} catch LocalMessageRestoreStage.Failure.capacity {}
+do {
+    _ = try capacityStage.prepareAttachments(from: sourceAttachments, to: targetAttachments, limits: .init(maximumFileBytes: 1024, maximumTotalBytes: 1024, minimumFreeBytes: Int64.max), isAllowed: { true })
+    fatalError("free space reserve ignored")
+} catch LocalMessageRestoreStage.Failure.capacity {}
+var recoveryDB: OpaquePointer?
+precondition(sqlite3_open(capacityStage.directory.appendingPathComponent("stage.sqlite3").path, &recoveryDB) == SQLITE_OK)
+var mapping: OpaquePointer?
+precondition(sqlite3_prepare_v2(recoveryDB, "select target_name, temp_name from stage_attachments", -1, &mapping, nil) == SQLITE_OK)
+precondition(sqlite3_step(mapping) == SQLITE_ROW)
+let interruptedTarget = String(cString: sqlite3_column_text(mapping, 0))
+let interruptedTemp = String(cString: sqlite3_column_text(mapping, 1))
+sqlite3_finalize(mapping)
+let tempURL = capacityStage.directory.appendingPathComponent(interruptedTemp)
+try Data("partial from crash".utf8).write(to: tempURL)
+try FileManager.default.linkItem(at: tempURL, to: targetAttachments.appendingPathComponent(interruptedTarget))
+var interruptedInfo = stat()
+precondition(lstat(tempURL.path, &interruptedInfo) == 0)
+let interruptedIdentity = "\(interruptedInfo.st_dev):\(interruptedInfo.st_ino)"
+let interruptedContent = "\(interruptedInfo.st_size):\(interruptedInfo.st_mtimespec.tv_sec):\(interruptedInfo.st_mtimespec.tv_nsec)"
+var updateMapping: OpaquePointer?
+precondition(sqlite3_prepare_v2(recoveryDB, "update stage_attachments set staged = 1, temp_identity = ?, temp_content_stamp = ?", -1, &updateMapping, nil) == SQLITE_OK)
+let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+precondition(sqlite3_bind_text(updateMapping, 1, interruptedIdentity, -1, transient) == SQLITE_OK && sqlite3_bind_text(updateMapping, 2, interruptedContent, -1, transient) == SQLITE_OK && sqlite3_step(updateMapping) == SQLITE_DONE)
+sqlite3_finalize(updateMapping)
+precondition(sqlite3_close(recoveryDB) == SQLITE_OK)
+let resumedPreparation = try capacityStage.prepareAttachments(from: sourceAttachments, to: targetAttachments, limits: .init(maximumFileBytes: 1024, maximumTotalBytes: 1024, minimumFreeBytes: 0), isAllowed: { true })
+precondition(resumedPreparation == 1)
+let repaired = try Data(contentsOf: targetAttachments.appendingPathComponent(interruptedTarget))
+precondition(repaired == Data("source photo".utf8))
 try stage.validatePrepared(isAllowed: { true })
 try Data("changed copy".utf8).write(to: targetAttachments.appendingPathComponent(preparedName), options: .atomic)
 do {
@@ -85,6 +128,17 @@ interrupted = nil
 let resumed = try LocalMessageRestoreStage(reopening: interruptedDirectory, source: resumeHandle)
 let resumedCounts = try resumed.append(.init(identity: resumed.sourceIdentity, fromOffset: 50, nextOffset: 100, fromState: .afterRecord, nextState: .trailing, complete: true, records: [edited]))
 precondition(resumedCounts.selected == 2 && resumed.isComplete)
+do {
+    _ = try LocalMessageRestoreStage(reopening: interruptedDirectory, source: resumeHandle)
+    fatalError("active stage reopened concurrently")
+} catch LocalMessageRestoreStage.Failure.busy {}
+try resumed.releaseForRecovery()
+let competing = try LocalMessageRestoreStage(reopening: interruptedDirectory, source: resumeHandle)
+precondition(competing.isComplete)
+do {
+    _ = try competing.append(.init(identity: competing.sourceIdentity, fromOffset: 50, nextOffset: 100, fromState: .afterRecord, nextState: .trailing, complete: true, records: []))
+    fatalError("stale process accepted a repeated page")
+} catch LocalMessageRestoreStage.Failure.alreadyComplete {}
 let changingInput = root.appendingPathComponent("changing.json")
 try Data(repeating: 32, count: 100).write(to: changingInput)
 let changingHandle = try FileHandle(forReadingFrom: changingInput)

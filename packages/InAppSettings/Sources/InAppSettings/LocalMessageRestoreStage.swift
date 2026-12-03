@@ -5,7 +5,7 @@ import TelegramCore
 
 public final class LocalMessageRestoreStage {
     public enum Failure: Error {
-        case invalidSource, sourceChanged, invalidPage, invalidRecord, duplicateRecord, alreadyComplete, incomplete, accessChanged, attachmentUnavailable, storage
+        case invalidSource, sourceChanged, invalidPage, invalidRecord, duplicateRecord, alreadyComplete, cancelled, incomplete, accessChanged, attachmentUnavailable, capacity, differentVolumes, busy, storage
     }
 
     public enum CursorState: Int32, Codable {
@@ -57,12 +57,25 @@ public final class LocalMessageRestoreStage {
         public let otherAccounts: Int64
     }
 
+    public struct AttachmentLimits {
+        public let maximumFileBytes: Int64
+        public let maximumTotalBytes: Int64
+        public let minimumFreeBytes: Int64
+
+        public init(maximumFileBytes: Int64 = 8 * 1024 * 1024 * 1024, maximumTotalBytes: Int64 = 128 * 1024 * 1024 * 1024, minimumFreeBytes: Int64 = 512 * 1024 * 1024) {
+            self.maximumFileBytes = maximumFileBytes
+            self.maximumTotalBytes = maximumTotalBytes
+            self.minimumFreeBytes = minimumFreeBytes
+        }
+    }
+
     public let sourceIdentity: SourceIdentity
     public let account: Int64
     public let directory: URL
     private let source: FileHandle
     private let queue = DispatchQueue(label: "Telegram.LocalMessageRestoreStage", qos: .utility)
     private var db: OpaquePointer?
+    private var lifecycleLock: Int32 = -1
     private var nextOffset: Int64 = 0
     private var cursorState: CursorState = .start
     private var selected: Int64 = 0
@@ -75,16 +88,17 @@ public final class LocalMessageRestoreStage {
         self.account = account
         self.sourceIdentity = try Self.identity(source.fileDescriptor)
         self.directory = parent.appendingPathComponent("message-restore-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: self.directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        guard mkdir(self.directory.path, S_IRWXU) == 0 else { throw Failure.storage }
         do {
+            lifecycleLock = try Self.acquireLock(in: self.directory)
             let path = self.directory.appendingPathComponent("stage.sqlite3").path
             guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else { throw Failure.storage }
             sqlite3_extended_result_codes(db, 1)
             try execute("pragma journal_mode = delete")
             try execute("pragma synchronous = full")
             try execute("create table stage_records (account integer not null, peer integer not null, namespace integer not null, message integer not null, event_id text not null, kind text not null, payload blob not null, attachment text, unique(account, peer, namespace, message, event_id, kind))")
-            try execute("create table stage_state (account integer not null, identity blob not null, next_offset integer not null, cursor_state integer not null, complete integer not null, selected integer not null, other_accounts integer not null, source_root text, target_root text, source_directory_id text, target_directory_id text, attachments_ready integer not null default 0)")
-            try execute("create table stage_attachments (source_name text primary key, target_name text not null unique, copied integer not null default 0, source_stamp text, target_stamp text)")
+            try execute("create table stage_state (account integer not null, identity blob not null, next_offset integer not null, cursor_state integer not null, complete integer not null, selected integer not null, other_accounts integer not null, source_root text, target_root text, source_directory_id text, target_directory_id text, attachments_ready integer not null default 0, cancelled integer not null default 0)")
+            try execute("create table stage_attachments (source_name text primary key, target_name text not null unique, temp_name text not null unique, staged integer not null default 0, copied integer not null default 0, source_stamp text, temp_identity text, temp_content_stamp text, target_stamp text)")
             try execute("create table stage_abandoned (target_name text primary key)")
             let statement = try prepare("insert into stage_state(account, identity, next_offset, cursor_state, complete, selected, other_accounts) values (?, ?, 0, 0, 0, 0, 0)")
             defer { sqlite3_finalize(statement) }
@@ -94,6 +108,7 @@ public final class LocalMessageRestoreStage {
         } catch {
             if let db { sqlite3_close_v2(db) }
             db = nil
+            if lifecycleLock >= 0 { close(lifecycleLock); lifecycleLock = -1 }
             try? FileManager.default.removeItem(at: self.directory)
             throw error
         }
@@ -101,6 +116,9 @@ public final class LocalMessageRestoreStage {
 
     public init(reopening directory: URL, source: FileHandle) throws {
         let currentIdentity = try Self.identity(source.fileDescriptor)
+        let lock = try Self.acquireLock(in: directory)
+        var keepLock = false
+        defer { if !keepLock { close(lock) } }
         var handle: OpaquePointer?
         let path = directory.appendingPathComponent("stage.sqlite3").path
         guard sqlite3_open_v2(path, &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK, let handle else {
@@ -111,7 +129,7 @@ public final class LocalMessageRestoreStage {
         defer { if !keep { sqlite3_close_v2(handle) } }
         sqlite3_extended_result_codes(handle, 1)
         var query: OpaquePointer?
-        guard sqlite3_prepare_v2(handle, "select account, identity, next_offset, cursor_state, complete, selected, other_accounts from stage_state", -1, &query, nil) == SQLITE_OK, let query else { throw Failure.storage }
+        guard sqlite3_prepare_v2(handle, "select account, identity, next_offset, cursor_state, complete, selected, other_accounts, cancelled from stage_state", -1, &query, nil) == SQLITE_OK, let query else { throw Failure.storage }
         defer { sqlite3_finalize(query) }
         guard sqlite3_step(query) == SQLITE_ROW, let blob = sqlite3_column_blob(query, 1) else { throw Failure.storage }
         let blobCount = Int(sqlite3_column_bytes(query, 1))
@@ -122,6 +140,7 @@ public final class LocalMessageRestoreStage {
         let completeValue = sqlite3_column_int(query, 4)
         let selected = sqlite3_column_int64(query, 5)
         let other = sqlite3_column_int64(query, 6)
+        guard sqlite3_column_int(query, 7) == 0 else { throw Failure.cancelled }
         guard (completeValue == 0 || completeValue == 1), offset >= 0, offset <= savedIdentity.size,
               (completeValue == 1) == (offset == savedIdentity.size),
               completeValue == 0 || state == .trailing, selected >= 0, other >= 0 else { throw Failure.storage }
@@ -130,20 +149,47 @@ public final class LocalMessageRestoreStage {
         self.account = sqlite3_column_int64(query, 0)
         self.directory = directory
         self.db = handle
+        self.lifecycleLock = lock
         self.nextOffset = offset
         self.cursorState = state
         self.complete = completeValue == 1
         self.selected = selected
         self.otherAccounts = other
         keep = true
+        keepLock = true
     }
 
-    deinit { if let db { sqlite3_close_v2(db) } }
+    deinit {
+        if let db { sqlite3_close_v2(db) }
+        if lifecycleLock >= 0 { close(lifecycleLock) }
+    }
 
-    public var isComplete: Bool { queue.sync { complete } }
+    public func releaseForRecovery() throws {
+        try queue.sync {
+            if let db {
+                guard sqlite3_close(db) == SQLITE_OK else { throw Failure.storage }
+                self.db = nil
+            }
+            if lifecycleLock >= 0 {
+                guard flock(lifecycleLock, LOCK_UN) == 0 else { throw Failure.storage }
+                close(lifecycleLock)
+                lifecycleLock = -1
+            }
+        }
+    }
+
+    public var isComplete: Bool {
+        queue.sync {
+            guard db != nil else { return false }
+            guard let query = try? prepare("select complete from stage_state") else { return false }
+            defer { sqlite3_finalize(query) }
+            return sqlite3_step(query) == SQLITE_ROW && sqlite3_column_int(query, 0) == 1
+        }
+    }
 
     public var attachmentsReady: Bool {
         queue.sync {
+            guard db != nil else { return false }
             guard let query = try? prepare("select attachments_ready from stage_state") else { return false }
             defer { sqlite3_finalize(query) }
             return sqlite3_step(query) == SQLITE_ROW && sqlite3_column_int(query, 0) == 1
@@ -152,6 +198,8 @@ public final class LocalMessageRestoreStage {
 
     public func append(_ page: Page) throws -> Counts {
         try queue.sync {
+          try withStageLock {
+            try reloadState()
             guard !complete else { throw Failure.alreadyComplete }
             guard page.identity == sourceIdentity, page.fromOffset == nextOffset, page.fromState == cursorState,
                   page.nextOffset > page.fromOffset, page.nextOffset <= sourceIdentity.size,
@@ -212,21 +260,24 @@ public final class LocalMessageRestoreStage {
                 try? execute("rollback")
                 throw error
             }
+          }
         }
     }
 
-    public func prepareAttachments(from sourceDirectory: URL?, to targetDirectory: URL, isAllowed: () -> Bool) throws -> Int {
+    public func prepareAttachments(from sourceDirectory: URL?, to targetDirectory: URL, limits: AttachmentLimits = .init(), isAllowed: () -> Bool) throws -> Int {
         try queue.sync {
+          try withStageLock {
+            try reloadState()
             guard complete else { throw Failure.incomplete }
             try execute("update stage_state set attachments_ready = 0")
             guard isAllowed() else { throw Failure.accessChanged }
+            guard limits.maximumFileBytes >= 0, limits.maximumTotalBytes >= 0, limits.minimumFreeBytes >= 0 else { throw Failure.capacity }
             guard try Self.identity(source.fileDescriptor) == sourceIdentity else { throw Failure.sourceChanged }
             let check = try prepare("select 1 from stage_records where attachment is not null limit 1")
             let checkStatus = sqlite3_step(check)
             sqlite3_finalize(check)
             guard checkStatus == SQLITE_ROW || checkStatus == SQLITE_DONE else { throw Failure.storage }
-            let hasAttachments = checkStatus == SQLITE_ROW
-            if !hasAttachments {
+            if checkStatus == SQLITE_DONE {
                 try execute("update stage_state set attachments_ready = 1")
                 return 0
             }
@@ -239,55 +290,80 @@ public final class LocalMessageRestoreStage {
             let targetFD = open(targetRoot, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
             guard targetFD >= 0 else { throw Failure.storage }
             defer { close(targetFD) }
+            let stageFD = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+            guard stageFD >= 0 else { throw Failure.storage }
+            defer { close(stageFD) }
+            var stageInfo = stat()
+            var targetInfo = stat()
+            guard fstat(stageFD, &stageInfo) == 0, fstat(targetFD, &targetInfo) == 0 else { throw Failure.storage }
+            guard stageInfo.st_dev == targetInfo.st_dev else { throw Failure.differentVolumes }
             let sourceID = try Self.directoryIdentity(sourceFD)
             let targetID = try Self.directoryIdentity(targetFD)
             try recordRoots(sourceRoot: sourceRoot, targetRoot: targetRoot, sourceID: sourceID, targetID: targetID)
             try prepareMappings(isAllowed: isAllowed)
+            try preflightAttachments(sourceFD: sourceFD, stageFD: stageFD, limits: limits, isAllowed: isAllowed)
             var cursor = ""
             var count = 0
+            var totalBytes: Int64 = 0
             while true {
                 guard isAllowed() else { throw Failure.accessChanged }
-                let query = try prepare("select source_name, target_name, copied, source_stamp, target_stamp from stage_attachments where source_name > ? order by source_name limit 128")
-                guard sqlite3_bind_text(query, 1, cursor, -1, transient) == SQLITE_OK else { sqlite3_finalize(query); throw Failure.storage }
-                var rows: [(String, String, Bool, String?, String?)] = []
-                while true {
-                    let status = sqlite3_step(query)
-                    if status == SQLITE_DONE { break }
-                    guard status == SQLITE_ROW, let sourceName = sqlite3_column_text(query, 0), let targetName = sqlite3_column_text(query, 1) else { sqlite3_finalize(query); throw Failure.storage }
-                    rows.append((String(cString: sourceName), String(cString: targetName), sqlite3_column_int(query, 2) != 0, sqlite3_column_text(query, 3).map { String(cString: $0) }, sqlite3_column_text(query, 4).map { String(cString: $0) }))
-                }
-                sqlite3_finalize(query)
+                let rows = try attachmentRows(after: cursor)
                 if rows.isEmpty { break }
-                for (sourceName, storedTarget, copied, storedSourceStamp, storedTargetStamp) in rows {
+                for row in rows {
                     guard isAllowed() else { throw Failure.accessChanged }
-                    let input = openat(sourceFD, sourceName, O_RDONLY | O_NOFOLLOW)
+                    let input = openat(sourceFD, row.sourceName, O_RDONLY | O_NOFOLLOW)
                     guard input >= 0 else { throw Failure.attachmentUnavailable }
                     defer { close(input) }
-                    let sourceStamp = try Self.fileStamp(input)
-                    if copied {
-                        guard storedSourceStamp == sourceStamp else { throw Failure.sourceChanged }
-                        let existing = openat(targetFD, storedTarget, O_RDONLY | O_NOFOLLOW)
+                    let info = try Self.fileInfo(input)
+                    guard info.st_size >= 0, info.st_size <= limits.maximumFileBytes else { throw Failure.capacity }
+                    let (nextTotal, overflow) = totalBytes.addingReportingOverflow(info.st_size)
+                    guard !overflow, nextTotal <= limits.maximumTotalBytes else { throw Failure.capacity }
+                    totalBytes = nextTotal
+                    let sourceStamp = Self.fileStamp(info)
+                    if row.copied {
+                        guard row.sourceStamp == sourceStamp else { throw Failure.sourceChanged }
+                        let existing = openat(targetFD, row.targetName, O_RDONLY | O_NOFOLLOW)
                         guard existing >= 0 else { throw Failure.attachmentUnavailable }
                         let targetStamp: String
-                        do { targetStamp = try Self.fileStamp(existing) } catch { close(existing); throw error }
+                        let targetIdentity: String
+                        do { targetStamp = try Self.fileStamp(existing); targetIdentity = try Self.fileIdentity(existing) } catch { close(existing); throw error }
                         close(existing)
-                        guard storedTargetStamp == targetStamp else { throw Failure.sourceChanged }
+                        guard row.targetStamp == targetStamp, row.tempIdentity == targetIdentity else { throw Failure.sourceChanged }
                     } else {
-                        let (targetName, output) = try createTarget(in: targetFD, sourceName: sourceName, initialName: storedTarget)
+                        try resetPartial(row, stageFD: stageFD, targetFD: targetFD)
+                        let output = openat(stageFD, row.tempName, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, S_IRUSR | S_IWUSR)
+                        guard output >= 0 else { throw Failure.storage }
                         defer { close(output) }
-                        try Self.copy(from: input, to: output, isAllowed: isAllowed)
+                        try Self.copy(from: input, to: output, maximumBytes: limits.maximumFileBytes, isAllowed: isAllowed)
                         guard try Self.fileStamp(input) == sourceStamp else { throw Failure.sourceChanged }
                         guard fsync(output) == 0 else { throw Failure.storage }
-                        let targetStamp = try Self.fileStamp(output)
-                        let update = try prepare("update stage_attachments set copied = 1, source_stamp = ?, target_stamp = ? where source_name = ? and target_name = ?")
+                        let tempIdentity = try Self.fileIdentity(output)
+                        let tempContentStamp = try Self.contentStamp(output)
+                        let staged = try prepare("update stage_attachments set staged = 1, source_stamp = ?, temp_identity = ?, temp_content_stamp = ? where source_name = ? and copied = 0")
+                        defer { sqlite3_finalize(staged) }
+                        guard sqlite3_bind_text(staged, 1, sourceStamp, -1, transient) == SQLITE_OK,
+                              sqlite3_bind_text(staged, 2, tempIdentity, -1, transient) == SQLITE_OK,
+                              sqlite3_bind_text(staged, 3, tempContentStamp, -1, transient) == SQLITE_OK,
+                              sqlite3_bind_text(staged, 4, row.sourceName, -1, transient) == SQLITE_OK,
+                              sqlite3_step(staged) == SQLITE_DONE, sqlite3_changes(db) == 1 else { throw Failure.storage }
+                        let targetName = try linkTarget(stageFD: stageFD, targetFD: targetFD, row: row, tempIdentity: tempIdentity)
+                        let target = openat(targetFD, targetName, O_RDONLY | O_NOFOLLOW)
+                        guard target >= 0 else { throw Failure.storage }
+                        let targetStamp: String
+                        do {
+                            guard try Self.fileIdentity(target) == tempIdentity else { throw Failure.storage }
+                            targetStamp = try Self.fileStamp(target)
+                        } catch { close(target); throw error }
+                        close(target)
+                        let update = try prepare("update stage_attachments set copied = 1, target_stamp = ? where source_name = ? and target_name = ? and temp_identity = ?")
                         defer { sqlite3_finalize(update) }
-                        guard sqlite3_bind_text(update, 1, sourceStamp, -1, transient) == SQLITE_OK,
-                              sqlite3_bind_text(update, 2, targetStamp, -1, transient) == SQLITE_OK,
-                              sqlite3_bind_text(update, 3, sourceName, -1, transient) == SQLITE_OK,
-                              sqlite3_bind_text(update, 4, targetName, -1, transient) == SQLITE_OK,
+                        guard sqlite3_bind_text(update, 1, targetStamp, -1, transient) == SQLITE_OK,
+                              sqlite3_bind_text(update, 2, row.sourceName, -1, transient) == SQLITE_OK,
+                              sqlite3_bind_text(update, 3, targetName, -1, transient) == SQLITE_OK,
+                              sqlite3_bind_text(update, 4, tempIdentity, -1, transient) == SQLITE_OK,
                               sqlite3_step(update) == SQLITE_DONE, sqlite3_changes(db) == 1 else { throw Failure.storage }
                     }
-                    cursor = sourceName
+                    cursor = row.sourceName
                     count += 1
                 }
             }
@@ -295,19 +371,23 @@ public final class LocalMessageRestoreStage {
             guard try Self.identity(source.fileDescriptor) == sourceIdentity else { throw Failure.sourceChanged }
             try execute("update stage_state set attachments_ready = 1")
             return count
+          }
         }
     }
 
     public func validatePrepared(isAllowed: () -> Bool) throws {
-        try queue.sync { try validatePreparedLocked(isAllowed: isAllowed) }
+        try queue.sync { try withStageLock { try reloadState(); try validatePreparedLocked(isAllowed: isAllowed) } }
     }
 
     func withVerifiedStage<T>(isAllowed: @escaping () -> Bool, _ body: (URL, Int64, String, () throws -> Void) throws -> T) throws -> T {
         try queue.sync {
+          try withStageLock {
+            try reloadState()
             try validatePreparedLocked(isAllowed: isAllowed)
             let session = directory.lastPathComponent
             guard session.hasPrefix("message-restore-"), UUID(uuidString: String(session.dropFirst("message-restore-".count))) != nil else { throw Failure.storage }
             return try body(directory.appendingPathComponent("stage.sqlite3"), account, session, { try self.validatePreparedLocked(isAllowed: isAllowed) })
+          }
         }
     }
 
@@ -331,34 +411,42 @@ public final class LocalMessageRestoreStage {
         let targetFD = open(targetRoot, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
         guard targetFD >= 0 else { throw Failure.attachmentUnavailable }
         defer { close(targetFD) }
+        let stageFD = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard stageFD >= 0 else { throw Failure.storage }
+        defer { close(stageFD) }
         guard try Self.directoryIdentity(sourceFD) == sourceID, try Self.directoryIdentity(targetFD) == targetID else { throw Failure.sourceChanged }
         let missing = try prepare("select 1 from stage_records r left join stage_attachments a on a.source_name = r.attachment where r.attachment is not null and (a.source_name is null or a.copied != 1) limit 1")
         let missingStatus = sqlite3_step(missing)
         sqlite3_finalize(missing)
         guard missingStatus == SQLITE_DONE else { throw Failure.incomplete }
-        let query = try prepare("select source_name, target_name, source_stamp, target_stamp from stage_attachments where copied = 1")
+        let query = try prepare("select source_name, target_name, source_stamp, target_stamp, temp_name, temp_identity from stage_attachments where copied = 1")
         defer { sqlite3_finalize(query) }
         while true {
             guard isAllowed() else { throw Failure.accessChanged }
             let status = sqlite3_step(query)
             if status == SQLITE_DONE { break }
-            guard status == SQLITE_ROW, let sourceName = sqlite3_column_text(query, 0), let targetName = sqlite3_column_text(query, 1), let sourceStamp = sqlite3_column_text(query, 2), let targetStamp = sqlite3_column_text(query, 3) else { throw Failure.storage }
+            guard status == SQLITE_ROW, let sourceName = sqlite3_column_text(query, 0), let targetName = sqlite3_column_text(query, 1), let sourceStamp = sqlite3_column_text(query, 2), let targetStamp = sqlite3_column_text(query, 3), let tempName = sqlite3_column_text(query, 4), let tempIdentity = sqlite3_column_text(query, 5) else { throw Failure.storage }
             let input = openat(sourceFD, String(cString: sourceName), O_RDONLY | O_NOFOLLOW)
             guard input >= 0 else { throw Failure.attachmentUnavailable }
             let output = openat(targetFD, String(cString: targetName), O_RDONLY | O_NOFOLLOW)
             if output < 0 { close(input); throw Failure.attachmentUnavailable }
+            let temporary = openat(stageFD, String(cString: tempName), O_RDONLY | O_NOFOLLOW)
+            if temporary < 0 { close(input); close(output); throw Failure.attachmentUnavailable }
             let currentSource: String
             let currentTarget: String
             do {
                 currentSource = try Self.fileStamp(input)
                 currentTarget = try Self.fileStamp(output)
+                guard try Self.fileIdentity(temporary) == String(cString: tempIdentity), try Self.fileIdentity(output) == String(cString: tempIdentity) else { throw Failure.sourceChanged }
             } catch {
                 close(input)
                 close(output)
+                close(temporary)
                 throw error
             }
             close(input)
             close(output)
+            close(temporary)
             guard currentSource == String(cString: sourceStamp), currentTarget == String(cString: targetStamp) else { throw Failure.sourceChanged }
         }
         guard isAllowed() else { throw Failure.accessChanged }
@@ -387,7 +475,7 @@ public final class LocalMessageRestoreStage {
         do {
             let query = try prepare("select distinct attachment from stage_records where attachment is not null order by attachment")
             defer { sqlite3_finalize(query) }
-            let insert = try prepare("insert or ignore into stage_attachments(source_name, target_name) values (?, ?)")
+            let insert = try prepare("insert or ignore into stage_attachments(source_name, target_name, temp_name) values (?, ?, ?)")
             defer { sqlite3_finalize(insert) }
             while true {
                 guard isAllowed() else { throw Failure.accessChanged }
@@ -397,6 +485,7 @@ public final class LocalMessageRestoreStage {
                 let name = String(cString: sourceName)
                 guard sqlite3_bind_text(insert, 1, name, -1, transient) == SQLITE_OK,
                       sqlite3_bind_text(insert, 2, Self.targetName(name), -1, transient) == SQLITE_OK,
+                      sqlite3_bind_text(insert, 3, "attachment-\(UUID().uuidString)", -1, transient) == SQLITE_OK,
                       sqlite3_step(insert) == SQLITE_DONE, sqlite3_reset(insert) == SQLITE_OK else { throw Failure.storage }
                 sqlite3_clear_bindings(insert)
             }
@@ -407,13 +496,104 @@ public final class LocalMessageRestoreStage {
         }
     }
 
-    private func createTarget(in directoryFD: Int32, sourceName: String, initialName: String) throws -> (String, Int32) {
-        var candidate = initialName
+    private struct AttachmentRow {
+        let sourceName: String
+        let targetName: String
+        let tempName: String
+        let copied: Bool
+        let sourceStamp: String?
+        let tempIdentity: String?
+        let tempContentStamp: String?
+        let targetStamp: String?
+    }
+
+    private func attachmentRows(after cursor: String) throws -> [AttachmentRow] {
+        let query = try prepare("select source_name, target_name, temp_name, copied, source_stamp, temp_identity, temp_content_stamp, target_stamp from stage_attachments where source_name > ? order by source_name limit 128")
+        defer { sqlite3_finalize(query) }
+        guard sqlite3_bind_text(query, 1, cursor, -1, transient) == SQLITE_OK else { throw Failure.storage }
+        var rows: [AttachmentRow] = []
+        while true {
+            let status = sqlite3_step(query)
+            if status == SQLITE_DONE { return rows }
+            guard status == SQLITE_ROW, let source = sqlite3_column_text(query, 0), let target = sqlite3_column_text(query, 1), let temporary = sqlite3_column_text(query, 2) else { throw Failure.storage }
+            rows.append(.init(sourceName: String(cString: source), targetName: String(cString: target), tempName: String(cString: temporary), copied: sqlite3_column_int(query, 3) != 0, sourceStamp: sqlite3_column_text(query, 4).map { String(cString: $0) }, tempIdentity: sqlite3_column_text(query, 5).map { String(cString: $0) }, tempContentStamp: sqlite3_column_text(query, 6).map { String(cString: $0) }, targetStamp: sqlite3_column_text(query, 7).map { String(cString: $0) }))
+        }
+    }
+
+    private func preflightAttachments(sourceFD: Int32, stageFD: Int32, limits: AttachmentLimits, isAllowed: () -> Bool) throws {
+        var total: Int64 = 0
+        var needed: Int64 = 0
+        var cursor = ""
+        while true {
+            let rows = try attachmentRows(after: cursor)
+            if rows.isEmpty { break }
+            for row in rows {
+                guard isAllowed() else { throw Failure.accessChanged }
+                let input = openat(sourceFD, row.sourceName, O_RDONLY | O_NOFOLLOW)
+                guard input >= 0 else { throw Failure.attachmentUnavailable }
+                var info = stat()
+                let valid = fstat(input, &info) == 0 && (info.st_mode & S_IFMT) == S_IFREG && info.st_size >= 0
+                close(input)
+                guard valid else { throw Failure.attachmentUnavailable }
+                guard info.st_size <= limits.maximumFileBytes else { throw Failure.capacity }
+                let (newTotal, overflow) = total.addingReportingOverflow(info.st_size)
+                guard !overflow, newTotal <= limits.maximumTotalBytes else { throw Failure.capacity }
+                total = newTotal
+                if !row.copied {
+                    let (newNeeded, neededOverflow) = needed.addingReportingOverflow(info.st_size)
+                    guard !neededOverflow else { throw Failure.capacity }
+                    needed = newNeeded
+                }
+                cursor = row.sourceName
+            }
+        }
+        var filesystem = statfs()
+        guard fstatfs(stageFD, &filesystem) == 0 else { throw Failure.storage }
+        let (available, overflow) = UInt64(filesystem.f_bavail).multipliedReportingOverflow(by: UInt64(filesystem.f_bsize))
+        guard !overflow, available >= UInt64(limits.minimumFreeBytes), UInt64(needed) <= available - UInt64(limits.minimumFreeBytes) else { throw Failure.capacity }
+    }
+
+    private func resetPartial(_ row: AttachmentRow, stageFD: Int32, targetFD: Int32) throws {
+        let temporary = openat(stageFD, row.tempName, O_RDONLY | O_NOFOLLOW)
+        if temporary >= 0 {
+            let identity: String
+            let content: String
+            do { identity = try Self.fileIdentity(temporary); content = try Self.contentStamp(temporary) } catch { close(temporary); throw error }
+            close(temporary)
+            if let expected = row.tempIdentity {
+                guard expected == identity, row.tempContentStamp == content else { throw Failure.sourceChanged }
+                let target = openat(targetFD, row.targetName, O_RDONLY | O_NOFOLLOW)
+                if target >= 0 {
+                    let targetIdentity: String
+                    do { targetIdentity = try Self.fileIdentity(target) } catch { close(target); throw error }
+                    close(target)
+                    if targetIdentity == identity, unlinkat(targetFD, row.targetName, 0) != 0 { throw Failure.storage }
+                } else if errno != ENOENT && errno != ELOOP {
+                    throw Failure.storage
+                }
+            }
+            guard unlinkat(stageFD, row.tempName, 0) == 0 else { throw Failure.storage }
+        } else if errno != ENOENT {
+            throw Failure.storage
+        }
+        let reset = try prepare("update stage_attachments set staged = 0, copied = 0, source_stamp = null, temp_identity = null, temp_content_stamp = null, target_stamp = null where source_name = ?")
+        defer { sqlite3_finalize(reset) }
+        guard sqlite3_bind_text(reset, 1, row.sourceName, -1, transient) == SQLITE_OK, sqlite3_step(reset) == SQLITE_DONE else { throw Failure.storage }
+    }
+
+    private func linkTarget(stageFD: Int32, targetFD: Int32, row: AttachmentRow, tempIdentity: String) throws -> String {
+        var candidate = row.targetName
         for _ in 0..<4 {
-            let output = openat(directoryFD, candidate, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, S_IRUSR | S_IWUSR)
-            if output >= 0 { return (candidate, output) }
+            if linkat(stageFD, row.tempName, targetFD, candidate, 0) == 0 { return candidate }
             guard errno == EEXIST else { throw Failure.storage }
-            let replacement = Self.targetName(sourceName)
+            let existing = openat(targetFD, candidate, O_RDONLY | O_NOFOLLOW)
+            if existing >= 0 {
+                let identity: String
+                do { identity = try Self.fileIdentity(existing) } catch { close(existing); throw error }
+                close(existing)
+                if identity == tempIdentity { return candidate }
+            }
+            let replacement = Self.targetName(row.sourceName)
             try execute("begin immediate")
             do {
                 let abandon = try prepare("insert or ignore into stage_abandoned(target_name) values (?)")
@@ -422,7 +602,7 @@ public final class LocalMessageRestoreStage {
                 let update = try prepare("update stage_attachments set target_name = ? where source_name = ? and target_name = ? and copied = 0")
                 defer { sqlite3_finalize(update) }
                 guard sqlite3_bind_text(update, 1, replacement, -1, transient) == SQLITE_OK,
-                      sqlite3_bind_text(update, 2, sourceName, -1, transient) == SQLITE_OK,
+                      sqlite3_bind_text(update, 2, row.sourceName, -1, transient) == SQLITE_OK,
                       sqlite3_bind_text(update, 3, candidate, -1, transient) == SQLITE_OK,
                       sqlite3_step(update) == SQLITE_DONE, sqlite3_changes(db) == 1 else { throw Failure.storage }
                 try execute("commit")
@@ -448,12 +628,33 @@ public final class LocalMessageRestoreStage {
     }
 
     private static func fileStamp(_ fd: Int32) throws -> String {
+        fileStamp(try fileInfo(fd))
+    }
+
+    private static func fileInfo(_ fd: Int32) throws -> stat {
         var info = stat()
         guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { throw Failure.attachmentUnavailable }
+        return info
+    }
+
+    private static func fileStamp(_ info: stat) -> String {
         return "\(info.st_dev):\(info.st_ino):\(info.st_size):\(info.st_mtimespec.tv_sec):\(info.st_mtimespec.tv_nsec):\(info.st_ctimespec.tv_sec):\(info.st_ctimespec.tv_nsec)"
     }
 
-    private static func copy(from source: Int32, to target: Int32, isAllowed: () -> Bool) throws {
+    private static func fileIdentity(_ fd: Int32) throws -> String {
+        var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { throw Failure.attachmentUnavailable }
+        return "\(info.st_dev):\(info.st_ino)"
+    }
+
+    private static func contentStamp(_ fd: Int32) throws -> String {
+        var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { throw Failure.attachmentUnavailable }
+        return "\(info.st_size):\(info.st_mtimespec.tv_sec):\(info.st_mtimespec.tv_nsec)"
+    }
+
+    private static func copy(from source: Int32, to target: Int32, maximumBytes: Int64, isAllowed: () -> Bool) throws {
+        var total: Int64 = 0
         var buffer = [UInt8](repeating: 0, count: 65536)
         while true {
             guard isAllowed() else { throw Failure.accessChanged }
@@ -463,6 +664,9 @@ public final class LocalMessageRestoreStage {
                 if errno == EINTR { continue }
                 throw Failure.storage
             }
+            let (newTotal, overflow) = total.addingReportingOverflow(Int64(count))
+            guard !overflow, newTotal <= maximumBytes else { throw Failure.capacity }
+            total = newTotal
             var offset = 0
             while offset < count {
                 let written = buffer.withUnsafeBytes { write(target, $0.baseAddress!.advanced(by: offset), count - offset) }
@@ -480,6 +684,44 @@ public final class LocalMessageRestoreStage {
         var info = stat()
         guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_size > 0, info.st_size <= 8 * 1024 * 1024 * 1024 else { throw Failure.invalidSource }
         return .init(device: UInt64(bitPattern: Int64(info.st_dev)), inode: UInt64(info.st_ino), size: Int64(info.st_size), modifiedSeconds: Int64(info.st_mtimespec.tv_sec), modifiedNanoseconds: Int64(info.st_mtimespec.tv_nsec), changedSeconds: Int64(info.st_ctimespec.tv_sec), changedNanoseconds: Int64(info.st_ctimespec.tv_nsec))
+    }
+
+    private func withStageLock<T>(_ body: () throws -> T) throws -> T {
+        guard lifecycleLock >= 0, db != nil else { throw Failure.storage }
+        return try body()
+    }
+
+    private static func acquireLock(in directory: URL) throws -> Int32 {
+        let lock = open(directory.appendingPathComponent("stage.lock").path, O_RDWR | O_CREAT | O_NOFOLLOW, S_IRUSR | S_IWUSR)
+        guard lock >= 0 else { throw Failure.storage }
+        var info = stat()
+        guard fstat(lock, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { close(lock); throw Failure.storage }
+        guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { close(lock); throw Failure.busy }
+        return lock
+    }
+
+    private func reloadState() throws {
+        let query = try prepare("select account, identity, next_offset, cursor_state, complete, selected, other_accounts, cancelled from stage_state")
+        defer { sqlite3_finalize(query) }
+        guard sqlite3_step(query) == SQLITE_ROW, sqlite3_column_int64(query, 0) == account,
+              let blob = sqlite3_column_blob(query, 1) else { throw Failure.storage }
+        let blobCount = Int(sqlite3_column_bytes(query, 1))
+        guard blobCount > 0, blobCount <= 4096,
+              let savedIdentity = try? JSONDecoder().decode(SourceIdentity.self, from: Data(bytes: blob, count: blobCount)),
+              savedIdentity == sourceIdentity, let state = CursorState(rawValue: sqlite3_column_int(query, 3)) else { throw Failure.storage }
+        let offset = sqlite3_column_int64(query, 2)
+        let completeValue = sqlite3_column_int(query, 4)
+        let selected = sqlite3_column_int64(query, 5)
+        let other = sqlite3_column_int64(query, 6)
+        guard sqlite3_column_int(query, 7) == 0 else { throw Failure.cancelled }
+        guard (completeValue == 0 || completeValue == 1), offset >= 0, offset <= sourceIdentity.size,
+              (completeValue == 1) == (offset == sourceIdentity.size), completeValue == 0 || state == .trailing,
+              selected >= 0, other >= 0 else { throw Failure.storage }
+        nextOffset = offset
+        cursorState = state
+        complete = completeValue == 1
+        self.selected = selected
+        otherAccounts = other
     }
 
     private static func valid(_ record: MessageSavingRecord) -> Bool {

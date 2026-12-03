@@ -37,7 +37,7 @@ if mode == "before" {
 if mode == "before" {
     let checkpoint = try deleted.restoreCheckpoint(account: 1, edits: edits)
     var peers = 0
-    _ = try deleted.applyRestore(stage: stage, checkpoint: checkpoint, mode: .replace, edits: edits, gate: LocalMessageRestoreAccessGate(), isPeerAllowed: { _ in
+    _ = try deleted.applyRestoreRetainingStage(stage: stage, checkpoint: checkpoint, mode: .replace, edits: edits, gate: LocalMessageRestoreAccessGate(), isPeerAllowed: { _ in
         peers += 1
         if peers == 3 { _exit(42) }
         return true
@@ -48,7 +48,7 @@ if mode == "before" {
     try check(edits.edits(account: 1, peer: 1, namespace: 0, message: 1).map(\.id) == ["before-edit"])
     try check(!(try deleted.wasRestoreApplied(session: stage.directory.lastPathComponent, account: 1).get()))
     let checkpoint = try deleted.restoreCheckpoint(account: 1, edits: edits)
-    try check(try deleted.applyRestore(stage: stage, checkpoint: checkpoint, mode: .replace, edits: edits, gate: LocalMessageRestoreAccessGate(), isPeerAllowed: { _ in true }, isAllowed: { true }) == .applied)
+    try check(try deleted.applyRestoreRetainingStage(stage: stage, checkpoint: checkpoint, mode: .replace, edits: edits, gate: LocalMessageRestoreAccessGate(), isPeerAllowed: { _ in true }, isAllowed: { true }) == .applied)
     _exit(43)
 } else {
     try check(try deleted.records(account: 1, peer: 1).get().map(\.id) == ["after-deleted"])
