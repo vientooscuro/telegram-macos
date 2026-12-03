@@ -56,3 +56,31 @@ public func withArchivePeerAccess(context: any AccountContextProtocol, peerId: P
         open()
     }
 }
+
+public extension AppAction where Input == (PeerId, () -> Bool, () -> Void), Output == Void {
+    static var archiveLockOpenGuardedPeer: Self { .init("archiveLock.openGuardedPeer") }
+}
+
+public func withGuardedArchivePeerAccess(context: any AccountContextProtocol, peerId: PeerId, canNavigate: @escaping () -> Bool, open: @escaping () -> Void) {
+    guard canNavigate() else { return }
+    _ = AppActions.perform(.archiveLockOpenGuardedPeer, context, (peerId, canNavigate, open))
+}
+
+public enum ScopedArchivePeerPolicy {
+    public static func allowsBookmark(status: ArchiveLockSession.Status, expectedGeneration: UInt64, currentGeneration: UInt64) -> Bool {
+        return expectedGeneration == currentGeneration && (status == .disabled || status == .unlocked)
+    }
+
+    public static func allowsRecent(status: ArchiveLockSession.Status, archived: Bool) -> Bool {
+        return status == .disabled || !archived
+    }
+}
+
+public extension AppAction where Input == (PeerId, UInt64, () -> Bool, () -> Void), Output == Void {
+    static var archiveLockOpenBookmarkPeer: Self { .init("archiveLock.openBookmarkPeer") }
+}
+
+public func withBookmarkArchivePeerAccess(context: any AccountContextProtocol, peerId: PeerId, generation: UInt64, canNavigate: @escaping () -> Bool, open: @escaping () -> Void) {
+    guard canNavigate() else { return }
+    _ = AppActions.perform(.archiveLockOpenBookmarkPeer, context, (peerId, generation, canNavigate, open))
+}

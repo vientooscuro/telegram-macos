@@ -62,9 +62,29 @@ func navigateToChat(navigation: NavigationViewController?, context: AccountConte
     navigateToChat(navigation: navigation, context: context, chatLocation: chatLocation, mode: mode, focusTarget: focusTarget, initialAction: initialAction, chatLocationContextHolder: chatLocationContextHolder, additional: additional, animated: animated, navigationStyle: navigationStyle, callback: callback, analyticsContext: nil, newsRecommendationVisit: newsRecommendationVisit, instantSelection: instantSelection)
 }
 
-func navigateToChat(navigation: NavigationViewController?, context: AccountContext, chatLocation:ChatLocation, mode: ChatMode = .history, focusTarget:ChatFocusTarget? = nil, initialAction: ChatInitialAction? = nil, chatLocationContextHolder: Atomic<ChatLocationContextHolder?>? = nil, additional: Bool = false, animated: Bool = true, navigationStyle: ViewControllerStyle? = nil, callback:@escaping(ChatController)->Void = { _ in }, analyticsContext inheritedAnalyticsContext: AnalyticsContext?, newsRecommendationVisit: NewsRecommendationVisit? = nil, instantSelection: Bool = false) {
-        
+func navigateToChat(navigation: NavigationViewController?, context: AccountContext, chatLocation:ChatLocation, mode: ChatMode = .history, focusTarget:ChatFocusTarget? = nil, initialAction: ChatInitialAction? = nil, chatLocationContextHolder: Atomic<ChatLocationContextHolder?>? = nil, additional: Bool = false, animated: Bool = true, navigationStyle: ViewControllerStyle? = nil, callback:@escaping(ChatController)->Void = { _ in }, analyticsContext inheritedAnalyticsContext: AnalyticsContext?, newsRecommendationVisit: NewsRecommendationVisit? = nil, instantSelection: Bool = false, canNavigate: @escaping () -> Bool = { true }, dismissConsentOnDenial: Bool = false, navigationValidity: Signal<Bool, NoError>? = nil) {
+    guard canNavigate() else { return }
     let context = appDelegate?.supportAccountContextValue?.getExternalContext(peerId: chatLocation.peerId, accountId: context.account.id) ?? context
+    var bookmarkArchiveGeneration: UInt64?
+    let effectiveNavigationValidity: Signal<Bool, NoError>?
+    if let navigationValidity {
+        effectiveNavigationValidity = navigationValidity
+    } else if dismissConsentOnDenial {
+        guard let archive = AppActions.perform(.archiveLockSession, context) else { return }
+        bookmarkArchiveGeneration = archive.state.generation
+        let locked = ChatUIHooks.shared.appIsLocked() ?? .single(true)
+        let visible = HiddenChatsContext.context(for: context.account).visibilityWhenLoaded
+        let key = PreferencesKeys.appConfiguration
+        let frozen = context.account.postbox.preferencesView(keys: [key]) |> map { view in
+            let configuration = view.values[key]?.get(AppConfiguration.self) ?? .defaultValue
+            return configuration.getGeneralValue("freeze_since_date", orElse: 0) != 0
+        } |> distinctUntilChanged
+        effectiveNavigationValidity = combineLatest(archive.changes, locked, context.sharedContext.activeAccounts, visible, FastSettings.messageBookmarksChanged, frozen)
+        |> map { _, _, _, _, _, _ in canNavigate() }
+        |> distinctUntilChanged
+    } else {
+        effectiveNavigationValidity = nil
+    }
     
     let analyticsContext = inheritedAnalyticsContext.map {
         Analytics.shared.captureContext(engine: context.engine, peerId: chatLocation.peerId, inherited: $0)
@@ -79,7 +99,7 @@ func navigateToChat(navigation: NavigationViewController?, context: AccountConte
         
         let delivery = analyticsContext?.beginPresentation()
         defer { delivery?.end() }
-        guard let navigation else { return }
+        guard canNavigate(), let navigation else { return }
         let current = navigation.controller as? ChatController
         
         if current?.chatLocation == location, additional, current?.mode == .history || current?.mode.threadMode != nil {
@@ -107,13 +127,14 @@ func navigateToChat(navigation: NavigationViewController?, context: AccountConte
     if let analyticsContext { signal = analyticsContext.preservingPresentation(signal) }
     
     _ = signal.start(next: { peer in
-        
+        guard canNavigate() else { return }
         let checkNext: (Peer) -> Void = { _ in
+            guard canNavigate() else { return }
             let showChat = { open(chatLocation, initialAction, mode) }
             if (navigation?.controller as? ChatController)?.chatLocation.peerId == chatLocation.peerId {
                 showChat()
             } else {
-                confirmLockdownChat(context: context, peerId: chatLocation.peerId, open: showChat)
+                confirmLockdownChat(context: context, peerId: chatLocation.peerId, canNavigate: canNavigate, navigationValidity: effectiveNavigationValidity, bookmarkArchiveGeneration: bookmarkArchiveGeneration, open: showChat)
             }
         }
         
@@ -132,7 +153,22 @@ func navigateToChat(navigation: NavigationViewController?, context: AccountConte
                     if need_verification {
                         guard let modal = LoomScreens.modal("account.verifyage", context: context, state: ["country": .string(context.appConfiguration.getStringValue("verify_age_country", orElse: ""))]) else { return }
                         let controller = chatNavigationChild(analyticsContext: analyticsContext) { modal }
-                        showModal(with: controller, for: context.window)
+                        if let navigationValidity = effectiveNavigationValidity {
+                            let lifecycle = MetaDisposable()
+                            let previous = controller.onDeinit
+                            controller.onDeinit = {
+                                lifecycle.dispose()
+                                previous?()
+                            }
+                            showModal(with: controller, for: context.window)
+                            lifecycle.set((navigationValidity |> deliverOnMainQueue).start(next: { [weak controller] valid in
+                                if !valid || !canNavigate() {
+                                    if let modal = controller as? LoomModalController { modal.closeDirectly() } else { controller?.close() }
+                                }
+                            }))
+                        } else {
+                            showModal(with: controller, for: context.window)
+                        }
                         return
                     }
                 }
@@ -140,18 +176,41 @@ func navigateToChat(navigation: NavigationViewController?, context: AccountConte
                     checkNext(peer)
                 } else {
                     let consent = ChatNavigationConsent(analyticsContext: analyticsContext)
-                    verifyAlert(for: context.window, header: L.chat.sensitiveContent, information: L.chat.sensitiveContentConfirm, ok: L.chat.sensitiveContentConfirmOk, option: context.contentConfig.canAdjustSensitiveContent ? L.chat.sensitiveContentConfirmThird : nil, optionIsSelected: false, successHandler: { result in
+                    let handleResult: (Bool) -> Void = { enableSensitiveContent in
                         consent.resolve {
-                            if result == .thrid {
+                            guard canNavigate() else { return }
+                            if enableSensitiveContent {
                                 let _ = updateRemoteContentSettingsConfiguration(postbox: context.account.postbox, network: context.account.network, sensitiveContentEnabled: true).start()
                             }
                             checkNext(peer)
                         }
-                    }, cancelHandler: {
-                        consent.resolve {}
-                    }, onDeinit: {
-                        consent.dismissed()
-                    })
+                    }
+                    if dismissConsentOnDenial || effectiveNavigationValidity != nil {
+                        let lifecycle = MetaDisposable()
+                        let options: [ModalAlertData.Option] = context.contentConfig.canAdjustSensitiveContent ? [.init(string: L.chat.sensitiveContentConfirmThird, isSelected: false)] : []
+                        let data = ModalAlertData(title: L.chat.sensitiveContent, info: L.chat.sensitiveContentConfirm, ok: L.chat.sensitiveContentConfirmOk, options: options, mode: .confirm(text: L.alert.cancel, isThird: false))
+                        let dismiss = showDismissableModalAlert(for: context.window, data: data, completion: { result in
+                            handleResult(result.selected[0] == true)
+                        }, cancel: {
+                            consent.resolve {}
+                        }, onDeinit: {
+                            lifecycle.dispose()
+                            consent.dismissed()
+                        })
+                        if let navigationValidity = effectiveNavigationValidity {
+                            lifecycle.set((navigationValidity |> deliverOnMainQueue).start(next: { valid in
+                                if !valid || !canNavigate() { dismiss() }
+                            }))
+                        }
+                    } else {
+                        verifyAlert(for: context.window, header: L.chat.sensitiveContent, information: L.chat.sensitiveContentConfirm, ok: L.chat.sensitiveContentConfirmOk, option: context.contentConfig.canAdjustSensitiveContent ? L.chat.sensitiveContentConfirmThird : nil, optionIsSelected: false, successHandler: { result in
+                            handleResult(result == .thrid)
+                        }, cancelHandler: {
+                            consent.resolve {}
+                        }, onDeinit: {
+                            consent.dismissed()
+                        })
+                    }
                 }
             } else {
                 checkNext(peer)

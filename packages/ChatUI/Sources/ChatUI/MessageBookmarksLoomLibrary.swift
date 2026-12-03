@@ -18,24 +18,30 @@ enum MessageBookmarksLoomLibrary {
     }
 
     static func open(context: any AccountContextProtocol, editing messageId: MessageId? = nil) {
-        guard canAccess(context, peerId: messageId?.peerId) else { return }
-        let native: [String: Any] = messageId.map { ["messageId": $0] } ?? [:]
+        guard let archive = AppActions.perform(.archiveLockSession, context) else { return }
+        let generation = archive.state.generation
+        guard canAccess(context, peerId: messageId?.peerId, generation: generation) else { return }
+        let scope = BookmarkAccessScope(context: context)
+        var native: [String: Any] = ["archiveGeneration": generation, "accessScope": scope]
+        if let messageId { native["messageId"] = messageId }
         LoomScreens.open("chat.bookmarks", context: context, native: native, presentation: .modal, onResult: { value in
-            guard let rowId = value.asString else { return }
-            navigate(rowId, context: context)
+            guard let encoded = value.asString, let token = BookmarkNavigationToken(encoded), scope.permits(token.access) else { return }
+            navigate(token.rowId, context: context, scope: scope, accessToken: token.access, generation: token.archiveGeneration)
         })
     }
 
-    static func make(context: any AccountContextProtocol, editing messageId: MessageId?) -> LoomLibraries {
-        let session = Session(context: context, editing: messageId)
+    static func make(context: any AccountContextProtocol, editing messageId: MessageId?, initialGeneration: UInt64?, scope: BookmarkAccessScope?) -> LoomLibraries {
+        let session = Session(context: context, editing: messageId, initialGeneration: initialGeneration, scope: scope ?? BookmarkAccessScope(context: context))
         let libraries = LoomLibraries([LoomTelegramLibraries.messageBookmarks])
         libraries.implementSource("messageBookmarks.state") { _, _, update in session.observe(update) }
         libraries.implementAction("messageBookmarks.edit") { args, _ in
             if let id = args.first?.asString { session.edit(id) }
         }
-        libraries.implementAction("messageBookmarks.cancel") { _, _ in session.cancel() }
+        libraries.implementAction("messageBookmarks.cancel") { args, _ in
+            if let token = args.first?.asString { session.cancel(token) }
+        }
         libraries.implementAction("messageBookmarks.save") { args, _ in
-            if let tags = args.first?.asString { session.save(tags) }
+            if args.count >= 2, let tags = args[0].asString, let token = args[1].asString { session.save(tags, token: token) }
         }
         libraries.implementAction("messageBookmarks.remove") { args, _ in
             if let id = args.first?.asString { session.remove(id) }
@@ -43,8 +49,14 @@ enum MessageBookmarksLoomLibrary {
         return libraries
     }
 
-    private static func canAccess(_ context: any AccountContextProtocol, peerId: PeerId? = nil) -> Bool {
-        guard FastSettings.messageBookmarks, context.isCurrent, !context.isFrozen,
+    private static func archiveAccess(_ session: ArchiveLockSession, accountId: AccountRecordId, generation: UInt64? = nil) -> Bool {
+        return BookmarkArchiveAccess.allows(session.state, accountId: accountId, generation: generation)
+    }
+
+    private static func canAccess(_ context: any AccountContextProtocol, peerId: PeerId? = nil, generation: UInt64? = nil) -> Bool {
+        guard let archive = AppActions.perform(.archiveLockSession, context),
+              archiveAccess(archive, accountId: context.account.id, generation: generation),
+              FastSettings.messageBookmarks, context.isCurrent, !context.isFrozen,
               ChatUIHooks.shared.appIsLockedValue() == false,
               let visibility = HiddenChatsContext.context(for: context.account).currentIfLoaded else { return false }
         return peerId.map(visibility.isVisible) ?? true
@@ -66,18 +78,23 @@ enum MessageBookmarksLoomLibrary {
         return .init(chatTitle: peer?.displayTitle ?? "", text: text.isEmpty ? message.text : text, messageDate: message.timestamp)
     }
 
-    private static func navigate(_ rowId: String, context: any AccountContextProtocol) {
-        guard canAccess(context) else { return }
+    private static func navigate(_ rowId: String, context: any AccountContextProtocol, scope: BookmarkAccessScope, accessToken: UInt64, generation: UInt64) {
+        guard let archive = AppActions.perform(.archiveLockSession, context), scope.permits(accessToken),
+              canAccess(context, generation: generation) else { return }
         let signal = context.account.postbox.transaction { transaction -> (LocalMessageBookmark, TelegramChannelFlags)? in
-            guard let bookmark = transaction.getPreferencesEntry(key: key)?.get(LocalMessageBookmarks.self)?.items.first(where: { $0.id.rowId == rowId }),
+            guard scope.permits(accessToken), archiveAccess(archive, accountId: context.account.id, generation: generation),
+                  let bookmark = transaction.getPreferencesEntry(key: key)?.get(LocalMessageBookmarks.self)?.items.first(where: { $0.id.rowId == rowId }),
                   let peer = transaction.getPeer(bookmark.id.message.peerId) else { return nil }
             return (bookmark, (peer as? TelegramChannel)?.flags ?? [])
         }
         _ = (signal |> deliverOnMainQueue).startStandalone(next: { result in
-            guard let (bookmark, flags) = result, canAccess(context, peerId: bookmark.id.message.peerId) else { return }
+            guard let (bookmark, flags) = result, scope.permits(accessToken), canAccess(context, peerId: bookmark.id.message.peerId, generation: generation) else { return }
             let messageId = bookmark.id.message
             if flags.contains(.isForum), let threadId = bookmark.threadId {
-                _ = ChatHistoryUIHooks.shared.openTopic(threadId, messageId.peerId, context, messageId).startStandalone()
+                guard let openTopic = ChatHistoryUIHooks.shared.openTopicAuthorized else { return }
+                _ = openTopic(threadId, messageId.peerId, context, messageId, {
+                    scope.permits(accessToken) && canAccess(context, peerId: messageId.peerId, generation: generation)
+                }).startStandalone()
             } else {
                 let location: ChatLocation
                 if flags.contains(.isMonoforum), let threadId = bookmark.threadId {
@@ -85,7 +102,9 @@ enum MessageBookmarksLoomLibrary {
                 } else {
                     location = .peer(messageId.peerId)
                 }
-                ChatUIHooks.shared.navigateToChatWithFocus(nil, context, location, ChatFocusTarget(messageId: messageId), nil)
+                ChatHistoryUIHooks.shared.navigateToChatAuthorized?(context, location, ChatFocusTarget(messageId: messageId), {
+                    scope.permits(accessToken) && canAccess(context, peerId: messageId.peerId, generation: generation)
+                })
             }
         })
     }
@@ -95,10 +114,10 @@ enum MessageBookmarksLoomLibrary {
         let tags: [String]
         let snapshot: LocalMessageBookmark.Snapshot?
 
-        var value: Value {
+        func value(accessToken: UInt64, generation: UInt64) -> Value {
             let date = snapshot.map { DateSelectorUtil.chatFullDateFormatter.string(from: Date(timeIntervalSince1970: TimeInterval($0.messageDate))) } ?? ""
             return .record([
-                "id": .string(id.rowId), "title": .string(snapshot?.chatTitle ?? ""), "preview": .string(snapshot?.snippet ?? ""),
+                "id": .string(id.rowId), "navigation": .string(BookmarkNavigationToken(rowId: id.rowId, access: accessToken, archiveGeneration: generation).value), "title": .string(snapshot?.chatTitle ?? ""), "preview": .string(snapshot?.snippet ?? ""),
                 "date": .string(date), "tags": .list(tags.map(Value.string)), "tagLine": .string(tags.joined(separator: ", ")),
                 "available": .bool(snapshot != nil),
             ])
@@ -110,37 +129,59 @@ enum MessageBookmarksLoomLibrary {
 
         private let context: any AccountContextProtocol
         private let initialTarget: LocalMessageBookmark.ID?
+        private var initialGeneration: UInt64?
         private let state = ValuePromise<Value>(Session.unavailable, ignoreRepeated: true)
+        private let scope: BookmarkAccessScope
+        private var visibleToken: UInt64?
+        private var visibleGeneration: UInt64?
+        private let initialAccessToken = Atomic<UInt64?>(value: nil)
         private var editing: LocalMessageBookmark.ID?
+        private var editingToken: BookmarkEditorToken?
+        private let editorRevision = Atomic<UInt64>(value: 0)
         private var triedInitialTarget = false
         private var rows: [Row] = []
         private var isReady = false
         private var writeInFlight = false
 
-        init(context: any AccountContextProtocol, editing target: MessageId?) {
+        init(context: any AccountContextProtocol, editing target: MessageId?, initialGeneration: UInt64?, scope: BookmarkAccessScope) {
             self.context = context
             self.initialTarget = target.map(LocalMessageBookmark.ID.init)
+            self.initialGeneration = initialGeneration
+            self.scope = scope
         }
 
         func observe(_ update: @escaping (Value) -> Void) -> () -> Void {
             let updates = state.get().start(next: update)
             let postbox = context.account.postbox
-            let visibility = HiddenChatsContext.context(for: context.account).currentWhenLoaded
+            let hidden = HiddenChatsContext.context(for: context.account)
+            let visibility = hidden.visibilityWhenLoaded
             let locked = ChatUIHooks.shared.appIsLocked() ?? .single(true)
             let selectedAccount = context.sharedContext.activeAccounts |> map { $0.primary?.id } |> distinctUntilChanged
-            let access = combineLatest(visibility, locked, selectedAccount, FastSettings.messageBookmarksChanged)
+            let archive = AppActions.perform(.archiveLockSession, context)
+            let archiveChanges: Signal<ArchiveLockSession.State?, NoError> = archive.map { $0.changes |> map(Optional.some) } ?? .single(nil)
+            let scope = self.scope
+            let frozen = BookmarkAccessScope.frozenStatus(context: context)
+            let access = combineLatest(visibility, locked, selectedAccount, FastSettings.messageBookmarksChanged, archiveChanges, frozen)
             let items = postbox.preferencesView(keys: [key])
             |> map { $0.values[key]?.get(LocalMessageBookmarks.self)?.items ?? [] }
             |> distinctUntilChanged
+            let initialAccessToken = self.initialAccessToken
             let content = combineLatest(access, items)
-            |> mapToSignal { [context, initialTarget] access, items -> Signal<(rows: [Row], initialMessage: Message?)?, NoError> in
-                let (visibility, locked, selectedAccount, enabled) = access
-                guard enabled, !locked, selectedAccount == context.account.id else { return .single(nil) }
+            |> mapToSignal { [context, initialTarget] access, items -> Signal<(rows: [Row], initialMessage: Message?, generation: UInt64, accessToken: UInt64)?, NoError> in
+                let (visibility, locked, selectedAccount, enabled, archiveState, frozen) = access
+                guard enabled, !locked, !frozen, selectedAccount == context.account.id, let archiveState else { return .single(nil) }
+                switch archiveState.status(context.account.id) {
+                case .disabled, .unlocked: break
+                case .unavailable, .locked: return .single(nil)
+                }
+                guard let accessToken = scope.token() else { return .single(nil) }
+                _ = initialAccessToken.modify { $0 ?? accessToken }
+                let generation = archiveState.generation
                 let visible = items.filter { visibility.isVisible($0.id.message.peerId) }
                 var ids = Set(visible.lazy.filter { $0.snapshot == nil }.map { $0.id.message })
                 if let target = initialTarget?.message, visibility.isVisible(target.peerId) { ids.insert(target) }
                 if ids.isEmpty {
-                    return .single((visible.map { Row(id: $0.id, tags: $0.tags, snapshot: $0.snapshot) }, nil))
+                    return .single((visible.map { Row(id: $0.id, tags: $0.tags, snapshot: $0.snapshot) }, nil, generation, accessToken))
                 }
                 let messagesKey = PostboxViewKey.messages(ids)
                 let peers = Set(ids.map(\.peerId)).map { PostboxViewKey.peer(peerId: $0, components: [.cachedData]) }
@@ -159,103 +200,170 @@ enum MessageBookmarksLoomLibrary {
                         }
                         return Row(id: bookmark.id, tags: bookmark.tags, snapshot: recorded)
                     }
-                    return (rows, initialTarget.flatMap { eligibleMessage($0.message) })
+                    return (rows, initialTarget.flatMap { eligibleMessage($0.message) }, generation, accessToken)
                 }
             }
             let subscription = (content |> deliverOnMainQueue).start(next: { [weak self] result in
                 guard let self else { return }
-                self.isReady = result != nil && canAccess(context)
+                self.isReady = result.map { value in
+                    scope.permits(value.accessToken) && canAccess(context, generation: value.generation)
+                } ?? false
                 let visibility = HiddenChatsContext.context(for: context.account).currentIfLoaded
                 self.rows = self.isReady ? result?.rows.filter { visibility?.isVisible($0.id.message.peerId) == true } ?? [] : []
+                self.visibleToken = self.isReady ? result?.accessToken : nil
+                self.visibleGeneration = self.isReady ? result?.generation : nil
                 if self.isReady {
+                    if self.initialGeneration == nil { self.initialGeneration = result?.generation }
+                    if let initialGeneration = self.initialGeneration, result?.generation != initialGeneration {
+                        self.triedInitialTarget = true
+                    }
+                    if let initialToken = initialAccessToken.with({ $0 }), result?.accessToken != initialToken {
+                        self.triedInitialTarget = true
+                    }
                     if !self.triedInitialTarget, let initialMessage = result?.initialMessage, visibility?.isVisible(initialMessage.id.peerId) == true {
                         self.editing = self.initialTarget
+                        if let id = self.initialTarget, let result {
+                            let navigation = BookmarkNavigationToken(rowId: id.rowId, access: result.accessToken, archiveGeneration: result.generation)
+                            self.openEditor(id, token: navigation)
+                        }
                     }
                     if let id = self.editing,
-                       visibility?.isVisible(id.message.peerId) != true || (!self.rows.contains(where: { $0.id == id }) && result?.initialMessage?.id != id.message) {
-                        self.editing = nil
+                       visibility?.isVisible(id.message.peerId) != true || (!self.rows.contains(where: { $0.id == id }) && result?.initialMessage?.id != id.message) || self.editingToken.map({ !scope.permits($0.navigation.access) || $0.navigation.archiveGeneration != result?.generation }) != false {
+                        self.closeEditor()
                     }
                 } else {
-                    self.editing = nil
+                    self.closeEditor()
                 }
-                self.triedInitialTarget = true
+                if self.isReady { self.triedInitialTarget = true }
                 self.publish()
             })
             return { updates.dispose(); subscription.dispose() }
         }
 
-        func edit(_ rowId: String) {
-            guard let row = rows.first(where: { $0.id.rowId == rowId }),
-                  canAccess(context, peerId: row.id.message.peerId) else { return }
-            editing = row.id
+        private func valid(_ token: BookmarkNavigationToken, peerId: PeerId) -> Bool {
+            guard let archive = AppActions.perform(.archiveLockSession, context) else { return false }
+            return token.isCurrent(rowId: token.rowId, archiveGeneration: archive.state.generation, permits: scope.permits)
+                && canAccess(context, peerId: peerId, generation: token.archiveGeneration)
+        }
+
+        func edit(_ encoded: String) {
+            guard let token = BookmarkNavigationToken(encoded),
+                  let row = rows.first(where: { $0.id.rowId == token.rowId }),
+                  valid(token, peerId: row.id.message.peerId) else { return }
+            openEditor(row.id, token: token)
             publish()
         }
 
-        func cancel() {
+        private func openEditor(_ id: LocalMessageBookmark.ID, token: BookmarkNavigationToken) {
+            let revision = editorRevision.modify { $0 &+ 1 }
+            editing = id
+            editingToken = BookmarkEditorToken(navigation: token, revision: revision)
+        }
+
+        private func closeEditor() {
+            _ = editorRevision.modify { $0 &+ 1 }
             editing = nil
+            editingToken = nil
+        }
+
+        func cancel(_ encoded: String) {
+            guard let token = BookmarkEditorToken(encoded), token == editingToken,
+                  let id = editing, valid(token.navigation, peerId: id.message.peerId) else { return }
+            closeEditor()
             publish()
         }
 
-        func save(_ tags: String) {
-            guard let id = editing else { return }
+        func save(_ tags: String, token encoded: String) {
+            guard let token = BookmarkEditorToken(encoded), token == editingToken,
+                  let id = editing, token.navigation.rowId == id.rowId, valid(token.navigation, peerId: id.message.peerId) else { return }
             let tags = LocalMessageBookmarks.tags(in: tags)
             let refreshSnapshot = id == initialTarget
-            update(id) { transaction, bookmarks in
+            update(id, token: token.navigation, editor: token) { transaction, bookmarks in
                 let existing = bookmarks.items.first { $0.id == id }
                 if let existing, !refreshSnapshot, existing.snapshot != nil {
-                    bookmarks.upsert(.init(id: id, threadId: existing.threadId, tags: tags))
-                    return true
+                    return bookmarks.upsert(.init(id: id, threadId: existing.threadId, tags: tags))
                 }
                 let peerId = id.message.peerId
-                let peer = transaction.getPeer(peerId)
-                guard let message = transaction.getMessage(id.message),
+                guard let peer = transaction.getPeer(peerId),
+                      let message = transaction.getMessage(id.message),
                       isEligible(message, peer: peer, cachedData: transaction.getPeerCachedData(peerId: peerId)) else {
                     guard let existing else { return false }
-                    bookmarks.upsert(.init(id: id, threadId: existing.threadId, tags: tags))
-                    return true
+                    return bookmarks.upsert(.init(id: id, threadId: existing.threadId, tags: tags))
                 }
-                bookmarks.upsert(.init(id: id, threadId: message.threadId, tags: tags, snapshot: snapshot(for: message, peer: peer)))
-                return true
+                return bookmarks.upsert(.init(id: id, threadId: message.threadId, tags: tags, snapshot: snapshot(for: message, peer: peer)))
             }
         }
 
-        func remove(_ rowId: String) {
-            guard let row = rows.first(where: { $0.id.rowId == rowId }) else { return }
-            update(row.id) { _, bookmarks in
+        func remove(_ encoded: String) {
+            guard let token = BookmarkNavigationToken(encoded),
+                  let row = rows.first(where: { $0.id.rowId == token.rowId }),
+                  valid(token, peerId: row.id.message.peerId) else { return }
+            update(row.id, token: token) { _, bookmarks in
                 bookmarks.remove(row.id)
                 return true
             }
         }
 
-        private func update(_ id: LocalMessageBookmark.ID, _ change: @escaping (Transaction, inout LocalMessageBookmarks) -> Bool) {
-            guard !writeInFlight, canAccess(context, peerId: id.message.peerId) else { return }
+        private func update(_ id: LocalMessageBookmark.ID, token: BookmarkNavigationToken, editor: BookmarkEditorToken? = nil, _ change: @escaping (Transaction, inout LocalMessageBookmarks) -> Bool) {
+            guard !writeInFlight, let archive = AppActions.perform(.archiveLockSession, context) else { return }
+            let generation = token.archiveGeneration
+            let accessToken = token.access
+            guard token.rowId == id.rowId, valid(token, peerId: id.message.peerId) else { return }
             writeInFlight = true
             let visibility = HiddenChatsContext.context(for: context.account)
+            let scope = self.scope
+            let editorRevision = self.editorRevision
             let signal = context.account.postbox.transaction { transaction -> Bool in
-                guard FastSettings.messageBookmarks, visibility.currentIfLoaded?.isVisible(id.message.peerId) == true else { return false }
+                guard editor.map({ value in editorRevision.with { $0 == value.revision } }) ?? true,
+                      scope.permits(accessToken), !context.isFrozen, FastSettings.messageBookmarks, archiveAccess(archive, accountId: context.account.id, generation: generation),
+                      visibility.currentIfLoaded?.isVisible(id.message.peerId) == true else { return false }
                 let entry = transaction.getPreferencesEntry(key: key)
                 let stored = entry?.get(LocalMessageBookmarks.self)
                 guard entry == nil || stored != nil else { return false }
+                let iosSource = entry?.get(ForkMessageBookmarks.self)
+                let isIOS = entry == nil || iosSource.flatMap { PreferencesEntry($0) }?.data == entry?.data
+                if let entry, let stored {
+                    let macData = PreferencesEntry(stored)?.data
+                    guard isIOS || macData == entry.data else { return false }
+                }
                 var bookmarks = stored ?? LocalMessageBookmarks()
-                guard change(transaction, &bookmarks) else { return false }
-                transaction.updatePreferencesEntry(key: key) { _ in PreferencesEntry(bookmarks) }
+                if isIOS { bookmarks.preferIOSForEmpty() }
+                guard change(transaction, &bookmarks), editor.map({ value in editorRevision.with { $0 == value.revision } }) ?? true,
+                      scope.permits(accessToken), !context.isFrozen,
+                      archiveAccess(archive, accountId: context.account.id, generation: generation) else { return false }
+                let replacement: PreferencesEntry?
+                if isIOS {
+                    guard let ios = ForkMessageBookmarks(bookmarks) else { return false }
+                    replacement = PreferencesEntry(ios)
+                } else {
+                    replacement = PreferencesEntry(bookmarks)
+                }
+                guard let replacement else { return false }
+                transaction.updatePreferencesEntry(key: key) { _ in replacement }
                 return true
             }
             _ = (signal |> deliverOnMainQueue).startStandalone(next: { [weak self] didChange in
                 guard let self else { return }
                 self.writeInFlight = false
-                if didChange, self.editing == id { self.cancel() }
+                if didChange, scope.permits(accessToken), canAccess(context, peerId: id.message.peerId, generation: generation), self.editing == id, self.editingToken == editor {
+                    self.closeEditor()
+                    self.publish()
+                }
             })
         }
 
         private func publish() {
-            guard isReady else { state.set(Self.unavailable); return }
+            guard isReady, let accessToken = visibleToken, let generation = visibleGeneration,
+                  scope.permits(accessToken), canAccess(context, generation: generation) else { state.set(Self.unavailable); return }
             let tags = Set(rows.flatMap(\.tags)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-            let editor: Value = editing.map { id in
+            let editor: Value
+            if let id = editing, let token = editingToken, valid(token.navigation, peerId: id.message.peerId) {
                 let row = rows.first { $0.id == id }
-                return .record(["id": .string(id.rowId), "tags": .string(row?.tags.joined(separator: ", ") ?? ""), "existing": .bool(row != nil)])
-            } ?? .null
-            state.set(.record(["ready": .bool(true), "rows": .list(rows.map(\.value)), "tags": .list(tags.map(Value.string)), "editor": editor]))
+                editor = .record(["id": .string(id.rowId), "token": .string(token.value), "tags": .string(row?.tags.joined(separator: ", ") ?? ""), "existing": .bool(row != nil)])
+            } else {
+                editor = .null
+            }
+            state.set(.record(["ready": .bool(true), "rows": .list(rows.map { $0.value(accessToken: accessToken, generation: generation) }), "tags": .list(tags.map(Value.string)), "editor": editor]))
         }
     }
 }

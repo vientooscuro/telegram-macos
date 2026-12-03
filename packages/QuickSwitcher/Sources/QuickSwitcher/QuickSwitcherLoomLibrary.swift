@@ -22,8 +22,8 @@ enum QuickSwitcherLoomLibrary {
         enum Kind {
             case header(String)
             case peer(account: Account, peer: Peer, target: PeerId, secret: Bool, separator: Bool, saved: Bool)
-            case recent(account: Account, row: RecentChatHistoryStore.Row)
-            case clearRecentChats
+            case recent(account: Account, row: RecentChatHistoryStore.Row, access: RecentChatsAccess)
+            case clearRecentChats(access: RecentChatsAccess)
             case addAccount
             case empty
         }
@@ -39,6 +39,8 @@ enum QuickSwitcherLoomLibrary {
     }
 
     static func make(context: any AccountContextProtocol, source: QuickSwitcherSource) -> (libraries: LoomLibraries, images: QuickSwitcherImages) {
+        let hidden = HiddenChatsContext.context(for: context.account)
+        let recentScope = RecentChatsAccessScope(context: context, visibility: hidden.visibilityWhenLoaded, permitsVisibility: { !$0.isPrivate })
         let peers: (String) -> Signal<[Entry], NoError>
         switch source {
         case .quick:
@@ -46,7 +48,7 @@ enum QuickSwitcherLoomLibrary {
             peers = { query in
                 FastSettings.recentChatsMenuChanged |> mapToSignal { enabled in
                     let base = quickEntries(context: context, recentlyUsed: enabled ? [] : recentlyUsed, query: query)
-                    return enabled && query.isEmpty ? addingRecentChats(to: base, context: context) : base
+                    return enabled && query.isEmpty ? addingRecentChats(to: base, context: context, scope: recentScope) : base
                 }
             }
         case .accounts:
@@ -55,10 +57,12 @@ enum QuickSwitcherLoomLibrary {
         let topics: (PeerId) -> Signal<[Topic], NoError> = { peerId in
             forumTopics(context: context, peerId: peerId)
         }
-        return make(context: context, peers: peers, topics: topics)
+        return make(context: context, peers: peers, topics: topics, recentScope: recentScope)
     }
 
-    static func make(context: any AccountContextProtocol, peers: @escaping (String) -> Signal<[Entry], NoError>, topics: @escaping (PeerId) -> Signal<[Topic], NoError>) -> (libraries: LoomLibraries, images: QuickSwitcherImages) {
+    static func make(context: any AccountContextProtocol, peers: @escaping (String) -> Signal<[Entry], NoError>, topics: @escaping (PeerId) -> Signal<[Topic], NoError>, recentScope: RecentChatsAccessScope<HiddenChatsVisibility>? = nil) -> (libraries: LoomLibraries, images: QuickSwitcherImages) {
+        let hidden = HiddenChatsContext.context(for: context.account)
+        let recentScope = recentScope ?? RecentChatsAccessScope(context: context, visibility: hidden.visibilityWhenLoaded, permitsVisibility: { !$0.isPrivate })
         let libraries = LoomLibraries([LoomTelegramLibraries.quickSwitcher])
         let images = QuickSwitcherImages(fallback: (context as? LoomUIContextProviding)?.loomImages)
 
@@ -103,12 +107,17 @@ enum QuickSwitcherLoomLibrary {
             _ = AppActions.perform(.quickSwitcherOpenForumTopic, context, (thread, PeerId(peer), true))
         }
         libraries.implementAction("quickSwitcher.openRecent") { args, _ in
-            guard args.count == 2, let id = Int64(args[0].text) else { return }
-            AppActions.perform(.openRecentChat, context, RecentChatLocation(peerId: id, threadId: Int64(args[1].text)))
+            guard args.count == 3, let id = Int64(args[0].text),
+                  let access = recentScope.capture(context: context), access.token == args[2].text else { return }
+            AppActions.perform(.openRecentChat, context, (RecentChatLocation(peerId: id, threadId: Int64(args[1].text)), access))
         }
-        libraries.implementAction("quickSwitcher.clearRecent") { _, _ in
-            guard canShowRecentChats(context: context), !HiddenChatsContext.context(for: context.account).isPrivate else { return }
-            _ = RecentChatHistoryStore.update(postbox: context.account.postbox) { $0.clear() }.startStandalone()
+        libraries.implementAction("quickSwitcher.clearRecent") { args, _ in
+            guard let token = args.first?.text, let access = recentScope.capture(context: context),
+                  access.token == token, !HiddenChatsContext.context(for: context.account).isPrivate else { return }
+            _ = RecentChatHistoryStore.update(postbox: context.account.postbox) { history in
+                guard access.isValidSession(), !HiddenChatsContext.context(for: context.account).isPrivate else { return }
+                history.clear()
+            }.startStandalone()
         }
         libraries.implementAction("quickSwitcher.switchAccount") { args, _ in
             guard let raw = args.first.flatMap({ Int64($0.text) }) else { return }
@@ -135,9 +144,9 @@ enum QuickSwitcherLoomLibrary {
                     return .record(["kind": "addAccount", "id": "addAccount"])
                 case .empty:
                     return .record(["kind": "empty", "id": "empty"])
-                case .clearRecentChats:
-                    return .record(["kind": "clearRecent", "id": "clearRecent"])
-                case let .recent(account, row):
+                case let .clearRecentChats(access):
+                    return .record(["kind": "clearRecent", "id": "clearRecent", "access": .string(access.token)])
+                case let .recent(account, row, access):
                     let peer = row.peer
                     images.avatars(for: account).update([peer])
                     let saved = peer.id == account.peerId
@@ -145,7 +154,7 @@ enum QuickSwitcherLoomLibrary {
                     let id = String(row.location.peerId)
                     let thread = row.location.threadId.map(String.init) ?? ""
                     return .record([
-                        "kind": "recent", "id": .string("recent:\(id):\(thread)"), "peer": .string(id), "thread": .string(thread),
+                        "kind": "recent", "id": .string("recent:\(id):\(thread)"), "peer": .string(id), "thread": .string(thread), "access": .string(access.token),
                         "title": .string(row.threadTitle.map { "\($0) · \(title)" } ?? title),
                         "avatar": .string(QuickSwitcherImages.name(account: account, saved ? LoomPeerAvatars.savedLookName(peer.id, accountPeerId: account.peerId) : LoomPeerAvatars.name(peer.id))),
                         "secret": .bool(false), "separator": .bool(true), "mark": "", "leftMark": "",
@@ -175,22 +184,29 @@ enum QuickSwitcherLoomLibrary {
         ])
     }
 
-    private static func addingRecentChats(to base: Signal<[Entry], NoError>, context: any AccountContextProtocol) -> Signal<[Entry], NoError> {
+    private static func addingRecentChats(to base: Signal<[Entry], NoError>, context: any AccountContextProtocol, scope: RecentChatsAccessScope<HiddenChatsVisibility>) -> Signal<[Entry], NoError> {
         let account = context.account
-        let archive = AppActions.perform(.archiveLockSession, context).map { session in
-            session.changes |> map { state in
-                let status = state.status(account.id)
-                return status == .disabled || status == .unlocked
-            } |> distinctUntilChanged
-        } ?? .single(true)
-        let protected = AppActions.perform(.archiveLockProtectedPeers, context) ?? .single([])
-        let rows = combineLatest(RecentChatHistoryStore.history(postbox: account.postbox), HiddenChatsContext.context(for: account).visibility, archive, protected)
-        |> mapToSignal { history, visibility, unlocked, protected -> Signal<[RecentChatHistoryStore.Row], NoError> in
-            guard context.isCurrent, !context.isSupport, !context.isExternal, unlocked, !visibility.isPrivate else { return .single([]) }
+        guard let session = AppActions.perform(.archiveLockSession, context),
+              let protected = AppActions.perform(.archiveLockProtectedPeers, context) else { return base }
+        let archive = session.changes
+        let appLocked = AppActions.perform(.recentChatsAppLockChanges, context) ?? .single(true)
+        let rows = combineLatest(RecentChatHistoryStore.history(postbox: account.postbox), HiddenChatsContext.context(for: account).visibility, archive, protected, appLocked, scope.changes)
+        |> deliverOnMainQueue
+        |> mapToSignal { history, visibility, state, protected, locked, _ -> Signal<([RecentChatHistoryStore.Row], RecentChatsAccess?), NoError> in
+            guard !locked, let access = scope.capture(context: context),
+                  session === AppActions.perform(.archiveLockSession, context),
+                  state.generation == session.state.generation, !visibility.isPrivate else { return .single(([], nil)) }
             return RecentChatHistoryStore.rows(postbox: account.postbox, locations: history.items, excluding: visibility.hiddenPeerIds.union(protected))
+            |> deliverOnMainQueue
+            |> map { rows in
+                guard access.isValid(context: context), let current = HiddenChatsContext.context(for: account).currentIfLoaded,
+                      !current.isPrivate else { return ([], nil) }
+                return (rows.filter { current.isVisible($0.peer.id) && access.allows(peerId: $0.peer.id) }, access)
+            }
         }
-        return combineLatest(base, rows) |> map { base, rows in
-            guard !rows.isEmpty else { return base }
+        return combineLatest(base, rows) |> deliverOnMainQueue |> map { base, result in
+            let (rows, access) = result
+            guard let access, access.isValid(context: context), !rows.isEmpty else { return base }
             let directPeers = Set(rows.lazy.filter { $0.location.threadId == nil }.map { $0.peer.id })
             var remaining = base.filter { entry in
                 if case let .peer(_, _, target, _, _, _) = entry.kind { return !directPeers.contains(target) }
@@ -202,8 +218,8 @@ enum QuickSwitcherLoomLibrary {
             }) {
                 remaining.removeAll()
             }
-            return [Entry(kind: .header("recently"))] + rows.map { Entry(kind: .recent(account: account, row: $0)) }
-                + [Entry(kind: .clearRecentChats)] + remaining
+            return [Entry(kind: .header("recently"))] + rows.map { Entry(kind: .recent(account: account, row: $0, access: access)) }
+                + [Entry(kind: .clearRecentChats(access: access))] + remaining
         }
     }
 

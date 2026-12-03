@@ -126,6 +126,23 @@ func installArchiveLockAppActions() {
         guard let context = context as? AccountContext else { return .single([]) }
         return archiveProtectedPeerIds(account: context.account, session: context.sharedContext.archiveLockSession)
     }
+    AppActions.register(.archiveLockOpenGuardedPeer) { context, input in
+        guard let context = context as? AccountContext, input.1() else { return }
+        let archive = context.sharedContext.archiveLockSession
+        _ = (context.account.postbox.transaction { transaction in
+            transaction.getPeerChatListIndex(input.0)?.0 == Namespaces.PeerGroup.archive
+        } |> deliverOnMainQueue).startStandalone(next: { archived in
+            guard input.1(), ScopedArchivePeerPolicy.allowsRecent(status: archive.state.status(context.account.id), archived: archived) else { return }
+            input.2()
+        })
+    }
+    AppActions.register(.archiveLockOpenBookmarkPeer) { context, input in
+        guard let context = context as? AccountContext, input.2() else { return }
+        let archive = context.sharedContext.archiveLockSession
+        let state = archive.state
+        guard ScopedArchivePeerPolicy.allowsBookmark(status: state.status(context.account.id), expectedGeneration: input.1, currentGeneration: state.generation), input.2() else { return }
+        input.3()
+    }
     AppActions.register(.archiveLockOpenPeer) { context, input in
         guard let context = context as? AccountContext else { return }
         let archive = context.sharedContext.archiveLockSession

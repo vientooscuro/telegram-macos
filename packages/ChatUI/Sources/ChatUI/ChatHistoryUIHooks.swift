@@ -280,6 +280,8 @@ public struct ChatHistoryUIHooks {
     }
     public let pushEditPeerInfo: (NavigationViewController, any AccountContextProtocol, PeerId) -> Void
     public let openTopic: (Int64, PeerId, any AccountContextProtocol, MessageId?) -> Signal<Bool, NoError>
+    public var openTopicAuthorized: ((Int64, PeerId, any AccountContextProtocol, MessageId?, @escaping () -> Bool) -> Signal<Bool, NoError>)?
+    public var navigateToChatAuthorized: ((any AccountContextProtocol, ChatLocation, ChatFocusTarget, @escaping () -> Bool) -> Void)?
     public let makeChannelParticipantController: (any AccountContextProtocol, PeerId, RenderedChannelParticipant) -> ModalViewController?
     public var makeChannelParticipantControllerWithContext: ((any AccountContextProtocol, PeerId, RenderedChannelParticipant, AnalyticsContext) -> ModalViewController?)?
     public func makeChannelParticipantControllerObserved(_ context: any AccountContextProtocol, _ peerId: PeerId, _ participant: RenderedChannelParticipant, analyticsContext: AnalyticsContext) -> ModalViewController? {

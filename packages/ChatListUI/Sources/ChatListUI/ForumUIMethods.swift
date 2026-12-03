@@ -58,24 +58,29 @@ public struct ForumUI {
     }
     
     
-    public static func open(_ peerId: PeerId, addition: Bool, context: any AccountContextProtocol, threadId: Int64? = nil, fullWidth: Bool = false, initialAction: ChatInitialAction? = nil, navigationStyle: ViewControllerStyle? = nil) {
-        open(peerId, addition: addition, context: context, threadId: threadId, fullWidth: fullWidth, initialAction: initialAction, analyticsContext: nil, navigationStyle: navigationStyle)
+    public static func open(_ peerId: PeerId, addition: Bool, context: any AccountContextProtocol, threadId: Int64? = nil, fullWidth: Bool = false, initialAction: ChatInitialAction? = nil, navigationStyle: ViewControllerStyle? = nil, canNavigate: (() -> Bool)? = nil, navigationValidity: Signal<Bool, NoError>? = nil) {
+        open(peerId, addition: addition, context: context, threadId: threadId, fullWidth: fullWidth, initialAction: initialAction, analyticsContext: nil, navigationStyle: navigationStyle, canNavigate: canNavigate, navigationValidity: navigationValidity)
     }
 
-    public static func open(_ peerId: PeerId, addition: Bool, context: any AccountContextProtocol, threadId: Int64? = nil, fullWidth: Bool = false, initialAction: ChatInitialAction? = nil, analyticsContext: AnalyticsContext?, navigationStyle: ViewControllerStyle? = nil) {
+    public static func open(_ peerId: PeerId, addition: Bool, context: any AccountContextProtocol, threadId: Int64? = nil, fullWidth: Bool = false, initialAction: ChatInitialAction? = nil, analyticsContext: AnalyticsContext?, navigationStyle: ViewControllerStyle? = nil, canNavigate: (() -> Bool)? = nil, navigationValidity: Signal<Bool, NoError>? = nil) {
+        guard canNavigate?() != false else { return }
         let origin = ForumNavigationOrigin(context: context, peerId: peerId, inherited: analyticsContext)
         let presentation = origin.context?.beginPresentation()
         defer { presentation?.end() }
 
         if threadId == nil, peerId != context.peerId, HiddenChatsContext.context(for: context.account).current.opensWithoutHistory(peerId) {
-            ChatListAppActions.navigateToChatObserved(context.bindings.rootNavigation(), context, .peer(peerId), .history, nil, initialAction, nil, addition, navigationStyle, analyticsContext: origin.context, callback: { _ in })
+            if let canNavigate {
+                performGuardedNavigation(context: context, input: (context.bindings.rootNavigation(), .peer(peerId), .history, nil, initialAction, nil, addition, navigationStyle, origin.context, { _ in }, canNavigate), validity: navigationValidity)
+            } else {
+                ChatListAppActions.navigateToChatObserved(context.bindings.rootNavigation(), context, .peer(peerId), .history, nil, initialAction, nil, addition, navigationStyle, analyticsContext: origin.context, callback: { _ in })
+            }
             return
         }
 
         let signal: Signal<Bool, NoError>
         
         if let threadId = threadId {
-            signal = openTopic(threadId, peerId: peerId, context: context, analyticsContext: origin.context, navigationStyle: navigationStyle) |> map { _ in context.layout == .dual }
+            signal = openTopic(threadId, peerId: peerId, context: context, analyticsContext: origin.context, navigationStyle: navigationStyle, canNavigate: canNavigate, navigationValidity: navigationValidity) |> map { _ in context.layout == .dual }
         } else {
             let viewAsMessages: Signal<(Bool?, Bool?), NoError> = combineLatest(getCachedDataView(peerId: peerId, postbox: context.account.postbox) |> map { $0 as? CachedChannelData }, context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId)))
             |> map { ($0?.viewForumAsMessages.knownValue, $1?._asPeer().displayForumAsTabs) }
@@ -83,11 +88,18 @@ public struct ForumUI {
             |> take(1)
             
             signal = origin.preserving(viewAsMessages) |> mapToSignal { value, displayAsTabs in
+                guard canNavigate?() != false else { return .single(false) }
                 let insertChat:(Bool)->Signal<Bool, NoError> = { displayAsTabs in
                     let ready = Promise<Bool>()
-                    ChatListAppActions.navigateToChatObserved(context.bindings.rootNavigation(), context, .peer(peerId), .history, nil, initialAction, nil, addition, navigationStyle, analyticsContext: origin.context, callback: { controller in
+                    let callback: (ViewController) -> Void = { controller in
                         ready.set(controller.ready.get() |> map { displayAsTabs ? false : context.layout == .single ? false : $0 })
-                    })
+                    }
+                    if let canNavigate {
+                        let result = performGuardedNavigation(context: context, input: (context.bindings.rootNavigation(), .peer(peerId), .history, nil, initialAction, nil, addition, navigationStyle, origin.context, callback, canNavigate), validity: navigationValidity)
+                        if result == nil { ready.set(.single(false)) }
+                    } else {
+                        ChatListAppActions.navigateToChatObserved(context.bindings.rootNavigation(), context, .peer(peerId), .history, nil, initialAction, nil, addition, navigationStyle, analyticsContext: origin.context, callback: callback)
+                    }
                     return ready.get() |> take(1)
                 }
                 
@@ -106,6 +118,7 @@ public struct ForumUI {
         }
         
         _ = origin.preserving(signal |> filter { $0 } |> take(1) |> deliverOnMainQueue).start(next: { value in
+            guard canNavigate?() != false else { return }
             if value {
                 var parentIsArchive = false
                 let navigation = AppActions.perform(.chatListMainEffectiveNavigation, context, ()) ?? context.bindings.rootNavigation()
@@ -137,11 +150,12 @@ public struct ForumUI {
         })
        
     }
-    public static func openTopic(_ threadId: Int64, peerId: PeerId, context: any AccountContextProtocol, messageId: MessageId? = nil, animated: Bool = false, addition: Bool = false, initialAction: ChatInitialAction? = nil, isMonoforum: Bool = false, navigationStyle: ViewControllerStyle? = nil) -> Signal<Bool, NoError> {
-        return openTopic(threadId, peerId: peerId, context: context, messageId: messageId, animated: animated, addition: addition, initialAction: initialAction, isMonoforum: isMonoforum, analyticsContext: nil, navigationStyle: navigationStyle)
+    public static func openTopic(_ threadId: Int64, peerId: PeerId, context: any AccountContextProtocol, messageId: MessageId? = nil, animated: Bool = false, addition: Bool = false, initialAction: ChatInitialAction? = nil, isMonoforum: Bool = false, navigationStyle: ViewControllerStyle? = nil, canNavigate: (() -> Bool)? = nil, navigationValidity: Signal<Bool, NoError>? = nil) -> Signal<Bool, NoError> {
+        return openTopic(threadId, peerId: peerId, context: context, messageId: messageId, animated: animated, addition: addition, initialAction: initialAction, isMonoforum: isMonoforum, analyticsContext: nil, navigationStyle: navigationStyle, canNavigate: canNavigate, navigationValidity: navigationValidity)
     }
 
-    public static func openTopic(_ threadId: Int64, peerId: PeerId, context: any AccountContextProtocol, messageId: MessageId? = nil, animated: Bool = false, addition: Bool = false, initialAction: ChatInitialAction? = nil, isMonoforum: Bool = false, analyticsContext: AnalyticsContext?, navigationStyle: ViewControllerStyle? = nil) -> Signal<Bool, NoError> {
+    public static func openTopic(_ threadId: Int64, peerId: PeerId, context: any AccountContextProtocol, messageId: MessageId? = nil, animated: Bool = false, addition: Bool = false, initialAction: ChatInitialAction? = nil, isMonoforum: Bool = false, analyticsContext: AnalyticsContext?, navigationStyle: ViewControllerStyle? = nil, canNavigate: (() -> Bool)? = nil, navigationValidity: Signal<Bool, NoError>? = nil) -> Signal<Bool, NoError> {
+        guard canNavigate?() != false else { return .single(false) }
         let origin = ForumNavigationOrigin(context: context, peerId: peerId, inherited: analyticsContext)
         let presentation = origin.context?.beginPresentation()
         defer { presentation?.end() }
@@ -180,6 +194,7 @@ public struct ForumUI {
         
         var receivedResult = false
         _ = origin.preserving(signal |> take(1)).start(next: { result in
+            guard canNavigate?() != false else { ready.set(.single(false)); return }
             receivedResult = true
             
             let updatedMode: ChatMode
@@ -197,9 +212,22 @@ public struct ForumUI {
                 chatLocation = .makeSaved(peerId, peerId: PeerId(threadId), isMonoforum: true)
                 updatedMode = .history
             }
-            ChatListAppActions.navigateToChatObserved(context.bindings.rootNavigation(), context, chatLocation, updatedMode, .init(messageId: messageId), initialAction, chatLocationContextHolder, addition, navigationStyle ?? (animated ? .push : nil), analyticsContext: origin.context, callback: { controller in
-                ready.set(controller.ready.get())
-            })
+            let style = navigationStyle ?? (animated ? .push : nil)
+            if let canNavigate {
+                let guarded: () -> Bool = {
+                    let allowed = canNavigate()
+                    if !allowed { ready.set(.single(false)) }
+                    return allowed
+                }
+                let result = performGuardedNavigation(context: context, input: (context.bindings.rootNavigation(), chatLocation, updatedMode, .init(messageId: messageId), initialAction, chatLocationContextHolder, addition, style, origin.context, { controller in
+                    ready.set(controller.ready.get())
+                }, guarded), validity: navigationValidity)
+                if result == nil { ready.set(.single(false)) }
+            } else {
+                ChatListAppActions.navigateToChatObserved(context.bindings.rootNavigation(), context, chatLocation, updatedMode, .init(messageId: messageId), initialAction, chatLocationContextHolder, addition, style, analyticsContext: origin.context, callback: { controller in
+                    ready.set(controller.ready.get())
+                })
+            }
             
         }, error: { error in
             ready.set(.single(false))
@@ -344,3 +372,10 @@ public func generateTopicIcon(size: NSSize, backgroundColors: [NSColor], strokeC
 
 }
 
+
+private func performGuardedNavigation(context: any AccountContextProtocol, input: (NavigationViewController?, ChatLocation, ChatMode, ChatFocusTarget?, ChatInitialAction?, Atomic<ChatLocationContextHolder?>?, Bool, ViewControllerStyle?, AnalyticsContext?, (ViewController) -> Void, () -> Bool), validity: Signal<Bool, NoError>?) -> Void? {
+    if let validity {
+        return AppActions.perform(.chatListNavigateToChatWithValidity, context, (input.0, input.1, input.2, input.3, input.4, input.5, input.6, input.7, input.8, input.9, input.10, validity))
+    }
+    return AppActions.perform(.chatListNavigateToChatAuthorized, context, input)
+}

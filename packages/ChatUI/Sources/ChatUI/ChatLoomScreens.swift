@@ -7,7 +7,7 @@ import TelegramCore
 public enum ChatLoomScreens {
     public static func register() {
         LoomScreenRegistry.register("chat.bookmarks", bundle: .module, makeLibraries: { context, arguments in
-            MessageBookmarksLoomLibrary.make(context: context, editing: arguments.native("messageId", as: MessageId.self))
+            MessageBookmarksLoomLibrary.make(context: context, editing: arguments.native("messageId", as: MessageId.self), initialGeneration: arguments.native("archiveGeneration", as: UInt64.self), scope: arguments.native("accessScope", as: BookmarkAccessScope.self))
         })
         LoomScreenRegistry.register("chat.declinesuggestpost", bundle: .module)
         LoomScreenRegistry.register("chat.deleted_archive", bundle: .module, makeLibraries: { context, arguments in

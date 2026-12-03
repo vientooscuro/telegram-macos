@@ -8,7 +8,14 @@ import TelegramCore
 import TelegramUtils
 import TGUIKit
 
+private let recentChatRecordSequencer = RecentChatRecordSequencer()
+
 extension ChatController {
+    private func recentChatsScope() -> RecentChatsAccessScope<HiddenChatsVisibility> {
+        let hidden = HiddenChatsContext.context(for: context.account)
+        return RecentChatsAccessScope(context: context, visibility: hidden.visibilityWhenLoaded, permitsVisibility: { !$0.isPrivate })
+    }
+
     private var recentChatLocation: RecentChatLocation? {
         guard mode == .history || mode.threadMode != nil,
               !mode.isSavedMessagesThread, !mode.isSavedMode,
@@ -18,17 +25,43 @@ extension ChatController {
     }
 
     func recordRecentChat() {
-        guard canShowRecentChats(context: context), ChatUIHooks.shared.appIsLockedValue() == false, let location = recentChatLocation,
+        let scope = recentChatsScope()
+        guard let initialAccess = RecentChatsAccess.capture(context: context), ChatUIHooks.shared.appIsLockedValue() == false, let location = recentChatLocation,
               let visibility = HiddenChatsContext.context(for: context.account).currentIfLoaded,
               !visibility.isPrivate, visibility.isVisible(chatLocation.peerId) else { return }
-        _ = RecentChatHistoryStore.update(postbox: context.account.postbox) { $0.record(location) }.startStandalone()
+        let accountId = context.account.id.int64
+        let event = recentChatRecordSequencer.begin(accountId: accountId)
+        _ = (combineLatest(scope.ready, scope.cancelled) |> filter { $0.0 || $0.1 } |> take(1) |> deliverOnMainQueue).startStandalone(next: { [weak context] ready, cancelled in
+            guard ready, !cancelled, let context, initialAccess.isValid(context: context), let access = scope.capture(context: context), access.allows(peerId: PeerId(location.peerId)) else {
+                recentChatRecordSequencer.resolve(accountId: accountId, id: event, operation: nil)
+                return
+            }
+            recentChatRecordSequencer.resolve(accountId: accountId, id: event, operation: { [weak context] done in
+                guard let context, access.isValid(context: context), access.allows(peerId: PeerId(location.peerId)) else { done(); return }
+                _ = (RecentChatHistoryStore.update(postbox: context.account.postbox) { [weak context] history in
+                    guard let context, access.isValidSession(), access.allows(peerId: PeerId(location.peerId)),
+                          let current = HiddenChatsContext.context(for: context.account).currentIfLoaded,
+                          !current.isPrivate, current.isVisible(PeerId(location.peerId)) else { return }
+                    history.record(location)
+                } |> deliverOnMainQueue).startStandalone(completed: done)
+            })
+        })
     }
 
     func showRecentChatsMenu(view: NSView, event: NSEvent) {
-        guard let current = recentChatLocation, canShowRecentChats(context: context), ChatUIHooks.shared.appIsLockedValue() == false,
+        let scope = recentChatsScope()
+        guard let initialAccess = RecentChatsAccess.capture(context: context) else { return }
+        _ = (scope.ready |> filter { $0 } |> take(1) |> timeout(2.0, queue: .mainQueue(), alternate: .single(false)) |> deliverOnMainQueue).startStandalone(next: { [weak self, weak view] ready in
+            guard ready, let self, let view, initialAccess.isValid(context: self.context), let access = scope.capture(context: self.context) else { return }
+            self.showRecentChatsMenu(view: view, event: event, scope: scope, access: access)
+        })
+    }
+
+    private func showRecentChatsMenu(view: NSView, event: NSEvent, scope: RecentChatsAccessScope<HiddenChatsVisibility>, access: RecentChatsAccess) {
+        guard let current = recentChatLocation, ChatUIHooks.shared.appIsLockedValue() == false,
               let visibility = HiddenChatsContext.context(for: context.account).currentIfLoaded, !visibility.isPrivate else { return }
         let postbox = context.account.postbox
-        let protected = AppActions.perform(.archiveLockProtectedPeers, context) ?? .single([])
+        guard let protected = AppActions.perform(.archiveLockProtectedPeers, context) else { return }
         let rows = combineLatest(RecentChatHistoryStore.history(postbox: postbox), protected)
         |> take(1)
         |> mapToSignal { history, protected in
@@ -36,21 +69,38 @@ extension ChatController {
         }
         _ = (rows |> deliverOnMainQueue).startStandalone(next: { [weak self, weak view] rows in
             guard let self, let view, view.window != nil, !rows.isEmpty, self.navigationController?.controller === self,
-                  canShowRecentChats(context: self.context), ChatUIHooks.shared.appIsLockedValue() == false,
+                  access.isValid(context: self.context), ChatUIHooks.shared.appIsLockedValue() == false,
                   let current = HiddenChatsContext.context(for: self.context.account).currentIfLoaded, !current.isPrivate else { return }
-            let items = rows.filter { current.isVisible($0.peer.id) }.map { row in
+            let items = rows.filter { current.isVisible($0.peer.id) && access.allows(peerId: $0.peer.id) }.map { row in
                 let name = row.threadTitle.map { "\($0) · \(row.peer.displayTitle)" } ?? row.peer.displayTitle
                 return ContextMenuItem(name, handler: { [weak self] in
-                    guard let self else { return }
-                    AppActions.perform(.openRecentChat, self.context, row.location)
+                    guard let self, access.isValid(context: self.context), access.allows(peerId: row.peer.id) else { return }
+                    AppActions.perform(.openRecentChat, self.context, (row.location, access))
                 })
             }
             guard !items.isEmpty else { return }
             let clear = ContextMenuItem(L.quickSwitcher.clearRecentChats, handler: { [weak self] in
-                guard let self, canShowRecentChats(context: self.context), ChatUIHooks.shared.appIsLockedValue() == false else { return }
-                _ = RecentChatHistoryStore.update(postbox: postbox) { $0.clear() }.startStandalone()
+                guard let self, access.isValid(context: self.context), ChatUIHooks.shared.appIsLockedValue() == false else { return }
+                _ = RecentChatHistoryStore.update(postbox: postbox) { [weak self] history in
+                    guard let self, access.isValidSession(),
+                          let current = HiddenChatsContext.context(for: self.context.account).currentIfLoaded, !current.isPrivate else { return }
+                    history.clear()
+                }.startStandalone()
             }, itemMode: .destruct)
-            ContextMenu.show(items: items + [ContextSeparatorItem(), clear], view: view, event: event)
+            guard let session = AppActions.perform(.archiveLockSession, self.context) else { return }
+            let monitor = MetaDisposable()
+            let ids = Set(rows.map { $0.peer.id })
+            let visibility = HiddenChatsContext.context(for: self.context.account).visibility
+            let locked = ChatUIHooks.shared.appIsLocked() ?? .single(true)
+            ContextMenu.show(items: items + [ContextSeparatorItem(), clear], view: view, event: event, onShow: { [weak self] menu in
+                guard let self else { menu.closePresentation(); return }
+                monitor.set((combineLatest(session.changes, visibility, protected, locked, FastSettings.recentChatsMenuChanged, scope.changes) |> deliverOnMainQueue).start(next: { [weak self, weak menu] _, visibility, protected, locked, enabled, _ in
+                    guard let self else { menu?.closePresentation(); return }
+                    if locked || !enabled || !access.isValid(context: self.context) || visibility.isPrivate || !ids.isDisjoint(with: visibility.hiddenPeerIds.union(protected)) {
+                        menu?.closePresentation()
+                    }
+                }))
+            }, onClose: { monitor.dispose() })
         })
     }
 }

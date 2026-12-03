@@ -1005,10 +1005,10 @@ public enum LoomTelegramLibraries {
 
     public static let messageBookmarks = LoomLibrary(name: "messageBookmarks", summary: "Local message bookmarks for the active account.", functions: [
         LoomFunction("state", kind: .source, access: .app, summary: "Observes available bookmarks, tags, and the active tag editor."),
-        LoomFunction("edit", ["id"], kind: .action, access: .app, summary: "Opens the bookmark tag editor."),
-        LoomFunction("cancel", kind: .action, access: .app, summary: "Closes the tag editor."),
-        LoomFunction("save", ["tags"], kind: .action, access: .app, summary: "Saves the current bookmark with the supplied tag text."),
-        LoomFunction("remove", ["id"], kind: .action, access: .app, summary: "Removes a bookmark from the active account."),
+        LoomFunction("edit", ["token"], kind: .action, access: .app, summary: "Opens the bookmark tag editor."),
+        LoomFunction("cancel", ["token"], kind: .action, access: .app, summary: "Closes the tag editor."),
+        LoomFunction("save", ["tags", "token"], kind: .action, access: .app, summary: "Saves the current bookmark with the supplied tag text."),
+        LoomFunction("remove", ["token"], kind: .action, access: .app, summary: "Removes a bookmark from the active account."),
     ])
 
     public static let deletedArchive = LoomLibrary(name: "deletedArchive", summary: "A manual, chat-scoped reader for the configured account archive.", functions: [
@@ -2293,8 +2293,8 @@ public enum LoomTelegramLibraries {
         LoomFunction("topics", ["peer"], kind: .source, access: .app, summary: "With a forum's packed decimal peer id, loads its topic list once behind the app's modal progress and publishes peer, ready and items in chat list order; each item has id (the thread id), title, icon (a Media source for the topic icon, or empty) and avatar (Image name used when icon is empty). With an empty peer publishes an empty, not ready list."),
         LoomFunction("openChat", ["id", "query"], kind: .action, access: .user, summary: "Opens the chat with this packed decimal peer id in the main window; when the query is a t.me link to a post of that chat, scrolls to that message."),
         LoomFunction("openTopic", ["peer", "thread"], kind: .action, access: .user, summary: "Opens the topic with this thread id of the forum with this packed decimal peer id in the main window."),
-        LoomFunction("openRecent", ["peer", "thread"], kind: .action, access: .app, summary: "Opens a previously visited chat or forum topic in the active account."),
-        LoomFunction("clearRecent", kind: .action, access: .app, summary: "Clears the local recent chat history for this account."),
+        LoomFunction("openRecent", ["peer", "thread", "access"], kind: .action, access: .app, summary: "Opens a previously visited chat or forum topic in the active account."),
+        LoomFunction("clearRecent", ["access"], kind: .action, access: .app, summary: "Clears the local recent chat history for this account."),
         LoomFunction("switchAccount", ["account"], kind: .action, access: .user, summary: "Makes the account with this record id (from a peers item) the active account."),
         LoomFunction("addAccount", kind: .action, access: .user, sensitive: .signIn, summary: "Starts signing in another account."),
         LoomFunction("accountsLimit", ["count"], kind: .action, access: .user, summary: "Shows the Premium sheet that explains the limit of count accounts."),

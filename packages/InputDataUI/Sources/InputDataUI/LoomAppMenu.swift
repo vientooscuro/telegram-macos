@@ -234,12 +234,14 @@ public final class LoomAppMenu {
             presenter.topPanel = LoomMenuOptions.topPanel(top)
         }
         let menu = self.menu
+        menu.closePresentationHandler = { [weak presenter] in presenter?.close() }
         presenter.onShow = { [weak view] in
             menu.isShown = true
             menu.onShow(menu)
             (view as? Control)?.isSelected = true
         }
         presenter.onClose = { [weak self, weak view] in
+            menu.closePresentationHandler = nil
             menu.isShown = false
             menu.onClose()
             (view as? Control)?.isSelected = false

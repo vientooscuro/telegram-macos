@@ -46,6 +46,8 @@ func installMediaRenderHooks() {
         FilePanelsHooks.shared?.showSavedPathSuccess(path)
     }, confirmLockdownCategory: { window, category, scope, title, information, action, blockedInformation, useLoomCaption, completion in
         confirmLockdownCategory(for: window, category: category, scope: scope, title: title, information: information, action: action, blockedInformation: blockedInformation, useLoomCaption: useLoomCaption, completion: completion)
+    }, confirmGuardedLockdownCategory: { window, category, scope, title, information, action, blockedInformation, useLoomCaption, validity, completion in
+        confirmLockdownCategory(for: window, category: category, scope: scope, title: title, information: information, action: action, blockedInformation: blockedInformation, useLoomCaption: useLoomCaption, validity: validity, completion: completion)
     }, alert: { window, info in
         alert(for: window, info: info)
     }, fetchArchiveMediaResource: { resource in

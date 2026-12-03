@@ -32,7 +32,7 @@ on change(name) {
 
 on submit(id) {
     if id == "bookmarkTags" && data.editor != nil {
-        messageBookmarks.save(tags)
+        messageBookmarks.save(tags, data.editor.token)
     }
 }
 
@@ -53,11 +53,11 @@ Screen {
             RowSeparator()
             Row(id: "saveBookmark") {
                 RowTitle(data.editor.existing ? l10n("Modal.Save") : l10n("Chat.Bookmarks.Save"), color: "accent")
-            }.onTap { messageBookmarks.save(tags) }
+            }.onTap { messageBookmarks.save(tags, data.editor.token) }
             RowSeparator()
             Row(id: "cancelBookmarkEdit") {
                 RowTitle(l10n("Modal.Cancel"))
-            }.onTap { messageBookmarks.cancel() }
+            }.onTap { messageBookmarks.cancel(data.editor.token) }
         }
         SectionGap()
     }
@@ -95,14 +95,14 @@ Screen {
                         if expanded == row.id {
                             Row(id: "goToBookmark:" + row.id) {
                                 RowTitle(l10n("Chat.Bookmarks.GoToMessage"), color: "accent")
-                            }.onTap { ui.done(row.id) }
+                            }.onTap { ui.done(row.navigation) }
                             Row(id: "editBookmark:" + row.id) {
                                 RowTitle(l10n("Chat.Bookmarks.Edit"), color: "accent")
-                            }.onTap { messageBookmarks.edit(row.id) }
+                            }.onTap { messageBookmarks.edit(row.navigation) }
                             Row(id: "removeBookmark:" + row.id) {
                                 RowTitle(l10n("Chat.Bookmarks.Remove"), color: "red")
                             }.onTap {
-                                messageBookmarks.remove(row.id)
+                                messageBookmarks.remove(row.navigation)
                                 expanded = ""
                             }
                         }

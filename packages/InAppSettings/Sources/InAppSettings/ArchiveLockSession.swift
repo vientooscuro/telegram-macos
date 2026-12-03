@@ -1,8 +1,10 @@
+import Foundation
 import Postbox
 import SwiftSignalKit
 import TelegramCore
 
 public final class ArchiveLockSession {
+    public let identity = UUID()
     public enum Status: Equatable {
         case unavailable
         case disabled

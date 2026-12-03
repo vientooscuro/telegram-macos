@@ -651,6 +651,14 @@ private func installChatListAppActions() {
             navigateToChat(navigation: navigation, context: context.concrete, chatLocation: chatLocation, mode: mode, focusTarget: focusTarget, initialAction: initialAction, chatLocationContextHolder: holder, additional: additional, navigationStyle: style, callback: callback)
         }
     }
+    AppActions.register(.chatListNavigateToChatWithValidity) { context, input in
+        let (navigation, location, mode, focus, initialAction, holder, additional, style, analytics, callback, canNavigate, validity) = input
+        navigateToChat(navigation: navigation, context: context.concrete, chatLocation: location, mode: mode, focusTarget: focus, initialAction: initialAction, chatLocationContextHolder: holder, additional: additional, navigationStyle: style, callback: callback, analyticsContext: analytics, canNavigate: canNavigate, navigationValidity: validity)
+    }
+    AppActions.register(.chatListNavigateToChatAuthorized) { context, input in
+        let (navigation, location, mode, focus, initialAction, holder, additional, style, analytics, callback, canNavigate) = input
+        navigateToChat(navigation: navigation, context: context.concrete, chatLocation: location, mode: mode, focusTarget: focus, initialAction: initialAction, chatLocationContextHolder: holder, additional: additional, navigationStyle: style, callback: callback, analyticsContext: analytics, canNavigate: canNavigate, dismissConsentOnDenial: true)
+    }
     AppActions.register(.chatListMainEffectiveNavigation) { context, _ in
         context.concrete.bindings.mainViewController.effectiveNavigation
     }
@@ -2135,30 +2143,41 @@ private func mapQuickSwitcherInAppLink(_ link: inAppLink) -> QuickSwitcherInAppL
 }
 
 private func installQuickSwitcherAppActions() {
-    AppActions.register(.openRecentChat) { context, location in
-        guard let context = context as? AccountContext, canShowRecentChats(context: context), appDelegate?.isLockedValue() == false else { return }
+    AppActions.register(.recentChatsAppUnlocked) { _, _ in appDelegate?.isLockedValue() == false }
+    AppActions.register(.recentChatsAppLockChanges) { _, _ in ChatUIHooks.shared.appIsLocked() ?? .single(true) }
+    AppActions.register(.openRecentChat) { context, input in
+        let (location, access) = input
+        guard let context = context as? AccountContext, access.isValid(context: context), appDelegate?.isLockedValue() == false else { return }
         let peerId = PeerId(location.peerId)
         let account = context.account
         let recent = account.postbox.transaction { transaction -> Peer? in
-            guard peerId.namespace != Namespaces.Peer.SecretChat,
+            guard access.isValidSession(), access.allows(peerId: peerId), peerId.namespace != Namespaces.Peer.SecretChat,
                   context.sharedContext.archiveLockSession.state.status(account.id) == .disabled || transaction.getPeerChatListIndex(peerId)?.0 != Namespaces.PeerGroup.archive,
                   location.threadId.map({ transaction.getMessageHistoryThreadInfo(peerId: peerId, threadId: $0) != nil }) ?? true else { return nil }
             return transaction.getPeer(peerId)
         }
         _ = (recent |> deliverOnMainQueue).startStandalone(next: { [weak context] peer in
-            guard let context, let peer, canShowRecentChats(context: context), appDelegate?.isLockedValue() == false,
-                  let visibility = HiddenChatsContext.context(for: account).currentIfLoaded,
-                  !visibility.isPrivate, visibility.isVisible(peerId) else { return }
+            guard let context, let peer else { return }
+            let canNavigate: () -> Bool = { [weak context] in
+                guard let context, access.isValid(context: context), access.allows(peerId: peerId), appDelegate?.isLockedValue() == false,
+                      let visibility = HiddenChatsContext.context(for: account).currentIfLoaded,
+                      !visibility.isPrivate, visibility.isVisible(peerId) else { return false }
+                return true
+            }
+            guard canNavigate() else { return }
+            let validity = access.changes(context: context, peerId: peerId)
             if let threadId = location.threadId {
-                withArchivePeerAccess(context: context, peerId: peerId) {
-                    _ = (ForumUI.openTopic(threadId, peerId: peerId, context: context, animated: true) |> take(1)).startStandalone()
+                withGuardedArchivePeerAccess(context: context, peerId: peerId, canNavigate: canNavigate) {
+                    guard canNavigate() else { return }
+                    _ = (ForumUI.openTopic(threadId, peerId: peerId, context: context, animated: true, canNavigate: canNavigate, navigationValidity: validity) |> take(1)).startStandalone()
                 }
             } else if TelegramUtilsHooks.shared.peerIsForum(peer) {
-                withArchivePeerAccess(context: context, peerId: peerId) {
-                    ForumUI.open(peerId, addition: false, context: context, threadId: nil)
+                withGuardedArchivePeerAccess(context: context, peerId: peerId, canNavigate: canNavigate) {
+                    guard canNavigate() else { return }
+                    ForumUI.open(peerId, addition: false, context: context, threadId: nil, canNavigate: canNavigate, navigationValidity: validity)
                 }
             } else {
-                navigateToChat(navigation: context.bindings.rootNavigation(), context: context, chatLocation: .peer(peerId))
+                navigateToChat(navigation: context.bindings.rootNavigation(), context: context, chatLocation: .peer(peerId), analyticsContext: nil, canNavigate: canNavigate, navigationValidity: validity)
             }
         })
     }

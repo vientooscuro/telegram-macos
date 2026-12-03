@@ -111,6 +111,7 @@ public final class HiddenChatsContext {
     private let privatePromise = ValuePromise<PrivateState?>(nil, ignoreRepeated: true)
     private let settingsDisposable = MetaDisposable()
     private let settingsPromise = Promise<HiddenChatsSettings>()
+    private let visibilityLoaded = ValuePromise(false, ignoreRepeated: true)
     private let associatedPromise = Promise<[PeerId: Set<PeerId>]>([:])
     private let associatedValue = Atomic<[PeerId: Set<PeerId>]>(value: [:])
     private let associatedDisposable = MetaDisposable()
@@ -178,6 +179,7 @@ public final class HiddenChatsContext {
             _ = self.mainSessionsValue.swap(Dictionary(grouping: cached.mainSessions, by: { $0.peerId }))
             _ = self.releasedValue.swap(Set(cached.releasedPeerIds))
             _ = self.hiddenValue.swap(Set(cached.peerIds))
+            self.visibilityLoaded.set(true)
         }
         HiddenChatsEntry.shared.registerSlotFiles([HiddenChatsContext.chatsFilePrefix + "u" + String(userId.toInt64()), HiddenChatsContext.prefsFilePrefix + "u" + String(userId.toInt64())])
         let weakAccount = WeakAccountBox(account)
@@ -212,6 +214,7 @@ public final class HiddenChatsContext {
         }
         |> distinctUntilChanged
         let hiddenValue = self.hiddenValue
+        let visibilityLoaded = self.visibilityLoaded
         let mainSessionsValue = self.mainSessionsValue
         let releasedValue = self.releasedValue
         let mainMessageIdsValue = self.mainMessageIdsValue
@@ -220,6 +223,7 @@ public final class HiddenChatsContext {
             _ = mainSessionsValue.swap(Dictionary(grouping: settings.mainSessions, by: { $0.peerId }))
             _ = releasedValue.swap(Set(settings.releasedPeerIds))
             _ = hiddenValue.swap(Set(settings.peerIds))
+            visibilityLoaded.set(true)
         }))
     }
 
@@ -413,6 +417,12 @@ public final class HiddenChatsContext {
 
     public var currentIfLoaded: HiddenChatsVisibility? {
         return self.isLoaded ? self.current : nil
+    }
+
+    public var visibilityWhenLoaded: Signal<HiddenChatsVisibility, NoError> {
+        return combineLatest(self.visibility, self.visibilityLoaded.get())
+        |> filter { _, loaded in loaded }
+        |> map { visibility, _ in visibility }
     }
 
     public var currentWhenLoaded: Signal<HiddenChatsVisibility, NoError> {

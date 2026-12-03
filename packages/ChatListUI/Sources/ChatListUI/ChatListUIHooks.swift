@@ -177,6 +177,14 @@ public extension AppAction where Input == (NavigationViewController?, ChatLocati
     static var chatListNavigateToChatWithCallback: Self { .init("chatList.navigateToChatWithCallback") }
 }
 
+public extension AppAction where Input == (NavigationViewController?, ChatLocation, ChatMode, ChatFocusTarget?, ChatInitialAction?, Atomic<ChatLocationContextHolder?>?, Bool, ViewControllerStyle?, AnalyticsContext?, (ViewController) -> Void, () -> Bool), Output == Void {
+    static var chatListNavigateToChatAuthorized: Self { .init("chatList.navigateToChatAuthorized") }
+}
+
+public extension AppAction where Input == (NavigationViewController?, ChatLocation, ChatMode, ChatFocusTarget?, ChatInitialAction?, Atomic<ChatLocationContextHolder?>?, Bool, ViewControllerStyle?, AnalyticsContext?, (ViewController) -> Void, () -> Bool, Signal<Bool, NoError>), Output == Void {
+    static var chatListNavigateToChatWithValidity: Self { .init("chatList.navigateToChatWithValidity") }
+}
+
 public extension AppAction where Input == Void, Output == Signal<ChatListAIAssistantItem?, NoError> {
     static var chatListAIAssistant: Self { .init("chatList.aiAssistant") }
 }

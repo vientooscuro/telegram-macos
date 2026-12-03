@@ -3,11 +3,19 @@ import LockdownMode
 import SwiftSignalKit
 import TGUIKit
 
-public func confirmLockdownCategory(for window: Window, category: LockdownMode.Category, scope: LockdownMode.Scope = .baseline, title: String, information: String, action: String, blockedInformation: String, useLoomCaption: Bool = true, completion: @escaping (Bool) -> Void) {
+public func confirmLockdownCategory(for window: Window, category: LockdownMode.Category, scope: LockdownMode.Scope = .baseline, title: String, information: String, action: String, blockedInformation: String, useLoomCaption: Bool = true, validity: Signal<Bool, NoError>? = nil, completion: @escaping (Bool) -> Void) {
     LockdownMode.authorize(category, scope: scope, confirm: { answer in
-        confirmLockdownAction(for: window, title: title, information: information, action: action, useLoomCaption: useLoomCaption, completion: answer)
+        confirmLockdownAction(for: window, title: title, information: information, action: action, useLoomCaption: useLoomCaption, validity: validity, completion: answer)
     }, blocked: {
-        alert(for: window, info: blockedInformation)
+        if let validity {
+            let lifecycle = MetaDisposable()
+            let dismiss = showDismissableModalAlert(for: window, data: ModalAlertData(info: blockedInformation), onDeinit: { lifecycle.dispose() })
+            lifecycle.set((validity |> deliverOnMainQueue).start(next: { allowed in
+                if !allowed { dismiss() }
+            }))
+        } else {
+            alert(for: window, info: blockedInformation)
+        }
     }, completion: completion)
 }
 

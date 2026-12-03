@@ -130,10 +130,10 @@ on activate(id) {
                 }
                 ui.done()
             } else if item.kind == "recent" {
-                quickSwitcher.openRecent(item.peer, item.thread)
+                quickSwitcher.openRecent(item.peer, item.thread, item.access)
                 ui.done()
             } else if item.kind == "clearRecent" {
-                quickSwitcher.clearRecent()
+                quickSwitcher.clearRecent(item.access)
             } else if mode == "accounts" {
                 quickSwitcher.switchAccount(item.account)
                 ui.done()

@@ -247,6 +247,15 @@ public final class ContextMenu : NSMenu, NSMenuDelegate {
     
     public var onShow:(ContextMenu)->Void = {(ContextMenu) in}
     public var onClose:()->Void = {() in}
+    public var closePresentationHandler: (() -> Void)?
+
+    public func closePresentation() {
+        if let closePresentationHandler {
+            closePresentationHandler()
+        } else {
+            cancelTracking()
+        }
+    }
         
     
     public static func show(items:[ContextMenuItem], view:NSView, event:NSEvent, onShow:@escaping(ContextMenu)->Void = {_ in}, onClose:@escaping()->Void = {}, presentation: AppMenu.Presentation = .current(PresentationTheme.current.colors)) -> Void {

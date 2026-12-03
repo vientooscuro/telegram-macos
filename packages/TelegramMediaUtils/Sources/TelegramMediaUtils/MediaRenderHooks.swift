@@ -24,6 +24,7 @@ public struct MediaRenderHooks {
     public let savePanel: (String, String, Window, String?) -> Void
     public let showSavedPathSuccess: (String) -> Void
     public let confirmLockdownCategory: (Window, LockdownMode.Category, LockdownMode.Scope, String, String, String, String, Bool, @escaping (Bool) -> Void) -> Void
+    public let confirmGuardedLockdownCategory: (Window, LockdownMode.Category, LockdownMode.Scope, String, String, String, String, Bool, Signal<Bool, NoError>, @escaping (Bool) -> Void) -> Void
     public let alert: (Window, String) -> Void
     public let fetchArchiveMediaResource: (LocalFileArchiveMediaResource) -> Signal<MediaResourceDataFetchResult, MediaResourceDataFetchError>
     public let interactivelyFetched: (any AccountContextProtocol, MediaFetchCategory, MessageId, AnyMediaReference, MediaResourceReference, IndexSet, MediaResourceStatsCategory, Bool) -> Signal<Void, NoError>
@@ -38,6 +39,7 @@ public struct MediaRenderHooks {
                 savePanel: @escaping (String, String, Window, String?) -> Void = { _, _, _, _ in },
                 showSavedPathSuccess: @escaping (String) -> Void = { _ in },
                 confirmLockdownCategory: @escaping (Window, LockdownMode.Category, LockdownMode.Scope, String, String, String, String, Bool, @escaping (Bool) -> Void) -> Void = { _, _, _, _, _, _, _, _, completion in completion(false) },
+                confirmGuardedLockdownCategory: @escaping (Window, LockdownMode.Category, LockdownMode.Scope, String, String, String, String, Bool, Signal<Bool, NoError>, @escaping (Bool) -> Void) -> Void = { _, _, _, _, _, _, _, _, _, completion in completion(false) },
                 alert: @escaping (Window, String) -> Void = { _, _ in },
                 fetchArchiveMediaResource: @escaping (LocalFileArchiveMediaResource) -> Signal<MediaResourceDataFetchResult, MediaResourceDataFetchError> = { _ in .complete() },
                 interactivelyFetched: @escaping (any AccountContextProtocol, MediaFetchCategory, MessageId, AnyMediaReference, MediaResourceReference, IndexSet, MediaResourceStatsCategory, Bool) -> Signal<Void, NoError> = { _, _, _, _, _, _, _, _ in .complete() },
@@ -51,6 +53,7 @@ public struct MediaRenderHooks {
         self.savePanel = savePanel
         self.showSavedPathSuccess = showSavedPathSuccess
         self.confirmLockdownCategory = confirmLockdownCategory
+        self.confirmGuardedLockdownCategory = confirmGuardedLockdownCategory
         self.alert = alert
         self.fetchArchiveMediaResource = fetchArchiveMediaResource
         self.interactivelyFetched = interactivelyFetched

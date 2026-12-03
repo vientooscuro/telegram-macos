@@ -7,8 +7,9 @@ import LoomCore
 import LoomUI
 import TelegramTheme
 import TGUIKit
+import SwiftSignalKit
 
-public func confirmLockdownAction(for window: Window, title: String, information: String, action: String, useLoomCaption: Bool = true, completion: @escaping (Bool) -> Void) {
+public func confirmLockdownAction(for window: Window, title: String, information: String, action: String, useLoomCaption: Bool = true, validity: Signal<Bool, NoError>? = nil, completion: @escaping (Bool) -> Void) {
     AlertsLoomScreens.ensureRegistered()
     let screen = LockdownConfirmationLoomLibrary.make(title: title, information: information, action: action, useLoomCaption: useLoomCaption, completion: completion)
     guard let environment = InputDataUIHooks.shared.loomEnvironment(theme),
@@ -16,7 +17,22 @@ public func confirmLockdownAction(for window: Window, title: String, information
         screen.onClose()
         return
     }
-    showModal(with: controller, for: window, animationType: .scaleCenter)
+    if let validity {
+        let lifecycle = MetaDisposable()
+        let previous = controller.onDeinit
+        controller.onDeinit = {
+            lifecycle.dispose()
+            previous?()
+        }
+        showModal(with: controller, for: window, animationType: .scaleCenter)
+        lifecycle.set((validity |> deliverOnMainQueue).start(next: { [weak controller] allowed in
+            if !allowed {
+                if let modal = controller as? LoomModalController { modal.closeDirectly() } else { controller?.close() }
+            }
+        }))
+    } else {
+        showModal(with: controller, for: window, animationType: .scaleCenter)
+    }
 }
 
 private final class ConfirmationAshCanvas: NSView {

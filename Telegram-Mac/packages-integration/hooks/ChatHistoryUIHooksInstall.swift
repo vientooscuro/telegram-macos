@@ -384,6 +384,12 @@ func installChatHistoryUIHooks() {
     hooks.executeTrackedMessageLink = { value, report in
         executeTrackedFeedMessageLink(value, report: report)
     }
+    hooks.openTopicAuthorized = { threadId, peerId, context, messageId, canNavigate in
+        ForumUI.openTopic(threadId, peerId: peerId, context: context as! AccountContext, messageId: messageId, animated: true, addition: true, canNavigate: canNavigate)
+    }
+    hooks.navigateToChatAuthorized = { context, location, focus, canNavigate in
+        navigateToChat(navigation: context.bindings.rootNavigation(), context: context as! AccountContext, chatLocation: location, focusTarget: focus, analyticsContext: nil, canNavigate: canNavigate, dismissConsentOnDenial: true)
+    }
     ChatHistoryUIHooks.install(hooks)
 }
 
