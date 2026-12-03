@@ -175,6 +175,7 @@ final class QrStudioShareObject: ShareObject {
 }
 
 func installSettingsUIHooks() {
+    ForkUpdatesAutomatic.start()
     SettingsNavigationHooks.install(makeSettingsNavigationHooks())
     var hooks = SettingsHooks(generateThemePreview: { palette, wallpaper, backgroundMode in
         return generateThemePreview(for: palette, wallpaper: wallpaper, backgroundMode: backgroundMode)

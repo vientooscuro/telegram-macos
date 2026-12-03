@@ -271,6 +271,9 @@ enum GeneralSettingsLoomLibrary {
             case "liteMode": controller = LoomScreens.controller("settings.litemode", context: context)
             case "shortcuts": controller = ShortcutListController(context: context)
             case "calls": controller = LoomScreens.controller("calls.settings", context: context)
+            case "forkUpdates":
+                LoomScreens.open("settings.forkupdates", context: context, presentation: .modal)
+                return
             case "relayArchive":
                 LoomScreens.open("settings.relayarchive", context: context, presentation: .modal)
                 return

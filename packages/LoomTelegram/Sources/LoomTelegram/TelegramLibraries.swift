@@ -2024,6 +2024,15 @@ public enum LoomTelegramLibraries {
         LoomFunction("perform", ["action"], kind: .action, access: .app, summary: "Exports settings, previews an import, applies changes or discards the preview."),
     ])
 
+    public static let forkUpdates = LoomLibrary(name: "forkUpdates", summary: "Check releases of the macOS fork.", functions: [
+        LoomFunction("state", kind: .source, access: .app, summary: "Reports the status, preferences and available release."),
+        LoomFunction("toggle", ["field"], kind: .action, access: .app, summary: "Toggles an update preference."),
+        LoomFunction("check", kind: .action, access: .app, summary: "Checks GitHub releases."),
+        LoomFunction("openRelease", kind: .action, access: .app, summary: "Opens the selected release on GitHub."),
+        LoomFunction("saveToken", ["event"], kind: .action, access: .app, summary: "Stores a token from a secret field."),
+        LoomFunction("removeToken", ["event"], kind: .action, access: .app, summary: "Removes the saved token."),
+    ])
+
     public static let relayArchiveSettings = LoomLibrary(name: "relayArchiveSettings", summary: "Local Keychain configuration for manually loading a deleted-message archive.", functions: [
         LoomFunction("state", kind: .source, access: .app, summary: "Reports whether local archive credentials exist for the current account; never returns credential values."),
         LoomFunction("save", ["event"], kind: .action, access: .app, summary: "Validates the HTTPS origin and individual account token from native secret fields, and saves them locally without contacting the server."),
@@ -3883,6 +3892,7 @@ public enum LoomTelegramLibraries {
         generalSettings,
         settingsBackup,
         relayArchiveSettings,
+        forkUpdates,
         translationSettings,
         ghostModeSettings,
         messageFilters,

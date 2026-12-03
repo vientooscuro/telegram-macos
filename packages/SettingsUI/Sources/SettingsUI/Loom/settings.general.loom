@@ -313,6 +313,8 @@ SettingsScreen {
             RowSeparator()
             LinkRow(title: l10n("MessageMenu.Title"), id: "messageMenu").onTap { generalSettings.open("messageMenu") }
             RowSeparator()
+            LinkRow(title: l10n("ForkUpdates.Title"), id: "forkUpdates").onTap { generalSettings.open("forkUpdates") }
+            RowSeparator()
             LinkRow(title: l10n("SettingsBackup.Title"), id: "backup").onTap { generalSettings.open("backup") }
         }
         TableFooter(text: l10n("GeneralSettings.FixLinkPreviews.Info"))

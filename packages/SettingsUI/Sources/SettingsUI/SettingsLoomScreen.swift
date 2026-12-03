@@ -61,6 +61,9 @@ public enum SettingsLoomScreens {
         LoomScreenRegistry.register("settings.backup", bundle: .module) { context, _ in
             SettingsBackupLoomLibrary.make(context: context)
         }
+        LoomScreenRegistry.register("settings.forkupdates", bundle: .module) { _, _ in
+            ForkUpdatesLoomLibrary.make()
+        }
         LoomScreenRegistry.register("settings.relayarchive", bundle: .module) { context, _ in
             RelayArchiveSettingsLoomLibrary.make(context: context)
         }

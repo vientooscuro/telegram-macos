@@ -1,0 +1,50 @@
+title "ForkUpdates.Title"
+meta presentation = "modal"
+meta closeButton = true
+meta width = 460
+
+import forkUpdates
+
+state data = ["automatic": false, "prereleases": true, "configured": false, "status": "", "title": "", "notes": ""] from forkUpdates.state()
+
+on toggle(id) { forkUpdates.toggle(id) }
+on open(id) {
+    if id == "check" { forkUpdates.check() }
+    if id == "release" { forkUpdates.openRelease() }
+    if id == "save" { forkUpdates.saveToken("completed") }
+    if id == "remove" { forkUpdates.removeToken("completed") }
+}
+on completed(result) { }
+
+Screen {
+    SectionGap()
+    Card { ActionRow(title: l10n("AppUpdate.CheckForUpdates"), id: "check") }
+    if data.status == "checking" { Footer(text: l10n("ForkUpdates.Checking")) }
+    if data.status == "failed" { Footer(text: l10n("ForkUpdates.Failed")) }
+    if data.status == "inaccessible" { Footer(text: l10n("ForkUpdates.Inaccessible")) }
+    if data.status == "unrecognized" { Footer(text: l10n("ForkUpdates.Unrecognized")) }
+    if data.status == "noReleases" { Footer(text: l10n("ForkUpdates.NoReleases")) }
+    if data.status == "upToDate" { Footer(text: l10n("ForkUpdates.UpToDate")) }
+    if data.status == "available" { Footer(text: l10n("ForkUpdates.Available")) }
+    if data.status == "saved" { Footer(text: l10n("ForkUpdates.TokenSaved")) }
+    if data.status == "removed" { Footer(text: l10n("ForkUpdates.TokenRemoved")) }
+    if data.status == "tokenError" { Footer(text: l10n("ForkUpdates.TokenError")) }
+    if data.title != "" {
+        SectionGap()
+        Card { ActionRow(title: data.title, id: "release") }
+        if data.notes != "" { Footer(text: data.notes) }
+    }
+    SectionGap()
+    Card {
+        SwitchRow(title: l10n("ForkUpdates.IncludePrereleases"), on: data.prereleases, id: "prereleases")
+        RowSeparator()
+        SwitchRow(title: l10n("ForkUpdates.Automatic"), on: data.automatic, id: "automatic")
+    }
+    Footer(text: l10n("ForkUpdates.Info"))
+    SectionGap()
+    Header(text: l10n("ForkUpdates.Token"))
+    Card { SecretInputRow(secret: "forkUpdates.token", id: "token", placeholder: l10n("ForkUpdates.TokenPlaceholder"), limit: 512) }
+    Card { ActionRow(title: l10n("ForkUpdates.SaveToken"), id: "save") }
+    if data.configured { Card { ActionRow(title: l10n("ForkUpdates.RemoveToken"), id: "remove", color: "red") } }
+    Footer(text: l10n("ForkUpdates.TokenInfo"))
+}

@@ -354,6 +354,28 @@ enum L {
         static var usernameInvalid: String { Localization.translate(key: "Error.Username.Invalid", hash: 0x07c717ed69f718eb) }
     }
 
+    enum forkUpdates {
+        static var automatic: String { Localization.translate(key: "ForkUpdates.Automatic", hash: 0x7a3ce4fd2ad07b78) }
+        static var available: String { Localization.translate(key: "ForkUpdates.Available", hash: 0x81d59e45a1a9030c) }
+        static var checking: String { Localization.translate(key: "ForkUpdates.Checking", hash: 0x28f9aca553601af1) }
+        static var failed: String { Localization.translate(key: "ForkUpdates.Failed", hash: 0x07102a59431e9753) }
+        static var inaccessible: String { Localization.translate(key: "ForkUpdates.Inaccessible", hash: 0x3de9c16ff4c008d8) }
+        static var includePrereleases: String { Localization.translate(key: "ForkUpdates.IncludePrereleases", hash: 0xa6f568283a19f3a9) }
+        static var info: String { Localization.translate(key: "ForkUpdates.Info", hash: 0xfbe0e8945430ef5f) }
+        static var noReleases: String { Localization.translate(key: "ForkUpdates.NoReleases", hash: 0xb7b4dc291ae22d2d) }
+        static var removeToken: String { Localization.translate(key: "ForkUpdates.RemoveToken", hash: 0x4a52120c45538815) }
+        static var saveToken: String { Localization.translate(key: "ForkUpdates.SaveToken", hash: 0x19cb7b24d003996c) }
+        static var title: String { Localization.translate(key: "ForkUpdates.Title", hash: 0x2613f276083d5e4c) }
+        static var token: String { Localization.translate(key: "ForkUpdates.Token", hash: 0xdab4f6b857f28741) }
+        static var tokenError: String { Localization.translate(key: "ForkUpdates.TokenError", hash: 0x8afbd43edff16da3) }
+        static var tokenInfo: String { Localization.translate(key: "ForkUpdates.TokenInfo", hash: 0x38114f0560e61eb1) }
+        static var tokenPlaceholder: String { Localization.translate(key: "ForkUpdates.TokenPlaceholder", hash: 0xb21385cb97ff4ddf) }
+        static var tokenRemoved: String { Localization.translate(key: "ForkUpdates.TokenRemoved", hash: 0x87c23bfb5cf7d32a) }
+        static var tokenSaved: String { Localization.translate(key: "ForkUpdates.TokenSaved", hash: 0xcc024590712217c2) }
+        static var unrecognized: String { Localization.translate(key: "ForkUpdates.Unrecognized", hash: 0xfa16fe19d61d6e2d) }
+        static var upToDate: String { Localization.translate(key: "ForkUpdates.UpToDate", hash: 0x2d4499944bfd6f35) }
+    }
+
     enum generalSettings {
         static var accelerateUpload: String { Localization.translate(key: "GeneralSettings.AccelerateUpload", hash: 0xc119b81de1ac365f) }
         static var advancedHeader: String { Localization.translate(key: "GeneralSettings.AdvancedHeader", hash: 0x166d8cdec96a6772) }
