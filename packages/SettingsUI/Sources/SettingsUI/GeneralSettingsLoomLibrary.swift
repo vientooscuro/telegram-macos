@@ -47,6 +47,7 @@ enum GeneralSettingsLoomLibrary {
             "profileId": .bool(FastSettings.canViewPeerId),
             "showOriginalForwardDate": .bool(FastSettings.showOriginalForwardDate),
             "previewRecordingBeforeSend": .bool(FastSettings.previewRecordingBeforeSend),
+            "saveStickerToPhotos": .bool(FastSettings.saveStickerToPhotos),
             "showMutualContact": .bool(FastSettings.showMutualContact),
             "showChatCreationDate": .bool(FastSettings.showChatCreationDate),
             "showProfilePhotoDatacenter": .bool(FastSettings.showProfilePhotoDatacenter),
@@ -125,6 +126,8 @@ enum GeneralSettingsLoomLibrary {
                 FastSettings.showOriginalForwardDate = !FastSettings.showOriginalForwardDate
             case "previewRecordingBeforeSend":
                 FastSettings.previewRecordingBeforeSend = !FastSettings.previewRecordingBeforeSend
+            case "saveStickerToPhotos":
+                FastSettings.saveStickerToPhotos = !FastSettings.saveStickerToPhotos
             case "showMutualContact":
                 FastSettings.showMutualContact = !FastSettings.showMutualContact
             case "showChatCreationDate":

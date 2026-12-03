@@ -1848,6 +1848,13 @@ enum L {
         static var premiumClickInfo: String { Localization.translate(key: "Sticker.Premium.Click.Info", hash: 0xec0a6ef7bde26931) }
     }
 
+    enum stickerExport {
+        static var exportFile: String { Localization.translate(key: "StickerExport.ExportFile", hash: 0x81dc5a6e13eee62f) }
+        static var failed: String { Localization.translate(key: "StickerExport.Failed", hash: 0xf1d64a82d16b91ad) }
+        static var saveToPhotos: String { Localization.translate(key: "StickerExport.SaveToPhotos", hash: 0xf2f4dbfa8f7c5b29) }
+        static var saved: String { Localization.translate(key: "StickerExport.Saved", hash: 0x8aa7f8fc408cce31) }
+    }
+
     enum story {
         static var errorNotExist: String { Localization.translate(key: "Story.Error.NotExist", hash: 0x7db027312392f5b6) }
     }

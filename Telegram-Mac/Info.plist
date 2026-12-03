@@ -88,6 +88,8 @@
 	<string>MainMenu</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>We need access to your microphone so that you can record voice messages and make calls.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Telegram adds stickers to your photo library when you choose Save to Photos.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

@@ -7,6 +7,7 @@ public enum MessageMenuAction: String, CaseIterable {
     case translate
     case saveMedia
     case saveToFiles
+    case saveStickerToPhotos
     case viewReplies
     case edit
     case editHistory

@@ -392,6 +392,7 @@ enum L {
         static var removeLinkPreviews: String { Localization.translate(key: "GeneralSettings.RemoveLinkPreviews", hash: 0x58982504023288cd) }
         static var saveMessageEditHistory: String { Localization.translate(key: "GeneralSettings.SaveMessageEditHistory", hash: 0x0cb72637e61b5520) }
         static var saveMessageEditHistoryForBots: String { Localization.translate(key: "GeneralSettings.SaveMessageEditHistoryForBots", hash: 0x4bdc86706ba021b1) }
+        static var saveStickerToPhotos: String { Localization.translate(key: "GeneralSettings.SaveStickerToPhotos", hash: 0x21f3216a62731a2d) }
         static var sendByCmdEnter: String { Localization.translate(key: "GeneralSettings.SendByCmdEnter", hash: 0x7511f4c70975e9ea) }
         static var sendByEnter: String { Localization.translate(key: "GeneralSettings.SendByEnter", hash: 0x9b0e422e288b80bf) }
         static var sendLargePhotos: String { Localization.translate(key: "GeneralSettings.SendLargePhotos", hash: 0x4e06db9c1b32e2f0) }
@@ -1167,6 +1168,11 @@ enum L {
         static func listItemCount(_ p1: Int) -> String { Localization.translate(key: "Star.List.Item.Count_other", pluralHashes: .init(zeroHolder: 0x563f1baa1ff6ca0b, zero: 0x356a81d55e161954, one: 0x9a33c4f8a275f873, two: 0x2a77301738cc54ea, few: 0xc4b02c38c2d142c5, many: 0xe168436bcde7cda7, other: 0x421702dcfa8bf6fe), [p1]) }
         static var nftSellHeader: String { Localization.translate(key: "Star.Nft.Sell.Header", hash: 0x45b1a8af73fe6b47) }
         static func nftSellInfo(_ p1: String) -> String { Localization.translate(key: "Star.Nft.Sell.Info", hash: 0x2db598c6cc753c86, [p1]) }
+    }
+
+    enum stickerExport {
+        static var exportFile: String { Localization.translate(key: "StickerExport.ExportFile", hash: 0x81dc5a6e13eee62f) }
+        static var saveToPhotos: String { Localization.translate(key: "StickerExport.SaveToPhotos", hash: 0xf2f4dbfa8f7c5b29) }
     }
 
     enum stickers {

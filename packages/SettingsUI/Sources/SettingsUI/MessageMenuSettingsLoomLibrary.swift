@@ -48,6 +48,9 @@ enum MessageMenuSettingsLoomLibrary {
         case .translate: return L.chat.contextTranslate
         case .saveMedia: return L.chat.contextSaveMedia
         case .saveToFiles: return L.messageMenu.saveToFiles
+        case .saveStickerToPhotos:
+            if #available(macOS 11, *) { return L.stickerExport.saveToPhotos }
+            return L.stickerExport.exportFile
         case .viewReplies: return L.messageMenu.viewReplies
         case .edit: return L.message.contextEdit
         case .editHistory: return L.chat.editHistoryTitle

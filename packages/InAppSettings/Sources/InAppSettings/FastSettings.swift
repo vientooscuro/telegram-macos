@@ -537,6 +537,11 @@ public class FastSettings {
         }
     }
 
+    public static var saveStickerToPhotos: Bool {
+        get { UserDefaults.standard.bool(forKey: "kSaveStickerToPhotos") }
+        set { UserDefaults.standard.set(newValue, forKey: "kSaveStickerToPhotos") }
+    }
+
     public static var useBotAPIProfileIDs: Bool {
         get {
             return UserDefaults.standard.bool(forKey: "kUseBotAPIProfileIDs")

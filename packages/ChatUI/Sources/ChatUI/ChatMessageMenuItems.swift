@@ -1659,6 +1659,20 @@ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLa
             }
         }
         
+        if FastSettings.saveStickerToPhotos, (!protected || ForkCopyProtectionBypass.enabled),
+           !data.message.containsSecretMedia, !data.isLogInteraction, !data.isMediaStory, !fromAdPromo, isNotFailed,
+           let sticker = data.message.effectiveMedia.lazy.compactMap({ $0 as? TelegramMediaFile }).first(where: { $0.isSticker }) {
+            let title: String
+            if #available(macOS 11, *) {
+                title = L.stickerExport.saveToPhotos
+            } else {
+                title = L.stickerExport.exportFile
+            }
+            thirdBlock.append(ContextMenuItem(title, handler: {
+                StickerPhotosAction.save(file: sticker, message: data.message, context: context)
+            }, itemImage: MenuAnimation.menu_save_as.value).configurable(as: .saveStickerToPhotos))
+        }
+
         if (MessageReadMenuItem.canViewReadStats(message: data.message, chatInteraction: data.chatInteraction, appConfig: appConfiguration)), data.isRead, !data.isLogInteraction {
             fourthBlock.append(MessageReadMenuItem(context: context, chatInteraction: data.chatInteraction, message: message, availableReactions: data.availableReactions))
         }
