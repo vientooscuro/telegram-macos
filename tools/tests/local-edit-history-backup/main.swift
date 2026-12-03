@@ -14,7 +14,11 @@ journal.append(edit("a", 1, "first"))
 journal.append(edit("b", 2, "other account"))
 journal.append(edit("c", 1, "second"))
 switch journal.backupSnapshot(account: 1) {
-case let .success(snapshot): precondition(snapshot.map(\.id) == ["a", "c"])
+case let .success(snapshot):
+    precondition(snapshot.records.map(\.id) == ["a", "c"])
+    precondition(journal.isBackupSnapshotCurrent(snapshot.revision))
+    journal.append(edit("d", 1, "third"))
+    precondition(!journal.isBackupSnapshotCurrent(snapshot.revision))
 case .failure: fatalError("started journal snapshot failed")
 }
 let corruptDirectory = directory.appendingPathComponent("corrupt")

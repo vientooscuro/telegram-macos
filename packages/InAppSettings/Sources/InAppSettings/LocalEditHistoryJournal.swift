@@ -5,6 +5,10 @@ import TelegramCore
 public final class LocalEditHistoryJournal {
     public static let shared = LocalEditHistoryJournal()
     public enum BackupError: Error { case unavailable }
+    public struct BackupSnapshot {
+        public let records: [MessageSavingRecord]
+        public let revision: Int
+    }
 
     private struct Key: Hashable {
         let account: Int64
@@ -95,11 +99,15 @@ public final class LocalEditHistoryJournal {
         return index.with { $0.records[key].map { Array($0.reversed()) } ?? [] }
     }
 
-    public func backupSnapshot(account: Int64) -> Result<[MessageSavingRecord], BackupError> {
+    public func backupSnapshot(account: Int64) -> Result<BackupSnapshot, BackupError> {
         queue.sync {
             guard url != nil, !loadFailed else { return .failure(.unavailable) }
-            return .success(records.filter { $0.accountPeerId == account })
+            return .success(.init(records: records.filter { $0.accountPeerId == account }, revision: revisionNumber))
         }
+    }
+
+    public func isBackupSnapshotCurrent(_ revision: Int) -> Bool {
+        queue.sync { url != nil && !loadFailed && revisionNumber == revision }
     }
 
     public func flush() {
