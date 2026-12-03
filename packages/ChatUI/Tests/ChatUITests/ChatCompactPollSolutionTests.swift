@@ -46,7 +46,7 @@ final class ChatCompactPollSolutionTests: XCTestCase {
             return ChatCompactPollCard.OptionSource(option: option, name: .initialize(string: option.text, color: text, font: .normal(.text)),
                                                     percent: vote == nil ? nil : 0.5, realPercent: vote == nil ? 0 : 33, voteCount: vote?.count ?? 0,
                                                     isSelected: vote?.selected ?? false, isCorrect: vote?.isCorrect, isMultipleSelected: false,
-                                                    isLoading: false, hideResults: false, recentVoters: [], media: nil)
+                                                    isLoading: false, hideResults: false, allowsVotingWithResults: false, recentVoters: [], media: nil)
         }
         let showsSolution = ChatCompactPollCard.showsSolution(poll, hasSelected: selected, isClosed: poll.isClosed)
         let explanation = revealed ? poll.results.solution.map {

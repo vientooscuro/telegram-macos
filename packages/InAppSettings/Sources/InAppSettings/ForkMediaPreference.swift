@@ -32,9 +32,11 @@ public enum ForkMediaPreference: String, CaseIterable {
     }
 
     public static func apply() {
+        ForkDeletedReplyQuote.enabled = ForkChatDiagnosticPreference.quoteRepliesToDeleted.isEnabled
         ForkKeepStickerCacheSettings.enabled = Self.keepStickerCache.isEnabled
         ForkKeepBannedChatsSettings.enabled = ForkChatDiagnosticPreference.keepBannedChats.isEnabled
         var state = ForkExtrasHotFlags.current
+        state.pollResultsBeforeVoting = ForkChatDiagnosticPreference.pollResultsBeforeVoting.isEnabled
         state.hidePaidReactions = ForkChatDiagnosticPreference.hidePaidReactions.isEnabled
         state.hidePremiumStatuses = ForkChatDiagnosticPreference.hidePremiumStatuses.isEnabled
         state.hideVerification = ForkChatDiagnosticPreference.hideVerification.isEnabled

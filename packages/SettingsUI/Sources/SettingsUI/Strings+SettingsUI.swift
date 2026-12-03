@@ -413,10 +413,12 @@ enum L {
         static var parallelDownloads: String { Localization.translate(key: "GeneralSettings.ParallelDownloads", hash: 0x272c8fadce536e4e) }
         static var pinBeyondLimit: String { Localization.translate(key: "GeneralSettings.PinBeyondLimit", hash: 0xf10df6a620437fd0) }
         static var pinBeyondLimitInfo: String { Localization.translate(key: "GeneralSettings.PinBeyondLimit.Info", hash: 0x9b0e571736ab6ccb) }
+        static var pollResultsBeforeVoting: String { Localization.translate(key: "GeneralSettings.PollResultsBeforeVoting", hash: 0x9d7f0616f179d193) }
         static var previewChatsInfo: String { Localization.translate(key: "GeneralSettings.PreviewChats.Info", hash: 0x79beaeec58c405bc) }
         static var previewChatsText: String { Localization.translate(key: "GeneralSettings.PreviewChats.Text", hash: 0x98d321067dd92f7b) }
         static var previewRecordingBeforeSend: String { Localization.translate(key: "GeneralSettings.PreviewRecordingBeforeSend", hash: 0x58933732af7d1ba2) }
         static var proactiveSaveDeletedMedia: String { Localization.translate(key: "GeneralSettings.ProactiveSaveDeletedMedia", hash: 0xadfb6cce8972f13d) }
+        static var quoteRepliesToDeleted: String { Localization.translate(key: "GeneralSettings.QuoteRepliesToDeleted", hash: 0x25dd1c490c06d148) }
         static var recentChatsMenu: String { Localization.translate(key: "GeneralSettings.RecentChatsMenu", hash: 0x8627d6edd190ece3) }
         static var relativeLastSeen: String { Localization.translate(key: "GeneralSettings.RelativeLastSeen", hash: 0xc8834a229c3601c2) }
         static var removeLinkPreviews: String { Localization.translate(key: "GeneralSettings.RemoveLinkPreviews", hash: 0x58982504023288cd) }

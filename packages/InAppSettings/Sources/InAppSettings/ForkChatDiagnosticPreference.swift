@@ -30,6 +30,8 @@ public enum ForkChatDiagnosticPreference: String, CaseIterable {
     case showsOfflineDot
     case saveMedia
     case proactiveSaveMedia
+    case quoteRepliesToDeleted
+    case pollResultsBeforeVoting
 
     private static let enabledPreferences = ValuePromise(Set(ForkChatDiagnosticPreference.allCases.filter(\.isEnabled)), ignoreRepeated: true)
 
@@ -39,7 +41,7 @@ public enum ForkChatDiagnosticPreference: String, CaseIterable {
         get { (UserDefaults.standard.object(forKey: key) as? Bool) ?? (self == .saveMedia || self == .keepBannedChats) }
         nonmutating set {
             UserDefaults.standard.set(newValue, forKey: key)
-            if self == .hidePaidReactions || self == .hidePremiumStatuses || self == .hideVerification || self == .keepBannedChats {
+            if self == .hidePaidReactions || self == .hidePremiumStatuses || self == .hideVerification || self == .keepBannedChats || self == .quoteRepliesToDeleted || self == .pollResultsBeforeVoting {
                 ForkMediaPreference.apply()
             }
             Self.enabledPreferences.set(Set(Self.allCases.filter(\.isEnabled)))

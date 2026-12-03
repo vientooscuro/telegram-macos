@@ -38,6 +38,7 @@ struct ChatLoomPollOption {
     let media: Media?
     let anyOptionHasMedia: Bool
     let hideResults: Bool
+    let allowsVotingWithResults: Bool
     let contentHeight: CGFloat
     let leftOptionInset: CGFloat
     let percentImage: CGImage?
@@ -754,12 +755,13 @@ enum ChatLoomDrawnPoll {
         let selectedFrame = CGRect(x: rect.minX + left - selectedSize - 4, y: rect.minY + pixel(progressY + progressHeight / 2 - selectedSize / 2),
                                    width: selectedSize, height: selectedSize)
 
-        let percentFrame = CGRect(x: rect.minX + left - percentSize.width - spaceBetweenTexts, y: namePoint.y + 1, width: percentSize.width, height: percentSize.height)
+        let percentX = option.allowsVotingWithResults ? rect.maxX - progressRightInset - percentSize.width : rect.minX + left - percentSize.width - spaceBetweenTexts
+        let percentFrame = CGRect(x: percentX, y: namePoint.y + 1, width: percentSize.width, height: percentSize.height)
         let percentValue = Int(option.realPercent)
         let animation = option.percent == nil ? nil : percentAnimation("\(token).\(optionKey)", value: percentValue, now: now)
 
         let selection: CGImage?
-        if option.percent != nil || option.isLoading {
+        if (option.percent != nil && !option.allowsVotingWithResults) || option.isLoading {
             selection = nil
         } else if option.hideResults {
             selection = option.isSelected ? (option.isMultipleChoice ? presentation.chat.pollSquareSelection(incoming, bubbled, icons: icons) : presentation.chat.pollSelection(incoming, bubbled, icons: icons)) : nil

@@ -372,6 +372,46 @@ extension ChatHistoryMediaModeTests {
         }
     }
 
+    func testAvailableResultsBeforeVotingRetainVotingState() throws {
+        let previous = ForkExtrasHotFlags.current
+        defer { ForkExtrasHotFlags.update(previous) }
+        var flags = previous
+        flags.pollResultsBeforeVoting = true
+        ForkExtrasHotFlags.update(flags)
+        try withContext { context in
+            let poll = quiz(solution: nil, voted: false)
+            let row = try pollRow(poll: poll, in: context)
+            let source = try XCTUnwrap(ChatCompactPollCard.source(row.message, entry: row.entry, context: context, interaction: row.interaction, presentation: theme, isIncoming: true))
+            XCTAssertEqual(source.options.map(\.voteCount), [12, 30, 7])
+            XCTAssertTrue(source.options.allSatisfy { $0.percent != nil })
+            XCTAssertTrue(source.options.allSatisfy { $0.isCorrect == nil })
+            XCTAssertFalse(source.voteState.hasSelected)
+            XCTAssertTrue(source.options.allSatisfy(\.allowsVotingWithResults))
+            var selections: [Data] = []
+            row.interaction.vote = { _, ids, _ in selections = ids }
+            ChatPollActions.vote(source.options[0].option, state: source.voteState, interaction: row.interaction)
+            XCTAssertEqual(selections, [source.options[0].option.opaqueIdentifier])
+            XCTAssertFalse(source.isClosed)
+        }
+    }
+
+    func testHiddenPollResultsStayHiddenBeforeClose() throws {
+        let previous = ForkExtrasHotFlags.current
+        defer { ForkExtrasHotFlags.update(previous) }
+        var flags = previous
+        flags.pollResultsBeforeVoting = true
+        ForkExtrasHotFlags.update(flags)
+        try withContext { context in
+            let base = quiz(solution: nil, voted: false)
+            let poll = TelegramMediaPoll(pollId: base.pollId, publicity: base.publicity, kind: base.kind, text: base.text,
+                textEntities: base.textEntities, options: base.options, correctAnswers: base.correctAnswers, results: base.results,
+                isClosed: false, deadlineTimeout: nil, deadlineDate: nil, pollHash: 0, hideResultsUntilClose: true)
+            let row = try pollRow(poll: poll, in: context)
+            let source = try XCTUnwrap(ChatCompactPollCard.source(row.message, entry: row.entry, context: context, interaction: row.interaction, presentation: theme, isIncoming: true))
+            XCTAssertTrue(source.options.allSatisfy { $0.percent == nil && !$0.allowsVotingWithResults })
+        }
+    }
+
     func testRowStateOfRowsOffScreenIsKeptAndTheirInvalidationWaits() throws {
         ChatMediaUIHooks.install(.placeholder)
         try withContext { context in

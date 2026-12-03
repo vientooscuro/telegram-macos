@@ -32,6 +32,7 @@ public enum DocumentSettingsBackupValue: Codable, Equatable {
 
 public enum DocumentSettingsBackupField: String, CaseIterable {
     case chooseFolderAfterJoin
+    case confirmVoiceSend
     case jumpToStartInChatMenu
     case messageBookmarks
     case pinBeyondLimit
@@ -87,6 +88,8 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case saveForBots
     case saveMedia
     case proactiveSaveMedia
+    case quoteRepliesToDeleted
+    case pollResultsBeforeVoting
     case autoPauseMediaInBackground
     case stopAfterVoice
     case stopAfterRoundVideo

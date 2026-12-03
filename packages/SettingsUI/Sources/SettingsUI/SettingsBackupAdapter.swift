@@ -27,6 +27,7 @@ enum SettingsBackupAdapter {
 
     private static let flags: [Flag] = [
         Flag(field: .chooseFolderAfterJoin, read: { FastSettings.chooseFolderAfterJoin }, write: { FastSettings.chooseFolderAfterJoin = $0 }),
+        Flag(field: .confirmVoiceSend, read: { FastSettings.previewRecordingBeforeSend }, write: { FastSettings.previewRecordingBeforeSend = $0 }),
         Flag(field: .jumpToStartInChatMenu, read: { FastSettings.jumpToStartInChatMenu }, write: { FastSettings.jumpToStartInChatMenu = $0 }),
         Flag(field: .messageBookmarks, read: { FastSettings.messageBookmarks }, write: { FastSettings.messageBookmarks = $0 }),
         Flag(field: .pinBeyondLimit, read: { FastSettings.pinBeyondLimit }, write: { FastSettings.pinBeyondLimit = $0 }),

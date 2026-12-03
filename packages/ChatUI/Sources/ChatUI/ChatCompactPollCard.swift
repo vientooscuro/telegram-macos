@@ -25,6 +25,7 @@ struct ChatCompactPollCard {
         let isMultipleSelected: Bool
         let isLoading: Bool
         let hideResults: Bool
+        let allowsVotingWithResults: Bool
         let recentVoters: [PeerId]
         let media: Media?
     }
@@ -160,6 +161,7 @@ struct ChatCompactPollCard {
         let maximum = percents.max() ?? 0
         let hideResults = poll.hideResultsUntilClose && !isClosed
         let voted = poll.results.voters?.first(where: { $0.selected }) != nil
+        let allowsVotingWithResults = ForkExtrasHotFlags.current.pollResultsBeforeVoting && !voted && !isClosed && !hideResults
         var options: [OptionSource] = []
         for (i, option) in displayOptions.enumerated() {
             let percent: Float?
@@ -174,13 +176,13 @@ struct ChatCompactPollCard {
                 realPercent = 0
                 isCorrect = nil
             } else if let vote = poll.results.voters?.first(where: { $0.opaqueIdentifier == option.opaqueIdentifier }), let totalVoters = poll.results.totalVoters,
-                      voted || isClosed {
+                      voted || isClosed || allowsVotingWithResults {
                 percent = maximum == 0 ? 0 : Float(percents[i]) / Float(maximum)
                 realPercent = totalVoters == 0 ? 0 : Float(percents[i])
                 isSelected = vote.selected
                 voteCount = vote.count ?? 0
-                recentVoters = vote.recentVoters
-                isCorrect = poll.isQuiz ? vote.isCorrect : nil
+                recentVoters = allowsVotingWithResults ? [] : vote.recentVoters
+                isCorrect = poll.isQuiz && !allowsVotingWithResults ? vote.isCorrect : nil
             } else {
                 percent = poll.results.totalVoters == nil || poll.results.totalVoters == 0 ? (isClosed ? 0 : nil) : voted ? 0 : (isClosed ? 0 : nil)
                 realPercent = 0
@@ -194,7 +196,7 @@ struct ChatCompactPollCard {
                                         realPercent: realPercent, voteCount: voteCount, isSelected: isSelected, isCorrect: isCorrect,
                                         isMultipleSelected: pending.contains(option.opaqueIdentifier),
                                         isLoading: state.isLoading && pending.contains(option.opaqueIdentifier),
-                                        hideResults: hideResults && voted, recentVoters: recentVoters, media: option.media))
+                                        hideResults: hideResults && voted, allowsVotingWithResults: allowsVotingWithResults, recentVoters: recentVoters, media: option.media))
         }
         let hasSelected = options.contains(where: { $0.isSelected })
         let actionText = ChatPollActions.actionButtonText(poll: poll, isClosed: isClosed, isBotQuiz: isBotQuiz, hasSelected: hasSelected)
@@ -446,11 +448,11 @@ struct ChatCompactPollCard {
         var options: [Option] = []
         var maxOption: CGFloat = 0
         for option in source.options {
-            let nameWidth = width - leftOptionInset - optionMediaInset
+            let nameWidth = width - leftOptionInset - optionMediaInset - (option.allowsVotingWithResults && source.options.contains(where: { $0.media != nil }) ? optionMediaInset : 0)
             let loading = source.isTranslateLoading ? source.style.flatMap { shimmerLayout(option.name, maxWidth: nameWidth, style: $0) } : nil
             guard let name = loading ?? text(option.name, maxWidth: nameWidth, maxLines: nil, style: source.style) else { return nil }
             var voteCount: ChatHostSelectableText?
-            if option.percent != nil, option.voteCount > 0 {
+            if option.percent != nil, !option.allowsVotingWithResults, option.voteCount > 0 {
                 let string = NSAttributedString.initialize(string: Int(option.voteCount).separatedNumber, color: source.grayColor, font: .normal(.small))
                 guard let layout = text(string, maxWidth: 10_000, singleLine: true) else { return nil }
                 voteCount = layout
@@ -626,7 +628,7 @@ struct ChatCompactPollCard {
                                       isSelected: value.isSelected, isIncoming: isIncoming, isBubbled: source.isBubbled, isLoading: value.isLoading, isCorrect: value.isCorrect,
                                       isQuiz: poll.isQuiz, isMultipleSelected: value.isMultipleSelected, isMultipleChoice: poll.isMultiple,
                                       isTranslateLoading: source.isTranslateLoading, recentVoters: value.recentVoters, voteCountText: option.voteCount, hasMedia: value.media != nil, media: value.media,
-                                      anyOptionHasMedia: anyOptionHasMedia, hideResults: value.hideResults, contentHeight: option.contentSize.height,
+                                      anyOptionHasMedia: anyOptionHasMedia, hideResults: value.hideResults, allowsVotingWithResults: value.allowsVotingWithResults, contentHeight: option.contentSize.height,
                                       leftOptionInset: Self.leftOptionInset,
                                       percentImage: presentation.chat.pollPercentAnimatedIcon(isIncoming, source.isBubbled, value: Int(value.realPercent)),
                                       presentation: presentation)
