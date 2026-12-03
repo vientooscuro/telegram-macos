@@ -38,5 +38,10 @@ public enum ProxyLoomScreens {
                 configure: { $0.onDeinit = { disposable.dispose() } }
             )
         }
+        LoomScreenRegistry.registerScreen("proxy.diagnostics", bundle: .module) { _, arguments in
+            guard let accountManager = arguments.native("accountManager", as: AccountManager<TelegramAccountManagerTypes>.self) ?? arguments.context?.sharedContext.accountManager,
+                  let network = arguments.native("network", as: Network.self) ?? arguments.context?.account.network else { return nil }
+            return LoomScreenConfiguration(libraries: proxyDiagnosticsLibrary(accountManager: accountManager, network: network))
+        }
     }
 }

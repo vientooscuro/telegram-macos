@@ -470,6 +470,11 @@ func proxyListLibrary(accountManager: AccountManager<TelegramAccountManagerTypes
             pushController(controller)
         }
     }
+    libraries.implementAction("proxy.diagnostics") { _, _ in
+        guard let environment = ProxyHooks.shared.loomUI(),
+              let controller = LoomScreens.controller("proxy.diagnostics", environment: environment, native: ["accountManager": accountManager, "network": network]) else { return }
+        pushController(controller)
+    }
 
     return (libraries, updateDisposable)
 }

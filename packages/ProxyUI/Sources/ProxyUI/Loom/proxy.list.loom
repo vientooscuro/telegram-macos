@@ -48,6 +48,8 @@ component ProxyRow(server, last) {
 
 SettingsScreen {
     SectionGap()
+    Card { ActionRow(title: l10n("ProxySettings.Diagnostics.Title"), id: "diagnostics").onTap { proxy.diagnostics() } }
+    SectionGap()
     Card {
         HStack(spacing: 0) { RowTitle(text: l10n("ProxySettings.Enable"), enabled: settings.hasServers || settings.active); Spacer(); RowSwitch(on: settings.active, enabled: settings.hasServers || settings.active) }
             .padding(h: 14).frame(height: 40).fillWidth().pressColor(.highlight).disabled(!(settings.hasServers || settings.active)).onTap { if settings.enabled { proxy.disable() } else { proxy.enable() } }.id("enable")

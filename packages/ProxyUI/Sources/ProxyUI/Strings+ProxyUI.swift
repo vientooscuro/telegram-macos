@@ -4,6 +4,9 @@ import Localization
 enum L {
     enum connectingStatus {
         static var connecting: String { Localization.translate(key: "ConnectingStatus.connecting", hash: 0x11bbbdbf8dd5c0a8) }
+        static var online: String { Localization.translate(key: "ConnectingStatus.online", hash: 0x2de8f45ab50c3cf7) }
+        static var updating: String { Localization.translate(key: "ConnectingStatus.updating", hash: 0xde125f279a378db5) }
+        static var waitingNetwork: String { Localization.translate(key: "ConnectingStatus.waitingNetwork", hash: 0xc424dccc709179f0) }
     }
 
     enum navigation {
@@ -31,6 +34,19 @@ enum L {
         static var connectionHeader: String { Localization.translate(key: "ProxySettings.ConnectionHeader", hash: 0x78cdb0f70a5ba162) }
         static var copyLink: String { Localization.translate(key: "ProxySettings.CopyLink", hash: 0x2828be9f4e7c69fe) }
         static var credentialsHeader: String { Localization.translate(key: "ProxySettings.CredentialsHeader", hash: 0xce3c665b19b8e94f) }
+        static var diagnosticsCheckAgain: String { Localization.translate(key: "ProxySettings.Diagnostics.CheckAgain", hash: 0x334537d4299803b8) }
+        static var diagnosticsConnection: String { Localization.translate(key: "ProxySettings.Diagnostics.Connection", hash: 0xb0c6887c17ddac8d) }
+        static var diagnosticsConnectionFooter: String { Localization.translate(key: "ProxySettings.Diagnostics.ConnectionFooter", hash: 0x68b3016e1c9eb151) }
+        static var diagnosticsDatacenters: String { Localization.translate(key: "ProxySettings.Diagnostics.Datacenters", hash: 0x9c1e3d49bf21c9d4) }
+        static var diagnosticsDirect: String { Localization.translate(key: "ProxySettings.Diagnostics.Direct", hash: 0x9dfa4ea03fdd19e1) }
+        static var diagnosticsFooter: String { Localization.translate(key: "ProxySettings.Diagnostics.Footer", hash: 0xebdc7a3a661e3c70) }
+        static var diagnosticsLastResponse: String { Localization.translate(key: "ProxySettings.Diagnostics.LastResponse", hash: 0x3276ee5c8c06cd64) }
+        static func diagnosticsMilliseconds(_ p1: String) -> String { Localization.translate(key: "ProxySettings.Diagnostics.Milliseconds", hash: 0xa799f30e4c0354c7, [p1]) }
+        static var diagnosticsRoute: String { Localization.translate(key: "ProxySettings.Diagnostics.Route", hash: 0x1e0ab6672c2f8f96) }
+        static var diagnosticsServer: String { Localization.translate(key: "ProxySettings.Diagnostics.Server", hash: 0x17a7aafd7c2cf270) }
+        static var diagnosticsState: String { Localization.translate(key: "ProxySettings.Diagnostics.State", hash: 0xf379a044324f0162) }
+        static var diagnosticsThroughProxy: String { Localization.translate(key: "ProxySettings.Diagnostics.ThroughProxy", hash: 0x3023bd97d3458256) }
+        static var diagnosticsTitle: String { Localization.translate(key: "ProxySettings.Diagnostics.Title", hash: 0x88e68736b3e97a7c) }
         static var enable: String { Localization.translate(key: "ProxySettings.Enable", hash: 0x9d0621e53cc0ba6c) }
         static func itemAvailable(_ p1: String) -> String { Localization.translate(key: "ProxySettings.Item.Available", hash: 0x7341f321c321a1a2, [p1]) }
         static var itemChecking: String { Localization.translate(key: "ProxySettings.Item.Checking", hash: 0xe37a27b58adba352) }

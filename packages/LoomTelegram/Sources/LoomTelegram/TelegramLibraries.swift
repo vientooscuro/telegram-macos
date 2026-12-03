@@ -563,6 +563,10 @@ public enum LoomTelegramLibraries {
     public static let proxy = LoomLibrary(name: "proxy", summary: "The app's proxy servers. Every function changes how the app connects, so only app-shipped screens may call them.", sensitive: .connection, functions: [
         LoomFunction("settings", kind: .source, access: .app, summary: "Source: a record with enabled (a server is in use), active (a server is selected), hasServers, calls (proxy also used for calls) and callsAllowed (false for MTProto and Web proxies)."),
         LoomFunction("servers", kind: .source, access: .app, summary: "Source: the saved servers, current one first: records with id, kind (\"socks5\", \"mtp\" or \"web\"), host, port, address (the Web proxy address, else empty), current, waiting (selected while proxy is off), connection (\"\", \"connecting\" or \"online\"), availability (\"\", \"checking\", \"available\" or \"unavailable\") and ping in milliseconds."),
+        LoomFunction("datacenters", kind: .source, access: .app, summary: "Watches TCP MTProto latency checks for each Telegram data center through the current route."),
+        LoomFunction("connectionInfo", kind: .source, access: .app, summary: "Watches the current connection, route and active proxy latency."),
+        LoomFunction("checkDatacenters", kind: .action, access: .app, summary: "Repeats the data center connectivity checks."),
+        LoomFunction("diagnostics", kind: .action, access: .app, summary: "Opens connection diagnostics."),
         LoomFunction("enable", kind: .action, access: .app, summary: "Turns proxy on with the last server, or the first saved one."),
         LoomFunction("disable", kind: .action, access: .app, summary: "Turns proxy off."),
         LoomFunction("connect", ["id"], kind: .action, access: .app, summary: "Connects through the server with this id."),

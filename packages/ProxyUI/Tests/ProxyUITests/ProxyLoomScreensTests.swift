@@ -7,6 +7,7 @@ final class ProxyLoomScreensTests: XCTestCase {
     private let screenIds = [
         "proxy.list",
         "proxy.edit",
+        "proxy.diagnostics",
     ]
 
     override func tearDown() {

@@ -1,0 +1,42 @@
+title "ProxySettings.Diagnostics.Title"
+meta analytics = "settings.proxy.diagnostics"
+meta priority = "medium"
+
+import proxy
+
+state datacenters = [] from proxy.datacenters()
+state connection = ["state": "connecting", "hasProxy": false, "server": "", "kind": "", "availability": "notChecked", "ping": 0] from proxy.connectionInfo()
+
+SettingsScreen {
+    SectionGap()
+    Header(text: l10n("ProxySettings.Diagnostics.Connection"))
+    Card {
+        HStack { RowTitle(text: l10n("ProxySettings.Diagnostics.Route")); Spacer(); Text(connection.hasProxy ? l10n("ProxySettings.Diagnostics.ThroughProxy") : l10n("ProxySettings.Diagnostics.Direct")).font(.body).color(.secondary) }.padding(h: 14).frame(height: 40).fillWidth()
+        RowSeparator()
+        HStack { RowTitle(text: l10n("ProxySettings.Diagnostics.State")); Spacer(); Text(connection.state == "online" ? l10n("ConnectingStatus.online") : (connection.state == "updating" ? l10n("ConnectingStatus.updating") : (connection.state == "waiting" ? l10n("ConnectingStatus.waitingNetwork") : l10n("ConnectingStatus.connecting")))).font(.body).color(.secondary) }.padding(h: 14).frame(height: 40).fillWidth()
+        if connection.hasProxy {
+            RowSeparator()
+            HStack { RowTitle(text: l10n("ProxySettings.Diagnostics.Server")); Spacer(); Text((connection.kind == "mtp" ? l10n("ProxySettings.MTP") : (connection.kind == "web" ? l10n("ProxySettings.WEB") : l10n("ProxySettings.Socks5"))) + " · " + connection.server).font(.body).color(.secondary).lineLimit(1) }.padding(h: 14).frame(height: 40).fillWidth()
+            RowSeparator()
+            HStack { RowTitle(text: l10n("ProxySettings.Diagnostics.LastResponse")); Spacer(); Text(connection.availability == "available" ? l10n("ProxySettings.Diagnostics.Milliseconds", str(connection.ping)) : (connection.availability == "checking" ? l10n("ProxySettings.Item.Checking") : (connection.availability == "unavailable" ? l10n("ProxySettings.Item.NeverConnected") : l10n("ProxySettings.Web.NotTested")))).font(.body).color(.secondary) }.padding(h: 14).frame(height: 40).fillWidth()
+        }
+    }
+    Footer(text: l10n("ProxySettings.Diagnostics.ConnectionFooter"))
+    SectionGap()
+    Header(text: l10n("ProxySettings.Diagnostics.Datacenters"))
+    Card {
+        List(spacing: 0) {
+            for dc, i in datacenters key dc.id {
+                HStack(spacing: 0) {
+                    RowTitle(text: "DC" + str(dc.id))
+                    Spacer()
+                    Text(dc.availability == "available" ? l10n("ProxySettings.Diagnostics.Milliseconds", str(dc.ping)) : (dc.availability == "checking" ? l10n("ProxySettings.Item.Checking") : (dc.availability == "unavailable" ? l10n("ProxySettings.Item.NeverConnected") : l10n("ProxySettings.Web.NotTested")))).font(.body).color(.secondary)
+                }.padding(h: 14).frame(height: 40).fillWidth()
+                if i < count(datacenters) - 1 { RowSeparator() }
+            }
+        }
+    }
+    Footer(text: l10n("ProxySettings.Diagnostics.Footer"))
+    SectionGap()
+    Card { ActionRow(title: l10n("ProxySettings.Diagnostics.CheckAgain"), id: "checkAgain").onTap { proxy.checkDatacenters() } }
+}
