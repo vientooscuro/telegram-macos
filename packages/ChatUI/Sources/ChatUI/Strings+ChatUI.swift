@@ -330,6 +330,10 @@ enum L {
         static var deletedArchiveUnauthorized: String { Localization.translate(key: "Chat.DeletedArchive.Unauthorized", hash: 0x230a457655c169b6) }
         static var deletedArchiveUnavailable: String { Localization.translate(key: "Chat.DeletedArchive.Unavailable", hash: 0x643aa71de24e5ebe) }
         static var deletedArchiveUnsupportedMedia: String { Localization.translate(key: "Chat.DeletedArchive.UnsupportedMedia", hash: 0xb451f6ae424d7568) }
+        static var deletedCatalogClearAction: String { Localization.translate(key: "Chat.DeletedCatalog.ClearAction", hash: 0xe1b8b14539defaaf) }
+        static var deletedCatalogClearChat: String { Localization.translate(key: "Chat.DeletedCatalog.ClearChat", hash: 0xa55d197dc20f7239) }
+        static var deletedCatalogClearDescription: String { Localization.translate(key: "Chat.DeletedCatalog.ClearDescription", hash: 0x7e25559aa63f8e9a) }
+        static var deletedCatalogClearVisible: String { Localization.translate(key: "Chat.DeletedCatalog.ClearVisible", hash: 0x376dd93093fec254) }
         static var deletedCatalogEmpty: String { Localization.translate(key: "Chat.DeletedCatalog.Empty", hash: 0x49d4448e373f375b) }
         static var deletedCatalogSearch: String { Localization.translate(key: "Chat.DeletedCatalog.Search", hash: 0x36810f0991ff20a5) }
         static var deletedCatalogTitle: String { Localization.translate(key: "Chat.DeletedCatalog.Title", hash: 0xb1fb911bee56c62c) }

@@ -1027,6 +1027,8 @@ public enum LoomTelegramLibraries {
         LoomFunction("state", kind: .source, access: .app, summary: "Observes the local archive catalog."),
         LoomFunction("search", ["text"], kind: .action, access: .app, summary: "Filters chats by name, author, or message text."),
         LoomFunction("open", ["peer"], kind: .action, access: .app, summary: "Opens the archive of an accessible chat."),
+        LoomFunction("prepareClear", ["peer"], kind: .action, access: .app, summary: "Captures the displayed local records for deletion."),
+        LoomFunction("confirmClear", kind: .action, access: .app, summary: "Clears the previously captured local records."),
     ])
 
     public static let messageEditHistory = LoomLibrary(name: "messageEditHistory", summary: "Prior versions of the current message for the active account.", functions: [

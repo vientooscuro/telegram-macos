@@ -5,6 +5,7 @@ meta width = 460
 meta height = 520
 
 import deletedCatalog
+import ui
 
 state query = ""
 state data = ["ready": false, "failed": false, "rows": []] from deletedCatalog.state()
@@ -12,6 +13,8 @@ state data = ["ready": false, "failed": false, "rows": []] from deletedCatalog.s
 on change(name) {
     if name == "query" { deletedCatalog.search(query) }
 }
+
+on clearConfirmed() { deletedCatalog.confirmClear() }
 
 Screen {
     SectionGap()
@@ -34,8 +37,19 @@ Screen {
                             Text(row.count).font(.body).color(.secondary).lineLimit(1)
                             if row.preview != "" { Text(row.preview).font(.body).color(.secondary).lineLimit(2) }
                         }.padding(h: 14, v: 10).fillWidth().onTap { if row.available { deletedCatalog.open(row.id) } }
+                            ActionRow(title: l10n("Chat.DeletedCatalog.ClearChat"), id: "clear:" + row.id, color: "red").onTap {
+                                deletedCatalog.prepareClear(row.id)
+                                ui.confirm("clearConfirmed", l10n("Chat.DeletedCatalog.ClearChat"), l10n("Chat.DeletedCatalog.ClearDescription"), l10n("Chat.DeletedCatalog.ClearAction"), true)
+                            }
                     }
                 }
+            }
+        }
+        SectionGap()
+        Card {
+            ActionRow(title: l10n("Chat.DeletedCatalog.ClearVisible"), id: "clear-visible", color: "red").onTap {
+                deletedCatalog.prepareClear("all")
+                ui.confirm("clearConfirmed", l10n("Chat.DeletedCatalog.ClearVisible"), l10n("Chat.DeletedCatalog.ClearDescription"), l10n("Chat.DeletedCatalog.ClearAction"), true)
             }
         }
     }

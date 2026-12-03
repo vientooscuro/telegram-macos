@@ -329,4 +329,78 @@ do {
     throw TestFailure.failed
 } catch LocalMessageBackupExporter.ExportError.attachmentUnavailable {}
 try check(!FileManager.default.fileExists(atPath: symlinkURL.path))
+let clearDirectory = directory.appendingPathComponent("clear")
+try FileManager.default.createDirectory(at: clearDirectory, withIntermediateDirectories: true)
+let clearLegacy = clearDirectory.appendingPathComponent("message-deleted-history-v1.json")
+let clearA = MessageSavingRecord(id: "clear-a", accountPeerId: 1, peerId: 3, messageId: 1, date: 1, text: "first", mediaPath: "shared")
+let clearB = MessageSavingRecord(id: "clear-b", accountPeerId: 1, peerId: 4, messageId: 2, date: 2, text: "second", mediaPath: "shared")
+let clearOther = MessageSavingRecord(id: "clear-other", accountPeerId: 2, peerId: 3, messageId: 1, date: 1, text: "other", mediaPath: "shared")
+try JSONEncoder().encode([clearA, clearB, clearOther]).write(to: clearLegacy, options: .atomic)
+do {
+    let store = try LocalDeletedMessagesDatabase(directory: clearDirectory)
+    _ = try store.updateMediaPath(account: 1, peer: 3, namespace: 0, message: 9, path: "pending")
+    let originalSequence = try store.page(account: 1, peer: 3, after: 0, limit: 10).sequences.first!
+    try store.clear(account: 1, peers: [3])
+    try check(try store.preview(account: 1, peer: 3, limit: 10).isEmpty)
+    try check(try store.preview(account: 1, peer: 4, limit: 10).count == 1)
+    try check(try store.preview(account: 2, peer: 3, limit: 10).count == 1)
+    try JSONEncoder().encode([clearA, clearB, clearOther]).write(to: clearLegacy, options: .atomic)
+    _ = try store.refreshLegacy()
+    try check(try store.preview(account: 1, peer: 3, limit: 10).isEmpty)
+    _ = try store.append(.init(id: "new-after-clear", accountPeerId: 1, peerId: 3, messageId: 9, date: 3, text: "new"))
+    try check(try store.preview(account: 1, peer: 3, limit: 10).first?.mediaPath == nil)
+    try check(try store.page(account: 1, peer: 3, after: 0, limit: 10).sequences.first! > originalSequence)
+    try store.clear(account: 1, peers: nil)
+}
+do {
+    let reopened = try LocalDeletedMessagesDatabase(directory: clearDirectory)
+    try JSONEncoder().encode([clearA, clearB, clearOther]).write(to: clearLegacy, options: .atomic)
+    _ = try reopened.refreshLegacy()
+    try check(try reopened.preview(account: 1, peer: 3, limit: 10).isEmpty)
+    try check(try reopened.preview(account: 1, peer: 4, limit: 10).isEmpty)
+    try check(try reopened.preview(account: 2, peer: 3, limit: 10).count == 1)
+    _ = try reopened.append(.init(id: "later", accountPeerId: 1, peerId: 3, messageId: 1, date: 4, text: "later"))
+    try check(try reopened.preview(account: 1, peer: 3, limit: 10).first?.text == "later")
+}
+let singleDirectory = directory.appendingPathComponent("single")
+try FileManager.default.createDirectory(at: singleDirectory, withIntermediateDirectories: true)
+let singleLegacy = singleDirectory.appendingPathComponent("message-deleted-history-v1.json")
+let singleA = MessageSavingRecord(id: "one", accountPeerId: 1, peerId: 3, messageId: 1, date: 1, text: "one", savedAt: 1)
+let singleB = MessageSavingRecord(id: "two", accountPeerId: 1, peerId: 3, messageId: 1, date: 1, text: "two", savedAt: 2)
+try JSONEncoder().encode([singleA, singleB, clearOther]).write(to: singleLegacy, options: .atomic)
+do {
+    let store = try LocalDeletedMessagesDatabase(directory: singleDirectory)
+    try store.remove(account: 1, peer: 3, namespace: 0, message: 1, eventId: "two")
+    try check(try store.preview(account: 1, peer: 3, limit: 10).first?.id == "one")
+    try check(try store.preview(account: 2, peer: 3, limit: 10).count == 1)
+    try JSONEncoder().encode([singleA, singleB, clearOther]).write(to: singleLegacy, options: .atomic)
+    _ = try store.refreshLegacy()
+    try check(try store.preview(account: 1, peer: 3, limit: 10).first?.id == "one")
+}
+let sequenceDirectory = directory.appendingPathComponent("sequence-after-clear")
+try FileManager.default.createDirectory(at: sequenceDirectory, withIntermediateDirectories: true)
+do {
+    let store = try LocalDeletedMessagesDatabase(directory: sequenceDirectory)
+    _ = try store.append(.init(id: "before", accountPeerId: 1, peerId: 3, messageId: 1, date: 1, text: "before"))
+    let before = try store.page(account: 1, peer: 3, after: 0, limit: 10).sequences.first!
+    try store.clear(account: 1, peers: nil)
+    _ = try store.append(.init(id: "after", accountPeerId: 1, peerId: 3, messageId: 2, date: 2, text: "after"))
+    let after = try store.page(account: 1, peer: 3, after: 0, limit: 10).sequences.first!
+    try check(after > before)
+}
+let boundaryDirectory = directory.appendingPathComponent("clear-snapshot")
+try FileManager.default.createDirectory(at: boundaryDirectory, withIntermediateDirectories: true)
+do {
+    let store = try LocalDeletedMessagesDatabase(directory: boundaryDirectory)
+    _ = try store.append(.init(id: "shown", accountPeerId: 1, peerId: 3, messageId: 1, date: 1, text: "shown"))
+    _ = try store.append(.init(id: "filtered", accountPeerId: 1, peerId: 4, messageId: 2, date: 2, text: "filtered"))
+    let through = try store.catalogPage(account: 1, after: 0, through: nil, limit: 128).through
+    _ = try store.append(.init(id: "new", accountPeerId: 1, peerId: 3, messageId: 3, date: 3, text: "new"))
+    _ = try store.updateMediaPath(account: 1, peer: 3, namespace: 0, message: 4, path: "new-pending")
+    try store.clear(account: 1, peers: [3], through: through)
+    try check(try store.preview(account: 1, peer: 3, limit: 10).map(\.id) == ["new"])
+    try check(try store.preview(account: 1, peer: 4, limit: 10).map(\.id) == ["filtered"])
+    _ = try store.append(.init(id: "pending-arrival", accountPeerId: 1, peerId: 3, messageId: 4, date: 4, text: "pending"))
+    try check(try store.preview(account: 1, peer: 3, limit: 10).first?.mediaPath == "new-pending")
+}
 print("local deleted store synthetic tests passed")

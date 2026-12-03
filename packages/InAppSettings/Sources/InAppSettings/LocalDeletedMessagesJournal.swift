@@ -154,6 +154,36 @@ public final class LocalDeletedMessagesJournal {
         }
     }
 
+    public func clear(account: Int64, peers: Set<Int64>, through: Int64, completion: @escaping (Bool) -> Void) {
+        queue.async { [self] in
+            drain()
+            do {
+                guard let database, !failed, operations.isEmpty else { throw StorageError.unavailable }
+                try database.clear(account: account, peers: peers, through: through)
+                publishChange(peers: Set(peers.map { LocalDeletedMessagesPeer(account: account, peer: $0) }))
+                DispatchQueue.main.async { completion(true) }
+            } catch {
+                markFailed()
+                DispatchQueue.main.async { completion(false) }
+            }
+        }
+    }
+
+    public func remove(account: Int64, peer: Int64, namespace: Int32, message: Int32, eventId: String, completion: @escaping (Bool) -> Void) {
+        queue.async { [self] in
+            drain()
+            do {
+                guard let database, !failed, operations.isEmpty else { throw StorageError.unavailable }
+                try database.remove(account: account, peer: peer, namespace: namespace, message: message, eventId: eventId)
+                publishChange(peers: [LocalDeletedMessagesPeer(account: account, peer: peer)])
+                DispatchQueue.main.async { completion(true) }
+            } catch {
+                markFailed()
+                DispatchQueue.main.async { completion(false) }
+            }
+        }
+    }
+
     public func records(account: Int64, peer: Int64) -> Result<[MessageSavingRecord], StorageError> {
         queue.sync {
             do {

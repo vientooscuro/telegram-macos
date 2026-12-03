@@ -30,7 +30,10 @@ final class LocalDeletedMessagesDatabase {
             try execute("create table if not exists pending_media (account integer not null, peer integer not null, namespace integer not null, message integer not null, path text not null, primary key(account, peer, namespace, message))")
             try execute("create table if not exists metadata (key text primary key, value integer not null)")
             try execute("create table if not exists legacy_state (key text primary key, fingerprint text not null)")
+            try execute("create table if not exists legacy_cleared (account integer not null, peer integer not null, namespace integer not null, message integer not null, event_id text not null, primary key(account, peer, namespace, message, event_id))")
             try execute("create table if not exists local_events (account integer not null, peer integer not null, namespace integer not null, message integer not null, event_id text not null, date integer not null, payload blob not null, media text, unique(account, peer, namespace, message, event_id))")
+            try execute("insert or ignore into metadata(key, value) values ('event_rowid_highwater', 0)")
+            try execute("update metadata set value = max(value, (select coalesce(max(rowid), 0) from local_events)) where key = 'event_rowid_highwater'")
             try execute("create index if not exists local_events_peer on local_events(account, peer, date desc, message desc)")
             try execute("create index if not exists local_events_message on local_events(account, peer, namespace, message)")
             try execute("create table if not exists archive_identity (key text primary key, value text not null)")
@@ -170,7 +173,8 @@ final class LocalDeletedMessagesDatabase {
         } else {
             record = input
         }
-        let query = try statement("insert or ignore into local_events(account, peer, namespace, message, event_id, date, payload, media, event_time, source_rank) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        try execute("update metadata set value = value + 1 where key = 'event_rowid_highwater'")
+        let query = try statement("insert or ignore into local_events(rowid, account, peer, namespace, message, event_id, date, payload, media, event_time, source_rank) values ((select value from metadata where key = 'event_rowid_highwater'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
         defer { sqlite3_finalize(query) }
         bindKey(query, account: record.accountPeerId, peer: record.peerId, namespace: record.namespace, message: record.messageId)
         try bindText(record.id, to: query, at: 5)
@@ -223,7 +227,17 @@ final class LocalDeletedMessagesDatabase {
         return try transaction {
             guard try legacyFingerprint() == fingerprint else { throw Failure.sqlite }
             var changed = false
-            for record in saved { changed = try insert(record, sourceRank: 0) || changed }
+            let cleared = try statement("select 1 from legacy_cleared where account = ? and peer = ? and namespace = ? and message = ? and event_id = ?")
+            defer { sqlite3_finalize(cleared) }
+            for record in saved {
+                bindKey(cleared, account: record.accountPeerId, peer: record.peerId, namespace: record.namespace, message: record.messageId)
+                try bindText(record.id, to: cleared, at: 5)
+                let status = sqlite3_step(cleared)
+                guard status == SQLITE_ROW || status == SQLITE_DONE else { throw Failure.sqlite }
+                guard sqlite3_reset(cleared) == SQLITE_OK else { throw Failure.sqlite }
+                sqlite3_clear_bindings(cleared)
+                if status == SQLITE_DONE { changed = try insert(record, sourceRank: 0) || changed }
+            }
             let update = try statement("insert or replace into legacy_state(key, fingerprint) values ('source', ?)")
             defer { sqlite3_finalize(update) }
             try bindText(fingerprint, to: update, at: 1)
@@ -247,6 +261,115 @@ final class LocalDeletedMessagesDatabase {
             bindKey(delete, account: record.accountPeerId, peer: record.peerId, namespace: record.namespace, message: record.messageId)
             guard sqlite3_step(delete) == SQLITE_DONE else { throw Failure.sqlite }
             return changed
+        }
+    }
+
+    func clear(account: Int64, peers: Set<Int64>?, through: Int64? = nil) throws {
+        if let peers, peers.isEmpty { return }
+        _ = try refreshLegacy()
+        let fingerprint = try legacyFingerprint()
+        try transaction {
+            guard try legacyFingerprint() == fingerprint else { throw Failure.sqlite }
+            let source = try statement("select fingerprint from legacy_state where key = 'source'")
+            let sourceStatus = sqlite3_step(source)
+            let sourceFingerprint = sourceStatus == SQLITE_ROW ? sqlite3_column_text(source, 0).map { String(cString: $0) } : nil
+            sqlite3_finalize(source)
+            guard sourceStatus == SQLITE_ROW, sourceFingerprint == fingerprint else { throw Failure.sqlite }
+            let scopes: [Int64?] = peers.map { $0.map(Optional.some) } ?? [nil]
+            for peer in scopes {
+                let filter = peer == nil ? "account = ?" : "account = ? and peer = ?"
+                let eventFilter = through == nil ? filter : "\(filter) and rowid <= ?"
+                let tombstones = try statement("insert or ignore into legacy_cleared(account, peer, namespace, message, event_id) select account, peer, namespace, message, event_id from local_events where \(eventFilter)")
+                sqlite3_bind_int64(tombstones, 1, account)
+                if let peer { sqlite3_bind_int64(tombstones, 2, peer) }
+                if let through { sqlite3_bind_int64(tombstones, peer == nil ? 2 : 3, through) }
+                let saved = sqlite3_step(tombstones)
+                sqlite3_finalize(tombstones)
+                guard saved == SQLITE_DONE else { throw Failure.sqlite }
+                if through != nil {
+                    let records = try statement("select rowid, payload, media from records where \(filter)")
+                    sqlite3_bind_int64(records, 1, account)
+                    if let peer { sqlite3_bind_int64(records, 2, peer) }
+                    defer { sqlite3_finalize(records) }
+                    let isCleared = try statement("select 1 from legacy_cleared where account = ? and peer = ? and namespace = ? and message = ? and event_id = ?")
+                    defer { sqlite3_finalize(isCleared) }
+                    var recordIds: [Int64] = []
+                    while true {
+                        let result = sqlite3_step(records)
+                        if result == SQLITE_DONE { break }
+                        guard result == SQLITE_ROW else { throw Failure.sqlite }
+                        let record = try decode(records, payload: 1, media: 2)
+                        bindKey(isCleared, account: record.accountPeerId, peer: record.peerId, namespace: record.namespace, message: record.messageId)
+                        try bindText(record.id, to: isCleared, at: 5)
+                        let match = sqlite3_step(isCleared)
+                        guard match == SQLITE_ROW || match == SQLITE_DONE, sqlite3_reset(isCleared) == SQLITE_OK else { throw Failure.sqlite }
+                        sqlite3_clear_bindings(isCleared)
+                        if match == SQLITE_ROW {
+                            recordIds.append(sqlite3_column_int64(records, 0))
+                        }
+                    }
+                    let removeRecord = try statement("delete from records where rowid = ?")
+                    defer { sqlite3_finalize(removeRecord) }
+                    for recordId in recordIds {
+                        sqlite3_bind_int64(removeRecord, 1, recordId)
+                        guard sqlite3_step(removeRecord) == SQLITE_DONE, sqlite3_reset(removeRecord) == SQLITE_OK else { throw Failure.sqlite }
+                        sqlite3_clear_bindings(removeRecord)
+                    }
+                }
+                let tables = through == nil ? ["local_events", "records", "pending_media"] : ["local_events"]
+                for table in tables {
+                    let query = try statement("delete from \(table) where \(table == "local_events" ? eventFilter : filter)")
+                    sqlite3_bind_int64(query, 1, account)
+                    if let peer { sqlite3_bind_int64(query, 2, peer) }
+                    if table == "local_events", let through { sqlite3_bind_int64(query, peer == nil ? 2 : 3, through) }
+                    let result = sqlite3_step(query)
+                    sqlite3_finalize(query)
+                    guard result == SQLITE_DONE else { throw Failure.sqlite }
+                }
+            }
+            guard try legacyFingerprint() == fingerprint else { throw Failure.sqlite }
+        }
+    }
+
+    func remove(account: Int64, peer: Int64, namespace: Int32, message: Int32, eventId: String) throws {
+        _ = try refreshLegacy()
+        let fingerprint = try legacyFingerprint()
+        try transaction {
+            let source = try statement("select fingerprint from legacy_state where key = 'source'")
+            let sourceStatus = sqlite3_step(source)
+            let sourceFingerprint = sourceStatus == SQLITE_ROW ? sqlite3_column_text(source, 0).map { String(cString: $0) } : nil
+            sqlite3_finalize(source)
+            guard sourceStatus == SQLITE_ROW, sourceFingerprint == fingerprint, try legacyFingerprint() == fingerprint else { throw Failure.sqlite }
+            let marker = try statement("insert or ignore into legacy_cleared(account, peer, namespace, message, event_id) values (?, ?, ?, ?, ?)")
+            bindKey(marker, account: account, peer: peer, namespace: namespace, message: message)
+            try bindText(eventId, to: marker, at: 5)
+            let marked = sqlite3_step(marker)
+            sqlite3_finalize(marker)
+            guard marked == SQLITE_DONE else { throw Failure.sqlite }
+            let events = try statement("delete from local_events where account = ? and peer = ? and namespace = ? and message = ? and event_id = ?")
+            bindKey(events, account: account, peer: peer, namespace: namespace, message: message)
+            try bindText(eventId, to: events, at: 5)
+            let removed = sqlite3_step(events)
+            sqlite3_finalize(events)
+            guard removed == SQLITE_DONE else { throw Failure.sqlite }
+            let rows = try statement("select rowid, payload, media from records where account = ? and peer = ? and namespace = ? and message = ?")
+            defer { sqlite3_finalize(rows) }
+            bindKey(rows, account: account, peer: peer, namespace: namespace, message: message)
+            var ids: [Int64] = []
+            while true {
+                let result = sqlite3_step(rows)
+                if result == SQLITE_DONE { break }
+                guard result == SQLITE_ROW else { throw Failure.sqlite }
+                if try decode(rows, payload: 1, media: 2).id == eventId { ids.append(sqlite3_column_int64(rows, 0)) }
+            }
+            let deletion = try statement("delete from records where rowid = ?")
+            defer { sqlite3_finalize(deletion) }
+            for id in ids {
+                sqlite3_bind_int64(deletion, 1, id)
+                guard sqlite3_step(deletion) == SQLITE_DONE, sqlite3_reset(deletion) == SQLITE_OK else { throw Failure.sqlite }
+                sqlite3_clear_bindings(deletion)
+            }
+            guard try legacyFingerprint() == fingerprint else { throw Failure.sqlite }
         }
     }
 
