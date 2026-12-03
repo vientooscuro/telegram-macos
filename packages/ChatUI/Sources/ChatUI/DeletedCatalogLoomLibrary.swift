@@ -264,13 +264,14 @@ enum DeletedCatalogLoomLibrary {
         }
 
         func open(_ value: String) {
-            if let record = resultSelection.record(for: value) {
+            if let selection = resultSelection.begin(value) {
+                let record = selection.record
                 let peer = PeerId(record.peerId)
                 guard peers.contains(peer), allowed(peer) else { return }
                 let request = epoch
                 let signal = context.account.postbox.transaction { $0.getPeer(peer) }
                 _ = (signal |> deliverOnMainQueue).startStandalone(next: { [weak self] latestPeer in
-                    guard let self, self.epoch == request, self.allowed(peer), self.resultSelection.record(for: value) == record,
+                    guard let self, self.epoch == request, self.allowed(peer), self.resultSelection.isCurrent(selection),
                           latestPeer.map({ $0.restrictionText(self.context.contentSettings) == nil }) ?? true else { return }
                     let formatter = DateFormatter()
                     formatter.dateStyle = .medium
@@ -287,6 +288,7 @@ enum DeletedCatalogLoomLibrary {
         }
 
         func closeResult() {
+            resultSelection.cancel()
             resultState.set(.record(["visible": .bool(false), "author": .string(""), "date": .string(""), "text": .string("")]))
         }
 

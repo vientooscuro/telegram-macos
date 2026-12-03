@@ -10,7 +10,17 @@ var selection = DeletedCatalogResultSelection()
 selection.replace([old, newer])
 let oldKey = DeletedCatalogResultSelection.key(old)
 precondition(selection.record(for: oldKey)?.text == "old version")
+let first = selection.begin(oldKey)!
+let second = selection.begin(DeletedCatalogResultSelection.key(newer))!
+var shown = ""
+for response in [second, first] where selection.isCurrent(response) { shown = response.record.text }
+precondition(shown == "new version")
+precondition(!selection.isCurrent(first))
+selection.cancel()
+precondition(!selection.isCurrent(second))
+let third = selection.begin(oldKey)!
 selection.replace([newer])
+precondition(!selection.isCurrent(third))
 precondition(selection.record(for: oldKey) == nil)
 var restriction = DeletedCatalogRestrictionTracker<Int>(baseline: [1: false, 2: false])
 precondition(!restriction.changed([1: false, 2: false]))
