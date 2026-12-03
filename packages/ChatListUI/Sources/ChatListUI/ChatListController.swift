@@ -1215,7 +1215,10 @@ public class ChatListController<Context: AccountContextProtocol> : PeersListCont
             
             if !update.list.hasLater, case .allChats = filterData.filter {
                 let items = update.list.additionalItems.filter {
-                    !hiddenItems.promo.contains($0.item.renderedPeer.peerId)
+                    if case .proxy = $0.promoInfo.content {
+                        return false
+                    }
+                    return !hiddenItems.promo.contains($0.item.renderedPeer.peerId)
                 }
                 for (i, current) in items.enumerated() {
                     prepare.append((current.item, UIChatAdditionalItem(item: current, index: i + update.list.groupItems.count)))
