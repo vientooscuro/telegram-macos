@@ -62,7 +62,8 @@ _ = combineLatest(FastSettings.showDeletedMessagesChanged, FastSettings.saveMess
         saveEdits: saveEdits,
         saveForBots: saveForBots,
         saveMedia: preferences.contains(.saveMedia),
-        proactiveSaveMedia: preferences.contains(.proactiveSaveMedia)
+        proactiveSaveMedia: preferences.contains(.proactiveSaveMedia),
+        saveMyDeleted: preferences.contains(.saveMyDeletedMessages)
     ))
 })
 if LockdownMode.restrictImageFormats() { ImageDecodeImageIOPolicy.restrictFormats() }

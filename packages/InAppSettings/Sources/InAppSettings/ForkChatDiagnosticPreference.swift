@@ -7,6 +7,7 @@ public enum ForkChatDiagnosticPreference: String, CaseIterable {
     case showGroupJoinDate
     case showHiddenAdminBadges
     case exactCounts
+    case saveMyDeletedMessages
     case hideViaBot
     case hidePaidReactions
     case hideReactionsBar

@@ -482,6 +482,7 @@ enum L {
         static var saveDeletedMedia: String { Localization.translate(key: "GeneralSettings.SaveDeletedMedia", hash: 0x7772c4ea7bf20213) }
         static var saveMessageEditHistory: String { Localization.translate(key: "GeneralSettings.SaveMessageEditHistory", hash: 0x0cb72637e61b5520) }
         static var saveMessageEditHistoryForBots: String { Localization.translate(key: "GeneralSettings.SaveMessageEditHistoryForBots", hash: 0x4bdc86706ba021b1) }
+        static var saveMyDeletedMessages: String { Localization.translate(key: "GeneralSettings.SaveMyDeletedMessages", hash: 0x8122f1eaca2cb4d7) }
         static var saveStickerToPhotos: String { Localization.translate(key: "GeneralSettings.SaveStickerToPhotos", hash: 0x21f3216a62731a2d) }
         static var sendByCmdEnter: String { Localization.translate(key: "GeneralSettings.SendByCmdEnter", hash: 0x7511f4c70975e9ea) }
         static var sendByEnter: String { Localization.translate(key: "GeneralSettings.SendByEnter", hash: 0x9b0e422e288b80bf) }

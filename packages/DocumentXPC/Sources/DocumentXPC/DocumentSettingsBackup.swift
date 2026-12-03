@@ -102,6 +102,7 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case deletedMessageMark
     case editedMessageMark
     case saveForBots
+    case saveMyDeletedMessages
     case saveMedia
     case proactiveSaveMedia
     case quoteRepliesToDeleted
