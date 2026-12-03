@@ -19,7 +19,7 @@ import ChatHistoryModel
 import InputTextView
 
 public func canTranscribeMessage(_ message: Message, context: any AccountContextProtocol) -> Bool {
-    if message.autoclearTimeout != nil {
+    if message.autoclearTimeout != nil, !MessageSavingBridge.shouldPreserveIncomingViewOnceRecording(message: message) {
         return false
     }
     let file = message.media.first! as! TelegramMediaFile

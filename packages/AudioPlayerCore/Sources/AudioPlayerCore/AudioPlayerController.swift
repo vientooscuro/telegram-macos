@@ -1831,7 +1831,8 @@ public class APChatController : APController {
                         let messages = tags.contains(.music) ? expandSharedMediaMessages([viewEntry.message], where: sharedMediaPredicate(for: tags)) : [viewEntry.message]
                         for message in messages {
                             if let media = message.anyMedia as? TelegramMediaFile, media.isMusicFile || media.isInstantVideo || media.isVoice {
-                                guard message.id.peerId.isSecretChat || message.autoclearTimeout == nil else { continue }
+                                guard message.id.peerId.isSecretChat || message.autoclearTimeout == nil ||
+                                      MessageSavingBridge.shouldPreserveIncomingViewOnceRecording(message: message) else { continue }
                                 entries.append(.song(message))
                             }
                         }

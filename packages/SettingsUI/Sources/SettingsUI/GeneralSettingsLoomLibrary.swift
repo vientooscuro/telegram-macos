@@ -49,6 +49,17 @@ enum GeneralSettingsLoomLibrary {
             "previewRecordingBeforeSend": .bool(FastSettings.previewRecordingBeforeSend),
             "saveStickerToPhotos": .bool(FastSettings.saveStickerToPhotos),
             "hideAIButton": .bool(FastSettings.hideAIButton),
+            "hideViaBot": .bool(ForkChatDiagnosticPreference.hideViaBot.isEnabled),
+            "hidePaidReactions": .bool(ForkChatDiagnosticPreference.hidePaidReactions.isEnabled),
+            "showChannelForwardCount": .bool(ForkChatDiagnosticPreference.showChannelForwardCount.isEnabled),
+            "hideEmptyReplyDrafts": .bool(ForkChatDiagnosticPreference.hideEmptyReplyDrafts.isEnabled),
+            "hideFolderUnreadCount": .bool(ForkChatDiagnosticPreference.hideFolderUnreadCount.isEnabled),
+            "hideShareButton": .bool(ForkChatDiagnosticPreference.hideShareButton.isEnabled),
+            "hideGiftButton": .bool(ForkChatDiagnosticPreference.hideGiftButton.isEnabled),
+            "hideChannelBottomButton": .bool(ForkChatDiagnosticPreference.hideChannelBottomButton.isEnabled),
+            "hideRichTextEditor": .bool(ForkChatDiagnosticPreference.hideRichTextEditor.isEnabled),
+            "hideGreetingSticker": .bool(ForkChatDiagnosticPreference.hideGreetingSticker.isEnabled),
+            "defaultSendFormatting": .string(String(DefaultSendFormatting.current.rawValue)),
             "blockQRDeviceLogin": .bool(FastSettings.blockQRDeviceLogin),
             "guardRecentLoginCodes": .bool(FastSettings.guardRecentLoginCodes),
             "blockPhoneSharing": .bool(FastSettings.blockPhoneSharing),
@@ -213,6 +224,12 @@ enum GeneralSettingsLoomLibrary {
             default: return
             }
             FastSettings.toggleForceTouchAction(action)
+            refresh()
+        }
+        libraries.implementAction("generalSettings.setDefaultSendFormatting") { args, _ in
+            guard let value = args.first?.text, let rawValue = Int(value),
+                  let formatting = DefaultSendFormatting(rawValue: rawValue) else { return }
+            DefaultSendFormatting.current = formatting
             refresh()
         }
         libraries.implementAction("generalSettings.setSending") { args, _ in

@@ -53,7 +53,7 @@ public class ChatVoiceContentView: ChatAudioContentView {
     
     public override func open() {
         if let parameters = parameters as? ChatMediaVoiceLayoutParameters, let context = context, let parent = parent  {
-            if parent.autoclearTimeout != nil, parent.id.peerId.namespace != Namespaces.Peer.SecretChat {
+            if ChatLoomDrawnAudioLive.usesSingleTimeRecordingPlayback(parent) {
                 self.reportMediaOpen()
                 showSingleTimeMedia(context: context, message: parent)
             } else if let controller = ChatMediaUIHooks.shared.getAudioPlayer(context), controller.playOrPause(parent.id) {
@@ -219,7 +219,7 @@ public class ChatVoiceContentView: ChatAudioContentView {
 //                case .Local:
 //                    break
                 
-                if let parent = parent, let _ = parent.autoclearTimeout, parent.id.namespace == Namespaces.Message.Cloud, status == .Local, let parameters = parameters {
+                if let parent, ChatLoomDrawnAudioLive.usesSingleTimeRecordingPlayback(parent), parent.id.namespace == Namespaces.Message.Cloud, status == .Local, let parameters = parameters {
                     let current: SingleTimeVoiceBadgeView
                     if let view = strongSelf.badgeView {
                         current = view

@@ -456,6 +456,7 @@ final class EditorSession {
     }
 
     func openAI() {
+        guard !FastSettings.hideAIButton else { return }
         guard !isSecretChat, let context, context.isPremium else { return }
         let origin = Analytics.shared.captureContext(engine: context.engine, peerId: context.peerId, inherited: analyticsContext)
         let analyticsPresentation = origin.beginPresentation()
@@ -586,7 +587,9 @@ final class EditorSession {
             case let .rich(instantPage):
                 deliver(text: "", attributes: [RichTextMessageAttribute(instantPage: instantPage, fullInstantPage: nil)], silent: snapshot.silent, schedule: snapshot.schedule)
             case let .plain(text, entities):
-                deliver(text: text, attributes: entities.isEmpty ? [] : [TextEntitiesMessageAttribute(entities: entities)], silent: snapshot.silent, schedule: snapshot.schedule)
+                let formatting = isEditing ? DefaultSendFormatting.off : .current
+                let outgoingEntities = applyingDefaultSendFormatting(text: text, entities: entities, style: formatting)
+                deliver(text: text, attributes: outgoingEntities.isEmpty ? [] : [TextEntitiesMessageAttribute(entities: outgoingEntities)], silent: snapshot.silent, schedule: snapshot.schedule)
             case .empty:
                 closeAfterSend()
             }

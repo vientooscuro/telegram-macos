@@ -4,6 +4,7 @@ import TGUIKit
 import Postbox
 import TelegramCore
 import SwiftSignalKit
+import InAppSettings
 import DateUtils
 import TelegramContext
 import InlineStickers
@@ -47,6 +48,7 @@ final class ChatListLoomBody {
         let avatars: LoomPeerAvatars
         let rowMenu = ChatListRowLoomMenu()
         var refreshTimer: Foundation.Timer?
+        let draftVisibility = MetaDisposable()
         var backingObserver: NSObjectProtocol?
         var viewportObserver: NSObjectProtocol?
         var scrollObserver: Int?
@@ -59,6 +61,7 @@ final class ChatListLoomBody {
 
         deinit {
             refreshTimer?.invalidate()
+            draftVisibility.dispose()
             if let backingObserver { NotificationCenter.default.removeObserver(backingObserver) }
             if let viewportObserver { NotificationCenter.default.removeObserver(viewportObserver) }
             if let scrollObserver { screen.loomView?.removeScrollObserver(scrollObserver) }
@@ -87,11 +90,15 @@ final class ChatListLoomBody {
             cache.savedMessages = savedMessages
         }
 
-        func prepareLatest(refresh: Bool, scrollToTop: Bool?, makeItem: (AppearanceWrapperEntry<UIChatListEntry>) -> ChatListRow) {
+        func prepareLatest(refresh: Bool, refreshDraftRows: Bool, scrollToTop: Bool?, makeItem: (AppearanceWrapperEntry<UIChatListEntry>) -> ChatListRow) {
             guard let input = lastInput else { return }
             if refresh {
                 let now = Date()
                 cache.invalidateExpired(now: now.timeIntervalSince1970, dayStart: Calendar.current.startOfDay(for: now).timeIntervalSince1970)
+            }
+            if refreshDraftRows {
+                cache.records.removeAll(keepingCapacity: true)
+                cache.clearOps()
             }
             prepare(input.entries, width: input.width, deferring: false, animated: false, scrollToTop: scrollToTop, makeItem: makeItem)
         }
@@ -526,10 +533,10 @@ final class ChatListLoomBody {
         }
     }
 
-    private func prepareLatest(refresh: Bool = false, scrollToTop: Bool? = nil, makeItem: @escaping (AppearanceWrapperEntry<UIChatListEntry>) -> ChatListRow, done: @escaping () -> Void) {
+    private func prepareLatest(refresh: Bool = false, refreshDraftRows: Bool = false, scrollToTop: Bool? = nil, makeItem: @escaping (AppearanceWrapperEntry<UIChatListEntry>) -> ChatListRow, done: @escaping () -> Void) {
         let preparation = self.preparation
         prepareQueue.async { [weak preparation] in
-            preparation?.prepareLatest(refresh: refresh, scrollToTop: scrollToTop, makeItem: makeItem)
+            preparation?.prepareLatest(refresh: refresh, refreshDraftRows: refreshDraftRows, scrollToTop: scrollToTop, makeItem: makeItem)
             Queue.mainQueue().async(done)
         }
     }
@@ -538,6 +545,14 @@ final class ChatListLoomBody {
         _ = preparation.opsSynced.swap(false)
         guard let makeItem else { return }
         prepareLatest(scrollToTop: scrollToTop, makeItem: makeItem) { [weak self] in self?.flush() }
+    }
+
+    func observeDraftVisibility() {
+        let hidden = ForkChatDiagnosticPreference.changed |> map { $0.contains(.hideEmptyReplyDrafts) } |> distinctUntilChanged |> deliverOnMainQueue
+        screenResources.draftVisibility.set(hidden.start(next: { [weak self] _ in
+            guard let self, let makeItem = self.makeItem else { return }
+            self.prepareLatest(refreshDraftRows: true, makeItem: makeItem) { [weak self] in self?.flush() }
+        }))
     }
 
     private func scheduleRefresh(at time: Double) {

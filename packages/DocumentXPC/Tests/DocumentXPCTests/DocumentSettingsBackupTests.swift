@@ -30,7 +30,9 @@ final class DocumentSettingsBackupTests: XCTestCase {
             "pinBeyondLimit": 1,
             "defaultVideoQuality": true,
             "translationBackend": "unknown",
+            "hideMentionNotifications": true,
             "hideAIButton": true,
+            "defaultSendFormatting": 4,
             "bad name": true,
             "deeplApiKey": "example",
             "regexMessageFilterPatterns": ["example"],
@@ -39,9 +41,9 @@ final class DocumentSettingsBackupTests: XCTestCase {
         let data = try JSONSerialization.data(withJSONObject: ["app": "BananaGram", "settings": settings])
         let parsed = try XCTUnwrap(parse(data))
         XCTAssertTrue(parsed.isValid)
-        XCTAssertEqual(parsed.settings, ["messageBookmarks": .flag(true)])
+        XCTAssertEqual(parsed.settings, ["messageBookmarks": .flag(true), "hideAIButton": .flag(true), "defaultSendFormatting": .integer(4)])
         XCTAssertEqual(parsed.invalid, ["defaultVideoQuality", "pinBeyondLimit", "translationBackend"])
-        XCTAssertEqual(parsed.unsupported, ["hideAIButton"])
+        XCTAssertEqual(parsed.unsupported, ["hideMentionNotifications"])
         XCTAssertEqual(parsed.unlistedCount, 1)
     }
 

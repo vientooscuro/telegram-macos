@@ -1652,6 +1652,9 @@ public class ChatInputView: View {
         case .none, .news:
             return state
         case let .mute(isMuted):
+            if ForkChatDiagnosticPreference.hideChannelBottomButton.isEnabled, case .peer = chatInteraction.chatLocation {
+                return .block("")
+            }
             return .action(isMuted ? L.chat.inputUnmute : L.chat.inputMute, { chatInteraction in
                 chatInteraction.toggleNotifications(nil)
             }, right: right, left: left)

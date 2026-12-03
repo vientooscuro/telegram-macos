@@ -33,20 +33,27 @@ extension ChatHistoryMediaModeTests {
         XCTAssertNotNil(ChatCompactAttachmentItem.make(size, entry: entry(voice, attributes: []), interaction: interaction, presentation: theme), "plain voice")
     }
 
-    func testViewOnceRoundVideosNeverMountThePlayerOrTheUnblurredThumb() {
+    func testOnlyPreservedIncomingViewOnceRoundVideosMountThePlayer() {
         let peer = user(PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(2)), name: "Friend")
         let round = TelegramMediaFile(fileId: MediaId(namespace: Namespaces.Media.LocalFile, id: 2), partialReference: nil, resource: LocalFileMediaResource(fileId: 2),
                                       previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: "video/mp4", size: 4096,
                                       attributes: [.Video(duration: 6, size: PixelDimensions(width: 240, height: 240), flags: [.instantRoundVideo], preloadSize: nil, coverTime: nil, videoCodec: nil)],
                                       alternativeRepresentations: [])
         let once: [MessageAttribute] = [AutoclearTimeoutMessageAttribute(timeout: viewOnceTimeout, countdownBeginTime: nil)]
-        let viewOnce = bubbleMessage(flags: [.Incoming], peer: peer, author: peer, media: [round], attributes: once)
+        let received = bubbleMessage(flags: [.Incoming], peer: peer, author: peer, media: [round], attributes: once)
+        let sent = bubbleMessage(flags: [], peer: peer, author: peer, media: [round], attributes: once)
+        let expiring = bubbleMessage(flags: [.Incoming], peer: peer, author: peer, media: [round], attributes: [AutoclearTimeoutMessageAttribute(timeout: 10, countdownBeginTime: nil)])
         let plain = bubbleMessage(flags: [.Incoming], peer: peer, author: peer, media: [round], attributes: [])
-        XCTAssertTrue(ChatLoomDrawnAudioLive.hasRoundVideoSpoiler(viewOnce))
+        XCTAssertFalse(ChatLoomDrawnAudioLive.hasRoundVideoSpoiler(received))
+        XCTAssertTrue(ChatLoomDrawnAudioLive.hasRoundVideoSpoiler(sent))
+        XCTAssertTrue(ChatLoomDrawnAudioLive.hasRoundVideoSpoiler(expiring))
         XCTAssertFalse(ChatLoomDrawnAudioLive.hasRoundVideoSpoiler(plain))
-        XCTAssertEqual(ChatLoomDrawnAudio.roundPlayerSource(viewOnce) { "player:1" }, "", "the player field is empty under a view-once spoiler")
+        XCTAssertEqual(ChatLoomDrawnAudio.roundPlayerSource(received) { "player:1" }, "player:1")
+        XCTAssertEqual(ChatLoomDrawnAudio.roundPlayerSource(sent) { "player:1" }, "")
         XCTAssertEqual(ChatLoomDrawnAudio.roundPlayerSource(plain) { "player:1" }, "player:1")
-        XCTAssertFalse(ChatLoomDrawnAudioLive.mountsRoundPlayer(viewOnce), "hostedLayer refuses a view-once round")
+        XCTAssertTrue(ChatLoomDrawnAudioLive.mountsRoundPlayer(received))
+        XCTAssertFalse(ChatLoomDrawnAudioLive.mountsRoundPlayer(sent))
+        XCTAssertFalse(ChatLoomDrawnAudioLive.mountsRoundPlayer(expiring))
         XCTAssertTrue(ChatLoomDrawnAudioLive.mountsRoundPlayer(plain))
     }
 }

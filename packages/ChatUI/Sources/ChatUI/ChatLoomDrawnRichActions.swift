@@ -192,7 +192,7 @@ enum ChatLoomDrawnRichActions {
     }
 
     static func openVoice(_ parameters: ChatMediaVoiceLayoutParameters, parent: Message, context: any AccountContextProtocol) {
-        if parent.autoclearTimeout != nil, parent.id.peerId.namespace != Namespaces.Peer.SecretChat {
+        if ChatLoomDrawnAudioLive.usesSingleTimeRecordingPlayback(parent) {
             report(parameters.media, parent: parent, parameters: parameters)
             showSingleTimeMedia(context: context, message: parent)
         } else if toggleAudio(parent, isSingle: parameters.isWebpage, resource: parameters.resource.id, context: context) {

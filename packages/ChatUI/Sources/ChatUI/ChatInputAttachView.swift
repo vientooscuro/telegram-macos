@@ -329,7 +329,7 @@ enum ChatInputAttachMenu {
                 }, itemImage: MenuAnimation.menu_location.value))
             }
 
-            if #available(macOS 12, *), chatInteraction.interactionContext.appConfiguration.isRichTextEditorEnabled {
+            if #available(macOS 12, *), !ForkChatDiagnosticPreference.hideRichTextEditor.isEnabled, chatInteraction.interactionContext.appConfiguration.isRichTextEditorEnabled {
                 items.append(ContextMenuItem(L.richTextEditor.attachTitle, handler: {
                     showRichTextEditor(chatInteraction: chatInteraction, morphSource: anchor)
                 }, itemImage: MenuAnimation.menu_article.value))
@@ -359,6 +359,7 @@ enum ChatInputAttachMenu {
 
 extension ChatInteraction {
     func openAIEditor(morphSource: (() -> NSView?)?) {
+        guard !FastSettings.hideAIButton else { return }
         let draft = presentation.effectiveInput
         let text = draft.inputText
         let editMessageId = presentation.interfaceState.editState?.message.id

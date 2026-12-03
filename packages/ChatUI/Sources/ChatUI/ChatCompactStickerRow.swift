@@ -1,3 +1,4 @@
+import InAppSettings
 import Cocoa
 import ChatHistoryModel
 import ChatModeTypes
@@ -210,7 +211,7 @@ class ChatCompactStickerLocationRow: HostedRowItem, ChatCompactMediaChromeRow {
             let range = title.append(string: peer.displayTitle, color: color, font: .medium(.text))
             title.addAttribute(.link, value: ChatHistoryLink.peerInfo(link: "", peerId: peer.id, action: nil, openChat: false,
                                                                      postId: nil, callback: interaction.openInfo), range: range)
-            if data.message.hasInlineAttribute, data.message.forwardInfo?.psaType == nil, let bot = data.message.inlinePeer, let address = bot.username {
+            if !ForkChatDiagnosticPreference.hideViaBot.isEnabled, data.message.hasInlineAttribute, data.message.forwardInfo?.psaType == nil, let bot = data.message.inlinePeer, let address = bot.username {
                 _ = title.append(string: " ")
                 _ = title.append(string: "\(L.chat.messageVia) ", color: presentation.colors.grayText, font: .medium(.text))
                 let botRange = title.append(string: "@" + address, color: presentation.chat.linkColor(incoming, false), font: .medium(.text))

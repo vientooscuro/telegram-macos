@@ -7,6 +7,9 @@ public enum ForkMediaPreference: String, CaseIterable {
     case downloadSpeedBoost
     case removeLinkPreviews
     case infiniteRecentStickers
+    case roundVideoCountdown
+    case roundVideoRecordAt60FPS
+    case roundVideoMaximumQuality
 
     private var key: String { "ForkMediaPreference." + rawValue }
 
@@ -20,6 +23,7 @@ public enum ForkMediaPreference: String, CaseIterable {
 
     public static func apply() {
         var state = ForkExtrasHotFlags.current
+        state.hidePaidReactions = ForkChatDiagnosticPreference.hidePaidReactions.isEnabled
         state.parallelDownloads = Self.parallelDownloads.isEnabled
         state.accelerateUpload = Self.accelerateUpload.isEnabled
         state.downloadSpeedBoost = Self.downloadSpeedBoost.isEnabled

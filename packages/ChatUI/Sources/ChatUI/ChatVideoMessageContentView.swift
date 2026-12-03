@@ -164,7 +164,7 @@ public class ChatVideoMessageContentView: ChatMediaContentView, APDelegate {
     public override func open() {
         if let parent = parent, let context = context {
             if let parameters = parameters as? ChatMediaVideoMessageLayoutParameters {
-                if parent.autoclearTimeout != nil, parent.id.peerId.namespace != Namespaces.Peer.SecretChat {
+                if ChatLoomDrawnAudioLive.usesSingleTimeRecordingPlayback(parent) {
                     self.reportMediaOpen()
                     showSingleTimeMedia(context: context, message: parent)
                 } else if let controller = ChatMediaUIHooks.shared.getAudioPlayer(context), controller.playOrPause(parent.id) {
@@ -431,7 +431,7 @@ public class ChatVideoMessageContentView: ChatMediaContentView, APDelegate {
                             
                             strongSelf.data = data
                             
-                            let isSpoiler = parent?.autoclearTimeout != nil && parent?.id.peerId.isSecretChat == false
+                            let isSpoiler = parent.map(ChatLoomDrawnAudioLive.usesSingleTimeRecordingPlayback) ?? false
                             
                             strongSelf.fetchStatus = status
                             if case .Local = status, !isSpoiler {

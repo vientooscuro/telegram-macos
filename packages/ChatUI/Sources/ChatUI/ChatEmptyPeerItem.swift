@@ -1,3 +1,4 @@
+import InAppSettings
 import Cocoa
 import HostedRows
 import TGUIKit
@@ -446,7 +447,7 @@ public class ChatEmptyPeerItem: HostedRowItem, ChatHistoryEmptyPeerRow {
 
         self.textViewLayout = TextViewLayout(attr, alignment: .center)
         self.textViewLayout.interactions = LinkHooks.shared.globalLinkExecutor()
-        self.sticker = intro.stickerFile ?? greetingSticker?.file
+        self.sticker = intro.stickerFile ?? (ForkChatDiagnosticPreference.hideGreetingSticker.isEnabled ? nil : greetingSticker?.file)
 
         let markdownValues = MarkdownTemplateValues()
         let info = markdownValues.render(L.chatEmpty.businessIntroHow(markdownValues.insert(user.compactDisplayTitle)), attributes: .init(

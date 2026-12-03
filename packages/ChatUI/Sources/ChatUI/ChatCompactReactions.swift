@@ -18,6 +18,26 @@ protocol ChatReactionsRow: AnyObject {
 }
 
 enum ChatCompactReactions {
+    static func reactionMessage(in messages: [Message], hidePaid: Bool = ForkExtrasHotFlags.hidePaidReactions) -> Message? {
+        messages.first { message in
+            message.attributes.contains { attribute in
+                switch attribute {
+                case let reactions as ReactionsMessageAttribute:
+                    if hidePaid {
+                        return reactions.reactions.contains { $0.value != .stars }
+                    }
+                    return !reactions.reactions.isEmpty || !reactions.topPeers.isEmpty
+                case is PendingReactionsMessageAttribute:
+                    return true
+                case is PendingStarsReactionsMessageAttribute:
+                    return !hidePaid
+                default:
+                    return false
+                }
+            }
+        }
+    }
+
     static func layout(_ message: Message, entry: ChatHistoryEntry, interaction chatInteraction: ChatInteraction, presentation: TelegramPresentationTheme,
                        isIncoming: Bool, isList: Bool, isOutOfBounds: Bool = false, stateOverlayTextColor: NSColor? = nil, canApply: @escaping () -> Bool) -> ChatReactionsLayout? {
         let context = chatInteraction.interactionContext

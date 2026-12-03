@@ -11,6 +11,7 @@ import ui
 
 state isEditing = false
 state isSecretChat = false
+state hideAI = false
 state isPremium = true
 state hasSendMenu = false
 state modalWidth = 560
@@ -130,7 +131,7 @@ ZStack(alignment: .topLeading) {
             ToolButton(id: "close", icon: "richEditorIcon:close", label: l10n("VoiceOver.Common.Close")).onTap { emit("closeRequested") }
         }.padding(h: 5, v: 4).frame(height: 38).glass(radius: 19)
 
-        if !isSecretChat {
+        if !isSecretChat && !hideAI {
             Spacer().frame(width: 8)
             HStack(spacing: 0) {
                 ToolButton(id: "ai", icon: "richEditorIcon:ai", label: l10n("VoiceOver.RichEditor.AICompose"), starred: !isPremium).onTap { emit("tapAI") }

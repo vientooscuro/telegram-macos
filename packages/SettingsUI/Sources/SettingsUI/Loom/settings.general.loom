@@ -6,7 +6,7 @@ meta swipeBackUsesDistanceThreshold = true
 
 import generalSettings
 
-state data = ["ready": false, "liteMode": false, "spellWhileTyping": false, "spellGrammar": false, "spellAuto": false, "emojiReplacements": false, "predictEmoji": true, "bigEmoji": false, "showAssistant": false, "contactsTab": false, "callsTab": false, "statusBar": false, "previewChats": false, "rtf": false, "largePhotos": false, "forceTouch": "", "sending": "enter", "profileId": false, "botAPIProfileIDs": false, "showSessionAPIIDs": true, "stripTrackingParameters": true, "showDeletedMessages": false, "saveMessageEditHistory": true, "saveEditHistoryForBots": false, "messageBookmarks": false, "recentChatsMenu": false, "parallelDownloads": false, "accelerateUpload": false, "downloadSpeedBoost": false, "autoPauseMediaInBackground": false, "stopAfterVoice": false, "stopAfterRoundVideo": false, "forceBuiltInMic": false, "infiniteRecentStickers": false, "removeLinkPreviews": false, "chooseFolderAfterJoin": false, "pinBeyondLimit": true, "jumpToStartInChatMenu": true, "showOriginalForwardDate": false, "previewRecordingBeforeSend": false, "saveStickerToPhotos": false, "hideAIButton": false, "blockQRDeviceLogin": true, "guardRecentLoginCodes": true, "blockPhoneSharing": true, "warnMiniApps": true, "flagFakeSupport": true, "confirmExternalLinks": true, "confirmTelegramLinks": false, "confirmShareLinks": true, "showMutualContact": false, "showGroupJoinDate": false, "showHiddenAdminBadges": false, "exactCounts": false, "showMessageSeconds": false, "showMessageId": false, "showChatCreationDate": false, "showProfilePhotoDatacenter": false] from generalSettings.state()
+state data = ["ready": false, "liteMode": false, "spellWhileTyping": false, "spellGrammar": false, "spellAuto": false, "emojiReplacements": false, "predictEmoji": true, "bigEmoji": false, "showAssistant": false, "contactsTab": false, "callsTab": false, "statusBar": false, "previewChats": false, "rtf": false, "largePhotos": false, "forceTouch": "", "sending": "enter", "profileId": false, "botAPIProfileIDs": false, "showSessionAPIIDs": true, "stripTrackingParameters": true, "showDeletedMessages": false, "saveMessageEditHistory": true, "saveEditHistoryForBots": false, "messageBookmarks": false, "recentChatsMenu": false, "parallelDownloads": false, "accelerateUpload": false, "downloadSpeedBoost": false, "autoPauseMediaInBackground": false, "stopAfterVoice": false, "stopAfterRoundVideo": false, "roundVideoCountdown": false, "roundVideoRecordAt60FPS": false, "roundVideoMaximumQuality": false, "forceBuiltInMic": false, "infiniteRecentStickers": false, "removeLinkPreviews": false, "chooseFolderAfterJoin": false, "pinBeyondLimit": true, "jumpToStartInChatMenu": true, "showOriginalForwardDate": false, "previewRecordingBeforeSend": false, "saveStickerToPhotos": false, "hideAIButton": false, "hideViaBot": false, "hidePaidReactions": false, "showChannelForwardCount": false, "hideEmptyReplyDrafts": false, "hideFolderUnreadCount": false, "hideShareButton": false, "hideGiftButton": false, "hideChannelBottomButton": false, "hideRichTextEditor": false, "hideGreetingSticker": false, "defaultSendFormatting": "0", "blockQRDeviceLogin": true, "guardRecentLoginCodes": true, "blockPhoneSharing": true, "warnMiniApps": true, "flagFakeSupport": true, "confirmExternalLinks": true, "confirmTelegramLinks": false, "confirmShareLinks": true, "showMutualContact": false, "showGroupJoinDate": false, "showHiddenAdminBadges": false, "exactCounts": false, "showMessageSeconds": false, "showMessageId": false, "showChatCreationDate": false, "showProfilePhotoDatacenter": false] from generalSettings.state()
 
 on toggle(id) { generalSettings.toggle(id) }
 
@@ -86,6 +86,43 @@ SettingsScreen {
             SwitchRow(title: l10n("GeneralSettings.SendLargePhotos"), on: data.largePhotos, id: "largePhotos")
         }
         SectionGap().frame(height: 16)
+        TableHeader(text: l10n("GeneralSettings.DefaultSendFormatting"))
+        Card {
+            CheckRow(title: l10n("GlobalTimer.Off"), id: "sendFormatting0", on: data.defaultSendFormatting == "0").onTap { generalSettings.setDefaultSendFormatting("0") }
+            RowSeparator()
+            CheckRow(title: l10n("RichTextEditor.Menu.Bold"), id: "sendFormatting1", on: data.defaultSendFormatting == "1").onTap { generalSettings.setDefaultSendFormatting("1") }
+            RowSeparator()
+            CheckRow(title: l10n("RichTextEditor.Menu.Italic"), id: "sendFormatting2", on: data.defaultSendFormatting == "2").onTap { generalSettings.setDefaultSendFormatting("2") }
+            RowSeparator()
+            CheckRow(title: l10n("RichTextEditor.Menu.Underline"), id: "sendFormatting3", on: data.defaultSendFormatting == "3").onTap { generalSettings.setDefaultSendFormatting("3") }
+            RowSeparator()
+            CheckRow(title: l10n("TextView.Transform.Strikethrough"), id: "sendFormatting4", on: data.defaultSendFormatting == "4").onTap { generalSettings.setDefaultSendFormatting("4") }
+            RowSeparator()
+            CheckRow(title: l10n("TextView.Transform.Spoiler"), id: "sendFormatting5", on: data.defaultSendFormatting == "5").onTap { generalSettings.setDefaultSendFormatting("5") }
+        }
+        SectionGap()
+        Card {
+            SwitchRow(title: l10n("GeneralSettings.HideViaBot"), on: data.hideViaBot, id: "hideViaBot")
+            RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.HidePaidReactions"), on: data.hidePaidReactions, id: "hidePaidReactions")
+            RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.ShowChannelForwardCount"), on: data.showChannelForwardCount, id: "showChannelForwardCount")
+            RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.HideEmptyReplyDrafts"), on: data.hideEmptyReplyDrafts, id: "hideEmptyReplyDrafts")
+            RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.HideFolderUnreadCount"), on: data.hideFolderUnreadCount, id: "hideFolderUnreadCount")
+            RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.HideShareButton"), on: data.hideShareButton, id: "hideShareButton")
+            RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.HideGiftButton"), on: data.hideGiftButton, id: "hideGiftButton")
+            RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.HideChannelBottomButton"), on: data.hideChannelBottomButton, id: "hideChannelBottomButton")
+            RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.HideRichTextEditor"), on: data.hideRichTextEditor, id: "hideRichTextEditor")
+            RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.HideGreetingSticker"), on: data.hideGreetingSticker, id: "hideGreetingSticker")
+        }
+        SectionGap().frame(height: 16)
         TableHeader(text: l10n("GeneralSettings.ForceTouchHeader"))
         Card {
             CheckRow(title: l10n("GeneralSettings.ForceTouch.Reply"), id: "forceTouchReply", on: data.forceTouch == "reply").onTap { generalSettings.setForceTouch("reply") }
@@ -134,6 +171,12 @@ SettingsScreen {
             SwitchRow(title: l10n("GeneralSettings.StopAfterVoice"), on: data.stopAfterVoice, id: "stopAfterVoice")
             RowSeparator()
             SwitchRow(title: l10n("GeneralSettings.StopAfterRoundVideo"), on: data.stopAfterRoundVideo, id: "stopAfterRoundVideo")
+            RowSeparator()
+            SwitchRow(title: l10n("Video.RoundCountdown"), on: data.roundVideoCountdown, id: "roundVideoCountdown")
+            RowSeparator()
+            SwitchRow(title: l10n("Video.RoundRecordAt60FPS"), on: data.roundVideoRecordAt60FPS, id: "roundVideoRecordAt60FPS")
+            RowSeparator()
+            SwitchRow(title: l10n("Video.RoundMaximumQuality"), on: data.roundVideoMaximumQuality, id: "roundVideoMaximumQuality")
             RowSeparator()
             SwitchRow(title: l10n("GeneralSettings.ForceBuiltInMic"), on: data.forceBuiltInMic, id: "forceBuiltInMic")
         }

@@ -78,7 +78,7 @@ extension ChatCompactChrome {
             x = rect.maxX
             signatureFrame = rect
         }
-        let share = !profiles && isIncoming && !message.isScheduledMessage && !interaction.assistantLayout && !interaction.isLogInteraction
+        let share = !ForkChatDiagnosticPreference.hideShareButton.isEnabled && !profiles && isIncoming && !message.isScheduledMessage && !interaction.assistantLayout && !interaction.isLogInteraction
             && !message.isCopyProtected(cachedData: interaction.presentation.cachedData)
         return Channel(views: views, viewsIcon: icon, signature: signature, viewsImageFrame: imageFrame, viewsFrame: viewsFrame, signatureFrame: signatureFrame,
                        rightLead: x - (overlay ? 4 : 0), share: share, fullDatePrefix: signatureName.map { "\($0), " } ?? "",

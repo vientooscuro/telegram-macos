@@ -464,7 +464,12 @@ final class ChatLoomDrawnAudioLive: NSObject, APDelegate {
     }
 
     static func hasRoundVideoSpoiler(_ message: Message) -> Bool {
-        message.autoclearTimeout != nil && message.id.peerId.namespace != Namespaces.Peer.SecretChat
+        usesSingleTimeRecordingPlayback(message)
+    }
+
+    static func usesSingleTimeRecordingPlayback(_ message: Message) -> Bool {
+        message.autoclearTimeout != nil && message.id.peerId.namespace != Namespaces.Peer.SecretChat &&
+            !MessageSavingBridge.shouldPreserveIncomingViewOnceRecording(message: message)
     }
 
     private func record(kind: ChatLoomDrawnAudio.Kind, parameters source: ChatMediaLayoutParameters, item: ChatHistoryMessageRow, message: Message, file: TelegramMediaFile, roundCompletionTime: CFTimeInterval? = nil) -> [String: ChatLoomDrawnAudio.Field] {
@@ -509,7 +514,7 @@ final class ChatLoomDrawnAudioLive: NSObject, APDelegate {
             if let since = Self.reveals[message.stableId], CACurrentMediaTime() - since < 0.88 {
                 fields["rv"] = .number(CGFloat(since))
             }
-            if message.autoclearTimeout != nil, message.id.namespace == Namespaces.Message.Cloud, status == .Local {
+            if Self.usesSingleTimeRecordingPlayback(message), message.id.namespace == Namespaces.Message.Cloud, status == .Local {
                 fields["badge"] = .bool(true)
                 fields["bi"] = .image(ChatLoomDrawnAudio.singleTimeBadge(foreground: presentation.activityForeground, background: presentation.activityBackground, blendMode: presentation.blendingMode))
             }
@@ -720,7 +725,7 @@ final class ChatLoomDrawnAudioLive: NSObject, APDelegate {
         switch entry.kind {
         case .voice, .round:
             let parameters = entry.parameters
-            if message.autoclearTimeout != nil, message.id.peerId.namespace != Namespaces.Peer.SecretChat {
+            if Self.usesSingleTimeRecordingPlayback(message) {
                 report(entry)
                 showSingleTimeMedia(context: context, message: message)
             } else if let controller = ChatMediaUIHooks.shared.getAudioPlayer(context), controller.playOrPause(message.id) {

@@ -319,7 +319,8 @@ public final class LeftSidebarController: SidebarViewController<LeftSidebarView>
             context.bindings.rootNavigation().push(ChatListFiltersListController(context: context, environment: environment))
         }, for: .Click)
 
-        let signal = combineLatest(queue: .mainQueue(), filterData, badges, appearanceSignal) |> map { filterData, badges, _ in
+        let folderCountHidden = ForkChatDiagnosticPreference.changed |> map { $0.contains(.hideFolderUnreadCount) } |> distinctUntilChanged
+        let signal = combineLatest(queue: .mainQueue(), filterData, badges, appearanceSignal, folderCountHidden) |> map { filterData, badges, _, _ in
             return leftSidebarEntries(filterData, badges)
         }
 

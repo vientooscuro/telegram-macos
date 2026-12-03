@@ -456,6 +456,7 @@ extension ChatHistoryRowActions {
             }
             let messageId = message.id
             let applyStarsReaction: (NSRect?) -> Void = { fromRect in
+                guard !ForkExtrasHotFlags.hidePaidReactions else { return }
                 reactionMessageAction { current in
                     context.reactions.sendStarsReaction(current.id, count: 1, fromRect: fromRect)
                 }
@@ -582,7 +583,7 @@ extension ChatHistoryRowActions {
                     accessToAll = false
                 }
                 
-                if let starsAllowed, starsAllowed {
+                if let starsAllowed, starsAllowed, !ForkExtrasHotFlags.hidePaidReactions {
                     available.insert(.stars(file: LocalAnimatedSticker.premium_reaction_6.file, isSelected: isSelected(.stars)), at: 0)
                 }
                 

@@ -131,6 +131,12 @@ public class VideoRecorderPipeline : NSObject, AVCaptureVideoDataOutputSampleBuf
     public let session: AVCaptureSession = AVCaptureSession()
     
     public let config: VideoMessageConfig
+    private var recordingProfile: RoundVideoRecordingProfile?
+    var outputSide: Int {
+        recordingProfile?.outputSide ?? Int(TGMediaVideoConversionPresetSettings.maximumSize(for: TGMediaVideoConversionPresetVideoMessage).width)
+    }
+    let countdownReady = ValuePromise<Bool>(false, ignoreRepeated: true)
+    private var waitsForCountdown = false
     
     private var status: VideoCameraRecordingStatus = .idle {
         didSet {
@@ -251,40 +257,64 @@ public class VideoRecorderPipeline : NSObject, AVCaptureVideoDataOutputSampleBuf
         
         videoOutput.alwaysDiscardsLateVideoFrames = false
 
-        videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferIOSurfacePropertiesKey as String: [:], kCVPixelBufferWidthKey as String: 500, kCVPixelBufferHeightKey as String: 500]
-        
         videoOutput.setSampleBufferDelegate(self, queue: VideoRecorderPipeline.queue.queue)
         session.addOutput(videoOutput)
-
         audioOutput.setSampleBufferDelegate(self, queue: VideoRecorderPipeline.queue.queue)
-        
-        
         session.addOutput(audioOutput)
-        
-        
+
+        configureRecordingProfile()
+        var captureSettings: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferIOSurfacePropertiesKey as String: [:]]
+        if recordingProfile == nil {
+            captureSettings[kCVPixelBufferWidthKey as String] = 500
+            captureSettings[kCVPixelBufferHeightKey as String] = 500
+        }
+        videoOutput.videoSettings = captureSettings
         videoConnection = videoOutput.connection(with: .video)
         audioConnection = audioOutput.connection(with: .audio)
 
-        
-        _configureFps()
     }
     
-    private func _configureFps() {
-        
-        //let frameDuration = CMTimeMake(1, 30)
-        
-        if let videoDevice = videoDevice {
-            _reconfigureDevice(videoDevice, with: { device in
-               // device.activeVideoMaxFrameDuration = frameDuration
-               // device.activeVideoMinFrameDuration = frameDuration
-            })
+    private func configureRecordingProfile() {
+        let wants60FPS = ForkMediaPreference.roundVideoRecordAt60FPS.isEnabled
+        let maximumQuality = ForkMediaPreference.roundVideoMaximumQuality.isEnabled
+        guard (wants60FPS || maximumQuality), let device = videoDevice else { return }
+
+        func side(_ format: AVCaptureDevice.Format) -> Int {
+            let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            return Int(min(dimensions.width, dimensions.height))
         }
-    }
-    
-    private func _reconfigureDevice(_ device: AVCaptureDevice, with block: (AVCaptureDevice)-> Void) {
-        try? device.lockForConfiguration()
-        block(device)
-        device.unlockForConfiguration()
+        func format(for rate: Double, side minimumSide: Int) -> AVCaptureDevice.Format? {
+            return device.formats.lazy.filter { candidate in
+                side(candidate) >= minimumSide && candidate.videoSupportedFrameRateRanges.contains {
+                    $0.minFrameRate <= rate && rate <= $0.maxFrameRate
+                }
+            }.min { side($0) < side($1) }
+        }
+        let preferredSide = maximumQuality ? 640 : 480
+        let fastFormat = wants60FPS ? (format(for: 60, side: preferredSide) ?? format(for: 60, side: 480)) : nil
+        let standardFormat = format(for: 30, side: preferredSide) ?? format(for: 30, side: 480)
+        let selectedFormat = fastFormat ?? standardFormat
+        var selected60FPS = false
+        if let selectedFormat {
+            do {
+                try device.lockForConfiguration()
+                defer { device.unlockForConfiguration() }
+                session.beginConfiguration()
+                defer { session.commitConfiguration() }
+                device.activeFormat = selectedFormat
+                if #available(macOS 15.0, *), selectedFormat.isAutoVideoFrameRateSupported, device.isAutoVideoFrameRateEnabled {
+                    device.isAutoVideoFrameRateEnabled = false
+                }
+                selected60FPS = fastFormat != nil
+                let duration = CMTime(value: 1, timescale: selected60FPS ? 60 : 30)
+                device.activeVideoMinFrameDuration = duration
+                device.activeVideoMaxFrameDuration = duration
+            } catch {
+                selected60FPS = false
+            }
+        }
+        recordingProfile = RoundVideoRecordingProfile(recordAt60FPS: selected60FPS, maximumQuality: maximumQuality, limitToVga: side(device.activeFormat) < 640)
+        renderer.outputSide = outputSide
     }
     
 
@@ -340,6 +370,7 @@ public class VideoRecorderPipeline : NSObject, AVCaptureVideoDataOutputSampleBuf
             return
         }
         
+        countdownReady.set(true)
         self.startRecording()
     }
     
@@ -374,7 +405,7 @@ public class VideoRecorderPipeline : NSObject, AVCaptureVideoDataOutputSampleBuf
                 return
             }
             
-            if isPaused {
+            if isPaused || !renderingEnabled {
                 return
             }
             
@@ -422,7 +453,7 @@ public class VideoRecorderPipeline : NSObject, AVCaptureVideoDataOutputSampleBuf
 
     private func startRecording() {
         
-        if renderingEnabled {
+        if renderingEnabled || waitsForCountdown || outputVideoFormatDescription == nil {
             return
         }
 
@@ -438,10 +469,10 @@ public class VideoRecorderPipeline : NSObject, AVCaptureVideoDataOutputSampleBuf
     }
     
     private func configureRecorderTracks() {
-        let audioSettings = TGMediaVideoConversionPresetSettings.audioSettings(for: TGMediaVideoConversionPresetVideoMessage, bitrate: Int32(config.audioBitrate))
+        let audioSettings = TGMediaVideoConversionPresetSettings.audioSettings(for: TGMediaVideoConversionPresetVideoMessage, bitrate: recordingProfile?.audioBitrateKbps ?? Int32(config.audioBitrate))
         recorder.addAudioTrack(withSourceFormatDescription: outputAudioFormatDescription, settings: audioSettings)
-        let size: CGSize = TGMediaVideoConversionPresetSettings.maximumSize(for: TGMediaVideoConversionPresetVideoMessage)
-        let videoSettings = TGMediaVideoConversionPresetSettings.videoSettings(for: TGMediaVideoConversionPresetVideoMessage, dimensions: size, bitrate: Int32(config.videoBitrate))
+        let size = CGSize(width: outputSide, height: outputSide)
+        let videoSettings = TGMediaVideoConversionPresetSettings.videoSettings(for: TGMediaVideoConversionPresetVideoMessage, dimensions: size, bitrate: recordingProfile?.videoBitrateKbps ?? Int32(config.videoBitrate))
         recorder.addVideoTrack(withSourceFormatDescription: outputVideoFormatDescription, transform: CGAffineTransform.identity, settings: videoSettings)
         
         recorderPreparing = true
@@ -693,6 +724,7 @@ public class VideoRecorderPipeline : NSObject, AVCaptureVideoDataOutputSampleBuf
     
     public func stopCapture() {
         VideoRecorderPipeline.queue.async {
+            self.waitsForCountdown = false
             self.session.stopRunning()
         }
     }
@@ -712,9 +744,22 @@ public class VideoRecorderPipeline : NSObject, AVCaptureVideoDataOutputSampleBuf
   
     
     public func start() {
+        start(waitForCountdown: false)
+    }
+
+    func start(waitForCountdown: Bool) {
         VideoRecorderPipeline.queue.async {
+            self.waitsForCountdown = waitForCountdown
             self.status = .startingRecording
             self.session.startRunning()
+        }
+    }
+
+    func completeCountdown() {
+        VideoRecorderPipeline.queue.async {
+            guard self.waitsForCountdown, case .startingRecording = self.status else { return }
+            self.waitsForCountdown = false
+            self.startRecording()
         }
     }
 }

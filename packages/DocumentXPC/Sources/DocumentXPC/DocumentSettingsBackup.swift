@@ -74,6 +74,9 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case downloadSpeedBoost
     case removeLinkPreviews
     case infiniteRecentStickers
+    case roundVideoCountdown
+    case roundVideoRecordAt60FPS
+    case roundVideoMaximumQuality
     case saveMessagesHistory
     case saveForBots
     case autoPauseMediaInBackground
@@ -86,6 +89,18 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case showGroupJoinDate
     case showHiddenAdminBadges
     case exactCounts
+    case hideViaBot
+    case hidePaidReactions
+    case showChannelForwardCount
+    case hideEmptyReplyDrafts
+    case hideFolderUnreadCount
+    case hideShareButton
+    case hideGiftButton
+    case hideChannelBottomButton
+    case hideRichTextEditor
+    case hideGreetingSticker
+    case hideAIButton
+    case defaultSendFormatting
 
     public func accepts(_ value: DocumentSettingsBackupValue) -> Bool {
         switch self {
@@ -95,6 +110,9 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
         case .defaultVideoQuality:
             guard case let .integer(quality) = value else { return false }
             return (0...2).contains(quality)
+        case .defaultSendFormatting:
+            guard case let .integer(style) = value else { return false }
+            return (0...5).contains(style)
         case .doubleTapSeekSeconds:
             guard case let .integer(seconds) = value else { return false }
             return [0, 5, 10, 15, 30].contains(seconds)

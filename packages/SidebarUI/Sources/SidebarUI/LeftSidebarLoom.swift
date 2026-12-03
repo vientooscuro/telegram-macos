@@ -1,3 +1,4 @@
+import InAppSettings
 import Cocoa
 import CoreText
 import InlineStickerLayer
@@ -168,7 +169,7 @@ enum LeftSidebarLoom {
         guard case let .folder(_, selected, folder, unreadCount, hasUnmutedUnread) = entry else { return (.null, 0) }
         var icon = FolderIcon(folder).icon(for: selected ? .sidebarActive : .sidebar, image: environment.folderImage)
         var badgeImage: CGImage?
-        if unreadCount > 0 {
+        if unreadCount > 0, !ForkChatDiagnosticPreference.hideFolderUnreadCount.isEnabled {
             let badge = LeftSidebarLoom.badge(count: unreadCount, accent: selected || hasUnmutedUnread)
             icon = cutout(icon, badge: badge)
             badgeImage = badge

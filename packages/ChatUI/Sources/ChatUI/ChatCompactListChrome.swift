@@ -1,3 +1,4 @@
+import InAppSettings
 import Cocoa
 import ChatHistoryModel
 import Localization
@@ -153,7 +154,7 @@ extension ChatCompactChrome {
                     let range = name.append(string: titlePeer.displayTitle, color: color, font: .medium(.text))
                     name.addAttribute(.link, value: ChatHistoryLink.peerInfo(link: "", peerId: titlePeer.id, action: nil, openChat: titlePeer.isChannel,
                                                                           postId: nil, callback: interaction.openInfo), range: range)
-                    if message.hasInlineAttribute, message.forwardInfo?.psaType == nil, let bot = message.inlinePeer, let address = bot.username {
+                    if !ForkChatDiagnosticPreference.hideViaBot.isEnabled, message.hasInlineAttribute, message.forwardInfo?.psaType == nil, let bot = message.inlinePeer, let address = bot.username {
                         _ = name.append(string: " ")
                         _ = name.append(string: "\(L.chat.messageVia) ", color: gray, font: .medium(.text))
                         let botRange = name.append(string: "@" + address, color: presentation.chat.linkColor(incoming, false), font: .medium(.text))

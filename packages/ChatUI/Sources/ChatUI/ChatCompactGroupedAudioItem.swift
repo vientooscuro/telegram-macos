@@ -179,7 +179,7 @@ final class ChatCompactGroupedAudioItem: HostedRowItem, ChatCompactMediaHostedRo
         let group = GroupedLayout(messages, type: .files)
         let failedSize = delivery.failed ? presentation.icons.sentFailed.backingSize : nil
         let right = ChatCompactRowGeometry.Right(date: host.size, state: stateIcon?.backingSize, read: readIcon?.backingSize, sending: delivery.sending, failed: failedSize)
-        let reactionsMessage = messages.first(where: ChatCompactMediaItem.hasReactions) ?? parent
+        let reactionsMessage = ChatCompactReactions.reactionMessage(in: messages) ?? parent
         let reactions = ChatCompactReactions.layout(reactionsMessage, entry: first, interaction: interaction, presentation: presentation, isIncoming: isIncoming, isList: !bubbled,
                                                     canApply: { [weak interaction] in
             guard let interaction else { return false }

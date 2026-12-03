@@ -25,6 +25,19 @@ extension ChatHistoryMediaModeTests {
         .MessageEntry(message, message.index, true, render, .Full(rank: nil, rankType: .none, header: .normal), nil, .init())
     }
 
+    func testGroupedMediaSelectsFirstVisibleReaction() {
+        let peer = user(PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(2)), name: "Friend")
+        let paid = ReactionsMessageAttribute(canViewList: true, isTags: false, reactions: [.init(value: .stars, count: 3, chosenOrder: nil)], recentPeers: [], topPeers: [])
+        let pending = PendingStarsReactionsMessageAttribute(accountPeerId: nil, count: 1, privacy: .default)
+        let paidTrack = bubbleMessage(id: 1, flags: [.Incoming], peer: peer, author: peer, media: [], attributes: [paid])
+        let pendingTrack = bubbleMessage(id: 2, flags: [.Incoming], peer: peer, author: peer, media: [], attributes: [pending])
+        let ordinaryTrack = bubbleMessage(id: 3, flags: [.Incoming], peer: peer, author: peer, media: [], attributes: reactionAttributes())
+        XCTAssertEqual(ChatCompactReactions.reactionMessage(in: [paidTrack, pendingTrack, ordinaryTrack], hidePaid: true)?.id, ordinaryTrack.id)
+        XCTAssertEqual(ChatCompactReactions.reactionMessage(in: [paidTrack, ordinaryTrack], hidePaid: false)?.id, paidTrack.id)
+        XCTAssertEqual(ChatCompactReactions.reactionMessage(in: [pendingTrack, ordinaryTrack], hidePaid: false)?.id, pendingTrack.id)
+        XCTAssertNil(ChatCompactReactions.reactionMessage(in: [paidTrack, pendingTrack], hidePaid: true))
+    }
+
     func testMusicRoundAlbumAndLocationRowsShowTheirReactions() throws {
         TelegramUtilsHooks.install(.init(animationsAreLite: { false }, isLite: { _ in false }, peerTitle: { $0.displayTitle }, peerLetters: { _ in [] }, peerIsForum: { _ in false }, peerCompactTitle: { _ in "" }, repliesPeerId: { .init(0) }))
         let context = try sharedCardAccount()

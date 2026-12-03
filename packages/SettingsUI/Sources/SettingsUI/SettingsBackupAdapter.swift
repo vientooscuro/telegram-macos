@@ -45,6 +45,7 @@ enum SettingsBackupAdapter {
         Flag(field: .quickTranslateButton, read: { TranslationProviderSettings.quickTranslate }, write: { TranslationProviderSettings.quickTranslate = $0 }),
         Flag(field: .saveMessagesHistory, read: { FastSettings.saveMessageEditHistory }, write: { FastSettings.saveMessageEditHistory = $0 }),
         Flag(field: .saveForBots, read: { FastSettings.saveEditHistoryForBots }, write: { FastSettings.saveEditHistoryForBots = $0 }),
+        Flag(field: .hideAIButton, read: { FastSettings.hideAIButton }, write: { FastSettings.hideAIButton = $0 }),
         Flag(field: .saveStickerToPhotos, read: { FastSettings.saveStickerToPhotos }, write: { FastSettings.saveStickerToPhotos = $0 }),
         Flag(field: .sendWithReturnKey, read: { FastSettings.sendingType == .enter }, write: { FastSettings.changeSendingType($0 ? .enter : .cmdEnter) })
     ] + ForkMediaPreference.allCases.compactMap { option in
@@ -93,6 +94,7 @@ enum SettingsBackupAdapter {
         values[.hideServiceMessages] = .flag(filters.hidesServiceMessages)
         values[.regexMessageFiltersEnabled] = .flag(filters.filtersIncomingMessages)
         values[.regexMessageFiltersCaseInsensitive] = .flag(filters.ignoresCase)
+        values[.defaultSendFormatting] = .integer(DefaultSendFormatting.current.rawValue)
         values[.doubleTapSeekSeconds] = .integer(VideoDoubleClickSeekSetting.seconds)
         switch FastSettings.videoQuality {
         case .auto: values[.defaultVideoQuality] = .integer(0)
@@ -163,6 +165,9 @@ enum SettingsBackupAdapter {
             case 2: FastSettings.videoQuality = .lowest
             default: break
             }
+        }
+        if case let .integer(style)? = changes[.defaultSendFormatting], let formatting = DefaultSendFormatting(rawValue: style) {
+            DefaultSendFormatting.current = formatting
         }
         if case let .integer(seconds)? = changes[.doubleTapSeekSeconds] {
             VideoDoubleClickSeekSetting.seconds = seconds

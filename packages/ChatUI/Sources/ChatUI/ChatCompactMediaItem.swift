@@ -160,16 +160,6 @@ final class ChatCompactMediaItem: HostedRowItem, ChatCompactMediaHostedRow, Chat
         message?.attributes.contains(where: { $0 is InvertMediaMessageAttribute }) == true
     }
 
-    static func hasReactions(_ message: Message) -> Bool {
-        message.attributes.contains {
-            switch $0 {
-            case let reactions as ReactionsMessageAttribute: return !reactions.reactions.isEmpty || !reactions.topPeers.isEmpty
-            case is PendingReactionsMessageAttribute, is PendingStarsReactionsMessageAttribute: return true
-            default: return false
-            }
-        }
-    }
-
     static func pin(_ messages: [Message], overlay: Bool, incoming: Bool, presentation: TelegramPresentationTheme) -> (icon: CGImage, frame: CGRect)? {
         guard messages.contains(where: { $0.tags.contains(.pinned) }) else { return nil }
         let icon = overlay ? presentation.icons.chat_pinned_message_overlay_bubble
@@ -398,7 +388,7 @@ final class ChatCompactMediaItem: HostedRowItem, ChatCompactMediaHostedRow, Chat
         self.captionDecorations = captionDecorations
         let captionRich = captionMessage.flatMap { ChatCompactCaption.Rich.make(captionString, message: $0, entry: captionEntry, interaction: interaction, presentation: presentation, incoming: incoming, bubbled: bubbled) }
         self.captionRich = captionRich
-        let reactionsMessage = messages.first(where: Self.hasReactions) ?? parent
+        let reactionsMessage = ChatCompactReactions.reactionMessage(in: messages) ?? parent
         let reactions = (bubbled || (messages.count == 1 && captionMessage == nil))
             ? ChatCompactReactions.layout(reactionsMessage, entry: entry, interaction: interaction, presentation: presentation, isIncoming: incoming, isList: false,
                                           isOutOfBounds: captionMessage == nil, stateOverlayTextColor: captionMessage == nil ? NSColor(0xffffff) : presentation.chat.grayText(incoming, bubbled), canApply: { [weak interaction] in

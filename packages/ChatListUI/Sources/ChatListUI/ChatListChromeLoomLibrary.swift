@@ -55,7 +55,7 @@ enum ChatListChromeLoomLibrary {
                 "titleHeight": .double(title.size.height),
                 "label": .string(ChatListRevealItem.accessibilityTabTitle(tab.title, unreadCount: unread?.count)),
             ]
-            if count > 0 {
+            if count > 0, !ForkChatDiagnosticPreference.hideFolderUnreadCount.isEnabled {
                 let fill = isSelected || unread?.hasUnmutedUnread == true ? colors.accent : colors.badgeMuted
                 let badge = text.badge(count.prettyNumber, fill: fill, ink: colors.background, id: id)
                 badges.insert(id)

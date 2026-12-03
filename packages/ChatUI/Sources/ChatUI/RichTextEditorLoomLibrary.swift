@@ -519,6 +519,7 @@ public enum RichTextEditorLoomLibrary {
             "isEditing": .bool(isEditing),
             "isSecretChat": .bool(isSecretChat),
             "isPremium": .bool(context.isPremium),
+            "hideAI": .bool(FastSettings.hideAIButton),
             "hasSendMenu": .bool(sendMenuItems != nil),
             "modalWidth": .int(560),
             "status": session.currentStatusValue(),

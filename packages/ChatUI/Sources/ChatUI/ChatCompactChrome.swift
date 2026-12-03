@@ -1,3 +1,4 @@
+import InAppSettings
 import Cocoa
 import Localization
 import MessageUtils
@@ -627,7 +628,7 @@ extension ChatCompactChrome {
     }
 
     static func viaBot(_ message: Message, interaction: ChatInteraction, presentation: TelegramPresentationTheme, isIncoming: Bool, isList: Bool = false) -> NSAttributedString? {
-        guard message.hasInlineAttribute, message.forwardInfo?.psaType == nil, let bot = message.inlinePeer, let address = bot.username else { return nil }
+        guard !ForkChatDiagnosticPreference.hideViaBot.isEnabled, message.hasInlineAttribute, message.forwardInfo?.psaType == nil, let bot = message.inlinePeer, let address = bot.username else { return nil }
         let text = NSMutableAttributedString()
         _ = text.append(string: "\(L.chat.messageVia) ", color: isList ? presentation.colors.grayText : presentation.chat.grayText(isIncoming, true), font: .medium(.text))
         let range = text.append(string: "@" + address, color: presentation.chat.linkColor(isIncoming, !isList), font: .medium(.text))

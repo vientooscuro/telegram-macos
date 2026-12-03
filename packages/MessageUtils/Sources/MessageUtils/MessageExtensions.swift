@@ -242,7 +242,7 @@ public extension Message {
     
     
     func effectiveReactions(_ accountPeerId: PeerId, isTags: Bool) -> ReactionsMessageAttribute? {
-        return mergedMessageReactions(attributes: self.attributes, isTags: isTags)
+        return forkVisibleMessageReactions(attributes: self.attributes, isTags: isTags)
     }
     
     func isCrosspostFromChannel(account: Account) -> Bool {

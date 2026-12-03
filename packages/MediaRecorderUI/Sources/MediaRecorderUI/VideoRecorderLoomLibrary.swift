@@ -1,6 +1,8 @@
 import AppKit
 import AVFoundation
 import AppAnalytics
+import Foundation
+import InAppSettings
 import LoomCore
 import LoomTelegram
 import LoomUI
@@ -63,6 +65,15 @@ enum VideoRecorderLoomLibrary {
             })
             return { disposable.dispose() }
         }
+        libraries.implementSource("videoRecorder.countdown") { _, _, update in
+            let disposable = capture.countdownValue.get().start(next: { value in
+                if value == 3 {
+                    preview.showLive()
+                }
+                update(value.map(Value.int) ?? .null)
+            })
+            return { disposable.dispose() }
+        }
         libraries.implementSource("videoRecorder.previewCommands") { _, _, update in
             var revision = 0
             let disposable = (state.previewCommands.get() |> deliverOnMainQueue).start(next: { command in
@@ -111,6 +122,7 @@ enum VideoRecorderLoomLibrary {
             capture.failPreparation()
         }
         libraries.implementAction("videoRecorder.cancel") { _, _ in
+            capture.cancelCountdown()
             state.cancel()
         }
         libraries.implementAction("videoRecorder.submitAtLimit") { args, call in
@@ -136,7 +148,12 @@ enum VideoRecorderLoomLibrary {
     private final class Capture {
         let context: Context
         var status: VideoCameraRecordingStatus = .idle
+        let countdownValue = ValuePromise<Int?>(nil, ignoreRepeated: true)
         private var isCapturing = false
+        private var countdown = RoundVideoRecordingCountdown()
+        private let countdownPreparation = MetaDisposable()
+        private var countdownTimer: Foundation.Timer?
+        private var deactivationObserver: NSObjectProtocol?
 
         init(context: Context) {
             self.context = context
@@ -145,12 +162,57 @@ enum VideoRecorderLoomLibrary {
         func start() {
             guard !isCapturing else { return }
             isCapturing = true
-            context.state.start()
+            let state = context.state
+            guard ForkMediaPreference.roundVideoCountdown.isEnabled else {
+                state.start()
+                return
+            }
+            deactivationObserver = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                guard let self else { return }
+                self.stopCapture()
+                self.context.state.cancel()
+            }
+            countdownPreparation.set((state.pipeline.countdownReady.get() |> filter { $0 } |> take(1) |> deliverOnMainQueue).start(next: { [weak self] _ in
+                self?.beginCountdown()
+            }))
+            state.pipeline.start(waitForCountdown: true)
+        }
+
+        private func beginCountdown() {
+            guard isCapturing, !context.state.didRequestStop else { return }
+            countdown.start(at: ProcessInfo.processInfo.systemUptime)
+            countdownValue.set(3)
+            let timer = Foundation.Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+                guard let self, let remaining = self.countdown.remaining(at: ProcessInfo.processInfo.systemUptime) else { return }
+                if self.context.state.didRequestStop || remaining == 0 {
+                    self.cancelCountdown()
+                    if !self.context.state.didRequestStop {
+                        self.context.state.pipeline.completeCountdown()
+                    }
+                } else {
+                    self.countdownValue.set(remaining)
+                }
+            }
+            countdownTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
+        }
+
+        func cancelCountdown() {
+            countdownPreparation.set(nil)
+            countdown.cancel()
+            countdownTimer?.invalidate()
+            countdownTimer = nil
+            countdownValue.set(nil)
+            if let observer = deactivationObserver {
+                NotificationCenter.default.removeObserver(observer)
+                deactivationObserver = nil
+            }
         }
 
         func stopCapture() {
             guard isCapturing else { return }
             isCapturing = false
+            cancelCountdown()
             context.state.pipeline.stopCapture()
         }
 
@@ -197,6 +259,7 @@ enum VideoRecorderLoomLibrary {
 
         deinit {
             stopCapture()
+            countdownPreparation.dispose()
         }
     }
 }

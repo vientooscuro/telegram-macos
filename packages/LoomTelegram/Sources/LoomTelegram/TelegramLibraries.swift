@@ -255,6 +255,7 @@ public enum LoomTelegramLibraries {
     public static let videoRecorder = LoomLibrary(name: "videoRecorder", summary: "Runs the round video message recorder opened from a chat or story reply. Each recorder owns its own capture session and preview.", functions: [
         LoomFunction("status", kind: .source, access: .app, summary: "Reports capture changes as {kind, revision}. Kind is idle, starting, recording, paused, finishing, finished, thumbnail, failed or stopped. Revision changes even when two events have the same kind."),
         LoomFunction("duration", ["active"], kind: .source, access: .app, summary: "Watches the total recorded duration in seconds, including earlier segments, while active is true."),
+        LoomFunction("countdown", kind: .source, access: .app, summary: "Reports the seconds remaining before recording begins, or nil when the countdown is hidden."),
         LoomFunction("previewCommands", kind: .source, access: .app, summary: "Receives preview commands from the reply composer as {range, seek, play, revision}. Range is a pair of trim bounds in seconds or nil, seek is the requested position in seconds, and play requests playback after seeking."),
         LoomFunction("start", kind: .action, access: .app, summary: "Attaches the camera to the preview and starts recording."),
         LoomFunction("showLive", kind: .action, access: .app, summary: "Shows the mirrored live camera and marks the start or resumption of recording in analytics."),
@@ -2013,6 +2014,7 @@ public enum LoomTelegramLibraries {
         LoomFunction("toggle", ["field"], kind: .action, access: .app, summary: "Flips one boolean preference named as in the state record (spellWhileTyping, spellGrammar, spellAuto, emojiReplacements, predictEmoji, bigEmoji, contactsTab, callsTab, statusBar, previewChats, rtf, largePhotos, profileId)."),
         LoomFunction("setForceTouch", ["action"], kind: .action, access: .app, summary: "Sets the Force Touch action: reply, edit, forward, react or previewMedia."),
         LoomFunction("setSending", ["key"], kind: .action, access: .app, summary: "Sets the send key: enter or cmdEnter (reports the change to analytics)."),
+        LoomFunction("setDefaultSendFormatting", ["style"], kind: .action, access: .app, summary: "Sets the style applied to plain spans of newly composed messages."),
         LoomFunction("open", ["page"], kind: .action, access: .app, summary: "Pushes a related settings page: liteMode (Power Saving), shortcuts (Keyboard Shortcuts) or calls (Call Settings)."),
     ])
 

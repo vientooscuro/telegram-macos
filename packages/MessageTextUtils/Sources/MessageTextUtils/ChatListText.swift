@@ -16,10 +16,10 @@ import TelegramContext
 import SecureIdUtils
 import InlineStickerLayer
 
-public func chatListText(account:Account, for message:Message?, messagesCount: Int = 1, renderedPeer:EngineRenderedPeer? = nil, draft:EngineChatList.Draft? = nil, folder: Bool = false, applyUserName: Bool = false, isPremium: Bool = false, isReplied: Bool = false, notifications: Bool = false, innerSubject: EngineMessageReplyInnerSubject? = nil) -> NSAttributedString {
+public func chatListText(account:Account, for message:Message?, messagesCount: Int = 1, renderedPeer:EngineRenderedPeer? = nil, draft:EngineChatList.Draft? = nil, folder: Bool = false, applyUserName: Bool = false, isPremium: Bool = false, isReplied: Bool = false, notifications: Bool = false, innerSubject: EngineMessageReplyInnerSubject? = nil, showsEmptyReplyDraft: Bool = false) -> NSAttributedString {
     
     
-    if let draft = draft, !draft.text.isEmpty {
+    if let draft, !draft.text.isEmpty || (showsEmptyReplyDraft && draft.isEmptyReply) {
         let mutableAttributedText = NSMutableAttributedString()
         _ = mutableAttributedText.append(string: "\(L.chatList.draft) ", color: theme.colors.redUI, font: .normal(.text))
         

@@ -156,7 +156,7 @@ enum ChatInputActionsShared {
         return Visibility(
             mute: mute,
             keyboard: value.isKeyboardActive,
-            gift: value.hasGift && inputIsEmpty && chatInteraction.mode.customChatContents == nil,
+            gift: !ForkChatDiagnosticPreference.hideGiftButton.isEnabled && value.hasGift && inputIsEmpty && chatInteraction.mode.customChatContents == nil,
             suggestPost: value.allowPostSuggestion && value.interfaceState.suggestPost == nil,
             scheduled: value.hasScheduled && value.effectiveInput.inputText.isEmpty && value.interfaceState.editState == nil,
             secretTimer: chatInteraction.hasSetDestructiveTimer && value.interfaceState.messageEffect == nil

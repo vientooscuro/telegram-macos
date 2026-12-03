@@ -1,6 +1,7 @@
 import Cocoa
 import TGUIKit
 import SwiftSignalKit
+import InAppSettings
 import TelegramContext
 import TelegramCore
 import InputDataUI
@@ -12,6 +13,7 @@ final class ChatListLoomFoldersView: View, HorizontalScrollConsuming {
     var forwardListScroll: ((NSEvent) -> Void)?
     let menus = ChatListRowLoomMenu()
     let menuDisposable = MetaDisposable()
+    private let badgeVisibility = MetaDisposable()
     private let folderText = ChatListFolderStripText()
     private var screen: LoomScreenController?
     private var didLayout = false
@@ -21,6 +23,11 @@ final class ChatListLoomFoldersView: View, HorizontalScrollConsuming {
     required init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         layer?.masksToBounds = false
+        let visibility = ForkChatDiagnosticPreference.changed |> map { $0.contains(.hideFolderUnreadCount) } |> distinctUntilChanged |> deliverOnMainQueue
+        badgeVisibility.set(visibility.start(next: { [weak self] _ in
+            guard let self, let item = self.item else { return }
+            self.set(item: item, animated: false, refreshBadges: true)
+        }))
     }
 
     required init?(coder: NSCoder) {
@@ -29,8 +36,8 @@ final class ChatListLoomFoldersView: View, HorizontalScrollConsuming {
 
     override var wantsDefaultClipping: Bool { false }
 
-    func set(item: ChatListRevealItem, animated: Bool) {
-        guard self.item !== item || screen == nil else { return }
+    func set(item: ChatListRevealItem, animated: Bool, refreshBadges: Bool = false) {
+        guard self.item !== item || screen == nil || refreshBadges else { return }
         self.item = item
         guard let context = item.context else { return }
         if screen == nil {
@@ -114,6 +121,7 @@ final class ChatListLoomFoldersView: View, HorizontalScrollConsuming {
     }
 
     deinit {
+        badgeVisibility.dispose()
         menuDisposable.dispose()
     }
 }

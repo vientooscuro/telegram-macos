@@ -713,7 +713,7 @@ enum ChatLoomDrawnRichMediaStatus {
         }
         let control = CGRect(x: rect.minX, y: rect.minY, width: diameter, height: diameter)
         guard chrome.element(activity("\(id).vp", radial, frame: control, presentation: presentation)) else { return false }
-        if message.autoclearTimeout != nil, message.id.namespace == Namespaces.Message.Cloud, status == .Local,
+        if ChatLoomDrawnAudioLive.usesSingleTimeRecordingPlayback(message), message.id.namespace == Namespaces.Message.Cloud, status == .Local,
            ChatLoomDrawnRichActions.status(file, parent: message, context: context) == .Local {
             let icon = ChatLoomDrawnAudio.singleTimeBadge(foreground: presentation.activityForeground, background: presentation.activityBackground, blendMode: presentation.blendingMode)
             let frame = CGRect(x: control.maxX - 15, y: wave.maxY + 2, width: 20, height: 20)

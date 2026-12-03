@@ -82,7 +82,17 @@ extension ChatCompactChrome {
         let dialog = message.peers[message.id.peerId]
         let isGroupOrChannel = dialog is TelegramGroup || dialog is TelegramChannel
         let showID = ForkChatDiagnosticPreference.showMessageId.isEnabled && message.id.namespace == Namespaces.Message.Cloud && isGroupOrChannel
-        return markingDeletedMessage(message, time: showID ? "#\(message.id.id) " + time : time, group: group)
+        let timestamp: String
+        if ForkChatDiagnosticPreference.showChannelForwardCount.isEnabled,
+           let channel = dialog as? TelegramChannel, case .broadcast = channel.info,
+           let count = message.attributes.lazy.compactMap({ ($0 as? ForwardCountMessageAttribute)?.count }).first,
+           count > 0 {
+            let value = Int(count)
+            timestamp = "↗ " + ForkChatDiagnosticPreference.count(value, abbreviated: value.prettyNumber) + " " + time
+        } else {
+            timestamp = time
+        }
+        return markingDeletedMessage(message, time: showID ? "#\(message.id.id) " + timestamp : timestamp, group: group)
     }
 
     static func markingDeletedMessage(_ message: Message, time: String, group: [Message] = []) -> String {

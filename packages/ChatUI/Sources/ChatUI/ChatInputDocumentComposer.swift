@@ -835,7 +835,8 @@ final class ChatInputDocumentComposer: ChatInputComposing {
         let (textSize, textHeight, lineCount) = textViewSize(size.width, countLines: countLines)
         let contentHeight = self.contentHeight(for: size.width, measuredTextHeight: textSize.height)
         let hasExpandedText = countLines && lineCount >= 4
-        let showAi = hasExpandedText && chatInteraction.peerId.namespace != Namespaces.Peer.SecretChat
+        let expandedComposer = hasExpandedText && chatInteraction.peerId.namespace != Namespaces.Peer.SecretChat
+        let showAi = expandedComposer && !FastSettings.hideAIButton
 
         let sendSize = sendControl.desiredSize
         let attachHeight: CGFloat = showAi ? ChatInputAttachMenu.expandedHeight : ChatInputAttachMenu.collapsedHeight
@@ -877,7 +878,7 @@ final class ChatInputDocumentComposer: ChatInputComposing {
             previewHeight = richDraftPreviewHeight
         }
 
-        let showExpand = ((showAi && presentation.state == .normal) || richDraftPreview != nil) && chatInteraction.interactionContext.appConfiguration.isRichTextEditorEnabled && !chatInteraction.assistantLayout
+        let showExpand = ((expandedComposer && presentation.state == .normal && !ForkChatDiagnosticPreference.hideRichTextEditor.isEnabled) || richDraftPreview != nil) && chatInteraction.interactionContext.appConfiguration.isRichTextEditorEnabled && !chatInteraction.assistantLayout
 
         let field = ChatInputDocumentLayout.field(ChatInputDocumentLayout.Field(
             width: containerWidth,

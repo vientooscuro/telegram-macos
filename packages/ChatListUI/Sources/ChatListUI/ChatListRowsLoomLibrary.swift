@@ -726,7 +726,9 @@ enum ChatListLoomRows {
 
         var draft = ignoresDraft ? nil : item.draft
         if let channel = peer as? TelegramChannel, !channel.hasPermission(.sendSomething) { draft = nil }
-        if draft?.text.isEmpty == true { draft = nil }
+        if let candidate = draft, candidate.text.isEmpty {
+            if !candidate.isEmptyReply || ForkChatDiagnosticPreference.hideEmptyReplyDrafts.isEnabled { draft = nil }
+        }
 
         let title: String
         let avatar: String
@@ -829,7 +831,7 @@ enum ChatListLoomRows {
         } else if addition != nil, message == nil {
             text = NSAttributedString(string: adText ?? "").previewPrefix(lines: 2).trimmed
         } else {
-            text = chatListText(account: context.account, for: message, messagesCount: messages.count, renderedPeer: renderedPeer, draft: draft, folder: false, applyUserName: false, isPremium: context.isPremium).previewPrefix(lines: 2).trimmed
+            text = chatListText(account: context.account, for: message, messagesCount: messages.count, renderedPeer: renderedPeer, draft: draft, folder: false, applyUserName: false, isPremium: context.isPremium, showsEmptyReplyDraft: true).previewPrefix(lines: 2).trimmed
         }
 
         let channel = peer as? TelegramChannel

@@ -365,6 +365,7 @@ enum L {
         static var chatBackground: String { Localization.translate(key: "GeneralSettings.ChatBackground", hash: 0xf7014d9fff4363d2) }
         static var chooseFolderAfterJoin: String { Localization.translate(key: "GeneralSettings.ChooseFolderAfterJoin", hash: 0x6547e9ce074020c2) }
         static var copyRTF: String { Localization.translate(key: "GeneralSettings.CopyRTF", hash: 0xa5497b866701388b) }
+        static var defaultSendFormatting: String { Localization.translate(key: "GeneralSettings.DefaultSendFormatting", hash: 0x189bb79e3b62599a) }
         static var downloadSpeedBoost: String { Localization.translate(key: "GeneralSettings.DownloadSpeedBoost", hash: 0x1f112f931ec54cca) }
         static var downloadSpeedBoostInfo: String { Localization.translate(key: "GeneralSettings.DownloadSpeedBoost.Info", hash: 0xf5ea56c45864b8b0) }
         static var emoji: String { Localization.translate(key: "GeneralSettings.Emoji", hash: 0xd13cd79f7a98b077) }
@@ -380,6 +381,15 @@ enum L {
         static var forceTouchReact: String { Localization.translate(key: "GeneralSettings.ForceTouch.React", hash: 0xda44358950c54ee7) }
         static var forceTouchReply: String { Localization.translate(key: "GeneralSettings.ForceTouch.Reply", hash: 0x70ee17a473ba6030) }
         static var hideAIButton: String { Localization.translate(key: "GeneralSettings.HideAIButton", hash: 0xeaee891ba08f037e) }
+        static var hideChannelBottomButton: String { Localization.translate(key: "GeneralSettings.HideChannelBottomButton", hash: 0xd6b55603df898814) }
+        static var hideEmptyReplyDrafts: String { Localization.translate(key: "GeneralSettings.HideEmptyReplyDrafts", hash: 0xe1793c477bede2ec) }
+        static var hideFolderUnreadCount: String { Localization.translate(key: "GeneralSettings.HideFolderUnreadCount", hash: 0x8d342578a9ec829c) }
+        static var hideGiftButton: String { Localization.translate(key: "GeneralSettings.HideGiftButton", hash: 0x550cfdb58fbb9be7) }
+        static var hideGreetingSticker: String { Localization.translate(key: "GeneralSettings.HideGreetingSticker", hash: 0x6141dd3c490d1643) }
+        static var hidePaidReactions: String { Localization.translate(key: "GeneralSettings.HidePaidReactions", hash: 0x2ab4b4285208af23) }
+        static var hideRichTextEditor: String { Localization.translate(key: "GeneralSettings.HideRichTextEditor", hash: 0x23ff8bad102be3d3) }
+        static var hideShareButton: String { Localization.translate(key: "GeneralSettings.HideShareButton", hash: 0xd3194a65142609eb) }
+        static var hideViaBot: String { Localization.translate(key: "GeneralSettings.HideViaBot", hash: 0x2a20e7b5499a09c3) }
         static var infiniteRecentStickers: String { Localization.translate(key: "GeneralSettings.InfiniteRecentStickers", hash: 0x571ee9259d8489fe) }
         static var infiniteRecentStickersInfo: String { Localization.translate(key: "GeneralSettings.InfiniteRecentStickers.Info", hash: 0xa85fd5f3edf7fe79) }
         static var inputSettings: String { Localization.translate(key: "GeneralSettings.InputSettings", hash: 0x995df200177f685c) }
@@ -404,6 +414,7 @@ enum L {
         static var shortcuts: String { Localization.translate(key: "GeneralSettings.Shortcuts", hash: 0x0919a3190315f92c) }
         static var shortcutsHeader: String { Localization.translate(key: "GeneralSettings.ShortcutsHeader", hash: 0x6b00a74e69c2a661) }
         static var showCallsTab: String { Localization.translate(key: "GeneralSettings.ShowCallsTab", hash: 0x1bed0875cdb0837d) }
+        static var showChannelForwardCount: String { Localization.translate(key: "GeneralSettings.ShowChannelForwardCount", hash: 0xbe125bdfa6771061) }
         static var showChatCreationDate: String { Localization.translate(key: "GeneralSettings.ShowChatCreationDate", hash: 0xd110794e156884a9) }
         static var showContactsTab: String { Localization.translate(key: "GeneralSettings.ShowContactsTab", hash: 0xbcd866e7415f04d6) }
         static var showDeletedMessages: String { Localization.translate(key: "GeneralSettings.ShowDeletedMessages", hash: 0xbda5e2f0a97a7cf5) }
@@ -1051,6 +1062,12 @@ enum L {
         static var tokenPlaceholder: String { Localization.translate(key: "RelayArchiveSettings.TokenPlaceholder", hash: 0x1b593b59da838bbf) }
     }
 
+    enum richTextEditor {
+        static var menuBold: String { Localization.translate(key: "RichTextEditor.Menu.Bold", hash: 0x7d6b41b5f499d553) }
+        static var menuItalic: String { Localization.translate(key: "RichTextEditor.Menu.Italic", hash: 0x744d055a14e5349b) }
+        static var menuUnderline: String { Localization.translate(key: "RichTextEditor.Menu.Underline", hash: 0x54854dbe4764dab9) }
+    }
+
     enum searchField {
         static var search: String { Localization.translate(key: "SearchField.Search", hash: 0x558e93b602a1505a) }
     }
@@ -1225,6 +1242,7 @@ enum L {
         static var transformQuote: String { Localization.translate(key: "TextView.Transform.Quote", hash: 0xfc0cad4050c0e47d) }
         static var transformRemoveAll: String { Localization.translate(key: "TextView.Transform.RemoveAll", hash: 0x14e58347c1ca1951) }
         static var transformSpoiler: String { Localization.translate(key: "TextView.Transform.Spoiler", hash: 0xab4fe9d5d8f6e3b5) }
+        static var transformStrikethrough: String { Localization.translate(key: "TextView.Transform.Strikethrough", hash: 0xf0bf75c228a09d84) }
         static var transformUnderline: String { Localization.translate(key: "TextView.Transform.Underline", hash: 0x012fe699176fd594) }
     }
 
@@ -1343,6 +1361,12 @@ enum L {
         static func available(_ p1: String) -> String { Localization.translate(key: "UsernameSettings.available", hash: 0x65b250ee1083c9c7, [p1]) }
         static var changeDescription: String { Localization.translate(key: "UsernameSettings.ChangeDescription", hash: 0x093aed0bcea8f8ee) }
         static var inputPlaceholder: String { Localization.translate(key: "UsernameSettings.InputPlaceholder", hash: 0x7baf59154497ec26) }
+    }
+
+    enum video {
+        static var roundCountdown: String { Localization.translate(key: "Video.RoundCountdown", hash: 0xf853956087873d18) }
+        static var roundMaximumQuality: String { Localization.translate(key: "Video.RoundMaximumQuality", hash: 0x59da122d4ee9c412) }
+        static var roundRecordAt60FPS: String { Localization.translate(key: "Video.RoundRecordAt60FPS", hash: 0x037924c486cc2228) }
     }
 
     enum videoAvatar {

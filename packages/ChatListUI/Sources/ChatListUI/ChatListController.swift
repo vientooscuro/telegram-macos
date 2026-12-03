@@ -959,6 +959,7 @@ public class ChatListController<Context: AccountContextProtocol> : PeersListCont
         self.makeLoomItem = makeLoomItem
         if let loomRows {
             loomRows.makeItem = makeLoomItem
+            loomRows.observeDraftVisibility()
             genericView.listOverlay = loomRows.view
             loomRows.screen.loomView?.allowsRevealDirection = { [weak self] direction in
                 guard let self, self.context.layout != .minimisize else { return false }
