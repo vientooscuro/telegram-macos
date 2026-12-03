@@ -2022,6 +2022,7 @@ public enum LoomTelegramLibraries {
         LoomFunction("setOutgoingPhotoQuality", ["level"], kind: .action, access: .app, summary: "Sets the quality of outgoing photographs."),
         LoomFunction("deletedMessageMark", kind: .source, access: .app, summary: "The marker for locally deleted messages."),
         LoomFunction("editedMessageMark", kind: .source, access: .app, summary: "The marker for edited messages."),
+        LoomFunction("hideBotAutomation", kind: .source, access: .app, summary: "Whether the business bot automation panel is hidden."),
         LoomFunction("setMessageMark", ["kind", "value"], kind: .action, access: .app, summary: "Changes a message marker."),
         LoomFunction("open", ["page"], kind: .action, access: .app, summary: "Pushes a related settings page: liteMode (Power Saving), shortcuts (Keyboard Shortcuts) or calls (Call Settings)."),
     ])

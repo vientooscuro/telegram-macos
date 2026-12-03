@@ -9,6 +9,7 @@ public enum ForkChatDiagnosticPreference: String, CaseIterable {
     case exactCounts
     case saveMyDeletedMessages
     case hideViaBot
+    case hideBotAutomation
     case hidePaidReactions
     case hideReactionsBar
     case hideChannelPostReactions

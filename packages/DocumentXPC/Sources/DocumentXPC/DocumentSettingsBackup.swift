@@ -120,6 +120,7 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case showHiddenAdminBadges
     case exactCounts
     case hideViaBot
+    case hideBotAutomation
     case hidePaidReactions
     case hideReactionsBar
     case hideChannelPostReactions

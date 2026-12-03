@@ -645,7 +645,8 @@ extension ChatControllerView {
         let botAd: Message? = (interfaceState.historyCount ?? 0) >= 2 ? interfaceState.adMessage : nil
         
              
-        let state: ChatHeaderState = .init(main: value, pinnedBesideSearch: pinnedBesideSearch, voiceChat: voiceChat, translate: translate, botManager: interfaceState.chatMode == .preview ? nil : interfaceState.connectedBot, botAd: botAd.flatMap { .init(message: $0, chatInteraction: chatInteraction) }, monoforumHorizontal: interfaceState.monoforumState == .horizontal ? monoforumHorizontalData : nil)
+        let panel = BotAutomationPanelPolicy.fourthPanel(hasManager: interfaceState.connectedBot != nil, hasAd: botAd != nil, hidden: ForkChatDiagnosticPreference.hideBotAutomation.isEnabled, preview: interfaceState.chatMode == .preview)
+        let state: ChatHeaderState = .init(main: value, pinnedBesideSearch: pinnedBesideSearch, voiceChat: voiceChat, translate: translate, botManager: panel == .manager ? interfaceState.connectedBot : nil, botAd: botAd.flatMap { .init(message: $0, chatInteraction: chatInteraction) }, monoforumHorizontal: interfaceState.monoforumState == .horizontal ? monoforumHorizontalData : nil)
 
         let monoforumInset: CGFloat = interfaceState.monoforumState == .vertical && !forumSidebarMode ? 92 : 0
         state.measure(frame.width - monoforumInset - 24)
@@ -1301,6 +1302,7 @@ public class ChatControllerView : View, ChatInputDelegate {
     var pollVotes:ChatNavigationScroller?
     var progressView:ProgressIndicator?
     let header:ChatHeaderController
+    private let botAutomationPreferenceDisposable = MetaDisposable()
     var historyState:ChatHistoryState?
     var scrollerTargetIsHidden: Bool?
     let chatInteraction: ChatInteraction
@@ -1573,6 +1575,11 @@ public class ChatControllerView : View, ChatInputDelegate {
             }
         }
 
+        botAutomationPreferenceDisposable.set((ForkChatDiagnosticPreference.changed |> map { $0.contains(.hideBotAutomation) } |> distinctUntilChanged |> deliverOnMainQueue).start(next: { [weak self] _ in
+            guard let self else { return }
+            self.updateHeader(self.chatInteraction.presentation, true)
+        }))
+
         history.addScroll(listener: TableScrollListener(dispatchWhenVisibleRangeUpdated: false, { [weak self] _ in
             guard let self = self else { return }
             if let state = self.historyState {
@@ -1584,6 +1591,10 @@ public class ChatControllerView : View, ChatInputDelegate {
         
 
     
+
+    deinit {
+        botAutomationPreferenceDisposable.dispose()
+    }
 
     public required convenience init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
