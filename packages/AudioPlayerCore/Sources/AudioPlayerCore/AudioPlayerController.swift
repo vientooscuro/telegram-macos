@@ -1352,6 +1352,11 @@ public class APController : NSResponder {
             if case .paused = state.status {
                 authorizePlayback(song) { [weak self] in
                     guard let self, case .paused = self.state.status else { return }
+                    if self.mediaPlayer == nil {
+                        self.play(with: song)
+                        self.notifySongChanged(item: song, animated: true)
+                        return
+                    }
                     self.controlCenter.activate()
                     self.mediaPlayer?.play()
                     self.state.status = .playing
@@ -1464,7 +1469,7 @@ public class APController : NSResponder {
         return nil
     }
 
-    fileprivate func dequeueCurrent() {
+    fileprivate func dequeueCurrent(autoplay: Bool = true) {
         self.playlistGeneration &+= 1
         let generation = self.playlistGeneration
         if self.current < 0, !self.pullItems.isEmpty {
@@ -1474,6 +1479,12 @@ public class APController : NSResponder {
             let playbackGeneration = self.playbackGeneration &+ 1
             self.song = current
             guard self.playlistGeneration == generation, self.playbackGeneration == playbackGeneration, self.song === current else { return }
+            if !autoplay {
+                current.setStatus(current.status.withUpdatedDuration(max(0, current.duration ?? 0)), rate: self.baseRate)
+                self.state.status = .paused
+                self.notifySongChanged(item: current, animated: true)
+                return
+            }
             authorizePlayback(current) { [weak self, weak current] in
                 guard let self, let current, self.playlistGeneration == generation, self.playbackGeneration == playbackGeneration, self.song === current else { return }
                 self.play(with: current)
@@ -1971,14 +1982,16 @@ public class APProfileSavedController : APController {
     public let profileMusicContext: ProfileSavedMusicContext
     public let peer: EnginePeer
     private let selectedFile: TelegramMediaFile?
+    private let autoplay: Bool
     private var started = false
     
     public private(set) var currentState: ProfileSavedMusicContext.State?
     
-    public init(context: (any AccountContextProtocol), peer: EnginePeer, profileMusicContext: ProfileSavedMusicContext, selectedFile: TelegramMediaFile? = nil, baseRate: Double = 1.0, volume: Float = 1.0) {
+    public init(context: (any AccountContextProtocol), peer: EnginePeer, profileMusicContext: ProfileSavedMusicContext, selectedFile: TelegramMediaFile? = nil, baseRate: Double = 1.0, volume: Float = 1.0, autoplay: Bool = true) {
         self.peer = peer
         self.profileMusicContext = profileMusicContext
         self.selectedFile = selectedFile
+        self.autoplay = autoplay
         super.init(context: context, streamable: true, baseRate: baseRate, volume: volume)
     }
 
@@ -2021,7 +2034,7 @@ public class APProfileSavedController : APController {
                 self.current = selectedFile.flatMap { selected in
                     self.pullItems.firstIndex { $0.entry.isEqual(to: selected) }
                 } ?? (self.pullItems.count - 1)
-                self.dequeueCurrent()
+                self.dequeueCurrent(autoplay: self.autoplay)
             }
             self.ready.set(.single(true))
         }))

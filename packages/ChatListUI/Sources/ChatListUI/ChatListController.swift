@@ -776,6 +776,9 @@ public class ChatListController<Context: AccountContextProtocol> : PeersListCont
         }
         
         if changedFolder {
+            if case .plain = mode, ForkChatDiagnosticPreference.rememberLastFolder.isEnabled {
+                LastChatListFolder.write(ChatListUIHooks.shared.chatListFilterId(data.filter), accountId: context.account.peerId.toInt64())
+            }
             self.removeRevealStateIfNeeded(nil)
             loomRows?.scrollToTop()
             if ChatListAgentsFolder.isAgents(data.filter) {
@@ -1536,21 +1539,34 @@ public class ChatListController<Context: AccountContextProtocol> : PeersListCont
             } else {
                 hasAgents = .single(false)
             }
-            filterDisposable.set(combineLatest(filterView, filterBadges, hasAgents).start(next: { [weak self] filters, badges, hasAgents in
-                let tabs = ChatListAgentsFolder.tabs(filters.list, hasAgents: hasAgents && !filters.sidebar)
-                self?.updateFilter( { current in
+            let folderPreferences: Signal<(Bool, Bool), NoError> = ForkChatDiagnosticPreference.changed
+            |> map { (preferences: Set<ForkChatDiagnosticPreference>) -> (Bool, Bool) in
+                return (preferences.contains(.hideAllChats), preferences.contains(.rememberLastFolder))
+            }
+            |> distinctUntilChanged(isEqual: { (lhs: (Bool, Bool), rhs: (Bool, Bool)) -> Bool in
+                return lhs.0 == rhs.0 && lhs.1 == rhs.1
+            })
+            |> deliverOnMainQueue
+            filterDisposable.set(combineLatest(filterView, filterBadges, hasAgents, folderPreferences).start(next: { [weak self] filters, badges, hasAgents, preferences in
+                guard let self else { return }
+                let allTabs = ChatListAgentsFolder.tabs(filters.list, hasAgents: hasAgents && !filters.sidebar)
+                let isRoot: Bool
+                if case .plain = self.mode { isRoot = true } else { isRoot = false }
+                let tabs = FolderSelectionPolicy.visible(allTabs, hideAll: isRoot && preferences.0, isAll: { $0 == .allChats }, isUserFolder: { $0 != .allChats && !ChatListAgentsFolder.isAgents($0) })
+                self.updateFilter { current in
                     var current = current
+                    let visibleIds = tabs.map { ChatListUIHooks.shared.chatListFilterId($0) }
+                    let oldIds = current.tabs.map { ChatListUIHooks.shared.chatListFilterId($0) }
+                    let currentId = ChatListUIHooks.shared.chatListFilterId(current.filter)
+                    let remembered = first && isRoot && preferences.1 ? LastChatListFolder.read(accountId: self.context.account.peerId.toInt64()) : nil
+                    let selectedId = FolderSelectionPolicy.selected(visible: visibleIds, current: currentId, previous: oldIds, remembered: remembered, first: first)
                     current = current.withUpdatedTabs(tabs)
                         .withUpdatedSidebar(filters.sidebar)
                         .withUpdatedShowTags(filters.showTags)
-                    if !first, let updated = tabs.first(where: { ChatListUIHooks.shared.chatListFilterId($0) == ChatListUIHooks.shared.chatListFilterId(current.filter) }) {
-                        current = current.withUpdatedFilter(updated)
-                    } else {
-                        current = current.withUpdatedFilter(nil)
-                    }
-                    current = current.withUpdatedBadges(badges)
+                        .withUpdatedFilter(tabs.first { ChatListUIHooks.shared.chatListFilterId($0) == selectedId })
+                        .withUpdatedBadges(badges)
                     return current
-                } )
+                }
                 first = false
             }))
         }
@@ -2006,23 +2022,18 @@ public class ChatListController<Context: AccountContextProtocol> : PeersListCont
         } else if force  {
             _openChat(index)
         } else {
-            let prefs = chatListFilterPreferences(engine: context.engine) |> deliverOnMainQueue |> take(1)
-            
-            _ = prefs.start(next: { [weak self] filters in
-                if filters.isEmpty {
-                    self?._openChat(index)
-                } else if filters.list.count > index {
-                    if self?.filterValue.filter != filters.list[index] {
-                        Analytics.shared.send(AnalyticsEvents.chatListFolderSelect(folderKind: filters.list[index] == .allChats ? .allChats : .custom, via: .shortcut))
-                    }
-                    self?.updateFilter {
-                        $0.withUpdatedFilter(filters.list[index])
-                    }
-                    self?.scrollup(force: true)
-                } else {
-                    self?._openChat(index)
+            let filters = filterValue.tabs
+            if filterValue.isEmpty {
+                _openChat(index)
+            } else if filters.indices.contains(index) {
+                if filterValue.filter != filters[index] {
+                    Analytics.shared.send(AnalyticsEvents.chatListFolderSelect(folderKind: filters[index] == .allChats ? .allChats : .custom, via: .shortcut))
                 }
-            })
+                updateFilter { $0.withUpdatedFilter(filters[index]) }
+                scrollup(force: true)
+            } else {
+                _openChat(index)
+            }
         }
     }
     

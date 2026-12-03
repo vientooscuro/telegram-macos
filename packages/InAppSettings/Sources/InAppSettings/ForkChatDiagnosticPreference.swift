@@ -14,6 +14,8 @@ public enum ForkChatDiagnosticPreference: String, CaseIterable {
     case showChannelForwardCount
     case hideEmptyReplyDrafts
     case hideFolderUnreadCount
+    case hideAllChats
+    case rememberLastFolder
     case hideShareButton
     case hideGiftButton
     case hideChannelBottomButton
@@ -41,6 +43,8 @@ public enum ForkChatDiagnosticPreference: String, CaseIterable {
     case quoteRepliesToDeleted
     case pollResultsBeforeVoting
     case appleVoiceTranscription
+    case disableProfileMusicAutoplay
+    case onlyAddedStickers
 
     private static let enabledPreferences = ValuePromise(Set(ForkChatDiagnosticPreference.allCases.filter(\.isEnabled)), ignoreRepeated: true)
 

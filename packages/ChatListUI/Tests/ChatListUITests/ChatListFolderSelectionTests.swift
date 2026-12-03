@@ -22,6 +22,12 @@ final class ChatListFolderSelectionTests: XCTestCase {
         XCTAssertFalse(chatListFolderSelectionIsLocked(data(selecting: 2), selectsAnotherFolder: true, isPremium: false, freeLimit: 2))
     }
 
+    func testHiddenAllChatsDoesNotExpandFreeFolderLimit() {
+        let tabs = [folder(1), folder(2), folder(3)]
+        let visible = FilterData(filter: tabs[2], tabs: tabs, requestTimestamp: 0)
+        XCTAssertTrue(chatListFolderSelectionIsLocked(visible, selectsAnotherFolder: true, isPremium: false, freeLimit: 2))
+    }
+
     func testPremiumUsersAreNeverLocked() {
         XCTAssertFalse(chatListFolderSelectionIsLocked(data(selecting: 3), selectsAnotherFolder: true, isPremium: true, freeLimit: 2))
     }

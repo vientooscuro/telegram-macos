@@ -69,7 +69,8 @@ enum ChatListChromeLoomLibrary {
         }
         text.retain(titles: titles, badges: badges)
         let movable = ChatListAgentsFolder.movableTabs(tabs)
-        let range = isPremium ? (lo: 0, hi: movable) : (lo: 1, hi: max(1, movable))
+        let lockedFirst = !isPremium && tabs.first == .allChats
+        let range = lockedFirst ? (lo: 1, hi: max(1, movable)) : (lo: 0, hi: movable)
         return Folders(tabs: .list(records), selected: selectedIndex, movable: range)
     }
 
@@ -482,11 +483,12 @@ enum ChatListChromeLoomLibrary {
             item.action?(item.tabs[index])
         }
         libraries.implementAction("chatListChrome.moveFolder") { [weak view] args, _ in
-            guard args.count == 2, let from = args[0].asInt, let to = args[1].asInt, from != to, let context = view?.item?.context else { return }
+            guard args.count == 2, let from = args[0].asInt, let to = args[1].asInt, from != to, let item = view?.item, let context = item.context else { return }
+            let visibleIds = item.tabs.filter { !ChatListAgentsFolder.isAgents($0) }.map { $0.id }
             _ = context.engine.peers.updateChatListFiltersInteractively({ state in
-                var state = state
-                state.move(at: from, to: to)
-                return state
+                let orderedIds = FolderSelectionPolicy.reordered(state.map { $0.id }, visible: visibleIds, from: from, to: to)
+                let byId = Dictionary(uniqueKeysWithValues: state.map { ($0.id, $0) })
+                return orderedIds.compactMap { byId[$0] }
             }).start()
         }
         libraries.implementAction("chatListChrome.folderMenu") { [weak view] args, call in

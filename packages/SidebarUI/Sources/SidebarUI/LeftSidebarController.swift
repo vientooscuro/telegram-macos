@@ -306,9 +306,13 @@ public final class LeftSidebarController: SidebarViewController<LeftSidebarView>
         session.menuItems = { filter, unreadCount, allMuted in
             return filterContextMenuItems(filter, unreadCount: unreadCount, includeAllMuted: allMuted, context: context, environment: environment)
         }
-        session.move = { from, to in
+        session.move = { [weak session] from, to in
+            guard let session else { return }
+            let visibleIds = session.entries.map { $0.stableId }
             _ = context.engine.peers.updateChatListFiltersInteractively({ filters in
-                return sidebarReorderedFilters(filters, from: from, to: to, rangeLocation: 0, offset: 0)
+                let ordered = FolderSelectionPolicy.reordered(filters.map { $0.sidebarId }, visible: visibleIds, from: from, to: to)
+                let byId = Dictionary(uniqueKeysWithValues: filters.map { ($0.sidebarId, $0) })
+                return ordered.compactMap { byId[$0] }
             }).start()
         }
 
@@ -329,7 +333,7 @@ public final class LeftSidebarController: SidebarViewController<LeftSidebarView>
             guard let `self` = self else {
                 return
             }
-            let range = sidebarResortRange(rowCount: entries.count, isPremium: context.isPremium)
+            let range = sidebarResortRange(rowCount: entries.count, isPremium: context.isPremium, hasAllChats: entries.contains { $0.stableId == ChatListFilter.allChats.sidebarId })
             self.genericView.set(entries: entries, lo: range.location, context: context, animated: !first)
             first = false
             self.genericView.updateLocalizationAndTheme(theme: theme)

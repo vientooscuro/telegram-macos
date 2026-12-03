@@ -97,8 +97,8 @@ func sidebarMenuAddingPeers(_ data: ChatListFilterData, peerIds: [PeerId], keeps
     return data
 }
 
-func sidebarResortRange(rowCount: Int, isPremium: Bool) -> NSRange {
-    let location = isPremium ? 0 : min(1, rowCount)
+func sidebarResortRange(rowCount: Int, isPremium: Bool, hasAllChats: Bool = true) -> NSRange {
+    let location = isPremium || !hasAllChats ? 0 : min(1, rowCount)
     return NSRange(location: location, length: rowCount - location)
 }
 

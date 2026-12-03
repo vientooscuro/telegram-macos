@@ -55,6 +55,8 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case ghostAlertBeforeOpeningStory
     case translationBackend
     case transcriptionBackend
+    case disableProfileMusicAutoplay
+    case onlyAddedStickers
     case translationFallback
     case translateBeforeSending
     case quickTranslateButton
@@ -109,6 +111,8 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case showChannelForwardCount
     case hideEmptyReplyDrafts
     case hideFolderUnreadCount
+    case hideAllChats
+    case rememberLastFolder
     case hideShareButton
     case hideGiftButton
     case hideChannelBottomButton

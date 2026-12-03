@@ -60,6 +60,7 @@ final class SidebarUITests: XCTestCase {
     func testResortingPreservesAllChatsRestrictionAndSettingsOffset() {
         XCTAssertEqual(sidebarResortRange(rowCount: 3, isPremium: true), NSRange(location: 0, length: 3))
         XCTAssertEqual(sidebarResortRange(rowCount: 3, isPremium: false), NSRange(location: 1, length: 2))
+        XCTAssertEqual(sidebarResortRange(rowCount: 2, isPremium: false, hasAllChats: false), NSRange(location: 0, length: 2))
         XCTAssertEqual(sidebarResortRange(rowCount: 0, isPremium: false), NSRange(location: 0, length: 0))
         let folders: [ChatListFilter] = [.allChats, filter(10), filter(20)]
         XCTAssertEqual(sidebarReorderedFilters(folders, from: 1, to: 2, rangeLocation: 0, offset: 0).map { $0.sidebarId }, [-1, 20, 10])

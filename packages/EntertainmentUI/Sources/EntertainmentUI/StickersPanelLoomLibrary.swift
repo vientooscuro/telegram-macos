@@ -81,8 +81,9 @@ enum StickersPanelLoomLibrary {
             }
             let featured = session.featuredPacks
             featured.start(context.account.viewTracker.featuredStickerPacks(), onStage: session.onStage.get(), firstLoadDelay: 1.0, queue: prepareQueue)
-            let disposable = (combineLatest(featured.snapshot.get(), featured.hasUnread.get()) |> deliverOnMainQueue).start(next: { snapshot, unread in
-                update(.record(["show": .bool(!snapshot.items.isEmpty || !snapshot.isLoaded), "unread": .bool(unread)]))
+            let disposable = (combineLatest(featured.snapshot.get(), featured.hasUnread.get(), ForkChatDiagnosticPreference.changed) |> deliverOnMainQueue).start(next: { snapshot, unread, preferences in
+                let show = StickerPanelVisibility.showsFeatured(onlyAdded: preferences.contains(.onlyAddedStickers), hasItems: !snapshot.items.isEmpty, isLoaded: snapshot.isLoaded)
+                update(.record(["show": .bool(show), "unread": .bool(show && unread)]))
             })
             return {
                 disposable.dispose()
@@ -865,9 +866,10 @@ enum StickersPanelLoomLibrary {
             let installed = installedPacks(postbox: postbox, premiumIsBlocked: premiumIsBlocked)
             let favLimit = Int(context.premiumLimits.stickers_faved_limit_default)
             let favPremiumLimit = Int(context.premiumLimits.stickers_faved_limit_premium)
-            return combineLatest(queue: prepareQueue, lists, installed, specific) |> map { lists, installed, specific in
-                build(recentItems: lists.recent, savedItems: lists.saved, usesLocalRecent: lists.useLocal, installedPacks: installed,
-                      specific: specific, premiumIsBlocked: premiumIsBlocked, mode: mode, canCreate: canCreate, favLimit: favLimit, favPremiumLimit: favPremiumLimit)
+            return combineLatest(queue: prepareQueue, lists, installed, specific, ForkChatDiagnosticPreference.changed) |> map { lists, installed, specific, preferences in
+                let visibleSpecific = StickerPanelVisibility.showsGroupPack(onlyAdded: preferences.contains(.onlyAddedStickers), isCommon: mode == .common) ? specific : nil
+                return build(recentItems: lists.recent, savedItems: lists.saved, usesLocalRecent: lists.useLocal, installedPacks: installed,
+                      specific: visibleSpecific, premiumIsBlocked: premiumIsBlocked, mode: mode, canCreate: canCreate, favLimit: favLimit, favPremiumLimit: favPremiumLimit)
             }
         }
 

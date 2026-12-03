@@ -5,5 +5,6 @@ func chatListFolderSelectionIsLocked(_ data: FilterData, selectsAnotherFolder: B
     guard selectsAnotherFolder, !isPremium, let index = data.tabs.firstIndex(of: data.filter) else {
         return false
     }
-    return index > freeLimit
+    let offset = data.tabs.contains(.allChats) ? 0 : 1
+    return index + offset > freeLimit
 }

@@ -1144,7 +1144,7 @@ class PeerInfoProfileHeader<Context: AccountContextProtocol>: PeerInfoRowItem, P
             return
         }
         
-        let controller = APProfileSavedController(context: context, peer: peer, profileMusicContext: profileSavedMusic, selectedFile: musicFile, baseRate: FastSettings.playingMusicRate, volume: FastSettings.volumeRate)
+        let controller = APProfileSavedController(context: context, peer: peer, profileMusicContext: profileSavedMusic, selectedFile: musicFile, baseRate: FastSettings.playingMusicRate, volume: FastSettings.volumeRate, autoplay: !ForkChatDiagnosticPreference.disableProfileMusicAutoplay.isEnabled)
         
         PeerInfoUIHooks.shared.showInlineAudioPlayer(controller, context)
 
