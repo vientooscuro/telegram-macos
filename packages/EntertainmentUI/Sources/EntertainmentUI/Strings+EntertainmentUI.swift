@@ -173,9 +173,21 @@ enum L {
         static var semanticImportFailed: String { Localization.translate(key: "Stickers.Semantic.ImportFailed", hash: 0x9397fff74d300b0a) }
         static var semanticImportIndex: String { Localization.translate(key: "Stickers.Semantic.ImportIndex", hash: 0xce6d027517512740) }
         static var semanticImported: String { Localization.translate(key: "Stickers.Semantic.Imported", hash: 0xc5bd94dc8a8f046d) }
+        static var semanticJSONLAutoCompleted: String { Localization.translate(key: "Stickers.Semantic.JSONLAutoCompleted", hash: 0xd5a13edd85a927d9) }
+        static func semanticJSONLAutoCounts(_ p1: String, _ p2: String, _ p3: String) -> String { Localization.translate(key: "Stickers.Semantic.JSONLAutoCounts", hash: 0xeba51b0c43db8a35, [p1, p2, p3]) }
+        static var semanticJSONLAutoFailed: String { Localization.translate(key: "Stickers.Semantic.JSONLAutoFailed", hash: 0x84a3fb4c6ae05680) }
+        static var semanticJSONLAutoInterrupted: String { Localization.translate(key: "Stickers.Semantic.JSONLAutoInterrupted", hash: 0x244b00574014f126) }
+        static var semanticJSONLAutoModelUnavailable: String { Localization.translate(key: "Stickers.Semantic.JSONLAutoModelUnavailable", hash: 0x83d161575a5e980f) }
+        static var semanticJSONLAutoNoMatches: String { Localization.translate(key: "Stickers.Semantic.JSONLAutoNoMatches", hash: 0x93c24f431a55cdd1) }
+        static var semanticJSONLAutoRunning: String { Localization.translate(key: "Stickers.Semantic.JSONLAutoRunning", hash: 0xb296a94f8a974cf2) }
+        static func semanticJSONLAutoStatus(_ p1: String, _ p2: String) -> String { Localization.translate(key: "Stickers.Semantic.JSONLAutoStatus", hash: 0xc7ee4ce7bdf2f66b, [p1, p2]) }
+        static var semanticJSONLAutoTitle: String { Localization.translate(key: "Stickers.Semantic.JSONLAutoTitle", hash: 0xeeacce8c53280150) }
+        static var semanticJSONLAutoUncertain: String { Localization.translate(key: "Stickers.Semantic.JSONLAutoUncertain", hash: 0x3606eeb3728094b2) }
+        static var semanticJSONLAutoWaiting: String { Localization.translate(key: "Stickers.Semantic.JSONLAutoWaiting", hash: 0x93523c77532b8016) }
         static var semanticJSONLFailed: String { Localization.translate(key: "Stickers.Semantic.JSONLFailed", hash: 0xd5e6979a11b91848) }
         static var semanticJSONLImport: String { Localization.translate(key: "Stickers.Semantic.JSONLImport", hash: 0xf37b2b4fb8616023) }
         static func semanticJSONLImported(_ p1: String, _ p2: String, _ p3: String) -> String { Localization.translate(key: "Stickers.Semantic.JSONLImported", hash: 0x24997a4aa3a7b300, [p1, p2, p3]) }
+        static func semanticJSONLModelUnavailable(_ p1: String) -> String { Localization.translate(key: "Stickers.Semantic.JSONLModelUnavailable", hash: 0x06ac4bccd3709187, [p1]) }
         static func semanticJSONLPartial(_ p1: String) -> String { Localization.translate(key: "Stickers.Semantic.JSONLPartial", hash: 0xf9ce9ad36dff1cf5, [p1]) }
         static var semanticJSONLTruncated: String { Localization.translate(key: "Stickers.Semantic.JSONLTruncated", hash: 0x8765de989b7d7238) }
         static func semanticJSONLUncertain(_ p1: String) -> String { Localization.translate(key: "Stickers.Semantic.JSONLUncertain", hash: 0x74937f2d82d4fadd, [p1]) }

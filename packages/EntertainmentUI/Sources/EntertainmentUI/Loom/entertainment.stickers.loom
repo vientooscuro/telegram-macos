@@ -188,6 +188,8 @@ on tabMenuPicked(action) {
 on semanticOptionsPicked(action) {
     if action == "import" {
         stickerPanel.importSemanticIndex()
+    } else if action == "automaticImportStatus" {
+        stickerPanel.automaticImportStatus()
     } else if action == "importDescriptions" {
         stickerPanel.importStickerDescriptions()
     } else if action == "restore" {
@@ -485,7 +487,7 @@ component SearchBand() {
                 if mode == "common" && category == nil {
                     ImageButton(image: "icon.chatActionsActive", width: 26, height: 26)
                         .id("stickerSearchOptions").accessibility(l10n("Stickers.Semantic.Options"), role: "button")
-                        .onTap { ui.menu("semanticOptionsPicked", [["id": "import", "title": l10n("Stickers.Semantic.ImportIndex")], ["id": "importDescriptions", "title": l10n("Stickers.Semantic.JSONLImport")], ["id": "restore", "title": l10n("Stickers.Semantic.Restore")], ["id": "deleteRecovery", "title": l10n("Stickers.Semantic.DeleteRecovery")], ["id": "rebuild", "title": l10n("Stickers.Semantic.Rebuild")]] + (semanticExport.running ? [["id": "cancelExport", "title": l10n("Stickers.Semantic.CancelExport")]] : [["id": "export", "title": l10n("Stickers.Semantic.ExportFrames")]])) }
+                        .onTap { ui.menu("semanticOptionsPicked", [["id": "import", "title": l10n("Stickers.Semantic.ImportIndex")], ["id": "importDescriptions", "title": l10n("Stickers.Semantic.JSONLImport")], ["id": "automaticImportStatus", "title": l10n("Stickers.Semantic.JSONLAutoTitle")], ["id": "restore", "title": l10n("Stickers.Semantic.Restore")], ["id": "deleteRecovery", "title": l10n("Stickers.Semantic.DeleteRecovery")], ["id": "rebuild", "title": l10n("Stickers.Semantic.Rebuild")]] + (semanticExport.running ? [["id": "cancelExport", "title": l10n("Stickers.Semantic.CancelExport")]] : [["id": "export", "title": l10n("Stickers.Semantic.ExportFrames")]])) }
                 }
             }.frame(height: 30).fillWidth().background(menuPanel ? "clear" : "surface").cornerRadius(15).clip()
         }.frame(height: 30).fillWidth().margin(leading: 8, top: 8, trailing: 8)

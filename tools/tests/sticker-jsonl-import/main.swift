@@ -1,6 +1,102 @@
 import Darwin
 import Foundation
 
+
+let receiptRoot = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString, isDirectory: true)
+try FileManager.default.createDirectory(at: receiptRoot, withIntermediateDirectories: true)
+defer { try? FileManager.default.removeItem(at: receiptRoot) }
+var lease: PanelStickerJSONLInbox.Lease? = try PanelStickerJSONLInbox(root: receiptRoot).acquire()
+precondition(lease != nil && (try! PanelStickerJSONLInbox(root: receiptRoot).acquire()) == nil, "concurrent importer acquired the inbox lease")
+lease = nil
+precondition((try! PanelStickerJSONLInbox(root: receiptRoot).acquire()) != nil, "released inbox lease stayed locked")
+let receiptIdentity = DocumentStickerJSONLIdentity(device: 1, inode: 2, size: 3, modifiedSeconds: 4, modifiedNanoseconds: 5, changedSeconds: 6, changedNanoseconds: 7)
+let receipt = PanelStickerJSONLInbox(root: receiptRoot)
+precondition((try! receipt.begin(receiptIdentity)) == .started)
+precondition((try! receipt.begin(receiptIdentity)) == .interrupted)
+let restartedReceipt = PanelStickerJSONLInbox(root: receiptRoot)
+precondition((try! restartedReceipt.begin(receiptIdentity)) == .interrupted, "restart retried an interrupted import")
+try receipt.finish(receiptIdentity, status: .completed, imported: 9, rejected: 3, unmatched: 7)
+try receipt.interrupt(receiptIdentity)
+precondition((try! restartedReceipt.begin(receiptIdentity)) == .interrupted, "manual retry crash left a completed receipt")
+try receipt.finish(receiptIdentity, status: .completed, imported: 9, rejected: 3, unmatched: 7)
+let recoveredCounts = try receipt.status(receiptIdentity)
+precondition(recoveredCounts.imported == 9 && recoveredCounts.rejected == 3 && recoveredCounts.unmatched == 7, "receipt lost counts")
+precondition((try! restartedReceipt.begin(receiptIdentity)) == .completed, "completed file was retried")
+let changedIdentity = DocumentStickerJSONLIdentity(device: 1, inode: 2, size: 4, modifiedSeconds: 4, modifiedNanoseconds: 5, changedSeconds: 6, changedNanoseconds: 8)
+precondition(!PanelStickerJSONLInbox.matchesReceipt(source: receiptIdentity, current: changedIdentity), "manual retry matched a different source version")
+precondition(PanelStickerJSONLInbox.matchesReceipt(source: receiptIdentity, current: receiptIdentity), "manual retry failed to match its source")
+precondition((try! restartedReceipt.begin(changedIdentity)) == .started, "changed file was not detected")
+try restartedReceipt.finish(changedIdentity, status: .failed)
+try receipt.finish(receiptIdentity, status: .noMatches, imported: 0, rejected: 8, unmatched: 1)
+precondition((try! receipt.status(receiptIdentity)).status == .noMatches && (try! receipt.status(changedIdentity)).status == .failed, "manual retry changed another receipt")
+precondition((try! receipt.begin(changedIdentity)) == .failed, "failed file was retried")
+let manualNewIdentity = DocumentStickerJSONLIdentity(device: 4, inode: 6, size: 7, modifiedSeconds: 8, modifiedNanoseconds: 9, changedSeconds: 10, changedNanoseconds: 11)
+precondition((try! receipt.begin(manualNewIdentity)) == .started, "new manually selected inbox file could not create a receipt")
+precondition((try! restartedReceipt.begin(manualNewIdentity)) == .interrupted, "automatic poll retried a new manual import after a crash")
+let partialIdentity = DocumentStickerJSONLIdentity(device: 5, inode: 6, size: 7, modifiedSeconds: 8, modifiedNanoseconds: 9, changedSeconds: 10, changedNanoseconds: 11)
+precondition((try! receipt.begin(partialIdentity)) == .started)
+let partialPath = receiptRoot.appendingPathComponent("5-6-7-8-9-a-b").path
+let partialFD = open(partialPath, O_WRONLY)
+precondition(partialFD >= 0)
+var partialByte: UInt8 = 42
+precondition(pwrite(partialFD, &partialByte, 1, 1) == 1 && fsync(partialFD) == 0)
+close(partialFD)
+precondition((try! restartedReceipt.begin(partialIdentity)) == .interrupted, "crash during receipt counts hid interruption")
+let modelIdentity = DocumentStickerJSONLIdentity(device: 2, inode: 2, size: 5, modifiedSeconds: 4, modifiedNanoseconds: 5, changedSeconds: 6, changedNanoseconds: 9)
+precondition((try! receipt.begin(modelIdentity)) == .started)
+try receipt.finish(modelIdentity, status: .modelUnavailable, imported: 4, rejected: 2, unmatched: 1)
+let modelReceipt = try restartedReceipt.status(modelIdentity)
+precondition(modelReceipt.status == .modelUnavailable && modelReceipt.imported == 4 && modelReceipt.rejected == 2 && modelReceipt.unmatched == 1, "model status or confirmed counts did not survive restart")
+precondition((try! restartedReceipt.begin(modelIdentity)) == .modelUnavailable, "model failure was retried automatically")
+let uncertainIdentity = DocumentStickerJSONLIdentity(device: 1, inode: 2, size: 5, modifiedSeconds: 4, modifiedNanoseconds: 5, changedSeconds: 6, changedNanoseconds: 9)
+precondition((try! receipt.begin(uncertainIdentity)) == .started)
+try receipt.finish(uncertainIdentity, status: .uncertain)
+precondition((try! restartedReceipt.begin(uncertainIdentity)) == .uncertain, "uncertain file was retried")
+
+precondition(PanelStickerJSONLInbox.terminalStatus(imported: 0, completed: true, uncertain: false, cancelled: false) == .noMatches, "empty import reported successful")
+precondition(PanelStickerJSONLInbox.terminalStatus(imported: 2, completed: true, uncertain: false, cancelled: false) == .completed)
+precondition(PanelStickerJSONLInbox.terminalStatus(imported: 2, completed: false, uncertain: false, cancelled: true) == .interrupted)
+precondition(PanelStickerJSONLInbox.terminalStatus(imported: 2, completed: false, uncertain: true, cancelled: true) == .uncertain)
+let writePermit = PanelStickerWorkerWritePermit()
+writePermit.cancel()
+var publishedAfterCancellation = false
+do {
+    try writePermit.commit { publishedAfterCancellation = true }
+    fatalError("cancelled permit allowed a publication")
+} catch PanelStickerWorkerWriteError.cancelled {}
+precondition(!publishedAfterCancellation && !writePermit.isActive)
+
+let inFlightPermit = PanelStickerWorkerWritePermit()
+let enteredCommit = DispatchSemaphore(value: 0)
+let releaseCommit = DispatchSemaphore(value: 0)
+let finishedCommit = DispatchSemaphore(value: 0)
+let finishedCancel = DispatchSemaphore(value: 0)
+DispatchQueue.global().async {
+    try! inFlightPermit.commit {
+        enteredCommit.signal()
+        releaseCommit.wait()
+    }
+    finishedCommit.signal()
+}
+precondition(enteredCommit.wait(timeout: .now() + 3) == .success)
+DispatchQueue.global().async { inFlightPermit.cancel(); finishedCancel.signal() }
+let cancelWasPrompt = finishedCancel.wait(timeout: .now() + 3) == .success
+releaseCommit.signal()
+precondition(cancelWasPrompt, "cancellation waited for in-flight I/O")
+precondition(finishedCommit.wait(timeout: .now() + 3) == .success)
+do {
+    try inFlightPermit.commit { fatalError("later publication passed cancelled permit") }
+    fatalError("cancelled permit allowed another publication")
+} catch PanelStickerWorkerWriteError.cancelled {}
+
+let missingPrimaryModel = PanelStickerJSONLEmbeddings.make(primary: "Привет", english: "hello", tags: ["cat"], embed: { _, script in script == .latin ? [1.0] : nil })
+precondition(missingPrimaryModel == nil, "missing Cyrillic model produced a completed import")
+let readyModels = PanelStickerJSONLEmbeddings.make(primary: "Привет", english: "hello", tags: ["cat"], embed: { _, _ in [1.0] })
+precondition(readyModels?.primary != nil && readyModels?.english == [1.0])
+let noPrimaryScript = PanelStickerJSONLEmbeddings.make(primary: "😀", english: "hello", tags: ["cat"], embed: { _, _ in [1.0] })
+precondition(noPrimaryScript != nil && noPrimaryScript?.primary == nil, "scriptless caption should remain valid")
+precondition(PanelStickerJSONLInbox.terminalStatus(imported: 2, completed: false, uncertain: false, cancelled: false, modelUnavailable: true) == .modelUnavailable, "missing model lost retry status")
+
 var firstFailure = PanelStickerJSONLProgress()
 precondition(!firstFailure.record(.failure(PanelStickerIndexBuilderError.publicationUncertain), count: 10) && firstFailure.publicationUncertain && firstFailure.imported == 0, "first uncertain batch was reported as a normal failure")
 var laterFailure = PanelStickerJSONLProgress()

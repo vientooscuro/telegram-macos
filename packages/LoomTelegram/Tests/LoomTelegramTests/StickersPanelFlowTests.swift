@@ -33,7 +33,7 @@ final class StickersPanelFlowTests: XCTestCase {
     func testImportIndexButtonOpensThePicker() throws {
         let flow = try Flow()
         try flow.tap("stickerSearchOptions")
-        XCTAssertEqual(flow.menuIds(), ["import", "importDescriptions", "restore", "deleteRecovery", "rebuild", "export"])
+        XCTAssertEqual(flow.menuIds(), ["import", "importDescriptions", "automaticImportStatus", "restore", "deleteRecovery", "rebuild", "export"])
         flow.pick("import")
         XCTAssertEqual(flow.stub.calls.filter { $0 == "importSemanticIndex" }, ["importSemanticIndex"])
     }
@@ -43,6 +43,13 @@ final class StickersPanelFlowTests: XCTestCase {
         try flow.tap("stickerSearchOptions")
         flow.pick("importDescriptions")
         XCTAssertTrue(flow.stub.calls.contains("importStickerDescriptions"))
+    }
+
+    func testAutomaticImportStatusOpens() throws {
+        let flow = try Flow()
+        try flow.tap("stickerSearchOptions")
+        flow.pick("automaticImportStatus")
+        XCTAssertTrue(flow.stub.calls.contains("automaticImportStatus"))
     }
 
     func testRestoreIndexChoosesGeneration() throws {
@@ -617,6 +624,7 @@ final class StickersPanelFlowTests: XCTestCase {
             libraries.implementAction("stickerPanel.removeFavorite") { args, _ in stub.calls.append("removeFavorite \(args[0].text)") }
             libraries.implementAction("stickerPanel.favoriteLimitNotice") { _, _ in stub.calls.append("favoriteLimitNotice") }
             libraries.implementAction("stickerPanel.createSticker") { _, _ in stub.calls.append("createSticker") }
+            libraries.implementAction("stickerPanel.automaticImportStatus") { _, _ in stub.calls.append("automaticImportStatus") }
             libraries.implementAction("stickerPanel.importSemanticIndex") { _, _ in stub.calls.append("importSemanticIndex") }
             libraries.implementAction("stickerPanel.importStickerDescriptions") { _, _ in stub.calls.append("importStickerDescriptions") }
             libraries.implementAction("stickerPanel.semanticRecoveryNames") { args, call in

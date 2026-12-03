@@ -42,6 +42,9 @@ struct PanelStickerJSONLImportResult {
     let completed: Bool
     let collectionTruncated: Bool
     var publicationUncertain = false
+    var cancelled = false
+    var modelUnavailable = false
+    var sourceIdentity: DocumentStickerJSONLIdentity? = nil
 }
 
 final class PanelStickerSemanticSearch {
@@ -106,6 +109,11 @@ final class PanelStickerSemanticSearch {
     private let jsonlRequest = MetaDisposable()
     private let jsonlCollection = MetaDisposable()
     private var jsonlImporting = false
+    private var automaticJSONLEnabled = false
+    private var automaticJSONLGeneration = 0
+    private var automaticJSONLActive = false
+    private var automaticJSONLLease: PanelStickerJSONLInbox.Lease?
+    private let automaticJSONLPermit = Atomic<PanelStickerWorkerWritePermit?>(value: nil)
     private var deferredJSONL: (() -> Void)?
     private let importRevisionValue = ValuePromise<Int>(0, ignoreRepeated: true)
     private var started = false
@@ -205,18 +213,44 @@ final class PanelStickerSemanticSearch {
         }
     }
 
-    func importJSONL(_ url: URL, completion: @escaping (PanelStickerJSONLImportResult) -> Void) {
+    func importJSONL(_ url: URL, expectedIdentity: DocumentStickerJSONLIdentity? = nil, permit: PanelStickerWorkerWritePermit? = nil, completion: @escaping (PanelStickerJSONLImportResult) -> Void) {
         beginIfNeeded()
         queue.async { [self] in
-            guard !self.jsonlImporting, let file = Self.openInput(url) else {
-                Queue.mainQueue().async { completion(.init(imported: 0, rejected: 0, unmatched: 0, completed: false, collectionTruncated: false)) }
+            let scoped = url.startAccessingSecurityScopedResource()
+            let file = Self.openInput(url)
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            guard !self.jsonlImporting, (permit != nil || !self.automaticJSONLActive), let file else {
+                Queue.mainQueue().async { completion(.init(imported: 0, rejected: 0, unmatched: 0, completed: false, collectionTruncated: false, cancelled: permit?.isActive == false)) }
                 return
+            }
+            var sourceIdentity = expectedIdentity
+            var lease: PanelStickerJSONLInbox.Lease?
+            if permit == nil, url.standardizedFileURL == self.automaticJSONLURL?.standardizedFileURL {
+                do {
+                    guard let identity = Self.jsonlIdentity(file), let acquired = try self.automaticJSONLInbox.acquire() else { throw CocoaError(.fileReadUnknown) }
+                    lease = acquired
+                    let state = try self.automaticJSONLInbox.begin(identity)
+                    if state != .started { try self.automaticJSONLInbox.interrupt(identity) }
+                    sourceIdentity = identity
+                } catch {
+                    Queue.mainQueue().async { completion(.init(imported: 0, rejected: 0, unmatched: 0, completed: false, collectionTruncated: false)) }
+                    return
+                }
+            }
+            let done = { [self, file, lease, sourceIdentity] (result: PanelStickerJSONLImportResult) in
+                if lease != nil, let expected = sourceIdentity,
+                   let current = Self.jsonlIdentity(file), PanelStickerJSONLInbox.matchesReceipt(source: expected, current: current),
+                   result.sourceIdentity == nil || result.sourceIdentity == expected {
+                    let status = PanelStickerJSONLInbox.terminalStatus(imported: result.imported, completed: result.completed, uncertain: result.publicationUncertain, cancelled: result.cancelled, modelUnavailable: result.modelUnavailable)
+                    try? self.automaticJSONLInbox.finish(expected, status: status, imported: result.imported, rejected: result.rejected, unmatched: result.unmatched)
+                }
+                withExtendedLifetime(lease) { completion(result) }
             }
             self.jsonlImporting = true
             let start = { [weak self, file] in
-                guard let self, self.cacheReady, !self.cacheFailed, self.pendingValidation == nil else {
+                guard let self, permit?.isActive != false, self.cacheReady, !self.cacheFailed, self.pendingValidation == nil else {
                     self?.jsonlImporting = false
-                    Queue.mainQueue().async { completion(.init(imported: 0, rejected: 0, unmatched: 0, completed: false, collectionTruncated: false)) }
+                    Queue.mainQueue().async { done(.init(imported: 0, rejected: 0, unmatched: 0, completed: false, collectionTruncated: false, cancelled: permit?.isActive == false)) }
                     return
                 }
                 self.startCollectionIfNeeded()
@@ -224,10 +258,10 @@ final class PanelStickerSemanticSearch {
                     self.jsonlCollection.set(nil)
                     guard !collection.mayBeTruncated else {
                         self.jsonlImporting = false
-                        Queue.mainQueue().async { completion(.init(imported: 0, rejected: 0, unmatched: 0, completed: false, collectionTruncated: true)) }
+                        Queue.mainQueue().async { done(.init(imported: 0, rejected: 0, unmatched: 0, completed: false, collectionTruncated: true, cancelled: permit?.isActive == false)) }
                         return
                     }
-                    self.readJSONL(file, collection: collection, completion: completion)
+                    self.readJSONL(file, collection: collection, expectedIdentity: sourceIdentity, permit: permit, completion: done)
                 }))
             }
             if self.cacheReady {
@@ -238,28 +272,33 @@ final class PanelStickerSemanticSearch {
         }
     }
 
-    private func readJSONL(_ file: FileHandle, collection: Collection, completion: @escaping (PanelStickerJSONLImportResult) -> Void) {
+    private func readJSONL(_ file: FileHandle, collection: Collection, expectedIdentity: DocumentStickerJSONLIdentity?, permit: PanelStickerWorkerWritePermit?, completion: @escaping (PanelStickerJSONLImportResult) -> Void) {
         var progress = PanelStickerJSONLProgress()
         var rejected = 0
         var unmatched = 0
-        var expected: DocumentStickerJSONLIdentity?
+        var expected = expectedIdentity
         var offset: Int64 = 0
         var preservedOriginal = false
+        var modelUnavailable = false
+        var finished = false
         func finish(_ success: Bool) {
+            guard !finished else { return }
+            finished = true
             self.jsonlRequest.set(nil)
             self.jsonlImporting = false
             if progress.imported > 0 || progress.publicationUncertain {
                 self.importRevision += 1
                 self.importRevisionValue.set(self.importRevision)
             }
-            let result = PanelStickerJSONLImportResult(imported: progress.imported, rejected: rejected, unmatched: unmatched, completed: success, collectionTruncated: false, publicationUncertain: progress.publicationUncertain)
+            let result = PanelStickerJSONLImportResult(imported: progress.imported, rejected: rejected, unmatched: unmatched, completed: success, collectionTruncated: false, publicationUncertain: progress.publicationUncertain, cancelled: permit?.isActive == false, modelUnavailable: modelUnavailable, sourceIdentity: expected)
             Queue.mainQueue().async { completion(result) }
         }
         func readNext() {
+            guard permit?.isActive != false else { finish(false); return }
             guard self.collectionRevision == collection.revision else { finish(false); return }
             let request = DocumentClient.shared.parseStickerJSONL(file: file, offset: offset, expected: expected) { [self, file] batch in
                 self.queue.async { [self, file] in
-                    guard let batch, self.collectionRevision == collection.revision else { finish(false); return }
+                    guard permit?.isActive != false, let batch, self.collectionRevision == collection.revision else { finish(false); return }
                     expected = batch.identity
                     offset = batch.nextOffset
                     rejected += batch.rejected
@@ -285,12 +324,14 @@ final class PanelStickerSemanticSearch {
                     var updates: [PanelStickerIndexUpdate] = []
                     for (id, record) in selected {
                         let description = StickerDescription(captionPrimary: record.captionPrimary, captionEnglish: record.captionEnglish, tags: record.tags, hasText: record.hasText)
-                        let tags = record.tags.joined(separator: " ")
-                        let primary = StickerScript.detect(in: record.captionPrimary).flatMap { self.embedder.embed(record.captionPrimary + " " + tags, script: $0) }
-                        guard let english = self.embedder.embed(record.captionEnglish + " " + tags, script: .latin) else { finish(false); return }
-                        updates.append(PanelStickerIndexUpdate(id: StickerRankFileId(namespace: id.namespace, id: id.id), description: description, primaryLanguage: nil, timestamp: now, primary: primary, english: english))
+                        guard let vectors = PanelStickerJSONLEmbeddings.make(primary: record.captionPrimary, english: record.captionEnglish, tags: record.tags, embed: { self.embedder.embed($0, script: $1) }) else {
+                            modelUnavailable = true
+                            finish(false)
+                            return
+                        }
+                        updates.append(PanelStickerIndexUpdate(id: StickerRankFileId(namespace: id.namespace, id: id.id), description: description, primaryLanguage: nil, timestamp: now, primary: vectors.primary, english: vectors.english))
                     }
-                    self.saveDescriptions(updates, dimension: dimension, modelRevision: revision, expectedRevision: self.indexRevision, expectedCollectionRevision: collection.revision, preservePrevious: !preservedOriginal, permit: PanelStickerWorkerWritePermit()) { result in
+                    self.saveDescriptions(updates, dimension: dimension, modelRevision: revision, expectedRevision: self.indexRevision, expectedCollectionRevision: collection.revision, preservePrevious: !preservedOriginal, permit: permit ?? PanelStickerWorkerWritePermit()) { result in
                         self.queue.async { [self, file] in
                             guard progress.record(result, count: updates.count) else { finish(false); return }
                             preservedOriginal = true
@@ -302,6 +343,77 @@ final class PanelStickerSemanticSearch {
             self.jsonlRequest.set(ActionDisposable { request.cancel() })
         }
         readNext()
+    }
+
+    private var automaticJSONLURL: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("StickerSemanticIndex", isDirectory: true)
+            .appendingPathComponent("\(account.peerId.toInt64())", isDirectory: true)
+            .appendingPathComponent("import.jsonl")
+    }
+
+    private var automaticJSONLInbox: PanelStickerJSONLInbox {
+        PanelStickerJSONLInbox(root: URL(fileURLWithPath: account.basePath, isDirectory: true).appendingPathComponent("sticker-jsonl-receipts", isDirectory: true))
+    }
+
+    func setAutomaticJSONLEnabled(_ enabled: Bool) {
+        if enabled { beginIfNeeded() }
+        else { automaticJSONLPermit.with { $0?.cancel() } }
+        queue.async { [weak self] in
+            guard let self, self.automaticJSONLEnabled != enabled else { return }
+            self.automaticJSONLEnabled = enabled
+            if !enabled { self.automaticJSONLPermit.with { $0?.cancel() } }
+            self.automaticJSONLGeneration += 1
+            if enabled {
+                if let directory = self.automaticJSONLURL?.deletingLastPathComponent() { try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
+                self.pollAutomaticJSONL(generation: self.automaticJSONLGeneration)
+            }
+        }
+    }
+
+    func automaticJSONLStatus(completion: @escaping (URL?, PanelStickerJSONLInbox.Receipt?) -> Void) {
+        queue.async { [self] in
+            let url = self.automaticJSONLURL
+            let identity = url.flatMap { Self.openInput($0) }.flatMap { Self.jsonlIdentity($0) }
+            let status = identity.flatMap { try? self.automaticJSONLInbox.status($0) }
+            let isActive = self.automaticJSONLPermit.with { $0?.isActive == true }
+            let current = self.automaticJSONLActive && isActive ? PanelStickerJSONLInbox.Receipt(status: .started, imported: 0, rejected: 0, unmatched: 0) : status
+            Queue.mainQueue().async { completion(url, current) }
+        }
+    }
+
+    private func pollAutomaticJSONL(generation: Int) {
+        guard automaticJSONLEnabled, generation == automaticJSONLGeneration else { return }
+        queue.after(30) { [weak self] in self?.pollAutomaticJSONL(generation: generation) }
+        guard cacheReady, !cacheFailed, pendingValidation == nil, !jsonlImporting, !automaticJSONLActive,
+              let url = automaticJSONLURL, let file = Self.openInput(url), let identity = Self.jsonlIdentity(file),
+              (try? automaticJSONLInbox.status(identity)) == nil else { return }
+        embedder.prepareAssets()
+        guard embedder.dimension > 0, embedder.embed("sticker search", script: .latin) != nil,
+              let lease = try? automaticJSONLInbox.acquire(),
+              (try? automaticJSONLInbox.begin(identity)) == .started else { return }
+        automaticJSONLLease = lease
+        automaticJSONLActive = true
+        let permit = PanelStickerWorkerWritePermit()
+        _ = automaticJSONLPermit.swap(permit)
+        importJSONL(url, expectedIdentity: identity, permit: permit) { [weak self] result in
+            guard let self else { return }
+            self.queue.async { [weak self] in
+                guard let self else { return }
+                let status = PanelStickerJSONLInbox.terminalStatus(imported: result.imported, completed: result.completed, uncertain: result.publicationUncertain, cancelled: result.cancelled, modelUnavailable: result.modelUnavailable)
+                try? self.automaticJSONLInbox.finish(identity, status: status, imported: result.imported, rejected: result.rejected, unmatched: result.unmatched)
+                _ = self.automaticJSONLPermit.swap(nil)
+                self.automaticJSONLLease = nil
+                self.automaticJSONLActive = false
+            }
+        }
+    }
+
+    private static func jsonlIdentity(_ file: FileHandle) -> DocumentStickerJSONLIdentity? {
+        var info = stat()
+        guard fstat(file.fileDescriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+              (0...off_t(DocumentStickerJSONLLimits.maximumFileBytes)).contains(info.st_size) else { return nil }
+        return DocumentStickerJSONLIdentity(device: UInt64(bitPattern: Int64(info.st_dev)), inode: UInt64(info.st_ino), size: Int64(info.st_size), modifiedSeconds: Int64(info.st_mtimespec.tv_sec), modifiedNanoseconds: Int64(info.st_mtimespec.tv_nsec), changedSeconds: Int64(info.st_ctimespec.tv_sec), changedNanoseconds: Int64(info.st_ctimespec.tv_nsec))
     }
 
     func saveDescriptions(_ updates: [PanelStickerIndexUpdate], dimension: Int, modelRevision: Int, expectedRevision: Int, expectedCollectionRevision: Int? = nil, preservePrevious: Bool = false, permit: PanelStickerWorkerWritePermit, completion: @escaping (Result<Void, Error>) -> Void) {

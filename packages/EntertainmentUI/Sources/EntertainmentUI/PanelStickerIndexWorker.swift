@@ -150,6 +150,7 @@ final class PanelStickerIndexWorker {
     private func start() {
         guard let search else { stateValue.set(.disabled); return }
         stateValue.set(.loading)
+        search.setAutomaticJSONLEnabled(true)
         imports.set((search.importedIndexChanges() |> deliverOn(queue)).start(next: { [weak self] revision in
             guard let self, self.enabled, revision != self.lastImportRevision else { return }
             self.lastImportRevision = revision
@@ -270,6 +271,7 @@ final class PanelStickerIndexWorker {
     }
 
     private func stop() {
+        search?.setAutomaticJSONLEnabled(false)
         writePermit?.cancel()
         writePermit = nil
         collection.set(nil)

@@ -173,6 +173,10 @@ enum StickersPanelLoomLibrary {
             session.importStickerDescriptions()
         }
 
+        libraries.implementAction("stickerPanel.automaticImportStatus") { _, _ in
+            session.automaticImportStatus()
+        }
+
         func recoveryChoices(_ names: [String]) -> [Value] {
             let root = URL(fileURLWithPath: session.context.account.basePath, isDirectory: true).appendingPathComponent("sticker-semantic-index-shards", isDirectory: true)
             let formatter = DateFormatter()
@@ -1168,6 +1172,8 @@ enum StickersPanelLoomLibrary {
                         text = L.stickers.semanticJSONLTruncated
                     } else if result.publicationUncertain {
                         text = L.stickers.semanticJSONLUncertain("\(result.imported)")
+                    } else if result.modelUnavailable {
+                        text = L.stickers.semanticJSONLModelUnavailable("\(result.imported)")
                     } else if result.completed {
                         text = L.stickers.semanticJSONLImported("\(result.imported)", "\(result.rejected)", "\(result.unmatched)")
                     } else if result.imported > 0 {
@@ -1177,6 +1183,29 @@ enum StickersPanelLoomLibrary {
                     }
                     showModalText(for: window, text: text)
                 }
+            }
+        }
+
+        func automaticImportStatus() {
+            guard let owner = semanticSearchOwner() else {
+                showModalText(for: context.window, text: L.stickers.semanticJSONLFailed)
+                return
+            }
+            owner.automaticJSONLStatus { [weak self] url, receipt in
+                guard let self else { return }
+                let state: String
+                switch receipt?.status {
+                case .started: state = L.stickers.semanticJSONLAutoRunning
+                case .completed: state = L.stickers.semanticJSONLAutoCompleted
+                case .interrupted: state = L.stickers.semanticJSONLAutoInterrupted
+                case .failed: state = L.stickers.semanticJSONLAutoFailed
+                case .uncertain: state = L.stickers.semanticJSONLAutoUncertain
+                case .noMatches: state = L.stickers.semanticJSONLAutoNoMatches
+                case .modelUnavailable: state = L.stickers.semanticJSONLAutoModelUnavailable
+                case nil: state = L.stickers.semanticJSONLAutoWaiting
+                }
+                let counts = receipt.flatMap { $0.status == .interrupted || $0.status == .started ? nil : L.stickers.semanticJSONLAutoCounts("\($0.imported)", "\($0.rejected)", "\($0.unmatched)") } ?? ""
+                showModalText(for: self.context.window, text: L.stickers.semanticJSONLAutoStatus(state + counts, url?.path ?? ""))
             }
         }
 
