@@ -424,7 +424,7 @@ struct ChatLoomVisualBubble {
         let autoremove = parent.autoremoveAttribute
         let lite = file.map { $0.isAnimated ? TelegramUtilsHooks.shared.isLite(.gif) : TelegramUtilsHooks.shared.isLite(.video) } ?? false
         let isSensitive = parent.isSensitiveContent(platform: "ios", contentSettings: context.contentSettings) && !context.contentConfig.sensitiveContentEnabled
-        let isSpoiler = (parent.isMediaSpoilered || parameters.forceSpoiler || isSensitive) && !parameters.isRevealed
+        let isSpoiler = ForkSpoilerPolicy.concealsMedia(spoiler: parent.isMediaSpoilered, automatic: ForkChatDiagnosticPreference.autoRevealSpoilers.isEnabled, secret: secret, sensitive: isSensitive, forced: parameters.forceSpoiler, revealed: parameters.isRevealed)
         guard !isSpoiler || parameters.payAmount == nil else { return nil }
         let isStory = parent.media.first is TelegramMediaStory
         let isHLS = file.map { isHLSVideo(file: $0) } ?? false

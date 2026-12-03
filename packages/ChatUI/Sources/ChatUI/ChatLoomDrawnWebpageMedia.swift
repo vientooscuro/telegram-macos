@@ -1,3 +1,4 @@
+import InAppSettings
 import Cocoa
 import ArchiveUtils
 import AudioPlayerCore
@@ -330,7 +331,7 @@ enum ChatLoomDrawnWebpageMedia {
     }
 
     static func isSpoilered(_ parent: Message, context: any AccountContextProtocol) -> Bool {
-        parent.isMediaSpoilered || isSensitive(parent, context: context)
+        (parent.isMediaSpoilered && (!ForkChatDiagnosticPreference.autoRevealSpoilers.isEnabled || parent.containsSecretMedia)) || isSensitive(parent, context: context)
     }
 
     static func isSpoiler(_ layout: WPMediaLayout) -> Bool {

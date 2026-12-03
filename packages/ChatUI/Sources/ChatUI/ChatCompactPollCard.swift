@@ -1,3 +1,4 @@
+import InAppSettings
 import Cocoa
 import ChatHistoryModel
 import ChatModeTypes
@@ -234,7 +235,7 @@ struct ChatCompactPollCard {
         let style = RichStyle(selectText: chat.selectText(isIncoming, isBubbled), strokeLinks: chat.strokeLinks(isIncoming, isBubbled),
                               mayItems: !message.isCopyProtected(cachedData: interaction.presentation.cachedData),
                               spoilerColor: isBubbled ? chat.grayText(isIncoming, true) : chat.textColor(isIncoming, false),
-                              spoilerRevealed: interaction.presentation.interfaceState.revealedSpoilers.contains(message.id))
+                              spoilerRevealed: (ForkChatDiagnosticPreference.autoRevealSpoilers.isEnabled || interaction.presentation.interfaceState.revealedSpoilers.contains(message.id)))
         return Source(poll: poll, message: message, isIncoming: isIncoming, isBubbled: isBubbled, grayColor: grayColor, identifiers: state.identifiers, isLoading: state.isLoading, isClosed: isClosed,
                       title: title, description: description, style: style,
                       type: .initialize(string: isBotQuiz ? L.chat.quizTextType : poll.title, color: grayColor, font: .normal(12)),

@@ -307,7 +307,7 @@ enum ChatLoomDrawnRowActions {
               let parameters = cell.parameters, !parameters.isProtected,
               let id = watchID(cell), case .Local? = owner.visual.status(id)?.authentic else { return nil }
         let sensitive = cell.parent.isSensitiveContent(platform: "ios", contentSettings: item.context.contentSettings) && !item.context.contentConfig.sensitiveContentEnabled
-        if cell.parent.isMediaSpoilered || parameters.forceSpoiler || sensitive {
+        if (cell.parent.isMediaSpoilered && (!ForkChatDiagnosticPreference.autoRevealSpoilers.isEnabled || cell.parent.containsSecretMedia)) || parameters.forceSpoiler || sensitive {
             guard parameters.isRevealed else { return nil }
         }
         return (media, cell.parent)
@@ -319,7 +319,7 @@ enum ChatLoomDrawnRowActions {
         let parent = cell.parent
         let context = item.context
         let sensitive = parent.isSensitiveContent(platform: "ios", contentSettings: context.contentSettings) && !context.contentConfig.sensitiveContentEnabled
-        if parent.isMediaSpoilered || cell.parameters?.forceSpoiler == true || sensitive {
+        if (parent.isMediaSpoilered && (!ForkChatDiagnosticPreference.autoRevealSpoilers.isEnabled || parent.containsSecretMedia)) || cell.parameters?.forceSpoiler == true || sensitive {
             guard cell.parameters?.isRevealed == true else { return nil }
         }
         return (media, parent)
@@ -369,7 +369,7 @@ enum ChatLoomDrawnRowActions {
         let context = item.context
         if !isControl {
             let sensitive = parent.isSensitiveContent(platform: "ios", contentSettings: context.contentSettings) && !context.contentConfig.sensitiveContentEnabled
-            if (parent.isMediaSpoilered || parameters.forceSpoiler || sensitive) && !parameters.isRevealed, parameters.canReveal {
+            if ((parent.isMediaSpoilered && (!ForkChatDiagnosticPreference.autoRevealSpoilers.isEnabled || parent.containsSecretMedia)) || parameters.forceSpoiler || sensitive) && !parameters.isRevealed, parameters.canReveal {
                 parameters.revealMedia(parent)
                 return true
             }
@@ -396,7 +396,7 @@ enum ChatLoomDrawnRowActions {
     private static func open(_ cell: VisualCell) {
         guard let parameters = cell.parameters else { return }
         let parent = cell.parent
-        if (parent.isMediaSpoilered || parameters.forceSpoiler) && !parameters.isRevealed {
+        if ((parent.isMediaSpoilered && (!ForkChatDiagnosticPreference.autoRevealSpoilers.isEnabled || parent.containsSecretMedia)) || parameters.forceSpoiler) && !parameters.isRevealed {
             parameters.revealMedia(parent)
         } else {
             if let media = cell.media, let kind = EngineFeedMediaKind(media: media) {

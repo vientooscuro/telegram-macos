@@ -382,6 +382,7 @@ enum L {
         static var appleVoiceTranscription: String { Localization.translate(key: "GeneralSettings.AppleVoiceTranscription", hash: 0xdeb3c2ca090d5086) }
         static var appleVoiceTranscriptionInfo: String { Localization.translate(key: "GeneralSettings.AppleVoiceTranscription.Info", hash: 0x7542c3b63f896e42) }
         static var autoPauseMediaInBackground: String { Localization.translate(key: "GeneralSettings.AutoPauseMediaInBackground", hash: 0xb485d913045a7a42) }
+        static var autoRevealSpoilers: String { Localization.translate(key: "GeneralSettings.AutoRevealSpoilers", hash: 0xdedea693f3004748) }
         static var avatarLongPressMention: String { Localization.translate(key: "GeneralSettings.AvatarLongPressMention", hash: 0xbc2c5bc0eb326dfb) }
         static var bigEmoji: String { Localization.translate(key: "GeneralSettings.BigEmoji", hash: 0x537d4f9c37374ee8) }
         static var botAPIProfileIDs: String { Localization.translate(key: "GeneralSettings.BotAPIProfileIDs", hash: 0x8dec0e1c45a4951c) }
@@ -429,6 +430,8 @@ enum L {
         static var hideReactionsBar: String { Localization.translate(key: "GeneralSettings.HideReactionsBar", hash: 0xd9e8e8b99854e414) }
         static var hideRichTextEditor: String { Localization.translate(key: "GeneralSettings.HideRichTextEditor", hash: 0x23ff8bad102be3d3) }
         static var hideShareButton: String { Localization.translate(key: "GeneralSettings.HideShareButton", hash: 0xd3194a65142609eb) }
+        static var hideStickerChecks: String { Localization.translate(key: "GeneralSettings.HideStickerChecks", hash: 0xbd267f1543f5ff31) }
+        static var hideStickerStatus: String { Localization.translate(key: "GeneralSettings.HideStickerStatus", hash: 0x2c5c29722883ff25) }
         static var hideVerification: String { Localization.translate(key: "GeneralSettings.HideVerification", hash: 0xa95ebd5b4f2ff2f6) }
         static var hideViaBot: String { Localization.translate(key: "GeneralSettings.HideViaBot", hash: 0x2a20e7b5499a09c3) }
         static var infiniteRecentStickers: String { Localization.translate(key: "GeneralSettings.InfiniteRecentStickers", hash: 0x571ee9259d8489fe) }
@@ -490,6 +493,7 @@ enum L {
         static var spellingCheckWhileTyping: String { Localization.translate(key: "GeneralSettings.Spelling.CheckWhileTyping", hash: 0x37c87621dc985e57) }
         static var spellingTitle: String { Localization.translate(key: "GeneralSettings.Spelling.Title", hash: 0xe269f88a5f9624a8) }
         static var statusBarItem: String { Localization.translate(key: "GeneralSettings.StatusBarItem", hash: 0x9e2cca61236d73fb) }
+        static var stickerSize: String { Localization.translate(key: "GeneralSettings.StickerSize", hash: 0x81fce4eaaef9f52d) }
         static var stopAfterRoundVideo: String { Localization.translate(key: "GeneralSettings.StopAfterRoundVideo", hash: 0x192d073cd8a776ef) }
         static var stopAfterVoice: String { Localization.translate(key: "GeneralSettings.StopAfterVoice", hash: 0x37c0ad1466028137) }
         static var stripTrackingParameters: String { Localization.translate(key: "GeneralSettings.StripTrackingParameters", hash: 0xa38e8863cbede118) }

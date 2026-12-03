@@ -158,7 +158,11 @@ final class ChatCompactStickerItem: ChatCompactStickerLocationRow, ChatReactions
             let inset = isBubbled && kind == .bigEmoji ? 0 : layout.bubbleInset
             let available = max(1, blockWidth(width, bubbleInset: inset))
             emoji?.measure(width: available, isBigEmoji: true)
-            let size = media.map { ChatLayoutUtils.contentSize(for: $0, with: available) } ?? emoji?.layoutSize ?? .zero
+            var size = media.map { ChatLayoutUtils.contentSize(for: $0, with: available) } ?? emoji?.layoutSize ?? .zero
+            if kind == .sticker || kind == .dice {
+                let scale = CGFloat(entry.stickerSizePercent) / 100
+                size = CGSize(width: size.width * scale, height: size.height * scale)
+            }
             measureAuthor(isBubbled ? size.width : available)
             if let bubbleForward {
                 let forwardWidth = min(width - size.width - 85 - (entry.additionalData.monoforumState == .vertical ? 80 : 0), 250)

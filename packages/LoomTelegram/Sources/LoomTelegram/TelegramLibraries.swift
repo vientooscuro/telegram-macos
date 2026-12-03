@@ -2016,6 +2016,7 @@ public enum LoomTelegramLibraries {
         LoomFunction("setForceTouch", ["action"], kind: .action, access: .app, summary: "Sets the Force Touch action: reply, edit, forward, react or previewMedia."),
         LoomFunction("setSending", ["key"], kind: .action, access: .app, summary: "Sets the send key: enter or cmdEnter (reports the change to analytics)."),
         LoomFunction("setDefaultSendFormatting", ["style"], kind: .action, access: .app, summary: "Sets the style applied to plain spans of newly composed messages."),
+        LoomFunction("setStickerSize", ["percent"], kind: .action, access: .app, summary: "Sets the size of stickers in chat history."),
         LoomFunction("open", ["page"], kind: .action, access: .app, summary: "Pushes a related settings page: liteMode (Power Saving), shortcuts (Keyboard Shortcuts) or calls (Call Settings)."),
     ])
 

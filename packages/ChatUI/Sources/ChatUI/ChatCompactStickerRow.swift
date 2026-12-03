@@ -241,7 +241,10 @@ class ChatCompactStickerLocationRow: HostedRowItem, ChatCompactMediaChromeRow {
         let state = ChatCompactChrome.Delivery.state([data.message], updating: false)
         self.sending = state.sending
         self.isFailed = state.failed
-        let icons = ChatCompactStickerStamp.icons(presentation, incoming: incoming || interaction.isLogInteraction || state.sending || state.failed, read: data.read, hasBubble: hasBubble,
+        let stickerFile = data.message.media.first as? TelegramMediaFile
+        let isOrdinarySticker = stickerFile.map { $0.isSticker && !$0.isEmojiAnimatedSticker && !$0.isCustomEmoji } ?? false
+        let hideChecks = isOrdinarySticker && ForkChatDiagnosticPreference.hideStickerChecks.isEnabled
+        let icons = ChatCompactStickerStamp.icons(presentation, incoming: incoming || interaction.isLogInteraction || state.sending || state.failed || hideChecks, read: data.read, hasBubble: hasBubble,
                                                  overlay: overlay, interactiveMedia: interactiveMedia)
         if let dice = data.message.media.first as? TelegramMediaDice, let amount = dice.tonAmount, amount > 0 {
             let stake = TextViewLayout(.initialize(string: String(format: "%.2f", Double(amount) / 1_000_000_000), color: dateColor,
@@ -259,12 +262,14 @@ class ChatCompactStickerLocationRow: HostedRowItem, ChatCompactMediaChromeRow {
         self.paid = paid
         let stakeIcon: CGImage = overlay ? (interactiveMedia ? presentation.icons.chatDiceStakeOverlayBubble : presentation.chatDiceStakeOverlayServiceBubble) :
             (hasBubble ? (incoming ? presentation.icons.chatDiceStakeInBubble_incoming : presentation.icons.chatDiceStakeInBubble_outgoing) : presentation.icons.chatDiceStakeOutBubble)
-        let hidesDate = ChatCompactChrome.hidesTimestamp(data.message, mode: interaction.mode, isIncoming: incoming, isList: !bubbled)
-        self.stampParts = ChatCompactStickerStamp(date: hidesDate ? nil : date.layoutSize, state: icons.state, read: icons.read,
-                                                  stateIsEnd: bubbled && !incoming, overlay: overlay,
-                                                  hasEffect: entry.additionalData.messageEffect != nil, rightLead: mediaChrome?.channel?.rightLead ?? listChannel?.rightLead ?? 0,
-                                                  stake: stake.map { (stakeIcon, $0.layoutSize) }, edit: edit?.label?.layoutSize,
-                                                  paid: paid.map { ($0.icon, $0.count.layoutSize) },
+        let hasReactions = data.message.effectiveReactions(context.peerId, isTags: context.peerId == interaction.peerId)?.reactions.isEmpty == false
+        let hideStickerStatus = StickerDisplayPolicy.hidesStatus(enabled: ForkChatDiagnosticPreference.hideStickerStatus.isEnabled, isSticker: isOrdinarySticker, hasReactions: hasReactions, isSending: state.sending || data.message.flags.contains(.Sending), isFailed: state.failed)
+        let hidesDate = hideStickerStatus || ChatCompactChrome.hidesTimestamp(data.message, mode: interaction.mode, isIncoming: incoming, isList: !bubbled)
+        self.stampParts = ChatCompactStickerStamp(date: hidesDate ? nil : date.layoutSize, state: hideStickerStatus ? nil : icons.state, read: hideStickerStatus ? nil : icons.read,
+                                                  stateIsEnd: bubbled && !incoming, overlay: overlay && !hideStickerStatus,
+                                                  hasEffect: !hideStickerStatus && entry.additionalData.messageEffect != nil, rightLead: hideStickerStatus ? 0 : (mediaChrome?.channel?.rightLead ?? listChannel?.rightLead ?? 0),
+                                                  stake: hideStickerStatus ? nil : stake.map { (stakeIcon, $0.layoutSize) }, edit: hideStickerStatus ? nil : edit?.label?.layoutSize,
+                                                  paid: hideStickerStatus ? nil : paid.map { ($0.icon, $0.count.layoutSize) },
                                                   sending: state.sending, failed: state.failed ? presentation.icons.sentFailed.backingSize : nil)
         super.init(size, stableId: entry.stableId)
     }

@@ -103,7 +103,9 @@ extension ChatCompactStickerItem {
         result.background = isBubbled ? nil : presentation.chatBackground
         result.regions.append((.media, content))
         if isBubbled {
-            result.pill = .init(frame: stamp.offsetBy(dx: -content.minX, dy: -content.minY), color: stampColor, blur: blurStamp)
+            if stampParts.size != .zero {
+                result.pill = .init(frame: stamp.offsetBy(dx: -content.minX, dy: -content.minY), color: stampColor, blur: blurStamp)
+            }
             if let dateFrame {
                 result.parts.append(.init(suffix: "d", text: .init(date, drawingSize: dateFrame.size, origin: dateFrame.origin), slot: .pill))
             }

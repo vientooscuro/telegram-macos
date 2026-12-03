@@ -1,3 +1,4 @@
+import InAppSettings
 import Cocoa
 import AudioPlayerCore
 import ColorPalette
@@ -641,7 +642,7 @@ enum ChatLoomDrawnPoll {
     }
 
     static func isSpoiler(_ message: Message, parameters: ChatMediaLayoutParameters?, context: any AccountContextProtocol) -> Bool {
-        isSpoiler(messageSpoiler: message.isMediaSpoilered, parameters: parameters, sensitive: requiresSensitiveCover(message, context: context))
+        isSpoiler(messageSpoiler: message.isMediaSpoilered && (!ForkChatDiagnosticPreference.autoRevealSpoilers.isEnabled || message.containsSecretMedia), parameters: parameters, sensitive: requiresSensitiveCover(message, context: context))
     }
 
     private static func isSpoiler(messageSpoiler: Bool, parameters: ChatMediaLayoutParameters?, sensitive: Bool) -> Bool {

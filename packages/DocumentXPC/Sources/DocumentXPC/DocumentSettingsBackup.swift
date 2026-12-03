@@ -57,6 +57,10 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case transcriptionBackend
     case disableProfileMusicAutoplay
     case onlyAddedStickers
+    case stickerSizePercent
+    case hideStickerStatus
+    case hideStickerChecks
+    case autoRevealSpoilers
     case translationFallback
     case translateBeforeSending
     case quickTranslateButton
@@ -147,6 +151,9 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
         case .transcriptionBackend:
             guard case let .text(backend) = value else { return false }
             return backend == "default" || backend == "apple"
+        case .stickerSizePercent:
+            guard case let .integer(size) = value else { return false }
+            return (50...150).contains(size)
         case .defaultVideoQuality:
             guard case let .integer(quality) = value else { return false }
             return (0...2).contains(quality)

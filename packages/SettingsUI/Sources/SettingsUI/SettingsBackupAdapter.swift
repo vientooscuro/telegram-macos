@@ -98,6 +98,7 @@ enum SettingsBackupAdapter {
         values[.regexMessageFiltersCaseInsensitive] = .flag(filters.ignoresCase)
         values[.defaultSendFormatting] = .integer(DefaultSendFormatting.current.rawValue)
         values[.doubleTapSeekSeconds] = .integer(VideoDoubleClickSeekSetting.seconds)
+        values[.stickerSizePercent] = .integer(StickerSizePreference.current)
         switch FastSettings.videoQuality {
         case .auto: values[.defaultVideoQuality] = .integer(0)
         case .highest: values[.defaultVideoQuality] = .integer(1)
@@ -173,6 +174,9 @@ enum SettingsBackupAdapter {
         }
         if case let .integer(style)? = changes[.defaultSendFormatting], let formatting = DefaultSendFormatting(rawValue: style) {
             DefaultSendFormatting.current = formatting
+        }
+        if case let .integer(size)? = changes[.stickerSizePercent] {
+            StickerSizePreference.update(size)
         }
         if case let .integer(seconds)? = changes[.doubleTapSeekSeconds] {
             VideoDoubleClickSeekSetting.seconds = seconds

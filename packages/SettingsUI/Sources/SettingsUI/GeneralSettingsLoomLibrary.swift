@@ -71,7 +71,11 @@ enum GeneralSettingsLoomLibrary {
             "pollResultsBeforeVoting": .bool(ForkChatDiagnosticPreference.pollResultsBeforeVoting.isEnabled),
             "appleVoiceTranscription": .bool(ForkChatDiagnosticPreference.appleVoiceTranscription.isEnabled),
             "disableProfileMusicAutoplay": .bool(ForkChatDiagnosticPreference.disableProfileMusicAutoplay.isEnabled),
+            "stickerSizePercent": .string(String(StickerSizePreference.current)),
             "onlyAddedStickers": .bool(ForkChatDiagnosticPreference.onlyAddedStickers.isEnabled),
+            "hideStickerStatus": .bool(ForkChatDiagnosticPreference.hideStickerStatus.isEnabled),
+            "hideStickerChecks": .bool(ForkChatDiagnosticPreference.hideStickerChecks.isEnabled),
+            "autoRevealSpoilers": .bool(ForkChatDiagnosticPreference.autoRevealSpoilers.isEnabled),
             "hideBlockedMessages": .bool(ForkChatDiagnosticPreference.hideBlockedMessages.isEnabled),
             "hidePhoneNumberInChatTitle": .bool(ForkChatDiagnosticPreference.hidePhoneNumberInChatTitle.isEnabled),
             "keepBannedChats": .bool(ForkChatDiagnosticPreference.keepBannedChats.isEnabled),
@@ -249,6 +253,11 @@ enum GeneralSettingsLoomLibrary {
             default: return
             }
             FastSettings.toggleForceTouchAction(action)
+            refresh()
+        }
+        libraries.implementAction("generalSettings.setStickerSize") { args, _ in
+            guard let text = args.first?.text, let percent = Int(text), [50, 75, 100, 125, 150].contains(percent) else { return }
+            StickerSizePreference.update(percent)
             refresh()
         }
         libraries.implementAction("generalSettings.setDefaultSendFormatting") { args, _ in

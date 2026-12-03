@@ -1,3 +1,4 @@
+import InAppSettings
 import AppKit
 import InlineStickerLayer
 import InputDataUI
@@ -70,7 +71,7 @@ final class GalleryMessageCaptionBlock: NSView {
         self.section = section
         self.wrapsQuote = !section.shape.blocks.isEmpty
         self.context = context
-        self.surface = LoomCaptionSurface(content: section.content, shape: section.shape, presentation: section.presentation)
+        self.surface = LoomCaptionSurface(content: section.content, shape: section.shape, presentation: Self.spoilerPresentation(section.presentation))
         let libraries = LoomLibraries([])
         var loomContext = LoomUIContext(theme: .light, localize: { localizedString($0) })
         loomContext.libraries = libraries
@@ -123,7 +124,7 @@ final class GalleryMessageCaptionBlock: NSView {
 
     func update(transition: ContainedViewLayoutTransition) {
         isLite = context.isLite(.emoji)
-        surface = LoomCaptionSurface(content: section.content, shape: section.shape, presentation: section.presentation, drawsBlockChrome: !section.canDisclose)
+        surface = LoomCaptionSurface(content: section.content, shape: section.shape, presentation: Self.spoilerPresentation(section.presentation), drawsBlockChrome: !section.canDisclose)
         publish()
         updateDisclosureChrome(transition: transition)
         updateMarkers()
@@ -293,8 +294,16 @@ final class GalleryMessageCaptionBlock: NSView {
         markerLayers = next
     }
 
+    private static func spoilerPresentation(_ original: LoomCaptionSurface.Presentation) -> LoomCaptionSurface.Presentation {
+        guard ForkChatDiagnosticPreference.autoRevealSpoilers.isEnabled else { return original }
+        let presentation = LoomCaptionSurface.Presentation()
+        presentation.hasSelection = original.hasSelection
+        presentation.spoilersVisible = true
+        return presentation
+    }
+
     private var concealedRects: [CGRect] {
-        section.presentation.spoilersVisible ? [] : surface.spoilerRects
+        section.presentation.spoilersVisible || ForkChatDiagnosticPreference.autoRevealSpoilers.isEnabled ? [] : surface.spoilerRects
     }
 
     private func updateDust(animated: Bool) {

@@ -491,7 +491,7 @@ public class ChatInteractiveContentView: ChatMediaContentView {
         if let parent = parent {
             let forceSpoiler = parameters?.forceSpoiler == true
             let messageSpoiler = parent.isMediaSpoilered
-            let isSpoiler = (messageSpoiler || forceSpoiler) && (parameters?.isRevealed == false)
+            let isSpoiler = ForkSpoilerPolicy.concealsMedia(spoiler: messageSpoiler, automatic: ForkChatDiagnosticPreference.autoRevealSpoilers.isEnabled, secret: parent.containsSecretMedia, sensitive: false, forced: forceSpoiler, revealed: parameters?.isRevealed != false)
             if isSpoiler {
                 parameters?.revealMedia(parent)
             } else {
@@ -1018,7 +1018,7 @@ public class ChatInteractiveContentView: ChatMediaContentView {
             isSensitive = false
         }
         
-        let isSpoiler = (messageSpoiler || forceSpoiler || isSensitive) && (parameters?.isRevealed == false)
+        let isSpoiler = ForkSpoilerPolicy.concealsMedia(spoiler: messageSpoiler, automatic: ForkChatDiagnosticPreference.autoRevealSpoilers.isEnabled, secret: parent?.containsSecretMedia == true, sensitive: isSensitive, forced: forceSpoiler, revealed: parameters?.isRevealed != false)
         let bypassSharedPreviewCache = parent != nil && parent?.containsSecretMedia != true && isSpoiler
 
         

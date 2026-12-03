@@ -85,7 +85,7 @@ enum ChatLoomDrawnRichActions {
         }
         guard let parameters else { return false }
         let sensitive = parent.isSensitiveContent(platform: "ios", contentSettings: context.contentSettings) && !context.contentConfig.sensitiveContentEnabled
-        if (parent.isMediaSpoilered || parameters.forceSpoiler || sensitive) && !parameters.isRevealed, parameters.canReveal {
+        if ((parent.isMediaSpoilered && (!ForkChatDiagnosticPreference.autoRevealSpoilers.isEnabled || parent.containsSecretMedia)) || parameters.forceSpoiler || sensitive) && !parameters.isRevealed, parameters.canReveal {
             parameters.revealMedia(parent)
             return true
         }
@@ -111,7 +111,7 @@ enum ChatLoomDrawnRichActions {
     }
 
     static func show(_ media: Media, parent: Message, parameters: ChatMediaLayoutParameters) {
-        if (parent.isMediaSpoilered || parameters.forceSpoiler) && !parameters.isRevealed {
+        if ((parent.isMediaSpoilered && (!ForkChatDiagnosticPreference.autoRevealSpoilers.isEnabled || parent.containsSecretMedia)) || parameters.forceSpoiler) && !parameters.isRevealed {
             parameters.revealMedia(parent)
         } else {
             report(media, parent: parent, parameters: parameters)

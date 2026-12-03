@@ -1,3 +1,4 @@
+import InAppSettings
 import Cocoa
 import ChatHistoryModel
 import InlineStickerLayer
@@ -38,7 +39,7 @@ enum ChatCompactCaption {
             return Rich(selectText: chat.selectText(incoming, bubbled), strokeLinks: chat.strokeLinks(incoming, bubbled),
                         mayItems: !message.isCopyProtected(cachedData: interaction.presentation.cachedData),
                         spoilerColor: bubbled ? chat.grayText(incoming, true) : chat.textColor(incoming, false),
-                        spoilerRevealed: interaction.presentation.interfaceState.revealedSpoilers.contains(message.id))
+                        spoilerRevealed: (ForkChatDiagnosticPreference.autoRevealSpoilers.isEnabled || interaction.presentation.interfaceState.revealedSpoilers.contains(message.id)))
         }
 
         func body(_ caption: NSAttributedString, width: CGFloat) -> ChatCompactRichBody? {

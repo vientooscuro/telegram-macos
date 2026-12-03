@@ -382,7 +382,7 @@ final class ChatCompactTextItem: HostedRowItem, ChatFloatingAvatarRow, ChatCompa
         self.isLoadingStory = loadingStory
         self.hasNoBody = body.length == 0 && ChatCompactTextEntry.hasNoBody(message, loading: loadingStory)
         self.spoilerColor = isList ? chat.textColor(isIncoming, false) : chat.grayText(isIncoming, true)
-        self.spoilerRevealed = interaction.presentation.interfaceState.revealedSpoilers.contains(message.id)
+        self.spoilerRevealed = (ForkChatDiagnosticPreference.autoRevealSpoilers.isEnabled || interaction.presentation.interfaceState.revealedSpoilers.contains(message.id))
         self.rich = ChatCompactRichBody.applies(to: body)
         self.highlight = entry.additionalData.highlightFoundText.flatMap { rangeOfSearch($0.query, in: body.string) }
         let contents = interaction.mode.customChatContents
@@ -405,7 +405,7 @@ final class ChatCompactTextItem: HostedRowItem, ChatFloatingAvatarRow, ChatCompa
             self.newsBodyLayout = nil
             let mayItems = !message.isCopyProtected(cachedData: interaction.presentation.cachedData)
             let spoilerColor = isList ? chat.textColor(isIncoming, false) : chat.grayText(isIncoming, true)
-            let isSpoilerRevealed = interaction.presentation.interfaceState.revealedSpoilers.contains(message.id)
+            let isSpoilerRevealed = (ForkChatDiagnosticPreference.autoRevealSpoilers.isEnabled || interaction.presentation.interfaceState.revealedSpoilers.contains(message.id))
             let layout = FoldingTextLayout.make(copy, context: context, revealed: entry.additionalData.quoteRevealed, takeLayout: { [weak interaction] string in
                 let layout = TextViewLayout(string, selectText: chat.selectText(isIncoming, !isList), strokeLinks: chat.strokeLinks(isIncoming, !isList), alwaysStaticItems: true,
                                             disableTooltips: false, mayItems: mayItems, spoilerColor: spoilerColor, isSpoilerRevealed: isSpoilerRevealed, onSpoilerReveal: {
@@ -1173,7 +1173,7 @@ final class ChatCompactTextItem: HostedRowItem, ChatFloatingAvatarRow, ChatCompa
         if parts.count == 3, parts[0] == "richtext", parts[1] == "button", let index = Int(parts[2]), let message, let richLayout, let richTheme {
             guard chatInteraction.mode != .preview else { return false }
             var content = ChatLoomDrawnRichTextContent(theme: richTheme, photo: .init(message: message, account: context.account, copyProtected: false),
-                                                       hostsMedia: true, spoilersRevealed: chatInteraction.presentation.interfaceState.revealedSpoilers.contains(message.id))
+                                                       hostsMedia: true, spoilersRevealed: (ForkChatDiagnosticPreference.autoRevealSpoilers.isEnabled || chatInteraction.presentation.interfaceState.revealedSpoilers.contains(message.id)))
             guard content.map(richLayout, at: .zero), content.buttons.indices.contains(index) else { return false }
             let attachment = content.buttons[index]
             guard attachment.isEnabled else { return true }
@@ -1280,7 +1280,7 @@ final class ChatCompactTextItem: HostedRowItem, ChatFloatingAvatarRow, ChatCompa
             var rich = ChatLoomDrawnRichTextContent(theme: richTheme, item: self,
                                                     photo: .init(message: message, account: context.account, copyProtected: message.isCopyProtected(cachedData: chatInteraction.presentation.cachedData)),
                                                     hostsMedia: true, clip: richBleedClip(bubble: geometry.bubbleFrame),
-                                                    spoilersRevealed: chatInteraction.presentation.interfaceState.revealedSpoilers.contains(message.id))
+                                                    spoilersRevealed: (ForkChatDiagnosticPreference.autoRevealSpoilers.isEnabled || chatInteraction.presentation.interfaceState.revealedSpoilers.contains(message.id)))
             guard rich.map(richLayout, at: richOrigin), rich.hasText else { return nil }
             let unsupported = richLayout.items.compactMap { item -> InstantPageV2UnsupportedItem? in
                 if case let .unsupported(unsupported) = item { return unsupported }
