@@ -19,7 +19,7 @@ struct LocalDeletedMessagesChange: Equatable {
 public final class LocalDeletedMessagesJournal {
     public static let shared = LocalDeletedMessagesJournal()
 
-    public enum StorageError: Error { case unavailable }
+    public enum StorageError: Error { case unavailable, changed }
 
     public struct Page {
         public let records: [MessageSavingRecord]
@@ -27,6 +27,16 @@ public final class LocalDeletedMessagesJournal {
         public let through: Int64
         public let databaseId: String
         public let sequences: [Int64]
+        public let eventTimes: [Int32]
+        public let sourceRanks: [Int32]
+    }
+
+    public struct BackupPage {
+        public let records: [MessageSavingRecord]
+        public let nextCursor: Int64?
+        public let through: Int64
+        public let revision: Int
+        public let databaseId: String
         public let eventTimes: [Int32]
         public let sourceRanks: [Int32]
     }
@@ -150,6 +160,23 @@ public final class LocalDeletedMessagesJournal {
                 guard let database, !failed else { throw StorageError.unavailable }
                 if try database.refreshLegacy() { publishChange() }
                 return .success(try database.preview(account: account, peer: peer, limit: 200))
+            } catch {
+                markFailed()
+                return .failure(.unavailable)
+            }
+        }
+    }
+
+    public func backupPage(account: Int64, after cursor: Int64? = nil, through: Int64? = nil, revision: Int? = nil, limit: Int = 128) -> Result<BackupPage, StorageError> {
+        queue.sync {
+            do {
+                guard let database, !failed, operations.isEmpty else { throw StorageError.unavailable }
+                if try database.refreshLegacy() { publishChange() }
+                if cursor != nil || through != nil || revision != nil {
+                    guard cursor != nil, through != nil, revision == revisionNumber else { return .failure(.changed) }
+                }
+                let page = try database.backupPage(account: account, after: cursor ?? 0, through: through, limit: max(1, min(limit, 500)))
+                return .success(.init(records: page.records, nextCursor: page.nextCursor, through: page.through, revision: revisionNumber, databaseId: page.databaseId, eventTimes: page.eventTimes, sourceRanks: page.sourceRanks))
             } catch {
                 markFailed()
                 return .failure(.unavailable)

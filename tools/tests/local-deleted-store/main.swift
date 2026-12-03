@@ -268,4 +268,19 @@ if case let .success(records) = journal.records(account: 1, peer: 3) {
 if case let .success(page) = journal.page(account: 1, peer: 3, after: 12) {
     try check(page.records.isEmpty && page.nextCursor == nil)
 } else { throw TestFailure.failed }
+let backupDirectory = directory.appendingPathComponent("backup")
+try FileManager.default.createDirectory(at: backupDirectory, withIntermediateDirectories: true)
+let backup = LocalDeletedMessagesJournal()
+backup.start(in: backupDirectory)
+backup.append(.init(id: "one", accountPeerId: 1, peerId: 1, messageId: 1, date: 1, text: "old"))
+backup.append(.init(id: "two", accountPeerId: 1, peerId: 1, messageId: 1, date: 1, text: "new", savedAt: 2))
+backup.append(.init(id: "other", accountPeerId: 2, peerId: 1, messageId: 1, date: 1, text: "private"))
+try check(backup.flush())
+let firstBackup = try backup.backupPage(account: 1, limit: 1).get()
+try check(firstBackup.records.map(\.id) == ["one"] && firstBackup.nextCursor != nil)
+let secondBackup = try backup.backupPage(account: 1, after: firstBackup.nextCursor, through: firstBackup.through, revision: firstBackup.revision, limit: 1).get()
+try check(secondBackup.records.map(\.id) == ["two"] && secondBackup.revision == firstBackup.revision)
+backup.append(.init(id: "three", accountPeerId: 1, peerId: 2, messageId: 3, date: 3, text: "after snapshot"))
+try check(backup.flush())
+if case .success = backup.backupPage(account: 1, after: secondBackup.nextCursor, through: firstBackup.through, revision: firstBackup.revision, limit: 1) { throw TestFailure.failed }
 print("local deleted store synthetic tests passed")

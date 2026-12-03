@@ -308,6 +308,40 @@ final class LocalDeletedMessagesDatabase {
         }
     }
 
+    func backupPage(account: Int64, after cursor: Int64, through: Int64?, limit: Int) throws -> LocalDeletedMessagesJournal.Page {
+        let upper: Int64
+        if let through {
+            upper = through
+        } else {
+            let maximum = try statement("select coalesce(max(rowid), 0) from local_events where account = ?")
+            sqlite3_bind_int64(maximum, 1, account)
+            guard sqlite3_step(maximum) == SQLITE_ROW else { sqlite3_finalize(maximum); throw Failure.sqlite }
+            upper = sqlite3_column_int64(maximum, 0)
+            sqlite3_finalize(maximum)
+        }
+        let query = try statement("select rowid, payload, media, event_time, source_rank from local_events where account = ? and rowid > ? and rowid <= ? order by rowid limit ?")
+        defer { sqlite3_finalize(query) }
+        sqlite3_bind_int64(query, 1, account)
+        sqlite3_bind_int64(query, 2, cursor)
+        sqlite3_bind_int64(query, 3, upper)
+        sqlite3_bind_int(query, 4, Int32(limit))
+        var records: [MessageSavingRecord] = []
+        var sequences: [Int64] = []
+        var eventTimes: [Int32] = []
+        var sourceRanks: [Int32] = []
+        while true {
+            let result = sqlite3_step(query)
+            if result == SQLITE_DONE {
+                return .init(records: records, nextCursor: records.count == limit ? sequences.last : nil, through: upper, databaseId: identity, sequences: sequences, eventTimes: eventTimes, sourceRanks: sourceRanks)
+            }
+            guard result == SQLITE_ROW else { throw Failure.sqlite }
+            sequences.append(sqlite3_column_int64(query, 0))
+            records.append(try decode(query, payload: 1, media: 2))
+            eventTimes.append(sqlite3_column_int(query, 3))
+            sourceRanks.append(sqlite3_column_int(query, 4))
+        }
+    }
+
     func preview(account: Int64, peer: Int64, limit: Int) throws -> [MessageSavingRecord] {
         let query = try statement("select r.payload, r.media from local_events r where r.account = ? and r.peer = ? and not exists (select 1 from local_events newer where newer.account = r.account and newer.peer = r.peer and newer.namespace = r.namespace and newer.message = r.message and (newer.event_time > r.event_time or (newer.event_time = r.event_time and newer.source_rank > r.source_rank) or (newer.event_time = r.event_time and newer.source_rank = r.source_rank and newer.rowid > r.rowid))) order by r.date desc, r.message desc, r.rowid desc limit ?")
         defer { sqlite3_finalize(query) }
