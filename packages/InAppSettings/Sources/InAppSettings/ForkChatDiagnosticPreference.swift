@@ -27,6 +27,8 @@ public enum ForkChatDiagnosticPreference: String, CaseIterable {
     case keepBannedChats
     case hashtagsPreferCurrentChat
     case hidePinnedNotifications
+    case showMessagesFromMember
+    case confirmChatPreviewEntry
     case exactLastSeen
     case relativeLastSeen
     case showsOfflineDot

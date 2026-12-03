@@ -1,0 +1,11 @@
+meta background = "clear"
+meta acceptsFocus = false
+meta structuralAnimation = 0
+
+state label = ""
+
+ZStack {
+    Text(label).font(size: 14, weight: .medium).color("accentText").lineLimit(1)
+}.frame(width: 140, height: 36).background(.accent).cornerRadius(18, curve: "drawn")
+    .accessibility(label, role: "button")
+    .onTap { emit("open") }

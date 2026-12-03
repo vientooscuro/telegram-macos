@@ -2178,7 +2178,7 @@ public class ChatListRowItem: ChatListRow {
         let navigation:NavigationViewController = NavigationViewController(controller, context.window)
         navigation._frameRect = NSMakeRect(0, 0, 400, 500)
         
-        let modalController = ChatPreviewModalController(navigation)
+        let modalController = ChatPreviewModalController(navigation, context: context, location: chatLocation, holder: holder)
         showModal(with: modalController, for: context.window)
         navigation.modal = modalController.modal
     }
@@ -2186,8 +2186,52 @@ public class ChatListRowItem: ChatListRow {
 }
 
 private final class ChatPreviewModalController: ModalController {
-    override init(_ controller: NavigationViewController) {
+    private let context: any AccountContextProtocol
+    private let initialLocation: ChatLocation
+    private let holder: Atomic<ChatLocationContextHolder?>?
+    private let entryGate = ChatPreviewEntryGate()
+    private var openScreen: LoomEmbeddedScreen?
+
+    init(_ controller: NavigationViewController, context: any AccountContextProtocol, location: ChatLocation, holder: Atomic<ChatLocationContextHolder?>?) {
+        self.context = context
+        self.initialLocation = location
+        self.holder = holder
         super.init(controller)
         self.bar = NavigationBarStyle(height: 0)
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        guard let environment = (context as? LoomUIContextProviding)?.loomUI else { return }
+        let frame = NSRect(x: (view.bounds.width - 140) / 2, y: view.isFlipped ? view.bounds.height - 48 : 12, width: 140, height: 36)
+        guard let screen = LoomEmbeddedScreen(.bundled(id: "chatlist.preview.open", bundle: .module), environment: environment, account: nil, frame: frame, state: ["label": .string(L.chatList.previewOpenChat)]) else { return }
+        screen.view.autoresizingMask = [.minXMargin, .maxXMargin, view.isFlipped ? .minYMargin : .maxYMargin]
+        screen.onEvent = { [weak self] event, _ in
+            if event == "open" { self?.openChat() }
+        }
+        self.openScreen = screen
+        view.addSubview(screen.view)
+    }
+
+    private func openChat() {
+        guard let current = controller.controller as? ChatListChatController else { return }
+        let location = current.chatLocation
+        entryGate.open(requiresConfirmation: ForkChatDiagnosticPreference.confirmChatPreviewEntry.isEnabled, confirm: { [weak self] completion in
+            guard let self else { completion(false); return }
+            verifyAlert(for: self.context.window, header: L.chatList.previewConfirmOpen, ok: L.chatList.previewOpenChat, successHandler: { _ in completion(true) }, cancelHandler: { completion(false) }, onDeinit: { completion(false) })
+        }, perform: { [weak self, weak current] in
+            guard let self, let current, self.view.window != nil, self.controller.controller === current else { return }
+            let mode: ChatMode
+            switch location {
+            case .peer:
+                mode = .history
+            case let .thread(thread):
+                let origin = thread.effectiveTopId
+                mode = .thread(mode: thread.isForumPost ? .topic(origin: origin) : (thread.isChannelPost ? .comments(origin: origin) : .replies(origin: origin)))
+            }
+            let holder = location == self.initialLocation ? self.holder : nil
+            self.controller.modal?.close()
+            ChatListAppActions.navigateToChatObserved(self.context.bindings.rootNavigation(), self.context, location, mode, nil, nil, holder, true, nil, analyticsContext: nil, callback: { _ in })
+        })
     }
 }

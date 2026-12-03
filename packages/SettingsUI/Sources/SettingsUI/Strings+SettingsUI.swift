@@ -365,6 +365,7 @@ enum L {
         static var callSettingsText: String { Localization.translate(key: "GeneralSettings.CallSettings.Text", hash: 0x8668b9aa5c60962c) }
         static var chatBackground: String { Localization.translate(key: "GeneralSettings.ChatBackground", hash: 0xf7014d9fff4363d2) }
         static var chooseFolderAfterJoin: String { Localization.translate(key: "GeneralSettings.ChooseFolderAfterJoin", hash: 0x6547e9ce074020c2) }
+        static var confirmChatPreviewEntry: String { Localization.translate(key: "GeneralSettings.ConfirmChatPreviewEntry", hash: 0xb4ae028d33daf099) }
         static var copyRTF: String { Localization.translate(key: "GeneralSettings.CopyRTF", hash: 0xa5497b866701388b) }
         static var defaultSendFormatting: String { Localization.translate(key: "GeneralSettings.DefaultSendFormatting", hash: 0x189bb79e3b62599a) }
         static var downloadSpeedBoost: String { Localization.translate(key: "GeneralSettings.DownloadSpeedBoost", hash: 0x1f112f931ec54cca) }
@@ -443,6 +444,7 @@ enum L {
         static var showHiddenAdminBadges: String { Localization.translate(key: "GeneralSettings.ShowHiddenAdminBadges", hash: 0x642b2857a61d5a3f) }
         static var showMessageId: String { Localization.translate(key: "GeneralSettings.ShowMessageId", hash: 0x6404b62898c197ac) }
         static var showMessageSeconds: String { Localization.translate(key: "GeneralSettings.ShowMessageSeconds", hash: 0x6d7aca6236eb546d) }
+        static var showMessagesFromMember: String { Localization.translate(key: "GeneralSettings.ShowMessagesFromMember", hash: 0x811ce462f43d6a84) }
         static var showMutualContact: String { Localization.translate(key: "GeneralSettings.ShowMutualContact", hash: 0xa02db1061f2eb2c6) }
         static var showOriginalForwardDate: String { Localization.translate(key: "GeneralSettings.ShowOriginalForwardDate", hash: 0x3e4460ece8f04ea3) }
         static var showProfileIdText: String { Localization.translate(key: "GeneralSettings.ShowProfileId.Text", hash: 0x7df58598b6d1e475) }

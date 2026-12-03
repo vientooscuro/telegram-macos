@@ -385,6 +385,15 @@ enum L {
         static var lastNamePlaceholder: String { Localization.translate(key: "PeerInfo.LastName.Placeholder", hash: 0x745e69d2038e6bf8) }
         static var leaveChannel: String { Localization.translate(key: "PeerInfo.LeaveChannel", hash: 0xba94dd6a1e40561a) }
         static var linkedChannel: String { Localization.translate(key: "PeerInfo.LinkedChannel", hash: 0x6d0213ccb854faef) }
+        static var memberMessagesCommon: String { Localization.translate(key: "PeerInfo.MemberMessages.Common", hash: 0x06fa9cfaca57af79) }
+        static var memberMessagesEmpty: String { Localization.translate(key: "PeerInfo.MemberMessages.Empty", hash: 0x3829dbfd877009f1) }
+        static var memberMessagesFound: String { Localization.translate(key: "PeerInfo.MemberMessages.Found", hash: 0x78f2d200c5ae514f) }
+        static var memberMessagesHere: String { Localization.translate(key: "PeerInfo.MemberMessages.Here", hash: 0x2e2946de6631a750) }
+        static var memberMessagesLoading: String { Localization.translate(key: "PeerInfo.MemberMessages.Loading", hash: 0xa589dfa97e6ae00a) }
+        static var memberMessagesMedia: String { Localization.translate(key: "PeerInfo.MemberMessages.Media", hash: 0x6074c6df02389e6d) }
+        static var memberMessagesRateLimited: String { Localization.translate(key: "PeerInfo.MemberMessages.RateLimited", hash: 0xc898852c00659668) }
+        static var memberMessagesSearching: String { Localization.translate(key: "PeerInfo.MemberMessages.Searching", hash: 0x6fcacf213a715e5a) }
+        static var memberMessagesTitle: String { Localization.translate(key: "PeerInfo.MemberMessages.Title", hash: 0x9c74e14c08815019) }
         static var members: String { Localization.translate(key: "PeerInfo.Members", hash: 0x93f6b71e1e5b9521) }
         static var membersRequest: String { Localization.translate(key: "PeerInfo.MembersRequest", hash: 0xc7ed25ffd11bb733) }
         static var notesCopy: String { Localization.translate(key: "PeerInfo.NotesCopy", hash: 0x3c07c6622a7ee402) }

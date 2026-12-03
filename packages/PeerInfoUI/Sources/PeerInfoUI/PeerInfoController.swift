@@ -1118,6 +1118,15 @@ public class PeerInfoController<Context: AccountContextProtocol>: EditableViewCo
     }
     
     public static func push(navigation: NavigationViewController, context: Context, peerId: PeerId, threadInfo: ThreadInfo? = nil, stories: PeerExpiringStoryListContext? = nil, isAd: Bool = false, source: Source = .none, animated: Bool = true, mediaMode: PeerMediaCollectionMode? = nil, shake: Bool = true, starGiftsProfile: ProfileGiftsContext? = nil, albumId: Int32? = nil, initialState: ViewControllerState = .Normal, analyticsContext: AnalyticsContext? = nil) {
+        let sourcePeer = (navigation.controller as? ChatController<Context>)?.chatInteraction.peer ?? (navigation.controller as? PeerInfoController<Context>)?.peer
+        let sourceGroupId: PeerId?
+        if let group = sourcePeer as? TelegramGroup {
+            sourceGroupId = group.id
+        } else if let channel = sourcePeer as? TelegramChannel, case .group = channel.info {
+            sourceGroupId = channel.id
+        } else {
+            sourceGroupId = nil
+        }
         let origin = Analytics.shared.captureContext(engine: context.engine, peerId: peerId, inherited: analyticsContext ?? Analytics.shared.unresolvedContext())
         let lifetime = origin.beginPresentation()
         defer { lifetime.end() }
@@ -1163,6 +1172,7 @@ public class PeerInfoController<Context: AccountContextProtocol>: EditableViewCo
                     let lifetime = resolvedOrigin.beginPresentation()
                     defer { lifetime.end() }
                     let controller = PeerInfoController(context: context, peer: peer, threadInfo: threadInfo, stories: stories, isAd: isAd, source: source, mediaMode: mediaMode, starGiftsProfile: starGiftsProfile, albumId: albumId, initialState: initialState, analyticsContext: resolvedOrigin)
+                    controller._userArguments.memberMessagesSourceGroupId = sourceGroupId
                     controller.inheritAnalyticsContext(resolvedOrigin)
                     navigation.push(controller, animated, style: animated ? .push : Optional.none)
                 }
@@ -1926,7 +1936,8 @@ public class PeerInfoController<Context: AccountContextProtocol>: EditableViewCo
             
             
             
-            return combineLatest(queue: prepareQueue, context.account.viewTracker.peerView(peerId, updateData: true), arguments.statePromise, appearanceSignal, inputActivityState.get(), channelMembersPromise.get(), mediaTabsData, mediaReady, inviteLinksCount, joinRequestsCount, availableReactions, threadData, threadPeer, storiesSignal, personalChannelSignal, revenueState, tonRevenueState, webAppPermissionsState(context: context, peerId: peerId), savedMuicProfileState, globalNotificationSettings)
+            let reactiveState = combineLatest(arguments.statePromise, ForkChatDiagnosticPreference.changed) |> map { state, _ in state }
+            return combineLatest(queue: prepareQueue, context.account.viewTracker.peerView(peerId, updateData: true), reactiveState, appearanceSignal, inputActivityState.get(), channelMembersPromise.get(), mediaTabsData, mediaReady, inviteLinksCount, joinRequestsCount, availableReactions, threadData, threadPeer, storiesSignal, personalChannelSignal, revenueState, tonRevenueState, webAppPermissionsState(context: context, peerId: peerId), savedMuicProfileState, globalNotificationSettings)
             |> mapToQueue { view, state, appearance, inputActivities, channelMembers, mediaTabsData, _, inviteLinksCount, joinRequestsCount, availableReactions, threadData, threadPeer, stories, personalChannel, revenueState, tonRevenueState, webAppPermissionsState, savedMuicProfileState, globalNotificationSettings -> Signal<(PeerView, PeerInfoTransition, MessageHistoryThreadData?, EnginePeer?), NoError> in
                     
                     

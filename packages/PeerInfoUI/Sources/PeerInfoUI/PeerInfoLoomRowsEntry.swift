@@ -96,7 +96,7 @@ struct PeerInfoLoomRowsEntry: PeerInfoEntry {
 
     static func supportsAction<Context>(_ entry: UserInfoEntry<Context>, kinds: PeerInfoLoomRowKinds) -> Bool {
         switch entry {
-        case .addContact, .block, .reportReaction:
+        case .addContact, .memberMessages, .block, .reportReaction:
             return true
         case .encryptionKey:
             return kinds.contains(.encryptionKey)

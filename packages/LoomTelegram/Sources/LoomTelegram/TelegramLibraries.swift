@@ -2284,6 +2284,11 @@ public enum LoomTelegramLibraries {
         LoomFunction("announce", ["title"], kind: .action, access: .user, summary: "Has VoiceOver, when it is running, announce the title of the chat that is now selected."),
     ])
 
+    public static let memberMessages = LoomLibrary(name: "memberMessages", summary: "Messages sent by a person in groups shared with the current account.", functions: [
+        LoomFunction("state", kind: .source, access: .app, summary: "Provides search progress and the messages found in shared groups."),
+        LoomFunction("open", ["id"], kind: .action, access: .user, summary: "Opens a found message in its chat."),
+    ])
+
     public static let groupsInCommon = LoomLibrary(name: "groupsInCommon", summary: "Group chats the signed-in account shares with the person whose profile opened this screen.", functions: [
         LoomFunction("state", kind: .source, access: .app, summary: "Returns ready once the first list state arrives, peers in server order with hidden chats omitted (records containing a packed decimal id, the display title, and an avatar image name), canLoadMore when a next page is available, and theme (nil for default colors, or a record with the profile's text, background, and border colors). Updates when a page arrives or chat visibility or profile colors change."),
         LoomFunction("loadMore", kind: .action, access: .app, summary: "Requests the next page of common groups when the list scrolls near the end. The current page stays visible while the request runs."),
@@ -3910,6 +3915,7 @@ public enum LoomTelegramLibraries {
         premiumLimit,
         savedPeers,
         groupsInCommon,
+        memberMessages,
         quickSwitcher,
         recentCalls,
         altTab,

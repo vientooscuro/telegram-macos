@@ -1,0 +1,23 @@
+title "PeerInfo.MemberMessages.Title"
+meta background = "background"
+meta analytics = "peer_info.member_messages"
+meta ready = "data"
+
+import memberMessages
+
+state data = ["ready": false, "status": "", "rows": []] from memberMessages.state()
+
+on open(id) { memberMessages.open(id) }
+
+ScrollView {
+    List(spacing: 0) {
+        Text(data.status).font(.body).color(.secondary).padding(horizontal: 20, vertical: 16).fillWidth()
+        for row, i in data.rows key row.id {
+            VStack(spacing: 5, alignment: .leading) {
+                Text(row.title).font(.body).color(.secondary).lineLimit(1)
+                Text(row.text).font(.row).color(.text).lineLimit(3)
+            }.padding(horizontal: 14, vertical: 10).fillWidth().background("card")
+                .id("message:" + row.id).onTap { emit("open", row.id) }
+        }
+    }
+}.fillHeight()

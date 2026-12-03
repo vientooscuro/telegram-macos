@@ -190,6 +190,8 @@ class UserInfoArguments<Context: AccountContextProtocol> : PeerInfoArguments<Con
     
 
     private let shareDisposable = MetaDisposable()
+    private let memberMessagesDisposable = MetaDisposable()
+    var memberMessagesSourceGroupId: PeerId?
     private let blockDisposable = MetaDisposable()
     private let startSecretChatDisposable = MetaDisposable()
     private let updatePeerNameDisposable = MetaDisposable()
@@ -546,6 +548,20 @@ class UserInfoArguments<Context: AccountContextProtocol> : PeerInfoArguments<Con
         }))
     }
     
+    func showMemberMessages(inSourceGroup: Bool) {
+        guard let user = peer as? TelegramUser, user.id != context.peerId, let navigation = pullNavigation() else { return }
+        if inSourceGroup {
+            guard let groupId = memberMessagesSourceGroupId else { return }
+            let chat = ChatController(context: context, chatLocation: .peer(groupId))
+            memberMessagesDisposable.set((chat.ready.get() |> filter { $0 } |> take(1) |> deliverOnMainQueue).start(next: { [weak chat] _ in
+                chat?.chatInteraction.searchPeerMessages(user)
+            }))
+            pushViewController(chat)
+        } else {
+            PeerInfoMemberMessages.open(context: context, userId: user.id, navigation: navigation, analyticsContext: captureAnalyticsContext())
+        }
+    }
+
     func addContact() {
         let context = self.context
         let morphSource = rowMorphSource(139)
@@ -1393,6 +1409,7 @@ class UserInfoArguments<Context: AccountContextProtocol> : PeerInfoArguments<Con
    
     
     deinit {
+        memberMessagesDisposable.dispose()
         agentStateDisposable.dispose()
         agentOperationDisposable.dispose()
         secretKeyDisposable.dispose()
@@ -1516,6 +1533,7 @@ enum UserInfoEntry<Context: AccountContextProtocol>: PeerInfoEntry {
     case reportReaction(sectionId: Int, value: MessageId, viewType: PeerInfoViewType)
     case botProfileWidget(sectionId: Int, widget: BotProfileWidget, viewType: PeerInfoViewType)
     case addContact(sectionId:Int, viewType: PeerInfoViewType)
+    case memberMessages(sectionId: Int, inSourceGroup: Bool, viewType: PeerInfoViewType)
     case botInvite(sectionId: Int, viewType: PeerInfoViewType)
     case botAddToGroup(sectionId: Int, viewType: PeerInfoViewType)
     case botAddToGroupInfo(sectionId: Int, viewType: PeerInfoViewType)
@@ -1607,6 +1625,8 @@ enum UserInfoEntry<Context: AccountContextProtocol>: PeerInfoEntry {
             return viewType
         case .addContact(_, let viewType):
             return viewType
+        case .memberMessages(_, _, let viewType):
+            return viewType
         case .botProfileWidget(_, _, let viewType):
             return viewType
         case .botInvite(_, let viewType):
@@ -1683,6 +1703,7 @@ enum UserInfoEntry<Context: AccountContextProtocol>: PeerInfoEntry {
         case let .businessHours(sectionId, peer, businessHours, revealed, displayMyZone, _): return .businessHours(sectionId: sectionId, peer: peer, businessHours: businessHours, revealed: revealed, displayMyZone: displayMyZone, viewType: viewType)
         case let .reportReaction(sectionId, value, _): return .reportReaction(sectionId: sectionId, value: value, viewType: viewType)
         case let .addContact(sectionId, _): return .addContact(sectionId: sectionId, viewType: viewType)
+        case let .memberMessages(sectionId, inSourceGroup, _): return .memberMessages(sectionId: sectionId, inSourceGroup: inSourceGroup, viewType: viewType)
         case let .botProfileWidget(sectionId, widget, _): return .botProfileWidget(sectionId: sectionId, widget: widget, viewType: viewType)
         case let .botInvite(sectionId, _): return .botInvite(sectionId: sectionId, viewType: viewType)
         case let .botAddToGroup(sectionId, _): return .botAddToGroup(sectionId: sectionId, viewType: viewType)
@@ -2075,6 +2096,11 @@ enum UserInfoEntry<Context: AccountContextProtocol>: PeerInfoEntry {
             default:
                 return false
             }
+        case let .memberMessages(sectionId, inSourceGroup, viewType):
+            switch entry {
+            case .memberMessages(sectionId, inSourceGroup, viewType): return true
+            default: return false
+            }
         case let .suggestBirthday(sectionId, string, nextType, viewType):
             switch entry {
             case .suggestBirthday(sectionId, string, nextType, viewType):
@@ -2229,6 +2255,8 @@ enum UserInfoEntry<Context: AccountContextProtocol>: PeerInfoEntry {
             return 164
         case .addContact:
             return 139
+        case let .memberMessages(_, inSourceGroup, _):
+            return inSourceGroup ? 140 : 141
         case .encryptionKey:
             return 143
         case .suggestBirthday:
@@ -2343,6 +2371,8 @@ enum UserInfoEntry<Context: AccountContextProtocol>: PeerInfoEntry {
         case let .botRemoveFromCommunity(sectionId, _, _):
             return (sectionId * 1000) + stableIndex
         case let .addContact(sectionId, _):
+            return (sectionId * 1000) + stableIndex
+        case let .memberMessages(sectionId, _, _):
             return (sectionId * 1000) + stableIndex
         case let .encryptionKey(sectionId, _, _):
             return (sectionId * 1000) + stableIndex
@@ -2678,6 +2708,10 @@ enum UserInfoEntry<Context: AccountContextProtocol>: PeerInfoEntry {
             return PeerInfoActionRowItem(initialSize, stableId: stableId.hashValue, name: L.peerInfo.addContact, nameStyle: blueActionButton, type: .none, viewType: viewType, action: {
                 arguments.addContact()
             }, customTheme: actionCardTheme)
+        case let .memberMessages(_, inSourceGroup, viewType):
+            return PeerInfoActionRowItem(initialSize, stableId: stableId.hashValue, name: inSourceGroup ? L.peerInfo.memberMessagesHere : L.peerInfo.memberMessagesCommon, nameStyle: blueActionButton, type: .none, viewType: viewType, action: {
+                arguments.showMemberMessages(inSourceGroup: inSourceGroup)
+            }, customTheme: actionCardTheme)
         case let .encryptionKey(_, identicon, viewType):
             return PeerInfoActionRowItem(initialSize, stableId: stableId.hashValue, name: L.peerInfo.encryptionKey, type: identicon.map { .nextImage($0.image) } ?? .next, viewType: viewType, action: {
                 arguments.encryptionKey()
@@ -2941,6 +2975,18 @@ func userInfoEntries<Context: AccountContextProtocol>(view: PeerView, arguments:
                     if !view.peerIsContact, user.id != arguments.context.peerId {
                         actionBlock.append(.addContact(sectionId: actionSectionId, viewType: .singleItem))
                     }
+                }
+                let memberActions = PeerInfoMemberMessagesPolicy.actions(
+                    enabled: ForkChatDiagnosticPreference.showMessagesFromMember.isEnabled,
+                    isSelf: user.id == arguments.context.peerId,
+                    hasSourceGroup: arguments.memberMessagesSourceGroupId != nil,
+                    commonGroupCount: (view.cachedData as? CachedUserData)?.commonGroupCount ?? 0
+                )
+                if memberActions.here {
+                    actionBlock.append(.memberMessages(sectionId: actionSectionId, inSourceGroup: true, viewType: .singleItem))
+                }
+                if memberActions.common {
+                    actionBlock.append(.memberMessages(sectionId: actionSectionId, inSourceGroup: false, viewType: .singleItem))
                 }
                 if (peer is TelegramSecretChat) {
                     actionBlock.append(.encryptionKey(sectionId: actionSectionId, identicon: state.secretKey, viewType: .singleItem))

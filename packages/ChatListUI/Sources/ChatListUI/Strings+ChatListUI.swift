@@ -122,6 +122,8 @@ enum L {
         static var muteUntilTitle: String { Localization.translate(key: "ChatList.Mute.Until.Title", hash: 0x2c88767f2bf8974d) }
         static var openMiniApp: String { Localization.translate(key: "ChatList.OpenMiniApp", hash: 0x7bc444a029b189c3) }
         static var postsTag: String { Localization.translate(key: "ChatList.Posts.Tag", hash: 0x830317745ca2be86) }
+        static var previewConfirmOpen: String { Localization.translate(key: "ChatList.PreviewConfirmOpen", hash: 0x175d3c2a206da5e0) }
+        static var previewOpenChat: String { Localization.translate(key: "ChatList.PreviewOpenChat", hash: 0xc853b2d48120cf20) }
         static var readAllChats: String { Localization.translate(key: "ChatList.ReadAllChats", hash: 0x18f8d6808d591323) }
         static var readAllDeviceInfo: String { Localization.translate(key: "ChatList.ReadAllDeviceInfo", hash: 0xa84b714b6c423ec6) }
         static func readAllDeviceResult(_ p1: Int, _ p2: Int) -> String { Localization.translate(key: "ChatList.ReadAllDeviceResult", hash: 0x3c3a34e710ab99af, [p1, p2]) }
