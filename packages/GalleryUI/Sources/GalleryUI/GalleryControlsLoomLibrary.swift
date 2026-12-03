@@ -1,6 +1,7 @@
 import Cocoa
 import TGUIKit
 import TelegramCore
+import InAppSettings
 import Postbox
 import SwiftSignalKit
 import ExternalVideoUtils
@@ -30,6 +31,15 @@ final class GalleryControlsLoomLibrary {
     private var anchors: [String: Control] = [:]
     private let peerDisposable = MetaDisposable()
     private let zoomDisposable = MetaDisposable()
+    private let secretMessageDisposable = MetaDisposable()
+    private let secretPreferenceDisposable = MetaDisposable()
+    private let isSecret: Bool
+    private var secretMessage: Message?
+    private var secretObservedId: MessageId?
+    private var secretTimer: SwiftSignalKit.Timer?
+    private var secretDisplayTimer: GallerySecretTTLPolicy.Timer?
+    private var secretDisplayVideoDuration: Double?
+    private var secretVideoStart: Int64?
 
     private static let dateFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -40,8 +50,9 @@ final class GalleryControlsLoomLibrary {
         return formatter
     }()
 
-    init(context: any AccountContextProtocol, interactions: GalleryInteractions, thumbs: GalleryThumbsLoomLibrary, onScreen: Bool = false) {
+    init(context: any AccountContextProtocol, interactions: GalleryInteractions, thumbs: GalleryThumbsLoomLibrary, isSecret: Bool, onScreen: Bool = false) {
         self.context = context
+        self.isSecret = isSecret
         self.interactions = interactions
         self.thumbs = thumbs
         self.avatars = LoomPeerAvatars(account: context.account, fallback: thumbs.images, placeholderFont: { _ in .avatar(18) })
@@ -56,13 +67,22 @@ final class GalleryControlsLoomLibrary {
             "date": .string(""),
             "zoomIn": .bool(true),
             "zoomOut": .bool(true),
+            "secretVisible": .bool(false),
+            "secretCanExpire": .bool(false),
+            "secretLabel": .string(""),
         ]
         self.state = ValuePromise(.record(snapshot))
+        secretPreferenceDisposable.set((ForkChatDiagnosticPreference.changed |> map { $0.contains(.expireTtlButton) } |> distinctUntilChanged |> deliverOnMainQueue).start(next: { [weak self] _ in
+            self?.refreshSecretAccessibility()
+        }))
     }
 
     deinit {
         peerDisposable.dispose()
         zoomDisposable.dispose()
+        secretMessageDisposable.dispose()
+        secretPreferenceDisposable.dispose()
+        secretTimer?.invalidate()
     }
 
     func make() -> (libraries: LoomLibraries, images: LoomImageSource) {
@@ -72,6 +92,10 @@ final class GalleryControlsLoomLibrary {
         libraries.implementSource("galleryControls.state") { [self] _, _, update in
             let disposable = state.get().start(next: update)
             return { disposable.dispose() }
+        }
+        libraries.implementAction("galleryControls.secretTimeout") { [self] _, _ in
+            guard let message = secretMessage, let timer = gallerySecretTimer(message) else { return }
+            interactions.secretTimeoutPressed(message.id, timer.begin, timer.timeout, timer.kind == .autoclear)
         }
         libraries.implementAction("galleryControls.openInfo") { [self] _, _ in
             guard let peerId else { return }
@@ -118,6 +142,7 @@ final class GalleryControlsLoomLibrary {
     }
 
     func update(_ item: MGalleryItem?) {
+        updateSecret(item)
         guard let item, let interfaceState = item.entry.interfaceState else { return }
         self.item = item
         set(["entry": Self.entryFacts(item.entry)])
@@ -139,6 +164,62 @@ final class GalleryControlsLoomLibrary {
             guard let self, let item else { return }
             self.set(["zoomOut": .bool(item.minMagnify < value), "zoomIn": .bool(item.maxMagnify > value)])
         }))
+    }
+
+    private func updateSecret(_ item: MGalleryItem?) {
+        let id = isSecret ? item?.entry.message?.id : nil
+        guard id != secretObservedId else { return }
+        secretObservedId = id
+        secretMessage = nil
+        secretDisplayTimer = nil
+        secretDisplayVideoDuration = nil
+        secretVideoStart = nil
+        secretTimer?.invalidate()
+        secretTimer = nil
+        secretMessageDisposable.set(nil)
+        set(["secretVisible": .bool(false), "secretCanExpire": .bool(false), "secretLabel": .string("")])
+        guard let id else { return }
+        secretMessageDisposable.set((context.account.postbox.messageView(id) |> deliverOnMainQueue).start(next: { [weak self] view in
+            guard let self, self.secretObservedId == id else { return }
+            self.secretMessage = view.message
+            self.refreshSecretTimer()
+        }))
+    }
+
+    private func refreshSecretTimer() {
+        secretTimer?.invalidate()
+        secretTimer = nil
+        guard let message = secretMessage, let timer = gallerySecretTimer(message),
+              timer.begin != nil || !message.flags.contains(.Incoming) else {
+            set(["secretVisible": .bool(false), "secretCanExpire": .bool(false), "secretLabel": .string("")])
+            return
+        }
+        let duration = message.media.compactMap { ($0 as? TelegramMediaFile)?.duration }.first
+        if secretDisplayTimer != timer || secretDisplayVideoDuration != duration {
+            secretDisplayTimer = timer
+            secretDisplayVideoDuration = duration
+            secretVideoStart = duration != nil && timer.begin != nil && timer.timeout != Int32.max ? Int64(Date().timeIntervalSince1970) : nil
+        }
+        set(["secretVisible": .bool(true)])
+        refreshSecretAccessibility()
+        refreshSecretLabel()
+        guard timer.begin != nil, timer.timeout != Int32.max else { return }
+        secretTimer = SwiftSignalKit.Timer(timeout: 1, repeat: true, completion: { [weak self] in
+            self?.refreshSecretLabel()
+        }, queue: .mainQueue())
+        secretTimer?.start()
+    }
+
+    private func refreshSecretAccessibility() {
+        let canExpire = secretMessage.flatMap(gallerySecretTimer).map {
+            GallerySecretTTLPolicy.canExpire(timer: $0, enabled: ForkChatDiagnosticPreference.expireTtlButton.isEnabled)
+        } ?? false
+        set(["secretCanExpire": .bool(canExpire)])
+    }
+
+    private func refreshSecretLabel() {
+        guard let message = secretMessage, let timer = gallerySecretTimer(message) else { return }
+        set(["secretLabel": .string(GallerySecretTTLPolicy.label(timer: timer, now: Int64(Date().timeIntervalSince1970), videoDuration: secretDisplayVideoDuration, videoStart: secretVideoStart))])
     }
 
     func animateIn() {

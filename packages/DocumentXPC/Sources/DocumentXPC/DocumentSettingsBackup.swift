@@ -123,6 +123,7 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case hideBotAutomation
     case hideBirthdayNotifications
     case channelBottomDiscuss
+    case expireTtlButton
     case hidePaidReactions
     case hideReactionsBar
     case hideChannelPostReactions

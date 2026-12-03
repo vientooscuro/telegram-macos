@@ -4,7 +4,7 @@ import galleryThumbs
 meta background = "clear"
 meta acceptsFocus = false
 
-state data = ["phase": "hidden", "entry": ["kind": "keep", "noSave": false, "photoVideo": false], "canShare": true, "hasPeer": false, "avatar": "", "name": "", "author": "", "date": "", "zoomIn": true, "zoomOut": true] from galleryControls.state()
+state data = ["phase": "hidden", "entry": ["kind": "keep", "noSave": false, "photoVideo": false], "canShare": true, "hasPeer": false, "avatar": "", "name": "", "author": "", "date": "", "zoomIn": true, "zoomOut": true, "secretVisible": false, "secretCanExpire": false, "secretLabel": ""] from galleryControls.state()
 state strip = ["items": [], "selected": "", "revision": 0, "animated": false] from galleryThumbs.state()
 state shown = ["zoom": true, "rotate": true, "fastSave": true]
 state hover = ""
@@ -120,6 +120,11 @@ ZStack(alignment: .topLeading) {
 
     HStack(spacing: 0) {
         Spacer()
+        if data.secretVisible {
+            Text(data.secretLabel).font(size: 16, weight: "medium").color("#ffffff").frame(width: 72, height: 60)
+                .onTap { galleryControls.secretTimeout() }
+                .accessibility(l10n(data.secretCanExpire ? "Gallery.SecretTimer.Expire" : "Gallery.SecretTimer"), role: "button").id("secretTimeout")
+        }
         if shown.zoom {
             GalleryButton(icon: "ZoomOut", id: "zoomOut", label: "VoiceOver.Common.ZoomOut", enabled: data.zoomOut).onTap { galleryControls.zoomOut() }
             GalleryButton(icon: "ZoomIn", id: "zoomIn", label: "VoiceOver.Common.ZoomIn", enabled: data.zoomIn).onTap { galleryControls.zoomIn() }

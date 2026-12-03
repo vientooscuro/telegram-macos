@@ -12,6 +12,7 @@ public enum ForkChatDiagnosticPreference: String, CaseIterable {
     case hideBotAutomation
     case hideBirthdayNotifications
     case channelBottomDiscuss
+    case expireTtlButton
     case hidePaidReactions
     case hideReactionsBar
     case hideChannelPostReactions
@@ -73,7 +74,7 @@ public enum ForkChatDiagnosticPreference: String, CaseIterable {
     private var key: String { "ForkChatDiagnosticPreference." + rawValue }
 
     public var isEnabled: Bool {
-        get { (UserDefaults.standard.object(forKey: key) as? Bool) ?? (self == .saveMedia || self == .keepBannedChats || self == .useRecentEmojiInReactions) }
+        get { (UserDefaults.standard.object(forKey: key) as? Bool) ?? (self == .saveMedia || self == .keepBannedChats || self == .useRecentEmojiInReactions || self == .expireTtlButton) }
         nonmutating set {
             UserDefaults.standard.set(newValue, forKey: key)
             if self == .hideReactionsBar || self == .useRecentEmojiInReactions || self == .hidePaidReactions || self == .hidePremiumStatuses || self == .hideVerification || self == .keepBannedChats || self == .quoteRepliesToDeleted || self == .pollResultsBeforeVoting || self == .removePings {

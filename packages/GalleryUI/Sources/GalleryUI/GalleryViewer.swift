@@ -43,6 +43,7 @@ public final class GalleryInteractions {
     public var contextMenu:()->ContextMenu? = {return nil}
     public var openInfo:(PeerId)->Void = {_ in}
     public var openMessage:()->Void = {}
+    public var secretTimeoutPressed: (MessageId, Int32?, Int32, Bool) -> Void = { _, _, _, _ in }
     public var zoomIn:()->Void = {}
     public var zoomOut:()->Void = {}
     public var rotateLeft:()->Void = {}
@@ -267,6 +268,8 @@ public class GalleryViewer: NSResponder {
     }
     private let indexDisposable:MetaDisposable = MetaDisposable()
     private let messagesActionDisposable = MetaDisposable()
+    private let secretTimeoutDisposable = MetaDisposable()
+    private var secretSelectionGeneration = 0
     
     public let interactions:GalleryInteractions = GalleryInteractions()
     public let contentInteractions:(any GalleryContentInteractions)?
@@ -341,6 +344,28 @@ public class GalleryViewer: NSResponder {
                     self?.close(true)
                 }
             }
+        }
+
+        interactions.secretTimeoutPressed = { [weak self] id, begin, timeout, autoclear in
+            guard let self, case .secret = self.type, self.pager.selectedItem?.entry.message?.id == id else { return }
+            let expected = GallerySecretTTLPolicy.Timer(kind: autoclear ? .autoclear : .autoremove, begin: begin, timeout: timeout)
+            let generation = self.secretSelectionGeneration
+            self.secretTimeoutDisposable.set((self.context.account.postbox.messageView(id) |> take(1) |> deliverOnMainQueue).start(next: { [weak self] view in
+                guard let self, viewer === self, self.secretSelectionGeneration == generation,
+                      self.pager.selectedItem?.entry.message?.id == id, let message = view.message else { return }
+                let action = GallerySecretTTLPolicy.action(secret: true, enabled: ForkChatDiagnosticPreference.expireTtlButton.isEnabled, expected: expected, current: gallerySecretTimer(message))
+                switch action {
+                case .expire:
+                    _ = self.context.engine.messages.deleteMessagesInteractively(messageIds: [id], type: .forEveryone).startStandalone()
+                    self.close(true)
+                case .tooltip:
+                    guard timeout == viewOnceTimeout else { return }
+                    let key = (message.anyMedia as? TelegramMediaFile)?.isVideo == true ? "Gallery.ViewOnceVideoTooltip" : "Gallery.ViewOncePhotoTooltip"
+                    showModalText(for: self.window, text: localizedString(key))
+                case .ignore:
+                    break
+                }
+            }))
         }
 
         interactions.dismiss = { [weak self] _ -> KeyHandlerResult in
@@ -497,7 +522,7 @@ public class GalleryViewer: NSResponder {
             return responder
         }
         
-        self.controls = GalleryControlsLoomLibrary(context: context, interactions: interactions, thumbs: pager.thumbsControl)
+        self.controls = GalleryControlsLoomLibrary(context: context, interactions: interactions, thumbs: pager.thumbsControl, isSecret: type == .secret)
         self.controlsController = galleryControlsLoomController(context: context, controls: controls)
         self.controlsController?.loadViewIfNeeded(NSMakeRect(0, 0, window.frame.width, GalleryControlsLoomLibrary.height))
 
@@ -1012,6 +1037,8 @@ public class GalleryViewer: NSResponder {
             let selectedIndex = min(entries.count - 1, selectedIndex)
             
             guard let `self` = self, entries.count > 0 else {return}
+            self.secretSelectionGeneration &+= 1
+            self.secretTimeoutDisposable.set(nil)
             
             let current = entries[selectedIndex]
             self.analyticsOrigin.restrict(messages: current.message.map { [$0] } ?? [])
@@ -1834,6 +1861,8 @@ public class GalleryViewer: NSResponder {
     }
 
     public func close(_ animated:Bool = false) -> Void {
+        secretSelectionGeneration &+= 1
+        secretTimeoutDisposable.set(nil)
         self.finishFeedViewingSession()
         Analytics.shared.screens.hideStandalone(owner: self)
         disposable.dispose()
@@ -1897,6 +1926,7 @@ public class GalleryViewer: NSResponder {
         window.removeAllHandlers(for: self)
         readyDispose.dispose()
         messagesActionDisposable.dispose()
+        secretTimeoutDisposable.dispose()
         self.contentInteractions?.remove_timeCodeInitializer()
     }
 

@@ -416,6 +416,7 @@ enum L {
         static var energySaving: String { Localization.translate(key: "GeneralSettings.EnergySaving", hash: 0x86f554221996f3bb) }
         static var exactCounts: String { Localization.translate(key: "GeneralSettings.ExactCounts", hash: 0x968f60dffbe5243d) }
         static var exactLastSeen: String { Localization.translate(key: "GeneralSettings.ExactLastSeen", hash: 0x7c8074ab2ddc6ab7) }
+        static var expireTtlButton: String { Localization.translate(key: "GeneralSettings.ExpireTtlButton", hash: 0xb5dd01a5af7981f2) }
         static var fixLinkPreviews: String { Localization.translate(key: "GeneralSettings.FixLinkPreviews", hash: 0x7ba76f79923bcfab) }
         static var fixLinkPreviewsInfo: String { Localization.translate(key: "GeneralSettings.FixLinkPreviews.Info", hash: 0x0f92f8d318764bf0) }
         static var forceBuiltInMic: String { Localization.translate(key: "GeneralSettings.ForceBuiltInMic", hash: 0x7ca370c4bf0008e1) }
