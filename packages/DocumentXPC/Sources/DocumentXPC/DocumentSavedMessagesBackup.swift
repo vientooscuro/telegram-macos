@@ -128,20 +128,26 @@ public enum DocumentSavedMessagesFileLimits {
     public static let maximumBatch = 256
 }
 
+public enum DocumentSavedMessagesCursorState: Int32, Codable {
+    case start, firstRecordOrEnd, record, afterRecord, trailing
+}
+
 public struct DocumentSavedMessagesFilePage: Codable {
     public let identity: DocumentStickerJSONLIdentity
     public let nextOffset: Int64
     public let records: [DocumentSavedMessageRecord]
     public let complete: Bool
+    public let continuation: DocumentSavedMessagesCursorState
 
-    public init(identity: DocumentStickerJSONLIdentity, nextOffset: Int64, records: [DocumentSavedMessageRecord], complete: Bool) {
+    public init(identity: DocumentStickerJSONLIdentity, nextOffset: Int64, records: [DocumentSavedMessageRecord], complete: Bool, continuation: DocumentSavedMessagesCursorState) {
         self.identity = identity
         self.nextOffset = nextOffset
         self.records = records
         self.complete = complete
+        self.continuation = continuation
     }
 
     public var isValid: Bool {
-        identity.size > 0 && identity.size <= DocumentSavedMessagesFileLimits.maximumFileBytes && nextOffset >= 0 && nextOffset <= identity.size && records.count <= DocumentSavedMessagesFileLimits.maximumBatch && records.allSatisfy(\.isValid) && complete == (nextOffset == identity.size)
+        identity.size > 0 && identity.size <= DocumentSavedMessagesFileLimits.maximumFileBytes && nextOffset >= 0 && nextOffset <= identity.size && records.count <= DocumentSavedMessagesFileLimits.maximumBatch && records.allSatisfy(\.isValid) && complete == (nextOffset == identity.size) && (!complete || continuation == .trailing) && (continuation != .start && continuation != .firstRecordOrEnd || records.isEmpty)
     }
 }

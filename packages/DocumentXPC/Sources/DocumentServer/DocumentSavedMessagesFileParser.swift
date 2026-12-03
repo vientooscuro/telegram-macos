@@ -7,10 +7,10 @@ enum DocumentSavedMessagesFileError: Error {
 }
 
 enum DocumentSavedMessagesFileParser {
-    static func parse(fd: Int32, offset: Int64, expected: DocumentStickerJSONLIdentity?, cancelled: () -> Bool) throws -> DocumentSavedMessagesFilePage {
+    static func parse(fd: Int32, offset: Int64, expected: DocumentStickerJSONLIdentity?, continuation: DocumentSavedMessagesCursorState = .start, cancelled: () -> Bool) throws -> DocumentSavedMessagesFilePage {
         if cancelled() { throw DocumentSavedMessagesFileError.cancelled }
         let identity = try fileIdentity(fd)
-        guard (offset == 0 || expected != nil), expected == nil || expected == identity, offset >= 0, offset < identity.size else { throw DocumentSavedMessagesFileError.invalid }
+        guard (offset == 0 ? expected == nil && continuation == .start : expected != nil), expected == nil || expected == identity, offset >= 0, offset < identity.size else { throw DocumentSavedMessagesFileError.invalid }
         let length = min(DocumentSavedMessagesFileLimits.maximumScanBytes, Int(identity.size - offset))
         var data = Data(count: length)
         var read = 0
@@ -25,84 +25,84 @@ enum DocumentSavedMessagesFileParser {
         }
         let bytes = [UInt8](data)
         var position = 0
-        func skipWhitespace() {
-            while position < bytes.count && (bytes[position] == 32 || bytes[position] == 10 || bytes[position] == 13 || bytes[position] == 9) { position += 1 }
-        }
-        func finish(_ records: [DocumentSavedMessageRecord], complete: Bool, next: Int) throws -> DocumentSavedMessagesFilePage {
+        var state = continuation
+        var records: [DocumentSavedMessageRecord] = []
+        func finish() throws -> DocumentSavedMessagesFilePage {
             if cancelled() { throw DocumentSavedMessagesFileError.cancelled }
             guard try fileIdentity(fd) == identity else { throw DocumentSavedMessagesFileError.changed }
-            let page = DocumentSavedMessagesFilePage(identity: identity, nextOffset: complete ? identity.size : offset + Int64(next), records: records, complete: complete)
+            let next = offset + Int64(position)
+            let complete = next == identity.size
+            guard position > 0, !complete || state == .trailing else { throw DocumentSavedMessagesFileError.invalid }
+            let page = DocumentSavedMessagesFilePage(identity: identity, nextOffset: next, records: records, complete: complete, continuation: state)
             guard page.isValid else { throw DocumentSavedMessagesFileError.invalid }
             return page
         }
-        skipWhitespace()
-        guard position < bytes.count, bytes[position] == (offset == 0 ? 91 : 44) else { throw DocumentSavedMessagesFileError.invalid }
-        position += 1
-        skipWhitespace()
-        if offset == 0 && position < bytes.count && bytes[position] == 93 {
-            position += 1
-            skipWhitespace()
-            guard position == bytes.count, offset + Int64(position) == identity.size else { throw DocumentSavedMessagesFileError.invalid }
-            return try finish([], complete: true, next: position)
-        }
-        var records: [DocumentSavedMessageRecord] = []
-        var previousSeparator: Int?
-        while true {
+        while position < bytes.count {
             if cancelled() { throw DocumentSavedMessagesFileError.cancelled }
-            guard position < bytes.count, bytes[position] == 123 else { throw DocumentSavedMessagesFileError.invalid }
-            let start = position
-            var stack: [UInt8] = []
-            var inString = false
-            var escaped = false
-            var finished = false
-            while position < bytes.count {
-                if position - start > DocumentSavedMessagesFileLimits.maximumRecordBytes { throw DocumentSavedMessagesFileError.invalid }
-                let byte = bytes[position]
+            let byte = bytes[position]
+            if byte == 32 || byte == 10 || byte == 13 || byte == 9 {
                 position += 1
-                if inString {
-                    if escaped { escaped = false }
-                    else if byte == 92 { escaped = true }
-                    else if byte == 34 { inString = false }
-                } else if byte == 34 {
-                    inString = true
-                } else if byte == 123 || byte == 91 {
-                    stack.append(byte)
-                    guard stack.count <= 128 else { throw DocumentSavedMessagesFileError.invalid }
-                } else if byte == 125 || byte == 93 {
-                    guard let open = stack.popLast(), (open == 123 && byte == 125) || (open == 91 && byte == 93) else { throw DocumentSavedMessagesFileError.invalid }
-                    if stack.isEmpty { finished = true; break }
-                }
+                continue
             }
-            if !finished {
-                if let previousSeparator, !records.isEmpty { return try finish(records, complete: false, next: previousSeparator) }
+            switch state {
+            case .start:
+                guard byte == 91 else { throw DocumentSavedMessagesFileError.invalid }
+                position += 1
+                state = .firstRecordOrEnd
+            case .firstRecordOrEnd where byte == 93:
+                position += 1
+                state = .trailing
+            case .firstRecordOrEnd, .record:
+                guard byte == 123 else { throw DocumentSavedMessagesFileError.invalid }
+                let start = position
+                var stack: [UInt8] = []
+                var inString = false
+                var escaped = false
+                var finished = false
+                while position < bytes.count {
+                    if position - start > DocumentSavedMessagesFileLimits.maximumRecordBytes { throw DocumentSavedMessagesFileError.invalid }
+                    let value = bytes[position]
+                    position += 1
+                    if inString {
+                        if escaped { escaped = false }
+                        else if value == 92 { escaped = true }
+                        else if value == 34 { inString = false }
+                    } else if value == 34 {
+                        inString = true
+                    } else if value == 123 || value == 91 {
+                        stack.append(value)
+                        guard stack.count <= 128 else { throw DocumentSavedMessagesFileError.invalid }
+                    } else if value == 125 || value == 93 {
+                        guard let open = stack.popLast(), (open == 123 && value == 125) || (open == 91 && value == 93) else { throw DocumentSavedMessagesFileError.invalid }
+                        if stack.isEmpty { finished = true; break }
+                    }
+                }
+                if !finished {
+                    guard start > 0, offset + Int64(bytes.count) < identity.size else { throw DocumentSavedMessagesFileError.invalid }
+                    position = start
+                    return try finish()
+                }
+                guard position - start <= DocumentSavedMessagesFileLimits.maximumRecordBytes,
+                      let source = try? JSONDecoder().decode(DocumentSavedMessagesBackupParser.SourceRecord.self, from: data.subdata(in: start..<position)),
+                      let record = source.validated() else { throw DocumentSavedMessagesFileError.invalid }
+                records.append(record)
+                state = .afterRecord
+                if records.count >= DocumentSavedMessagesFileLimits.maximumBatch { return try finish() }
+            case .afterRecord:
+                if byte == 44 {
+                    position += 1
+                    state = .record
+                } else if byte == 93 {
+                    position += 1
+                    state = .trailing
+                } else {
+                    throw DocumentSavedMessagesFileError.invalid
+                }
+            case .trailing:
                 throw DocumentSavedMessagesFileError.invalid
             }
-            guard position - start <= DocumentSavedMessagesFileLimits.maximumRecordBytes,
-                  let source = try? JSONDecoder().decode(DocumentSavedMessagesBackupParser.SourceRecord.self, from: data.subdata(in: start..<position)),
-                  let record = source.validated() else { throw DocumentSavedMessagesFileError.invalid }
-            records.append(record)
-            skipWhitespace()
-            if position == bytes.count {
-                if let previousSeparator, records.count > 1 {
-                    records.removeLast()
-                    return try finish(records, complete: false, next: previousSeparator)
-                }
-                throw DocumentSavedMessagesFileError.invalid
-            }
-            if bytes[position] == 93 {
-                position += 1
-                skipWhitespace()
-                guard position == bytes.count, offset + Int64(position) == identity.size else { throw DocumentSavedMessagesFileError.invalid }
-                return try finish(records, complete: true, next: position)
-            }
-            guard bytes[position] == 44 else { throw DocumentSavedMessagesFileError.invalid }
-            let separator = position
-            if records.count >= DocumentSavedMessagesFileLimits.maximumBatch { return try finish(records, complete: false, next: separator) }
-            previousSeparator = separator
-            position += 1
-            skipWhitespace()
-            if position == bytes.count { return try finish(records, complete: false, next: separator) }
         }
+        return try finish()
     }
 
     private static func fileIdentity(_ fd: Int32) throws -> DocumentStickerJSONLIdentity {

@@ -90,13 +90,15 @@ final class DocumentSavedMessagesBackupTests: XCTestCase {
         var offset: Int64 = 0
         var identity: DocumentStickerJSONLIdentity?
         var count = 0
+        var continuation = DocumentSavedMessagesCursorState.start
         var first: DocumentSavedMessagesFilePage?
         repeat {
-            let page = try DocumentSavedMessagesFileParser.parse(fd: file.fileDescriptor, offset: offset, expected: identity, cancelled: { false })
+            let page = try DocumentSavedMessagesFileParser.parse(fd: file.fileDescriptor, offset: offset, expected: identity, continuation: continuation, cancelled: { false })
             if first == nil { first = page }
             XCTAssertTrue(page.isValid)
             XCTAssertGreaterThan(page.nextOffset, offset)
             identity = page.identity
+            continuation = page.continuation
             count += page.records.count
             offset = page.nextOffset
             if page.complete { break }
@@ -106,7 +108,7 @@ final class DocumentSavedMessagesBackupTests: XCTestCase {
         let firstPage = try XCTUnwrap(first)
         XCTAssertFalse(firstPage.complete)
         file.write(Data("x".utf8))
-        XCTAssertThrowsError(try DocumentSavedMessagesFileParser.parse(fd: file.fileDescriptor, offset: firstPage.nextOffset, expected: firstPage.identity, cancelled: { false }))
+        XCTAssertThrowsError(try DocumentSavedMessagesFileParser.parse(fd: file.fileDescriptor, offset: firstPage.nextOffset, expected: firstPage.identity, continuation: firstPage.continuation, cancelled: { false }))
     }
 
     func testFileRejectsTrailingCommaAndRequiresIdentityForContinuation() throws {
@@ -120,6 +122,71 @@ final class DocumentSavedMessagesBackupTests: XCTestCase {
         defer { try? file.close(); try? FileManager.default.removeItem(at: url) }
         XCTAssertThrowsError(try DocumentSavedMessagesFileParser.parse(fd: file.fileDescriptor, offset: 0, expected: nil, cancelled: { false }))
         XCTAssertThrowsError(try DocumentSavedMessagesFileParser.parse(fd: file.fileDescriptor, offset: 1, expected: nil, cancelled: { false }))
+    }
+
+    func testStreamsWhitespaceAcrossPagesAndRejectsMalformedTail() throws {
+        let value = try JSONSerialization.data(withJSONObject: record("a", account: 7, kind: "deleted"))
+        let spaces = Data(repeating: 32, count: DocumentSavedMessagesFileLimits.maximumScanBytes + 30)
+        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString)
+        var input = Data("[".utf8)
+        input.append(value)
+        input.append(spaces)
+        input.append(Data(",".utf8))
+        input.append(value)
+        input.append(Data("]".utf8))
+        input.append(spaces)
+        try input.write(to: url)
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close(); try? FileManager.default.removeItem(at: url) }
+        var offset: Int64 = 0
+        var expected: DocumentStickerJSONLIdentity?
+        var continuation = DocumentSavedMessagesCursorState.start
+        var count = 0
+        repeat {
+            let page = try DocumentSavedMessagesFileParser.parse(fd: file.fileDescriptor, offset: offset, expected: expected, continuation: continuation, cancelled: { false })
+            XCTAssertGreaterThan(page.nextOffset, offset)
+            XCTAssertLessThanOrEqual(page.nextOffset - offset, Int64(DocumentSavedMessagesFileLimits.maximumScanBytes))
+            expected = page.identity
+            offset = page.nextOffset
+            continuation = page.continuation
+            count += page.records.count
+            if page.complete { break }
+        } while true
+        XCTAssertEqual(count, 2)
+        XCTAssertEqual(offset, Int64(input.count))
+    }
+
+    func testRejectsMalformedJSONAfterLongWhitespace() throws {
+        let value = try JSONSerialization.data(withJSONObject: record("a", account: 7, kind: "deleted"))
+        let spaces = Data(repeating: 32, count: DocumentSavedMessagesFileLimits.maximumScanBytes + 30)
+        for separator in [",", "]"] {
+            let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString)
+            var input = Data("[".utf8)
+            input.append(value)
+            input.append(Data(separator.utf8))
+            input.append(spaces)
+            input.append(Data((separator == "," ? "]" : "x").utf8))
+            try input.write(to: url)
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close(); try? FileManager.default.removeItem(at: url) }
+            var offset: Int64 = 0
+            var expected: DocumentStickerJSONLIdentity?
+            var continuation = DocumentSavedMessagesCursorState.start
+            var rejected = false
+            while offset < Int64(input.count) {
+                do {
+                    let page = try DocumentSavedMessagesFileParser.parse(fd: file.fileDescriptor, offset: offset, expected: expected, continuation: continuation, cancelled: { false })
+                    XCTAssertGreaterThan(page.nextOffset, offset)
+                    expected = page.identity
+                    offset = page.nextOffset
+                    continuation = page.continuation
+                } catch {
+                    rejected = true
+                    break
+                }
+            }
+            XCTAssertTrue(rejected)
+        }
     }
 
 }

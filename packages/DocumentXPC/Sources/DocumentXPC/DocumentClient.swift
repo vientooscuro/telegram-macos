@@ -172,7 +172,7 @@ public final class DocumentClient {
         case stickerPage(FileHandle, Int, Data)
         case stickerImport(FileHandle, FileHandle, FileHandle, Bool)
         case stickerJSONL(FileHandle, Int64, Data?)
-        case savedMessagesFile(FileHandle, Int64, Data?)
+        case savedMessagesFile(FileHandle, Int64, Data?, DocumentSavedMessagesCursorState)
     }
 
     private final class Request {
@@ -733,18 +733,19 @@ public final class DocumentClient {
     }
 
     @discardableResult
-    public func parseSavedMessagesFile(file: FileHandle, offset: Int64, expected: DocumentStickerJSONLIdentity?, completion: @escaping (DocumentSavedMessagesFilePage?) -> Void) -> DocumentCancellation {
-        guard offset >= 0, offset <= DocumentSavedMessagesFileLimits.maximumFileBytes, (offset == 0 || expected != nil), expected == nil || expected!.size >= offset else { return reject { completion(nil) } }
+    public func parseSavedMessagesFile(file: FileHandle, offset: Int64, expected: DocumentStickerJSONLIdentity?, continuation: DocumentSavedMessagesCursorState = .start, completion: @escaping (DocumentSavedMessagesFilePage?) -> Void) -> DocumentCancellation {
+        guard offset >= 0, offset < DocumentSavedMessagesFileLimits.maximumFileBytes, (offset == 0 ? expected == nil && continuation == .start : expected != nil), expected == nil || (expected!.size > offset && expected!.size <= DocumentSavedMessagesFileLimits.maximumFileBytes) else { return reject { completion(nil) } }
         let encoded = expected.flatMap(DocumentWire.encode)
         guard expected == nil || encoded != nil else { return reject { completion(nil) } }
         let descriptor = dup(file.fileDescriptor)
         guard descriptor >= 0 else { return reject { completion(nil) } }
         let owned = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        return submit(.savedMessagesFile(owned, offset, encoded), cost: DocumentSavedMessagesFileLimits.maximumScanBytes) { reply, _, _ in
+        return submit(.savedMessagesFile(owned, offset, encoded, continuation), cost: DocumentSavedMessagesFileLimits.maximumScanBytes) { reply, _, _ in
             guard let reply else { return (true, { completion(nil) }) }
             guard reply.count <= DocumentSavedMessagesFileLimits.maximumReplyBytes,
                   let page = DocumentWire.decode(DocumentSavedMessagesFilePage.self, data: reply), page.isValid,
                   expected == nil || page.identity == expected,
+                  continuation != .trailing || (page.continuation == .trailing && page.records.isEmpty),
                   page.nextOffset >= offset, page.nextOffset - offset <= Int64(DocumentSavedMessagesFileLimits.maximumScanBytes), page.complete || page.nextOffset > offset else { return (false, { completion(nil) }) }
             return (true, { completion(page) })
         }
@@ -1036,14 +1037,18 @@ public final class DocumentClient {
             guard fstat(metadata.fileDescriptor, &first) == 0, fstat(vectors.fileDescriptor, &second) == 0 else { return false }
             let identity = Data("\(first.st_dev):\(first.st_ino):\(first.st_size):\(first.st_mtimespec.tv_sec):\(first.st_mtimespec.tv_nsec):\(second.st_dev):\(second.st_ino):\(second.st_size):\(second.st_mtimespec.tv_sec):\(second.st_mtimespec.tv_nsec):\(monolithic)".utf8)
             request.digest = identity.withUnsafeBytes { inputDigest(prefix: "sticker-import", bytes: $0) }
-        case let .savedMessagesFile(file, offset, expected), let .stickerJSONL(file, offset, expected):
+        case let .savedMessagesFile(file, offset, expected, continuation):
+            var info = stat()
+            guard fstat(file.fileDescriptor, &info) == 0 else { return false }
+            var identity = Data("\(info.st_dev):\(info.st_ino):\(info.st_size):\(info.st_mtimespec.tv_sec):\(info.st_mtimespec.tv_nsec):\(offset):\(continuation.rawValue)".utf8)
+            if let expected { identity.append(expected) }
+            request.digest = identity.withUnsafeBytes { inputDigest(prefix: "saved-messages-file", bytes: $0) }
+        case let .stickerJSONL(file, offset, expected):
             var info = stat()
             guard fstat(file.fileDescriptor, &info) == 0 else { return false }
             var identity = Data("\(info.st_dev):\(info.st_ino):\(info.st_size):\(info.st_mtimespec.tv_sec):\(info.st_mtimespec.tv_nsec):\(offset)".utf8)
             if let expected { identity.append(expected) }
-            let prefix: String
-            if case .savedMessagesFile = request.operation { prefix = "saved-messages-file" } else { prefix = "sticker-jsonl" }
-            request.digest = identity.withUnsafeBytes { inputDigest(prefix: prefix, bytes: $0) }
+            request.digest = identity.withUnsafeBytes { inputDigest(prefix: "sticker-jsonl", bytes: $0) }
         case let .vision(image, _):
             guard let digest = pixelDigest(image: image, prefix: "vision:\(image.width):\(image.height)", pixels: pixels, context: request.pixelDigestContext) else { return false }
             request.digest = digest
@@ -1240,9 +1245,9 @@ public final class DocumentClient {
             case let .stickerImport(metadata, vectors, output, monolithic):
                 guard let parse = proxy.parseStickerImport else { reply(nil); break }
                 parse(metadata, vectors, output, monolithic, request.id, reply)
-            case let .savedMessagesFile(file, offset, expected):
+            case let .savedMessagesFile(file, offset, expected, continuation):
                 guard let parse = proxy.parseSavedMessagesFile else { reply(nil); break }
-                parse(file, offset, expected, request.id, reply)
+                parse(file, offset, expected, continuation.rawValue, request.id, reply)
             case let .stickerJSONL(file, offset, expected):
                 guard let parse = proxy.parseStickerJSONL else { reply(nil); break }
                 parse(file, offset, expected, request.id, reply)
