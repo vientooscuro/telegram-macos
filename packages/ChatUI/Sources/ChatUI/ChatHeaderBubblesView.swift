@@ -6,6 +6,7 @@ import Postbox
 import TelegramCore
 import TelegramMedia
 import SwiftSignalKit
+import InAppSettings
 import AVFoundation
 import AvatarUI
 import Localization
@@ -323,6 +324,8 @@ final class ChatHeaderBubblesView: View, InteractionContentViewProtocol {
     private var titleImageView: ImageView?
 
     private var statusControl: PremiumStatusControl?
+    private var statusDisplayPeer: Peer?
+    private let badgeVisibility = MetaDisposable()
     private var leftStatusControl: PremiumStatusControl?
     private var liveStreamView: ImageView?
     private var inlineTopicPhotoLayer: InlineStickerItemLayer?
@@ -502,6 +505,14 @@ final class ChatHeaderBubblesView: View, InteractionContentViewProtocol {
         self.backgroundColor = .clear
         self.isEventLess = true
         self.layer?.masksToBounds = false
+
+        let badgeOptions: Set<ForkChatDiagnosticPreference> = [.hidePremiumStatuses, .hideVerification]
+        let visibility = ForkChatDiagnosticPreference.changed |> map { $0.intersection(badgeOptions) } |> distinctUntilChanged |> deliverOnMainQueue
+        badgeVisibility.set(visibility.start(next: { [weak self] _ in
+            guard let self, let peer = self.statusDisplayPeer else { return }
+            self.applyStatusControls(peer, animated: false)
+            self.needsLayout = true
+        }))
 
         if let document {
             document.onBarAction = { [weak self] action in
@@ -988,8 +999,9 @@ final class ChatHeaderBubblesView: View, InteractionContentViewProtocol {
     }
 
     private func applyStatusControls(_ displayPeer: Peer?, animated: Bool) {
+        statusDisplayPeer = displayPeer
         let context = chatInteraction.interactionContext
-        titleLoom?.statusPeer = displayPeer
+        titleLoom?.statusPeer = displayPeer.map { PeerIdentityBadgePresentation.peer($0, accountPeerId: context.peerId) }
         var newStatusControl: PremiumStatusControl?
         var newLeftStatusControl: PremiumStatusControl?
         if let displayPeer {
@@ -1237,6 +1249,7 @@ final class ChatHeaderBubblesView: View, InteractionContentViewProtocol {
     }
 
     deinit {
+        badgeVisibility.dispose()
         titleScramble?.ticker.invalidate()
         statusScramble?.ticker.invalidate()
         statusDotsTimer?.invalidate()

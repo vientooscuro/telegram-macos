@@ -163,7 +163,7 @@ extension ChatCompactChrome {
                         }), range: botRange)
                     }
                     author = name
-                    status = chat == .group ? ChatCompactChrome.authorStatus(titlePeer, message: message, color: color) : nil
+                    status = chat == .group ? ChatCompactChrome.authorStatus(titlePeer, accountPeerId: context.peerId, message: message, color: color) : nil
                     if let rank {
                         let color: NSColor
                         switch rankType {

@@ -1403,6 +1403,11 @@ enum L {
         static var actionsSecretChatDeleted: String { Localization.translate(key: "LeaveChat.Actions.SecretChatDeleted", hash: 0xd8a4100e0bbfd265) }
     }
 
+    enum linkDownload {
+        static func caption(_ p1: String) -> String { Localization.translate(key: "LinkDownload.Caption", hash: 0x80f5e23355b5813a, [p1]) }
+        static var fallback: String { Localization.translate(key: "LinkDownload.Fallback", hash: 0xaf0db85f32e043be) }
+    }
+
     enum lockdown {
         static var blockedDestructiveActions: String { Localization.translate(key: "Lockdown.Blocked.DestructiveActions", hash: 0x1b0a53df01adf11b) }
         static var fileActionsOpenFile: String { Localization.translate(key: "Lockdown.FileActions.OpenFile", hash: 0x0cdfac6ddf8e882c) }

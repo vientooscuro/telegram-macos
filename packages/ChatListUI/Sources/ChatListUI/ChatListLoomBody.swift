@@ -547,9 +547,10 @@ final class ChatListLoomBody {
         prepareLatest(scrollToTop: scrollToTop, makeItem: makeItem) { [weak self] in self?.flush() }
     }
 
-    func observeDraftVisibility() {
-        let hidden = ForkChatDiagnosticPreference.changed |> map { $0.contains(.hideEmptyReplyDrafts) } |> distinctUntilChanged |> deliverOnMainQueue
-        screenResources.draftVisibility.set(hidden.start(next: { [weak self] _ in
+    func observeRowPreferences() {
+        let rowOptions: Set<ForkChatDiagnosticPreference> = [.hideEmptyReplyDrafts, .hidePremiumStatuses, .hideVerification]
+        let visible = ForkChatDiagnosticPreference.changed |> map { $0.intersection(rowOptions) } |> distinctUntilChanged |> deliverOnMainQueue
+        screenResources.draftVisibility.set(visible.start(next: { [weak self] _ in
             guard let self, let makeItem = self.makeItem else { return }
             self.prepareLatest(refreshDraftRows: true, makeItem: makeItem) { [weak self] in self?.flush() }
         }))

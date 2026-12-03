@@ -495,6 +495,7 @@ enum ChatListLoomRows {
     private static func titleStatusGap(peer: Peer, accountPeerId: PeerId, mark: String, statusWidth: CGFloat?) -> CGFloat {
         var reserved: CGFloat = 0
         if peer.id != accountPeerId {
+            let peer = PeerIdentityBadgePresentation.peer(peer, accountPeerId: accountPeerId)
             for left in [false, true] {
                 if let size = PremiumStatusControl.controlSize(peer, false, left: left) {
                     reserved += size.width + 4
@@ -853,6 +854,7 @@ enum ChatListLoomRows {
         var status = ""
         var statusWidth = 16
         if peer.id != context.peerId {
+            let peer = PeerIdentityBadgePresentation.peer(peer, accountPeerId: context.peerId)
             if PremiumStatusControl.hasControl(peer, left: false) {
                 if peer.emojiStatus != nil, !peer.isScam, !peer.isFake {
                     status = "peerStatus:\(peer.id.toInt64())"

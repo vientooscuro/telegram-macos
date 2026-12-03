@@ -7,10 +7,31 @@ import InputView
 import LoomCore
 import LoomUI
 import TelegramTheme
+import TelegramCore
 import TGUIKit
 @testable import ChatUI
 
 final class ChatLoomDrawnHostTextTests: XCTestCase {
+    func testMentionAvatarKeepsDisplayCopyAndAccessibilityText() {
+        let raw = "👩🏼‍💻 @marina and @hidden"
+        let source = raw as NSString
+        let visible = source.range(of: "@marina")
+        let hidden = source.range(of: "@hidden")
+        let text = NSMutableAttributedString(string: raw, attributes: [.font: NSFont.systemFont(ofSize: 15)])
+        ChatMentionAvatarAttachment.apply(to: text, source: raw, entities: [
+            MessageTextEntity(range: visible.location..<NSMaxRange(visible), type: .Mention),
+            MessageTextEntity(range: hidden.location..<NSMaxRange(hidden), type: .Mention),
+            MessageTextEntity(range: hidden.location..<NSMaxRange(hidden), type: .Spoiler)
+        ], peers: [])
+
+        XCTAssertEqual(text.string, raw)
+        XCTAssertEqual(text.length, source.length)
+        XCTAssertEqual(text.attributedSubstring(from: visible).string, "@marina")
+        XCTAssertEqual(TGUIKitAccessibility.spokenText(text), raw)
+        XCTAssertNotNil(text.attribute(TextInputAttributes.embedded, at: visible.location, effectiveRange: nil))
+        XCTAssertNil(text.attribute(TextInputAttributes.embedded, at: hidden.location, effectiveRange: nil))
+    }
+
     override func setUp() {
         super.setUp()
         UITestBootstrap.install()

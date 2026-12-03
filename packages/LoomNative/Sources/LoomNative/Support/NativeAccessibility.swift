@@ -119,13 +119,14 @@ public enum TGUIKitAccessibility {
         return result
     }
 
+    public static let preservesEmbeddedTextAttribute = NSAttributedString.Key("TGUIKitAccessibilityPreservesEmbeddedText")
     public static let spokenTextAttribute = NSAttributedString.Key("TGUIKitAccessibilitySpokenText")
 
     public static func spokenText(_ string: NSAttributedString) -> String {
         let result = NSMutableString(string: string.string)
         var replaced = false
         string.enumerateAttribute(TextInputAttributes.embedded, in: NSMakeRange(0, string.length), options: [.reverse, .longestEffectiveRangeNotRequired]) { value, range, _ in
-            if value != nil {
+            if value != nil, string.attribute(preservesEmbeddedTextAttribute, at: range.location, effectiveRange: nil) == nil {
                 if let spoken = string.attribute(spokenTextAttribute, at: range.location, effectiveRange: nil) as? String, !string.string.localizedCaseInsensitiveContains(spoken) {
                     result.replaceCharacters(in: range, with: " \(spoken) ")
                     replaced = true

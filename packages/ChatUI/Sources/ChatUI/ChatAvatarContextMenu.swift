@@ -19,6 +19,29 @@ import TelegramTheme
 import TelegramUtils
 
 enum ChatAvatarContextMenu {
+    static func mention(_ peer: Peer, in interaction: ChatInteraction, preferFullName: Bool) {
+        let text = NSMutableAttributedString()
+        if !preferFullName, let address = peer.addressName {
+            text.append(string: "@\(address) ", font: .normal(theme.fontSize))
+        } else {
+            let name = preferFullName ? peer.displayTitle : peer.compactDisplayTitle
+            guard !name.isEmpty else { return }
+            text.append(string: name, font: .normal(theme.fontSize))
+            if peer is TelegramUser {
+                text.addAttribute(TextInputAttributes.textMention, value: ChatTextInputTextMentionAttribute(peerId: peer.id), range: text.range)
+            }
+            text.append(string: " ", font: .normal(theme.fontSize))
+        }
+        interaction.appendText(text)
+        if preferFullName { interaction.focusInputField() }
+    }
+
+    static func canMentionByLongPress(_ peer: Peer, in interaction: ChatInteraction) -> Bool {
+        ForkChatDiagnosticPreference.avatarLongPressMention.isEnabled && peer is TelegramUser
+            && !interaction.isLogInteraction && interaction.presentation.state == .normal && interaction.richTextDraft == nil
+            && interaction.peer?.canSendMessage(interaction.mode.isThreadMode) == true
+    }
+
     static func photoContextMenu(_ item: any ChatFloatingAvatarRow, peer: Peer, setOpenProgress: @escaping (Signal<Never, NoError>) -> Void) -> () -> ContextMenu? {
         let chatInteraction = item.chatInteraction
         let authorStoryStats = item.entry.additionalData.authorStoryStats
@@ -44,18 +67,8 @@ enum ChatAvatarContextMenu {
 
                     if !peer.isChannel || peer.addressName != nil {
                         menu.addItem(ContextMenuItem(L.chat.contextPeerMention, handler: {
-                            let attr: NSMutableAttributedString = NSMutableAttributedString()
-
-                            if let addressName = peer.addressName {
-                                attr.append(string: "@\(addressName) ", font: .normal(theme.fontSize))
-                            } else {
-                                attr.append(string: peer.compactDisplayTitle, font: .normal(theme.fontSize))
-                                if peer.isUser {
-                                    attr.addAttribute(TextInputAttributes.textMention, value: ChatTextInputTextMentionAttribute(peerId: peer.id), range: attr.range)
-                                }
-                                attr.append(string: " ", font: .normal(theme.fontSize))
-                            }
-                            _ = chatInteraction?.appendText(attr)
+                            guard let chatInteraction else { return }
+                            mention(peer, in: chatInteraction, preferFullName: false)
                         }, itemImage: MenuAnimation.menu_atsign.value))
                     }
 

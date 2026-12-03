@@ -55,6 +55,11 @@ public enum DocumentNativeParser {
         case .relayEditHistory:
             guard surface == nil else { return nil }
             return DocumentRelayEditHistoryParser.parse(data)
+        case .socialMediaManifest:
+            guard surface == nil, let input = DocumentSocialMediaRequest.decode(data),
+                  let result = DocumentWire.encode(DocumentSocialMediaParser.manifest(input)),
+                  result.count <= DocumentSocialMediaRequest.maximumReplyBytes else { return nil }
+            return result
         case nil:
             return nil
         }

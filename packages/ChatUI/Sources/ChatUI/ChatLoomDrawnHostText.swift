@@ -250,7 +250,8 @@ enum ChatLoomDrawnHostText {
     static let keys: Set<String> = [
         TextInputAttributes.spoiler.rawValue, TextInputAttributes.quote.rawValue, TextInputAttributes.code.rawValue,
         TextInputAttributes.customEmoji.rawValue, TextInputAttributes.embedded.rawValue,
-        NSAttributedString.Key.hexColorMark.rawValue, NSAttributedString.Key.hexColorMarkDimensions.rawValue
+        NSAttributedString.Key.hexColorMark.rawValue, NSAttributedString.Key.hexColorMarkDimensions.rawValue,
+        kCTRunDelegateAttributeName as String, TGUIKitAccessibility.preservesEmbeddedTextAttribute.rawValue
     ]
 
     static let rtlQuoteInset: CGFloat = 20 + 4 * 2
@@ -493,6 +494,14 @@ enum ChatLoomDrawnHostText {
         let options = legacy(for: layout)
         var result: [(range: NSRange, id: String, rect: CGRect)] = []
         for item in layout.embeddedItems where item.rect.width > options.emojiMinWidth {
+            if let mention = item.value as? ChatMentionAvatarAttachment {
+                let rect = CGRect(x: item.rect.minX + 2, y: item.rect.midY - mention.height / 2,
+                                  width: mention.width, height: mention.height)
+                if valid(rect), visible?.contains(CGPoint(x: rect.midX, y: rect.midY)) ?? true {
+                    result.append((range: item.range, id: ChatLoomDrawnInlineEmoji.registerMention(mention), rect: rect))
+                }
+                continue
+            }
             guard let sticker = item.value as? InlineStickerItem else { continue }
             let rect: CGRect
             switch sticker.source {
@@ -779,6 +788,7 @@ final class ChatLoomDrawnInlineEmoji: LoomImageSource {
     private enum Source {
         case emoji(TextInputTextCustomEmojiAttribute, textColor: NSColor, policy: LottiePlayPolicy, checkStatus: Bool)
         case avatar(EnginePeer)
+        case mention(ChatMentionAvatarAttachment)
         case bundleImage(LocalBundleResource)
         case topic(ForumTopicIconResource)
         case sticker(TelegramMediaFile, textColor: NSColor, tint: NSColor?)
@@ -838,6 +848,14 @@ final class ChatLoomDrawnInlineEmoji: LoomImageSource {
         case .reference, .rendered:
             return nil
         }
+        return store(source, id: id)
+    }
+
+    static func registerMention(_ mention: ChatMentionAvatarAttachment) -> String {
+        store(.mention(mention), id: "\(imagePrefix)mention:\(mention.sourceID)")
+    }
+
+    private static func store(_ source: Source, id: String) -> String {
         lock.lock()
         defer { lock.unlock() }
         if sources.updateValue(source, forKey: id) == nil {
@@ -911,6 +929,9 @@ final class ChatLoomDrawnInlineEmoji: LoomImageSource {
             let photo: PeerPhoto = .peer(value, value.smallProfileImage, value.namePeerColor, peer.displayLetters, nil, nil)
             signal = peerAvatarImage(account: context.account, photo: photo, displayDimensions: size, scale: scale,
                                      font: .avatar(size.height / 3 + 3), genCap: true, synchronousLoad: false) |> map { $0.0 }
+        case let .mention(mention):
+            guard let context else { return nil }
+            signal = mention.image(context: context, size: size, scale: scale)
         case let .topic(resource):
             let arguments = TransformImageArguments(corners: ImageCorners(), imageSize: size, boundingSize: size, intrinsicInsets: NSEdgeInsets(), scale: scale)
             signal = makeTopicIcon(resource.title, bgColors: resource.bgColors, strokeColors: resource.strokeColors)

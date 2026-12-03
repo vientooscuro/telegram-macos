@@ -8,7 +8,7 @@ struct ChatAuthorVerification {
     static let spacing: CGFloat = 4
 
     static func peer(author: Peer?, chatId: PeerId, displaysAuthor: Bool) -> Peer? {
-        guard displaysAuthor, let author, author.id != chatId, author.verificationIconFileId != nil else { return nil }
+        guard ForkExtrasHotFlags.current.identityBadgePolicy.showsVerification, displaysAuthor, let author, author.id != chatId, author.verificationIconFileId != nil else { return nil }
         return author
     }
 

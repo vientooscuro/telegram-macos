@@ -77,6 +77,10 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case roundVideoCountdown
     case roundVideoRecordAt60FPS
     case roundVideoMaximumQuality
+    case downloadTikTok
+    case downloadYouTubeShorts
+    case downloadInstagramReels
+    case signDownloadedMedia
     case saveMessagesHistory
     case saveForBots
     case autoPauseMediaInBackground
@@ -99,6 +103,10 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case hideChannelBottomButton
     case hideRichTextEditor
     case hideGreetingSticker
+    case mentionAvatars
+    case avatarLongPressMention
+    case hidePremiumStatuses
+    case hideVerification
     case hideAIButton
     case defaultSendFormatting
 

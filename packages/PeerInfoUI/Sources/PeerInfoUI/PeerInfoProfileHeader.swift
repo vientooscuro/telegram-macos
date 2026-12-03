@@ -1200,10 +1200,10 @@ class PeerInfoProfileHeader<Context: AccountContextProtocol>: PeerInfoRowItem, P
         
         self.items = editing ? [] : actionItems(item: self, width: blockWidth, theme: theme)
         var textWidth = usesProfileLayout ? min(profileBandWidth, blockWidth + 16) - 48 : blockWidth - viewType.innerInset.right - viewType.innerInset.left - 10
-        if let peer = peer, let controlSize = PremiumStatusControl.controlSize(peer, true, left: false) {
+        if let peer = badgePeer, let controlSize = PremiumStatusControl.controlSize(peer, true, left: false) {
             textWidth -= (controlSize.width + 5)
         }
-        if let peer = peer, let controlSize = PremiumStatusControl.controlSize(peer, true, left: true) {
+        if let peer = badgePeer, let controlSize = PremiumStatusControl.controlSize(peer, true, left: true) {
             textWidth -= (controlSize.width + 5)
         }
         let width = max(1, textWidth)
@@ -1245,18 +1245,22 @@ class PeerInfoProfileHeader<Context: AccountContextProtocol>: PeerInfoRowItem, P
     
 
     
+    fileprivate var badgePeer: Peer? {
+        peer.map { PeerIdentityBadgePresentation.peer($0, accountPeerId: context.peerId) }
+    }
+
     fileprivate var nameSize: NSSize {
         var stateHeight: CGFloat = 0
-        if let peer = peer, let size = PremiumStatusControl.controlSize(peer, true, left: false) {
+        if let peer = badgePeer, let size = PremiumStatusControl.controlSize(peer, true, left: false) {
             stateHeight = max(size.height + 4, measuredNameSize.height)
         } else {
             stateHeight = measuredNameSize.height
         }
         var width = measuredNameSize.width
-        if let peer = peer, let size = PremiumStatusControl.controlSize(peer, true, left: false)  {
+        if let peer = badgePeer, let size = PremiumStatusControl.controlSize(peer, true, left: false)  {
             width += size.width + 5
         }
-        if let peer = peer, let size = PremiumStatusControl.controlSize(peer, true, left: true)  {
+        if let peer = badgePeer, let size = PremiumStatusControl.controlSize(peer, true, left: true)  {
             width += size.width + 5
         }
         return NSMakeSize(width, stateHeight)
@@ -1393,14 +1397,15 @@ private final class NameBadges {
     func update<Context: AccountContextProtocol>(_ item: PeerInfoProfileHeader<Context>, animated: Bool) {
         displayedItem = item
         let currentTheme = ObjectIdentifier(theme)
-        let samePeer = item.peer.map { badgePeer?.isEqual($0) == true } ?? (badgePeer == nil)
+        let projected = item.badgePeer
+        let samePeer = projected.map { badgePeer?.isEqual($0) == true } ?? (badgePeer == nil)
         guard !samePeer || badgeTheme != currentTheme || badgeColor != item.accentColor || badgeStateText != item.stateText || hidesEmojiStatus != item.hideEmojiStatus else { return }
         badgeTheme = currentTheme
-        badgePeer = item.peer
+        badgePeer = projected
         badgeColor = item.accentColor
         badgeStateText = item.stateText
         hidesEmojiStatus = item.hideEmojiStatus
-        if let peer = item.peer, let image = artwork(for: peer, color: item.accentColor),
+        if let peer = projected, let image = artwork(for: peer, color: item.accentColor),
            let size = PremiumStatusControl.controlSize(peer, true, left: false) {
             if let view = statusControl {
                 performSubviewRemoval(view, animated: animated)

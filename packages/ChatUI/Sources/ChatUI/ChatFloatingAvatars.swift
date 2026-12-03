@@ -268,6 +268,12 @@ final class ChatFloatingAvatarNode {
                 item?.openInfo()
             }
         }, for: .Click)
+        if ChatAvatarContextMenu.canMentionByLongPress(peer, in: item.chatInteraction) {
+            control.set(handler: { [weak item] _ in
+                guard let interaction = item?.chatInteraction, ChatAvatarContextMenu.canMentionByLongPress(peer, in: interaction) else { return }
+                ChatAvatarContextMenu.mention(peer, in: interaction, preferFullName: true)
+            }, for: .LongMouseDown)
+        }
         control.toolTip = item.nameHide
         control.accessibilityLabel = item.nameHide.flatMap { $0.isEmpty ? nil : $0 } ?? peer.displayTitle
     }

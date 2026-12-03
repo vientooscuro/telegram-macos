@@ -365,6 +365,11 @@ final class ChatCompactTextItem: HostedRowItem, ChatFloatingAvatarRow, ChatCompa
         } else {
             InlineStickerItem.apply(to: copy, associatedMedia: message.associatedMedia)
         }
+        if ForkChatDiagnosticPreference.mentionAvatars.isEnabled, !LockdownContentPolicy.restricts(message),
+           let entities = entities.compactMap({ ($0 as? TextEntitiesMessageAttribute)?.entities }).first {
+            ChatMentionAvatarAttachment.apply(to: copy, source: replacement?.text ?? message.text, entities: entities,
+                                              peers: message.peers.map { EnginePeer($0.1) })
+        }
         copy.removeWhitespaceFromQuoteAttribute()
         let body: NSAttributedString
         if let restricted = message.restrictedText(context.contentSettings) {
@@ -1804,7 +1809,7 @@ extension ChatCompactChrome {
         }
         guard let boost = boostBadge(message, color: nameColor) else { return nil }
         return Header(author: author, badge: badge, badgeBox: badgeBox, verification: ChatAuthorVerification.peer(author: peer, chatId: message.id.peerId, displaysAuthor: true),
-                      status: authorStatus(peer, message: message, color: nameColor), boost: boost)
+                      status: authorStatus(peer, accountPeerId: interaction.interactionContext.peerId, message: message, color: nameColor), boost: boost)
     }
 
     static func addHeader(_ header: Header, frame: CGRect, content: CGRect, badgeRegion: Bool, families: inout ChatLoomBubbleFamilies,

@@ -13,6 +13,7 @@ public enum DocumentNativeKind: Int32 {
     case regexFilterList
     case settingsBackup
     case relayEditHistory
+    case socialMediaManifest
 }
 
 public struct DocumentContact: Codable {

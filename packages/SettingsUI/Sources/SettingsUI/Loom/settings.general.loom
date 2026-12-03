@@ -6,7 +6,7 @@ meta swipeBackUsesDistanceThreshold = true
 
 import generalSettings
 
-state data = ["ready": false, "liteMode": false, "spellWhileTyping": false, "spellGrammar": false, "spellAuto": false, "emojiReplacements": false, "predictEmoji": true, "bigEmoji": false, "showAssistant": false, "contactsTab": false, "callsTab": false, "statusBar": false, "previewChats": false, "rtf": false, "largePhotos": false, "forceTouch": "", "sending": "enter", "profileId": false, "botAPIProfileIDs": false, "showSessionAPIIDs": true, "stripTrackingParameters": true, "showDeletedMessages": false, "saveMessageEditHistory": true, "saveEditHistoryForBots": false, "messageBookmarks": false, "recentChatsMenu": false, "parallelDownloads": false, "accelerateUpload": false, "downloadSpeedBoost": false, "autoPauseMediaInBackground": false, "stopAfterVoice": false, "stopAfterRoundVideo": false, "roundVideoCountdown": false, "roundVideoRecordAt60FPS": false, "roundVideoMaximumQuality": false, "forceBuiltInMic": false, "infiniteRecentStickers": false, "removeLinkPreviews": false, "chooseFolderAfterJoin": false, "pinBeyondLimit": true, "jumpToStartInChatMenu": true, "showOriginalForwardDate": false, "previewRecordingBeforeSend": false, "saveStickerToPhotos": false, "hideAIButton": false, "hideViaBot": false, "hidePaidReactions": false, "showChannelForwardCount": false, "hideEmptyReplyDrafts": false, "hideFolderUnreadCount": false, "hideShareButton": false, "hideGiftButton": false, "hideChannelBottomButton": false, "hideRichTextEditor": false, "hideGreetingSticker": false, "defaultSendFormatting": "0", "blockQRDeviceLogin": true, "guardRecentLoginCodes": true, "blockPhoneSharing": true, "warnMiniApps": true, "flagFakeSupport": true, "confirmExternalLinks": true, "confirmTelegramLinks": false, "confirmShareLinks": true, "showMutualContact": false, "showGroupJoinDate": false, "showHiddenAdminBadges": false, "exactCounts": false, "showMessageSeconds": false, "showMessageId": false, "showChatCreationDate": false, "showProfilePhotoDatacenter": false] from generalSettings.state()
+state data = ["ready": false, "liteMode": false, "spellWhileTyping": false, "spellGrammar": false, "spellAuto": false, "emojiReplacements": false, "predictEmoji": true, "bigEmoji": false, "showAssistant": false, "contactsTab": false, "callsTab": false, "statusBar": false, "previewChats": false, "rtf": false, "largePhotos": false, "forceTouch": "", "sending": "enter", "profileId": false, "botAPIProfileIDs": false, "showSessionAPIIDs": true, "stripTrackingParameters": true, "showDeletedMessages": false, "saveMessageEditHistory": true, "saveEditHistoryForBots": false, "messageBookmarks": false, "recentChatsMenu": false, "parallelDownloads": false, "accelerateUpload": false, "downloadSpeedBoost": false, "autoPauseMediaInBackground": false, "stopAfterVoice": false, "stopAfterRoundVideo": false, "roundVideoCountdown": false, "roundVideoRecordAt60FPS": false, "roundVideoMaximumQuality": false, "downloadTikTok": false, "downloadYouTubeShorts": false, "downloadInstagramReels": false, "signDownloadedMedia": false, "forceBuiltInMic": false, "infiniteRecentStickers": false, "removeLinkPreviews": false, "chooseFolderAfterJoin": false, "pinBeyondLimit": true, "jumpToStartInChatMenu": true, "showOriginalForwardDate": false, "previewRecordingBeforeSend": false, "saveStickerToPhotos": false, "hideAIButton": false, "hideViaBot": false, "hidePaidReactions": false, "showChannelForwardCount": false, "hideEmptyReplyDrafts": false, "hideFolderUnreadCount": false, "hideShareButton": false, "hideGiftButton": false, "hideChannelBottomButton": false, "hideRichTextEditor": false, "hideGreetingSticker": false, "mentionAvatars": false, "avatarLongPressMention": false, "hidePremiumStatuses": false, "hideVerification": false, "defaultSendFormatting": "0", "blockQRDeviceLogin": true, "guardRecentLoginCodes": true, "blockPhoneSharing": true, "warnMiniApps": true, "flagFakeSupport": true, "confirmExternalLinks": true, "confirmTelegramLinks": false, "confirmShareLinks": true, "showMutualContact": false, "showGroupJoinDate": false, "showHiddenAdminBadges": false, "exactCounts": false, "showMessageSeconds": false, "showMessageId": false, "showChatCreationDate": false, "showProfilePhotoDatacenter": false] from generalSettings.state()
 
 on toggle(id) { generalSettings.toggle(id) }
 
@@ -121,6 +121,14 @@ SettingsScreen {
             SwitchRow(title: l10n("GeneralSettings.HideRichTextEditor"), on: data.hideRichTextEditor, id: "hideRichTextEditor")
             RowSeparator()
             SwitchRow(title: l10n("GeneralSettings.HideGreetingSticker"), on: data.hideGreetingSticker, id: "hideGreetingSticker")
+            RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.MentionAvatars"), on: data.mentionAvatars, id: "mentionAvatars")
+            RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.AvatarLongPressMention"), on: data.avatarLongPressMention, id: "avatarLongPressMention")
+            RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.HidePremiumStatuses"), on: data.hidePremiumStatuses, id: "hidePremiumStatuses")
+            RowSeparator()
+            SwitchRow(title: l10n("GeneralSettings.HideVerification"), on: data.hideVerification, id: "hideVerification")
         }
         SectionGap().frame(height: 16)
         TableHeader(text: l10n("GeneralSettings.ForceTouchHeader"))
@@ -181,6 +189,17 @@ SettingsScreen {
             SwitchRow(title: l10n("GeneralSettings.ForceBuiltInMic"), on: data.forceBuiltInMic, id: "forceBuiltInMic")
         }
         TableFooter(text: l10n("GeneralSettings.ForceBuiltInMic.Info"))
+        SectionGap()
+        Card {
+            SwitchRow(title: l10n("LinkDownload.TikTok"), on: data.downloadTikTok, id: "downloadTikTok")
+            RowSeparator()
+            SwitchRow(title: l10n("LinkDownload.YouTube"), on: data.downloadYouTubeShorts, id: "downloadYouTubeShorts")
+            RowSeparator()
+            SwitchRow(title: l10n("LinkDownload.Instagram"), on: data.downloadInstagramReels, id: "downloadInstagramReels")
+            RowSeparator()
+            SwitchRow(title: l10n("LinkDownload.SourceLink"), on: data.signDownloadedMedia, id: "signDownloadedMedia")
+        }
+        TableFooter(text: l10n("LinkDownload.Info"))
         SectionGap()
         Card {
             SwitchRow(title: l10n("GeneralSettings.InfiniteRecentStickers"), on: data.infiniteRecentStickers, id: "infiniteRecentStickers")

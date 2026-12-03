@@ -434,6 +434,7 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
     
     
     var nextTransaction:TransactionHandler = TransactionHandler()
+    private var pendingSocialMediaLinks = Set<URL>()
     private var documentWarmth: DocumentCancellation?
     private var contactWarmth: DocumentCancellation?
     var agentSendBypass = false
@@ -3531,6 +3532,8 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
                                     }
                                 }
                                 let invokeSignal: Signal<Never, NoError>
+                                let outgoingLinkInput = rewrittenInput ?? presentation.effectiveInput
+                                var usesSocialMediaDownload = false
                                 if !fwdIds.isEmpty {
                                     setNextToTransaction = true
                                     
@@ -3582,12 +3585,70 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
                                         }))
                                     }
 
+                                } else if customChatContents == nil, suggest == nil,
+                                          destinationPeerId == controller.chatLocation.peerId,
+                                          destinationPeerId.namespace != Namespaces.Peer.SecretChat,
+                                          chatInteraction.presentation.sendPaidMessageStars == nil,
+                                          outgoingLinkInput.inlineMedia.isEmpty,
+                                          let link = ChatOutgoingSocialMedia.enabledLink(outgoingLinkInput.inputText),
+                                          let peer = chatInteraction.peer,
+                                          ChatOutgoingSocialMedia.hasMediaPermissions(link, peer: peer) {
+                                    guard controller.pendingSocialMediaLinks.insert(link.sourceURL).inserted else {
+                                        submission?.discard()
+                                        return
+                                    }
+                                    usesSocialMediaDownload = true
+                                    let scope = chatInteraction.captureDeferredSendAction()
+                                    let includeSource = ForkMediaPreference.signDownloadedMedia.isEnabled
+                                    let slowMode = (peer as? TelegramChannel)?.isRestrictedBySlowmode ?? false
+                                    let request = ChatOutgoingSocialMedia.download(link, context: context, slowMode: slowMode)
+                                    let progress = showModalProgress(signal: request, for: context.window) |> afterDisposed { [weak controller] in
+                                        Queue.mainQueue().async {
+                                            controller?.pendingSocialMediaLinks.remove(link.sourceURL)
+                                        }
+                                    }
+                                    invokeSignal = progress |> mapToSignal { [weak controller] resolved -> Signal<Never, NoError> in
+                                        guard let controller, scope.isAvailable, context.isCurrent, !context.isFrozen,
+                                              ChatUIHooks.shared.appIsLockedValue() != true,
+                                              chatInteraction.presentation.abilityToSend,
+                                              chatInteraction.presentation.sendPaidMessageStars == nil else {
+                                            submission?.discard()
+                                            return .complete()
+                                        }
+                                        let fallback: () -> Signal<Never, NoError> = {
+                                            chatInteraction.showToaster(NSAttributedString(string: L.linkDownload.fallback))
+                                            startSending()
+                                            return makeTextSignal(origin)
+                                        }
+                                        guard case let .ready(downloaded) = resolved, let peer = chatInteraction.peer,
+                                              ChatOutgoingSocialMedia.hasMediaPermissions(link, peer: peer),
+                                              downloaded.attachments.allSatisfy({ media in
+                                                  peer.canSendMessage(controller.mode.isThreadMode, media: media, threadData: chatInteraction.presentation.threadInfo, cachedData: chatInteraction.presentation.cachedData)
+                                              }),
+                                              downloaded.attachments.count <= 10 || (peer as? TelegramChannel)?.isRestrictedBySlowmode != true else {
+                                            return fallback()
+                                        }
+                                        let kind = downloaded.attachments.count > 1 ? AnalyticsValues.MessageKind.album : chatAnalyticsMessageKind(downloaded.attachments.first)
+                                        let observation = controller.makeMessageSendObservation(kind, analyticsContext: origin, scheduled: atDate != nil, silent: silent)
+                                        return ChatOutgoingSocialMedia.enqueue(downloaded, from: link, includeSource: includeSource, context: context, destination: destinationPeerId, reply: destinationReply, thread: destinationThreadId, replyStory: nil, silent: silent, date: atDate, repeatPeriod: repeatPeriod, sendAs: currentSendAsPeerId, effect: messageEffect)
+                                            |> deliverOnMainQueue
+                                            |> afterNext { ids in
+                                                let acceptedCount = ids.compactMap { $0 }.count
+                                                observation?.complete(expectedCount: downloaded.attachments.count, resultCount: ids.count, acceptedCount: acceptedCount)
+                                                resultGroup?.complete(index: 0, buildResult: { chatAnalyticsEnqueueResult(ids) })
+                                                if acceptedCount > 0, scope.takeIfCurrent() {
+                                                    startedSending = true
+                                                    afterSentTransition()
+                                                }
+                                            }
+                                            |> ignoreValues
+                                    }
                                 } else {
                                     startSending()
                                     invokeSignal = makeTextSignal(origin)
                                 }
 
-                                if fwdIds.isEmpty, atDate == nil, !presentation.effectiveInput.inputText.trimmed.isEmpty, presentation.botMenu?.revealed != true, controller.historyState.isDownOfHistory {
+                                if !usesSocialMediaDownload, fwdIds.isEmpty, atDate == nil, !presentation.effectiveInput.inputText.trimmed.isEmpty, presentation.botMenu?.revealed != true, controller.historyState.isDownOfHistory {
                                     controller.textSendFlight?.launch(compactSource: rewrittenInput != nil)
                                 }
 

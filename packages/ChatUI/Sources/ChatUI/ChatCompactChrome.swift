@@ -449,7 +449,7 @@ extension ChatCompactChrome {
         let verification = ChatAuthorVerification.peer(author: author, chatId: message.id.peerId, displaysAuthor: true)
         guard let boost = boostBadge(message, color: nameColor) else { return nil }
         return Layout(chat: chat, peer: peer, header: Header(author: authorText, badge: badge, badgeBox: badgeBox, verification: verification,
-                                                             status: authorStatus(author, message: message, color: nameColor), boost: boost), avatarInset: avatarInset)
+                                                             status: authorStatus(author, accountPeerId: context.peerId, message: message, color: nameColor), boost: boost), avatarInset: avatarInset)
     }
 
     static func savedPeer(_ message: Message, context: any AccountContextProtocol) -> Peer? {
@@ -617,7 +617,8 @@ extension ChatCompactChrome {
         return true
     }
 
-    static func authorStatus(_ peer: Peer, message: Message, color: NSColor) -> Header.Status? {
+    static func authorStatus(_ peer: Peer, accountPeerId: PeerId, message: Message, color: NSColor) -> Header.Status? {
+        let peer = PeerIdentityBadgePresentation.peer(peer, accountPeerId: accountPeerId)
         guard PremiumStatusControl.hasControl(peer, left: false), let chat = message.peers[message.id.peerId], chat.isGroup || chat.isSupergroup || chat.isGigagroup,
               let size = PremiumStatusControl.controlSize(peer, false, left: false) else { return nil }
         if peer.emojiStatus != nil {

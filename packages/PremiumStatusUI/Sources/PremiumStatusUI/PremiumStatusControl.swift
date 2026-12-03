@@ -525,6 +525,7 @@ public final class PremiumStatusControl : Control, PremiumStatusRenderHost {
     }
     
     public static func control(_ peer: Peer, account: Account, inlinePacksContext: InlineStickersContext?, left: Bool, isSelected: Bool, isBig: Bool = false, playTwice: Bool = false, color: NSColor? = nil, cached: PremiumStatusControl?, animated: Bool, autoupdate: Bool = true) -> PremiumStatusControl? {
+        let peer = PeerIdentityBadgePresentation.peer(peer, accountPeerId: account.peerId)
         var current: PremiumStatusControl? = nil
         if (peer.isVerified || peer.isScam || peer.isFake || peer.isPremium || peer.emojiStatus != nil) && !left || (left && peer.verificationIconFileId != nil) {
             current = cached ?? PremiumStatusControl(frame: .zero)

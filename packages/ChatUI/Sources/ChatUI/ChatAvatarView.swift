@@ -169,7 +169,13 @@ public final class ChatAvatarView : Control {
                 item?.openInfo()
             }
         }, for: .Click)
-        
+        if ChatAvatarContextMenu.canMentionByLongPress(peer, in: item.chatInteraction) {
+            self.set(handler: { [weak item] _ in
+                guard let interaction = item?.chatInteraction, ChatAvatarContextMenu.canMentionByLongPress(peer, in: interaction) else { return }
+                ChatAvatarContextMenu.mention(peer, in: interaction, preferFullName: true)
+            }, for: .LongMouseDown)
+        }
+
         self.toolTip = item.nameHide
     }
     

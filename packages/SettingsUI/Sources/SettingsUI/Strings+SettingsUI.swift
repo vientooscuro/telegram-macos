@@ -358,6 +358,7 @@ enum L {
         static var accelerateUpload: String { Localization.translate(key: "GeneralSettings.AccelerateUpload", hash: 0xc119b81de1ac365f) }
         static var advancedHeader: String { Localization.translate(key: "GeneralSettings.AdvancedHeader", hash: 0x166d8cdec96a6772) }
         static var autoPauseMediaInBackground: String { Localization.translate(key: "GeneralSettings.AutoPauseMediaInBackground", hash: 0xb485d913045a7a42) }
+        static var avatarLongPressMention: String { Localization.translate(key: "GeneralSettings.AvatarLongPressMention", hash: 0xbc2c5bc0eb326dfb) }
         static var bigEmoji: String { Localization.translate(key: "GeneralSettings.BigEmoji", hash: 0x537d4f9c37374ee8) }
         static var botAPIProfileIDs: String { Localization.translate(key: "GeneralSettings.BotAPIProfileIDs", hash: 0x8dec0e1c45a4951c) }
         static var callSettingsHeader: String { Localization.translate(key: "GeneralSettings.CallSettings.Header", hash: 0x8cdd8660c6c132cb) }
@@ -387,8 +388,10 @@ enum L {
         static var hideGiftButton: String { Localization.translate(key: "GeneralSettings.HideGiftButton", hash: 0x550cfdb58fbb9be7) }
         static var hideGreetingSticker: String { Localization.translate(key: "GeneralSettings.HideGreetingSticker", hash: 0x6141dd3c490d1643) }
         static var hidePaidReactions: String { Localization.translate(key: "GeneralSettings.HidePaidReactions", hash: 0x2ab4b4285208af23) }
+        static var hidePremiumStatuses: String { Localization.translate(key: "GeneralSettings.HidePremiumStatuses", hash: 0x94bea33e5e5c49ae) }
         static var hideRichTextEditor: String { Localization.translate(key: "GeneralSettings.HideRichTextEditor", hash: 0x23ff8bad102be3d3) }
         static var hideShareButton: String { Localization.translate(key: "GeneralSettings.HideShareButton", hash: 0xd3194a65142609eb) }
+        static var hideVerification: String { Localization.translate(key: "GeneralSettings.HideVerification", hash: 0xa95ebd5b4f2ff2f6) }
         static var hideViaBot: String { Localization.translate(key: "GeneralSettings.HideViaBot", hash: 0x2a20e7b5499a09c3) }
         static var infiniteRecentStickers: String { Localization.translate(key: "GeneralSettings.InfiniteRecentStickers", hash: 0x571ee9259d8489fe) }
         static var infiniteRecentStickersInfo: String { Localization.translate(key: "GeneralSettings.InfiniteRecentStickers.Info", hash: 0xa85fd5f3edf7fe79) }
@@ -396,6 +399,7 @@ enum L {
         static var interfaceHeader: String { Localization.translate(key: "GeneralSettings.InterfaceHeader", hash: 0xc4d9c8ae1f2da7a1) }
         static var jumpToStartInChatMenu: String { Localization.translate(key: "GeneralSettings.JumpToStartInChatMenu", hash: 0x3bc005ffe2ab65f3) }
         static var liteMode: String { Localization.translate(key: "GeneralSettings.LiteMode", hash: 0x813d985a800468e9) }
+        static var mentionAvatars: String { Localization.translate(key: "GeneralSettings.MentionAvatars", hash: 0xb7c8c53c167973d2) }
         static var messageBookmarks: String { Localization.translate(key: "GeneralSettings.MessageBookmarks", hash: 0x64f34f8ad49d1281) }
         static var parallelDownloads: String { Localization.translate(key: "GeneralSettings.ParallelDownloads", hash: 0x272c8fadce536e4e) }
         static var pinBeyondLimit: String { Localization.translate(key: "GeneralSettings.PinBeyondLimit", hash: 0xf10df6a620437fd0) }
@@ -481,6 +485,14 @@ enum L {
         static var translateMessagesChannelPremium: String { Localization.translate(key: "Language.TranslateMessages.Channel.Premium", hash: 0x47bb7526b569282b) }
         static var translateMessagesDoNotTranslate: String { Localization.translate(key: "Language.TranslateMessages.DoNotTranslate", hash: 0x6f824adae8c7d3cb) }
         static var translateMessagesHeader: String { Localization.translate(key: "Language.TranslateMessages.Header", hash: 0x60cda7cab7f6817c) }
+    }
+
+    enum linkDownload {
+        static var info: String { Localization.translate(key: "LinkDownload.Info", hash: 0x52fd02cb77fe044c) }
+        static var instagram: String { Localization.translate(key: "LinkDownload.Instagram", hash: 0x51a4cfa78d408c33) }
+        static var sourceLink: String { Localization.translate(key: "LinkDownload.SourceLink", hash: 0x695f374aeda12141) }
+        static var tikTok: String { Localization.translate(key: "LinkDownload.TikTok", hash: 0x9fc8f4950546216e) }
+        static var youTube: String { Localization.translate(key: "LinkDownload.YouTube", hash: 0xa63685ff1c000538) }
     }
 
     enum liteMode {
