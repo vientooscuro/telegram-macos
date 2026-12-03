@@ -136,6 +136,7 @@ enum DeletedCatalogLoomLibrary {
                                     let identifier = String(entry.peer)
                                     let title = entry.latest.authorName.isEmpty ? L.chat.deletedCatalogUnavailable + " " + identifier : entry.latest.authorName
                                     guard entry.matchesSearch || title.localizedCaseInsensitiveContains(query.trimmingCharacters(in: .whitespacesAndNewlines)) || identifier.localizedCaseInsensitiveContains(query.trimmingCharacters(in: .whitespacesAndNewlines)) else { continue }
+                                    self.visiblePeers.insert(id)
                                     self.peers.insert(id)
                                     rows.append(.record(["id": .string(identifier), "title": .string(title), "count": .string(String(entry.count)), "preview": .string(entry.latest.text), "available": .bool(true)]))
                                     continue
