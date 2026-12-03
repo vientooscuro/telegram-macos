@@ -131,6 +131,8 @@ enum DeletedArchiveLoomLibrary {
 
     struct Pagination {
         private(set) var messages: [DocumentRelayArchiveMessage] = []
+        private(set) var hasIncompleteMetadata = false
+        private(set) var hasUnsupportedMedia = false
         private(set) var nextOffset: Int?
         private(set) var nextCursor: DocumentRelayArchiveCursor?
         private(set) var usesKeyset: Bool?
@@ -148,6 +150,8 @@ enum DeletedArchiveLoomLibrary {
         }
 
         mutating func append(_ page: DocumentRelayArchivePage) {
+            hasIncompleteMetadata = hasIncompleteMetadata || page.messages.contains { $0.metadata?.incomplete == true }
+            hasUnsupportedMedia = hasUnsupportedMedia || page.messages.contains { $0.mediaUnsupported }
             for message in page.messages where messages.count < 200 && seen.insert(message.messageId).inserted {
                 messages.append(message)
             }
@@ -288,7 +292,7 @@ enum DeletedArchiveLoomLibrary {
     private final class Session {
         private let context: any AccountContextProtocol
         private let peerId: PeerId
-        private let state = ValuePromise<Value>(.record(["status": .string("blocked"), "rows": .list([]), "more": .bool(false), "remote": .bool(false), "scanned": .string("0"), "found": .string("0")]), ignoreRepeated: true)
+        private let state = ValuePromise<Value>(.record(["status": .string("blocked"), "metadataIncomplete": .bool(false), "unsupportedMedia": .bool(false), "rows": .list([]), "more": .bool(false), "remote": .bool(false), "scanned": .string("0"), "found": .string("0")]), ignoreRepeated: true)
         private let accessDisposable = MetaDisposable()
         private let historyImport = MetaDisposable()
         private let localHistoryImport = MetaDisposable()
@@ -581,7 +585,7 @@ enum DeletedArchiveLoomLibrary {
             requestId = id
             publish(status: "loading")
             let client = DeletedArchiveRelayClient(origin: configuration.origin)
-            request = client.fetchPage(token: configuration.token, accountId: accountId, peer: peer, limit: 200, offset: offset, useKeyset: pagination.usesKeyset ?? true, cursor: pagination.nextCursor) { [weak self] result in
+            request = client.fetchPage(token: configuration.token, accountId: accountId, peer: peer, limit: 32, offset: offset, useKeyset: pagination.usesKeyset ?? true, cursor: pagination.nextCursor, allowShortPages: true) { [weak self] result in
                 guard let self, requestId == id, let request else { return }
                 guard self.peer != nil, DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId) else {
                     clear()
@@ -622,6 +626,11 @@ enum DeletedArchiveLoomLibrary {
                     mediaQueue.cancel()
                     resetPagination()
                     publish(status: "setup")
+                case .failure(.serverStatus(413)):
+                    run.cancel()
+                    automatic.finished()
+                    finishAutomatic()
+                    publish(status: "oversized")
                 case .failure(.serverStatus(409)):
                     run.cancel()
                     automatic.finished()
@@ -767,7 +776,7 @@ enum DeletedArchiveLoomLibrary {
                     "text": .string(message.text.isEmpty && message.media != nil ? L.voiceOver.chatFile : message.text),
                 ])
             }
-            state.set(.record(["status": .string(status), "localFailed": .bool(localFailed), "rows": .list(localRows + remoteRows), "more": .bool(pagination.hasMore), "remote": .bool(peer != nil), "scanned": .string(String(scanned)), "found": .string(String(found))]))
+            state.set(.record(["status": .string(status), "localFailed": .bool(localFailed), "metadataIncomplete": .bool(pagination.hasIncompleteMetadata), "unsupportedMedia": .bool(pagination.hasUnsupportedMedia), "rows": .list(localRows + remoteRows), "more": .bool(pagination.hasMore), "remote": .bool(peer != nil), "scanned": .string(String(scanned)), "found": .string(String(found))]))
             releaseIfIdle()
         }
 

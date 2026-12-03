@@ -320,10 +320,13 @@ enum L {
         static var deletedArchiveFailed: String { Localization.translate(key: "Chat.DeletedArchive.Failed", hash: 0x18062ad5ba1e159e) }
         static var deletedArchiveLoad: String { Localization.translate(key: "Chat.DeletedArchive.Load", hash: 0x65a9f436e04c79d2) }
         static var deletedArchiveLoadMore: String { Localization.translate(key: "Chat.DeletedArchive.LoadMore", hash: 0x8e91b67b0acd564f) }
+        static var deletedArchiveMetadataIncomplete: String { Localization.translate(key: "Chat.DeletedArchive.MetadataIncomplete", hash: 0xe81921fc48429725) }
+        static var deletedArchiveOversized: String { Localization.translate(key: "Chat.DeletedArchive.Oversized", hash: 0x7c6fe7dea64371dc) }
         static func deletedArchiveProgress(_ p1: String, _ p2: String) -> String { Localization.translate(key: "Chat.DeletedArchive.Progress", hash: 0x39ed3689afe33b01, [p1, p2]) }
         static var deletedArchiveSetupRequired: String { Localization.translate(key: "Chat.DeletedArchive.SetupRequired", hash: 0x798529e7f9f23b7a) }
         static var deletedArchiveTitle: String { Localization.translate(key: "Chat.DeletedArchive.Title", hash: 0xc68b4ea39298c4a0) }
         static var deletedArchiveUnauthorized: String { Localization.translate(key: "Chat.DeletedArchive.Unauthorized", hash: 0x230a457655c169b6) }
+        static var deletedArchiveUnsupportedMedia: String { Localization.translate(key: "Chat.DeletedArchive.UnsupportedMedia", hash: 0xb451f6ae424d7568) }
         static var deletedArchiveUnavailable: String { Localization.translate(key: "Chat.DeletedArchive.Unavailable", hash: 0x643aa71de24e5ebe) }
         static var disableAdTooltip: String { Localization.translate(key: "Chat.DisableAd.Tooltip", hash: 0x8a1d62821e909cf4) }
         static var discussionMessageDeleted: String { Localization.translate(key: "Chat.Discussion.MessageDeleted", hash: 0xc222e2537a4b3614) }

@@ -47,20 +47,20 @@ enum DeletedArchiveHistoryImport {
                         transaction.updateMessage(id) { current in
                             guard isAllowed(), archived(current), hasPlaceholder(current) else { return .skip }
                             return .update(StoreMessage(id: current.id, customStableId: nil, globallyUniqueId: current.globallyUniqueId,
-                                groupingKey: current.groupingKey, threadId: current.threadId, timestamp: current.timestamp,
+                                groupingKey: current.groupingKey ?? message.metadata?.groupedId, threadId: current.threadId ?? message.metadata?.threadId, timestamp: current.timestamp,
                                 flags: StoreMessageFlags(current.flags), tags: current.tags, globalTags: current.globalTags,
-                                localTags: current.localTags, forwardInfo: current.forwardInfo.map(StoreMessageForwardInfo.init),
-                                authorId: current.author?.id, text: message.text, attributes: withoutPlaceholder(current, replacingWithServerText: true), media: current.media))
+                                localTags: current.localTags, forwardInfo: current.forwardInfo.map(StoreMessageForwardInfo.init) ?? metadataForward(message.metadata),
+                                authorId: current.author?.id, text: message.text, attributes: metadataAttributes(message.metadata, peerId: peerId, preserving: withoutPlaceholder(current, replacingWithServerText: true)), media: current.media))
                         }
                     }
                     return nil
                 }
                 let author = senderPeerId(message.senderId) ?? (message.outgoing ? accountPeerId : nil)
                 let placeholder = message.text.isEmpty
-                return StoreMessage(id: id, customStableId: nil, globallyUniqueId: nil, groupingKey: nil, threadId: nil,
+                return StoreMessage(id: id, customStableId: nil, globallyUniqueId: nil, groupingKey: message.metadata?.groupedId, threadId: message.metadata?.threadId,
                                     timestamp: message.date, flags: message.outgoing ? [] : [.Incoming], tags: [], globalTags: [],
-                                    localTags: [], forwardInfo: nil, authorId: author, text: placeholder ? placeholderText : message.text,
-                                    attributes: [DeletedMessageAttribute(date: restoredAt, isSafeForMacHistory: true, isArchivePlaceholder: placeholder)], media: [])
+                                    localTags: [], forwardInfo: metadataForward(message.metadata), authorId: author, text: placeholder ? placeholderText : message.text,
+                                    attributes: metadataAttributes(message.metadata, peerId: peerId, preserving: [DeletedMessageAttribute(date: restoredAt, isSafeForMacHistory: true, isArchivePlaceholder: placeholder)]), media: [])
             }
 
             guard isAllowed() else { return nil }
@@ -106,21 +106,21 @@ enum DeletedArchiveHistoryImport {
                     let placeholder = hasPlaceholder(current)
                     changed = true
                     return .update(StoreMessage(id: current.id, customStableId: nil, globallyUniqueId: current.globallyUniqueId,
-                        groupingKey: current.groupingKey, threadId: current.threadId, timestamp: current.timestamp,
+                        groupingKey: current.groupingKey ?? (placeholder ? message.metadata?.groupedId : nil), threadId: current.threadId ?? (placeholder ? message.metadata?.threadId : nil), timestamp: current.timestamp,
                         flags: StoreMessageFlags(current.flags), tags: current.tags, globalTags: current.globalTags, localTags: current.localTags,
-                        forwardInfo: current.forwardInfo.map(StoreMessageForwardInfo.init), authorId: current.author?.id,
+                        forwardInfo: current.forwardInfo.map(StoreMessageForwardInfo.init) ?? (placeholder ? metadataForward(message.metadata) : nil), authorId: current.author?.id,
                         text: placeholder ? message.text : current.text,
-                        attributes: withServerMediaProvenance(withoutPlaceholder(current, replacingWithServerText: placeholder && !message.text.isEmpty), descriptor: descriptor), media: [media]))
+                        attributes: withServerMediaProvenance(placeholder ? metadataAttributes(message.metadata, peerId: peerId, preserving: withoutPlaceholder(current, replacingWithServerText: !message.text.isEmpty)) : withoutPlaceholder(current), descriptor: descriptor), media: [media]))
                 }
                 return changed
             }
             guard isAllowed() else { return false }
             let author = senderPeerId(message.senderId) ?? (message.outgoing ? accountPeerId : nil)
             let restoredAt = Int32(clamping: Int64(Date().timeIntervalSince1970))
-            let item = StoreMessage(id: id, customStableId: nil, globallyUniqueId: nil, groupingKey: nil, threadId: nil,
+            let item = StoreMessage(id: id, customStableId: nil, globallyUniqueId: nil, groupingKey: message.metadata?.groupedId, threadId: message.metadata?.threadId,
                 timestamp: message.date, flags: message.outgoing ? [] : [.Incoming], tags: [], globalTags: [], localTags: [],
-                forwardInfo: nil, authorId: author, text: message.text,
-                attributes: withServerMediaProvenance([DeletedMessageAttribute(date: restoredAt, isSafeForMacHistory: true)], descriptor: descriptor), media: [media])
+                forwardInfo: metadataForward(message.metadata), authorId: author, text: message.text,
+                attributes: withServerMediaProvenance(metadataAttributes(message.metadata, peerId: peerId, preserving: [DeletedMessageAttribute(date: restoredAt, isSafeForMacHistory: true)]), descriptor: descriptor), media: [media])
             guard isAllowed() else { return false }
             _ = transaction.addMessages([item], location: .Random)
             return true
@@ -198,6 +198,68 @@ enum DeletedArchiveHistoryImport {
               let peer = transaction.getPeer(peerId) else { return false }
         return DeletedArchiveLoomLibrary.archivePeer(peer: peer, cachedData: transaction.getPeerCachedData(peerId: peerId),
                                                     accountPeerId: accountPeerId, contentSettings: contentSettings) != nil
+    }
+
+    private static func metadataPeer(_ peer: DocumentRelayArchiveMetadata.Peer?) -> PeerId? {
+        guard let peer else { return nil }
+        let namespace: PeerId.Namespace
+        switch peer.kind {
+        case "user": namespace = Namespaces.Peer.CloudUser
+        case "group": namespace = Namespaces.Peer.CloudGroup
+        case "channel": namespace = Namespaces.Peer.CloudChannel
+        default: return nil
+        }
+        return PeerId(namespace: namespace, id: ._internalFromInt64Value(peer.id))
+    }
+
+    private static func metadataForward(_ metadata: DocumentRelayArchiveMetadata?) -> StoreMessageForwardInfo? {
+        guard let forward = metadata?.forward else { return nil }
+        let source = metadataPeer(forward.sourcePeer)
+        let sourceMessageId = source.flatMap { peer in forward.sourceMessageId.map { MessageId(peerId: peer, namespace: Namespaces.Message.Cloud, id: $0) } }
+        let author = metadataPeer(forward.authorPeer) ?? source
+        guard author != nil || forward.signature != nil else { return nil }
+        return StoreMessageForwardInfo(authorId: author, sourceId: source,
+                                       sourceMessageId: sourceMessageId, date: forward.date,
+                                       authorSignature: forward.signature, psaType: nil, flags: [])
+    }
+
+    private static func metadataAttributes(_ metadata: DocumentRelayArchiveMetadata?, peerId: PeerId, preserving attributes: [MessageAttribute]) -> [MessageAttribute] {
+        guard let metadata else { return attributes }
+        var result = attributes
+        if let reply = metadata.replyToMessageId {
+            result.removeAll { $0 is ReplyMessageAttribute }
+            result.append(ReplyMessageAttribute(messageId: MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: reply), threadMessageId: nil, quote: nil, isQuote: false, innerSubject: nil))
+        }
+        let entities: [MessageTextEntity] = (metadata.entities ?? []).compactMap { entity in
+            let type: MessageTextEntityType
+            switch entity.type {
+            case "mention": type = .Mention
+            case "hashtag": type = .Hashtag
+            case "bot_command": type = .BotCommand
+            case "url": type = .Url
+            case "email": type = .Email
+            case "phone": type = .PhoneNumber
+            case "bank_card": type = .BankCard
+            case "bold": type = .Bold
+            case "italic": type = .Italic
+            case "underline": type = .Underline
+            case "strikethrough": type = .Strikethrough
+            case "code": type = .Code
+            case "pre": type = .Pre(language: entity.language)
+            case "text_url": guard let url = entity.url else { return nil }; type = .TextUrl(url: url)
+            case "mention_name": guard let user = entity.userId else { return nil }; type = .TextMention(peerId: PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(user)))
+            case "spoiler": type = .Spoiler
+            case "custom_emoji": guard let file = entity.documentId else { return nil }; type = .CustomEmoji(stickerPack: nil, fileId: file)
+            case "blockquote": type = .BlockQuote(isCollapsed: entity.collapsed ?? false)
+            default: return nil
+            }
+            return MessageTextEntity(range: entity.offset ..< entity.offset + entity.length, type: type)
+        }
+        if !entities.isEmpty {
+            result.removeAll { $0 is TextEntitiesMessageAttribute }
+            result.append(TextEntitiesMessageAttribute(entities: entities))
+        }
+        return result
     }
 
     private static func senderPeerId(_ value: Int64?) -> PeerId? {

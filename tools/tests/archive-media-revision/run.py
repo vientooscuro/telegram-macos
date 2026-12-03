@@ -14,6 +14,6 @@ with tempfile.TemporaryDirectory(prefix='archive-keyset-') as directory:
     pagination = source[source.index('    struct Pagination {'):source.index('    struct Snapshot {')]
     (path / 'Pagination.swift').write_text('import Foundation\nenum DeletedArchiveLoomLibrary {\n    static func needsCursorReset(previous: Data?, current: Data) -> Bool { previous != nil && previous != current }\n' + pagination + '}\n')
     subprocess.run(['swiftc', str(path / 'TextWire.swift'), str(wire / 'DocumentRelayArchiveMedia.swift'),
-        str(wire / 'DocumentRelayArchiveWire.swift'), str(wire / 'DocumentRelayArchiveRequest.swift'), str(path / 'Parser.swift'), str(path / 'Pagination.swift'),
+        str(wire / 'DocumentRelayArchiveMetadata.swift'), str(wire / 'DocumentRelayArchiveWire.swift'), str(wire / 'DocumentRelayArchiveRequest.swift'), str(path / 'Parser.swift'), str(path / 'Pagination.swift'),
         str(pathlib.Path(__file__).parent / 'main.swift'), '-o', str(path / 'test')], check=True)
     subprocess.run([str(path / 'test')], check=True)

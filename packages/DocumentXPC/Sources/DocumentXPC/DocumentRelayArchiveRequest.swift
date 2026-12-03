@@ -19,7 +19,7 @@ public enum DocumentRelayArchivePeer: Equatable {
 }
 
 enum DocumentRelayArchiveRequest {
-    static func make(origin: URL, token: String, accountId: Int64, peer: DocumentRelayArchivePeer, limit: Int, offset: Int, useKeyset: Bool = false, cursor: DocumentRelayArchiveCursor? = nil) -> URLRequest? {
+    static func make(origin: URL, token: String, accountId: Int64, peer: DocumentRelayArchivePeer, limit: Int, offset: Int, useKeyset: Bool = false, cursor: DocumentRelayArchiveCursor? = nil, allowShortPages: Bool = false) -> URLRequest? {
         guard accountId > 0, let peerId = peer.markedId,
               (1 ... DocumentRelayArchiveWire.maximumMessages).contains(limit),
               (0 ... DocumentRelayArchiveWire.maximumOffset - limit).contains(offset),
@@ -33,6 +33,7 @@ enum DocumentRelayArchiveRequest {
             URLQueryItem(name: "deleted_only", value: "1"),
             URLQueryItem(name: "media_revisions", value: "1"),
         ]
+        if allowShortPages { query.append(URLQueryItem(name: "short_page", value: "1")) }
         if useKeyset {
             query.append(URLQueryItem(name: "paging", value: "keyset"))
             if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor.token)) }

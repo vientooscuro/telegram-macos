@@ -10,8 +10,10 @@ enum DocumentRelayArchiveParser {
             let date: String
             let outgoing: Bool
             let media: DocumentRelayArchiveMedia?
+            let mediaUnsupported: Bool
+            let metadata: DocumentRelayArchiveMetadata?
 
-            private enum CodingKeys: String, CodingKey { case messageId, text, senderId, date, outgoing, media }
+            private enum CodingKeys: String, CodingKey { case messageId, text, senderId, date, outgoing, media, metadata }
 
             init(from decoder: Decoder) throws {
                 let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -22,6 +24,10 @@ enum DocumentRelayArchiveParser {
                 outgoing = try fields.decode(Bool.self, forKey: .outgoing)
                 let candidate = try? fields.decode(DocumentRelayArchiveMedia.self, forKey: .media)
                 media = candidate?.isValid == true ? candidate : nil
+                mediaUnsupported = fields.contains(.media) && (try? fields.decodeNil(forKey: .media)) == false && media == nil
+                let candidateMetadata = try? fields.decode(DocumentRelayArchiveMetadata.self, forKey: .metadata)
+                let metadataPresent = fields.contains(.metadata) && (try? fields.decodeNil(forKey: .metadata)) == false
+                metadata = candidateMetadata?.isValid(for: text) == true ? candidateMetadata : (metadataPresent ? .incompletePlaceholder : nil)
             }
         }
 
@@ -86,7 +92,7 @@ enum DocumentRelayArchiveParser {
             guard message.date.utf8.count <= 64,
                   let timestamp = (fractional.date(from: message.date) ?? iso.date(from: message.date))?.timeIntervalSince1970,
                   let date = Int32(exactly: timestamp.rounded(.towardZero)) else { return nil }
-            messages.append(.init(messageId: message.messageId, text: message.text, senderId: message.senderId, date: date, outgoing: message.outgoing, media: message.media))
+            messages.append(.init(messageId: message.messageId, text: message.text, senderId: message.senderId, date: date, outgoing: message.outgoing, media: message.media, mediaUnsupported: message.mediaUnsupported, metadata: message.metadata))
         }
         return DocumentRelayArchiveWire.encode(.init(messages: messages, hasMore: page.hasMore, nextOffset: page.nextOffset, paginationVersion: page.paginationVersion, nextCursor: cursor, scannedCount: page.scannedCount))
     }

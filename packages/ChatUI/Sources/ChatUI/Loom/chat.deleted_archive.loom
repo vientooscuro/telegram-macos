@@ -7,12 +7,13 @@ meta analytics = "chat.deleted_archive"
 
 import deletedArchive
 
-state data = ["status": "blocked", "localFailed": false, "rows": [], "more": false, "remote": false, "scanned": "0", "found": "0"] from deletedArchive.state()
+state data = ["status": "blocked", "localFailed": false, "metadataIncomplete": false, "unsupportedMedia": false, "rows": [], "more": false, "remote": false, "scanned": "0", "found": "0"] from deletedArchive.state()
 
 func statusText() = data.status == "blocked" ? l10n("Chat.DeletedArchive.Unavailable") :
     data.status == "setup" ? l10n("Chat.DeletedArchive.SetupRequired") :
     data.status == "unauthorized" ? l10n("Chat.DeletedArchive.Unauthorized") :
     data.status == "failed" ? l10n("Chat.DeletedArchive.Failed") :
+    data.status == "oversized" ? l10n("Chat.DeletedArchive.Oversized") :
     data.status == "loaded" && count(data.rows) == 0 ? l10n("Chat.DeletedArchive.Empty") : ""
 
 on open(id) {
@@ -53,6 +54,12 @@ Screen {
                     RowTitle(l10n("Chat.DeletedArchive.Load"), color: "accent")
                 }
             }
+        }
+        if data.metadataIncomplete {
+            Footer(l10n("Chat.DeletedArchive.MetadataIncomplete"))
+        }
+        if data.unsupportedMedia {
+            Footer(l10n("Chat.DeletedArchive.UnsupportedMedia"))
         }
         if count(data.rows) > 0 {
             SectionGap()
