@@ -44,6 +44,7 @@ public final class ForumSidebarRows<Context: AccountContextProtocol>: ForumSideb
     private let searchLoading = MetaDisposable()
     private let topicIcons = MetaDisposable()
     private let inputActivities = MetaDisposable()
+    private let mentionPreferences = MetaDisposable()
     private var activities: [PeerActivitySpace: [PeerListState.InputActivities.Activity]] = [:]
     private var content: (items: [EngineChatList.Item], selectedThreadId: Int64?, kind: ChatSidebarKind, parentPeer: EngineRenderedPeer)?
 
@@ -91,6 +92,10 @@ public final class ForumSidebarRows<Context: AccountContextProtocol>: ForumSideb
                 }
             }
         }
+        mentionPreferences.set((ForkExtrasHotFlags.changes |> map { $0.removePings } |> distinctUntilChanged |> deliverOnMainQueue).start(next: { [weak self] _ in
+            guard let self, let content = self.content else { return }
+            self.update(items: content.items, selectedThreadId: content.selectedThreadId, kind: content.kind, parentPeer: content.parentPeer)
+        }))
         inputActivities.set((context.account.allPeerInputActivities() |> mapToSignal { values in
             context.account.postbox.transaction { transaction -> [PeerActivitySpace: [PeerListState.InputActivities.Activity]] in
                 values.mapValues { entries in
@@ -132,6 +137,7 @@ public final class ForumSidebarRows<Context: AccountContextProtocol>: ForumSideb
         searchLoading.dispose()
         topicIcons.dispose()
         inputActivities.dispose()
+        mentionPreferences.dispose()
     }
 
     public func selectSearchResult() {
@@ -336,7 +342,7 @@ public final class ForumSidebarRows<Context: AccountContextProtocol>: ForumSideb
             activities: activities[space] ?? [],
             isMuted: item.isMuted,
             hasFailed: item.hasFailed,
-            hasUnreadMentions: item.hasUnseenMentions,
+            hasUnreadMentions: item.hasUnseenMentions && !ForkExtrasHotFlags.current.removePings,
             hasUnreadReactions: item.hasUnseenReactions,
             hasUnreadVotes: item.hasUnseenPollVotes,
             story: item.storyStats,

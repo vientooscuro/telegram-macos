@@ -25,7 +25,21 @@ public func phoneCall(context: any AccountContextProtocol, peerId:PeerId, ignore
 }
 
 public func phoneCall(account: Account, sharedContext: any SharedAccountContextProtocol, window: Window?, peerId:PeerId, ignoreSame:Bool = false, isVideo: Bool = false) -> Signal<PCallResult, NoError> {
-    
+    return gateCallRequest(isEnabled: ForkChatDiagnosticPreference.confirmBeforeCall.isEnabled, confirm: {
+        guard let alertWindow = window ?? CallsCoreHooks.shared.activeWindow() else { return .single(false) }
+        return account.postbox.transaction { $0.getPeer(peerId) }
+        |> deliverOnMainQueue
+        |> mapToSignal { peer -> Signal<Bool, NoError> in
+            guard let peer else { return .single(false) }
+            return verifyAlertSignal(for: alertWindow, information: L.call.confirmStart(peer.displayTitle), ok: L.modal.yes, cancel: L.modal.cancel)
+            |> map { $0 == .basic }
+        }
+    }, request: {
+        performPhoneCall(account: account, sharedContext: sharedContext, window: window, peerId: peerId, ignoreSame: ignoreSame, isVideo: isVideo)
+    })
+}
+
+private func performPhoneCall(account: Account, sharedContext: any SharedAccountContextProtocol, window: Window?, peerId: PeerId, ignoreSame: Bool, isVideo: Bool) -> Signal<PCallResult, NoError> {
     let alertWindow = window ?? CallsCoreHooks.shared.activeWindow()
     
     let signal: Signal<(Bool, Bool?), NoError>

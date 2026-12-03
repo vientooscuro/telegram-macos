@@ -490,8 +490,6 @@ extension ChatHistoryRowActions {
 
                 if isTags {
                     accessToAll = true
-                } else if peer.isChannel {
-                   accessToAll = false
                 } else if let peerAllowed = peerAllowed {
                     switch peerAllowed {
                     case .all:
@@ -500,7 +498,7 @@ extension ChatHistoryRowActions {
                         accessToAll = false
                     }
                 } else {
-                    accessToAll = true
+                    accessToAll = !peer.isChannel
                 }
                 
                 if !accessToAll {
@@ -543,6 +541,7 @@ extension ChatHistoryRowActions {
                                 return nil
                             }
                         case let .custom(file):
+                            guard ForkExtrasHotFlags.useRecentEmojiInReactions else { return nil }
                             let fileId = file.fileId.id
                             return .custom(value: .custom(fileId), fileId: fileId, file._parse(), isSelected: isSelected(.custom(fileId)))
                         case .stars:

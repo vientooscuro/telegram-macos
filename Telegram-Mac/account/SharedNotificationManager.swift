@@ -804,13 +804,15 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
                             continue
                         }
                         let presentation = presentations[source.key(for: message)] ?? NotificationPresentation(muted: false, sound: .default, showPreview: true, hideSender: false)
+                        let isGroupOrChannel = message.id.peerId.namespace == Namespaces.Peer.CloudGroup || message.id.peerId.namespace == Namespaces.Peer.CloudChannel
+                        let mentionBypassesMute = MentionPingPolicy.bypassesMute(hasMention: message.consumableMention != nil, isGroupOrChannel: isGroupOrChannel, isReaction: source.isReaction, removePings: ForkExtrasHotFlags.current.removePings)
                         if presentation.muted {
-                            if message.consumableMention == nil {
+                            if !mentionBypassesMute {
                                 continue
                             }
                         }
                         if let thread = source.threadData, thread.notificationSettings.isMuted {
-                            if message.consumableMention == nil {
+                            if !mentionBypassesMute {
                                 continue
                             }
                         }

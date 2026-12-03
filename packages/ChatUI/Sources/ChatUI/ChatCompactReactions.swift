@@ -41,7 +41,7 @@ enum ChatCompactReactions {
     static func layout(_ message: Message, entry: ChatHistoryEntry, interaction chatInteraction: ChatInteraction, presentation: TelegramPresentationTheme,
                        isIncoming: Bool, isList: Bool, isOutOfBounds: Bool = false, stateOverlayTextColor: NSColor? = nil, canApply: @escaping () -> Bool) -> ChatReactionsLayout? {
         let context = chatInteraction.interactionContext
-        guard !message.isScheduledMessage,
+        guard !ForkExtrasHotFlags.hideReactionsBar, !message.isScheduledMessage,
               !chatInteraction.isLogInteraction, !entry.isFakeMessage, !chatInteraction.isPeerSavedMessages,
               let reactions = message.effectiveReactions(context.peerId, isTags: context.peerId == chatInteraction.peerId),
               !reactions.reactions.isEmpty, let available = context.reactions.available else { return nil }

@@ -36,8 +36,11 @@ public enum ForkMediaPreference: String, CaseIterable {
         ForkKeepStickerCacheSettings.enabled = Self.keepStickerCache.isEnabled
         ForkKeepBannedChatsSettings.enabled = ForkChatDiagnosticPreference.keepBannedChats.isEnabled
         var state = ForkExtrasHotFlags.current
+        state.removePings = ForkChatDiagnosticPreference.removePings.isEnabled
         state.pollResultsBeforeVoting = ForkChatDiagnosticPreference.pollResultsBeforeVoting.isEnabled
         state.hidePaidReactions = ForkChatDiagnosticPreference.hidePaidReactions.isEnabled
+        state.hideReactionsBar = ForkChatDiagnosticPreference.hideReactionsBar.isEnabled
+        state.useRecentEmojiInReactions = ForkChatDiagnosticPreference.useRecentEmojiInReactions.isEnabled
         state.hidePremiumStatuses = ForkChatDiagnosticPreference.hidePremiumStatuses.isEnabled
         state.hideVerification = ForkChatDiagnosticPreference.hideVerification.isEnabled
         state.parallelDownloads = Self.parallelDownloads.isEnabled

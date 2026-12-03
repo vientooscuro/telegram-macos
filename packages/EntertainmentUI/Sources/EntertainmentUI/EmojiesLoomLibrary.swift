@@ -2065,6 +2065,7 @@ final class EmojiesLoomSession {
         let themeTag = "\(state.themeRevision):\(theme.colors.isDark ? "d" : "l")"
         let isPremium = forkEffectiveIsPremium(accountIsPremium: state.peer?.peer.isPremium == true) || ignorePremium
         let userIsPremium = forkEffectiveIsPremium(accountIsPremium: context.isPremium)
+        let suppressCustomReactionEmoji = (mode == .reactions || mode == .quickReaction) && !ForkExtrasHotFlags.useRecentEmojiInReactions
 
         itemLookup.removeAll(keepingCapacity: true)
         itemColors.removeAll(keepingCapacity: true)
@@ -2132,7 +2133,7 @@ final class EmojiesLoomSession {
         let isTopicTab = mode == .forumTopic || mode == .backgroundIcon
         var installedTabs: [Value] = []
         var featuredTabs: [Value] = []
-        for section in state.sections {
+        for section in suppressCustomReactionEmoji ? [] : state.sections {
             let packId = String(section.info.id.id)
             packLookup[packId] = section
             let isPackPremium = (section.hasPremium ?? section.items.contains(where: { $0.isPremium })) && mode != .channelReactions && !ignorePremium
@@ -2262,7 +2263,7 @@ final class EmojiesLoomSession {
                         animatedEmoji.append(EmojiesItem(file: file))
                     }
                 }
-                if !animatedEmoji.isEmpty {
+                if !suppressCustomReactionEmoji && !animatedEmoji.isEmpty {
                     if mode == .emoji || mode == .stories {
                         appendRow(.record(["id": .string("search_ae_stick"), "kind": .string("stickyHeader"), "title": .string(L.emoji.searchAnimatedEmoji), "clearable": .bool(false)]), id: "search_ae_stick", tabId: "recent", segmentId: 0, height: 30)
                     }
@@ -2379,7 +2380,7 @@ final class EmojiesLoomSession {
             }
         }
 
-        let displayedSections = panelEmojiDisplayedSections(isSearching: state.search != nil, isMessageEffects: mode == .messageEffects, browsing: state.sections, matching: state.searchSections)
+        let displayedSections = suppressCustomReactionEmoji ? [] : panelEmojiDisplayedSections(isSearching: state.search != nil, isMessageEffects: mode == .messageEffects, browsing: state.sections, matching: state.searchSections)
         var placeholders: [Value] = []
         var freshPackBlocks: [String: PackBlockEntry] = [:]
         for (i, section) in displayedSections.enumerated() {
@@ -2559,15 +2560,21 @@ final class EmojiesLoomSession {
 
     private func buildReactionBuckets(state: Snapshot) -> (popular: [StickerPackItem], recent: [StickerPackItem], containsCustom: Bool) {
         let perline = 8
+        let suppressCustom = (mode == .reactions || mode == .quickReaction) && !ForkExtrasHotFlags.useRecentEmojiInReactions
         let top = state.topReactionsItems.filter { value in
+            if suppressCustom, case .custom = value.content { return false }
             if forkEffectiveIsPremium(accountIsPremium: context.isPremium) || ignorePremium || mode == .defaultTags {
                 return true
             }
             return !value.content.reaction.emojiString.isEmpty
         }
         let popular = Array(top.prefix(perline * 2))
-        var recent = state.recentReactionsItems
+        var recent = state.recentReactionsItems.filter { value in
+            if suppressCustom, case .custom = value.content { return false }
+            return true
+        }
         for item in state.topReactionsItems {
+            if suppressCustom, case .custom = item.content { continue }
             let inRecent = recent.contains(where: { $0.id.id == item.id.id })
             let inPopular = popular.contains(where: { $0.id.id == item.id.id })
             if !inRecent && !inPopular {

@@ -778,7 +778,7 @@ enum ChatListLoomRows {
         let state = closed ? "" : outgoingState(item: item, message: message, draft: draft, peer: peer, threadData: thread?.data, context: context)
 
         let hasGram = chatListHasUnreadIncomingGramTransfer(rawMessages, readState: item.readCounters, accountPeerId: context.peerId)
-        let mention = item.hasUnseenMentions && !hasGram
+        let mention = item.hasUnseenMentions && !ForkExtrasHotFlags.current.removePings && !hasGram
         let reaction = item.hasUnseenReactions && !hasGram
         let poll = item.hasUnseenPollVotes && !hasGram
         let badge = badgeText(item, messages: rawMessages, context: context)
@@ -1054,7 +1054,7 @@ enum ChatListLoomRows {
             "title": .string(""), "titleColor": .string("text"), "secret": .bool(false), "mark": .string(""), "status": .string(""), "statusWidth": .int(16),
             "muted": .bool(item.isMuted), "pinned": .bool(entry.index.pinningIndex != nil), "date": .string(item.draft == nil ? date : ""), "state": .string(outgoingState(item: item, message: message, draft: item.draft, peer: nil, threadData: nil, context: context)),
             "sender": .spans(.empty), "text": spans(text, base: theme.colors.grayText), "typing": .string(""), "badge": .string(badge), "badgeWidth": .double(Double(legacyBadgeWidth(badge))),
-            "badgeMuted": .bool(item.isMuted || (item.readCounters?.isMuted ?? false)), "mention": .bool(item.hasUnseenMentions), "gram": .bool(false),
+            "badgeMuted": .bool(item.isMuted || (item.readCounters?.isMuted ?? false)), "mention": .bool(item.hasUnseenMentions && !ForkExtrasHotFlags.current.removePings), "gram": .bool(false),
             "reaction": .bool(item.hasUnseenReactions), "poll": .bool(false), "assistant": .bool(false), "archived": .bool(groupId != .root), "call": .bool(false),
             "live": .bool(false), "monoforum": .null, "liveTop": .double(0), "star": .bool(false), "community": .bool(false), "timer": .string(""),
             "offline": .bool(false), "online": .bool(false), "compact": .bool(context.layout == .minimisize || hideContent), "ring": .string(""), "miniApp": .bool(false), "tags": .list([]),
@@ -1185,7 +1185,7 @@ enum ChatListLoomRows {
 
     static func badgeText(_ item: EngineChatList.Item, messages: [Message], context: any AccountContextProtocol) -> String {
         let hasGram = chatListHasUnreadIncomingGramTransfer(messages, readState: item.readCounters, accountPeerId: context.peerId)
-        let mention = item.hasUnseenMentions && !hasGram
+        let mention = item.hasUnseenMentions && !ForkExtrasHotFlags.current.removePings && !hasGram
         guard !chatListGramBadgeHidesUnreadCounter(hasGramBadge: hasGram, unreadCount: item.readCounters?.count) else { return "" }
         if let count = item.readCounters?.count, count > 0, !mention || count > 1 {
             return "\(count)"

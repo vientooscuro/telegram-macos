@@ -10,6 +10,7 @@ enum L {
         static var confirmDiscardVoiceHeader: String { Localization.translate(key: "Call.Confirm.Discard.Voice.Header", hash: 0xecf4379eab83195b) }
         static func confirmDiscardVoiceToCallText(_ p1: String, _ p2: String) -> String { Localization.translate(key: "Call.Confirm.Discard.Voice.ToCall.Text", hash: 0x364cc520efc6a029, [p1, p2]) }
         static func confirmDiscardVoiceToVoiceText(_ p1: String, _ p2: String) -> String { Localization.translate(key: "Call.Confirm.Discard.Voice.ToVoice.Text", hash: 0xe76af7606179c1bf, [p1, p2]) }
+        static func confirmStart(_ p1: String) -> String { Localization.translate(key: "Call.Confirm.Start", hash: 0x97fb9a817bb890f4, [p1]) }
         static var groupCall: String { Localization.translate(key: "Call.GroupCall", hash: 0xd917f4e3a65dd55f) }
         static var mute: String { Localization.translate(key: "Call.Mute", hash: 0xd0bde0a36f71be98) }
         static func participantVersionOutdatedError(_ p1: String) -> String { Localization.translate(key: "Call.ParticipantVersionOutdatedError", hash: 0xfef96d3100ae9b1f, [p1]) }

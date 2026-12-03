@@ -102,6 +102,8 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case exactCounts
     case hideViaBot
     case hidePaidReactions
+    case hideReactionsBar
+    case useRecentEmojiInReactions
     case showChannelForwardCount
     case hideEmptyReplyDrafts
     case hideFolderUnreadCount
@@ -120,6 +122,8 @@ public enum DocumentSettingsBackupField: String, CaseIterable {
     case keepBannedChats
     case hashtagsPreferCurrentChat
     case hidePinnedNotifications
+    case confirmBeforeCall
+    case removePings
     case showMessagesFromMember
     case confirmChatPreviewEntry
     case exactLastSeen

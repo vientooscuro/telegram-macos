@@ -38,6 +38,25 @@ extension ChatHistoryMediaModeTests {
         XCTAssertNil(ChatCompactReactions.reactionMessage(in: [paidTrack, pendingTrack], hidePaid: true))
     }
 
+    func testHideReactionBarKeepsReactionsOnMessage() throws {
+        let previous = ForkExtrasHotFlags.current
+        defer { ForkExtrasHotFlags.update(previous) }
+        var state = previous
+        state.hideReactionsBar = true
+        ForkExtrasHotFlags.update(state)
+        TelegramUtilsHooks.install(.init(animationsAreLite: { false }, isLite: { _ in false }, peerTitle: { $0.displayTitle }, peerLetters: { _ in [] }, peerIsForum: { _ in false }, peerCompactTitle: { _ in "" }, repliesPeerId: { .init(0) }))
+        let context = try sharedCardAccount()
+        context.reactions.installAvailable(AvailableReactions(hash: 0, reactions: []))
+        let peer = user(PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(2)), name: "Friend")
+        let interaction = ChatInteraction(chatLocation: .peer(peer.id), context: context, mode: .history)
+        let map = TelegramMediaMap(latitude: 37.79, longitude: -122.39, heading: nil, accuracyRadius: nil, venue: nil)
+        let message = bubbleMessage(flags: [.Incoming], peer: peer, author: peer, media: [map], attributes: reactionAttributes())
+        let row = try XCTUnwrap(ChatCompactLocationItem.make(CGSize(width: 460, height: 0), entry: reactionEntry(message), interaction: interaction, presentation: theme))
+        _ = row.makeSize(460, oldWidth: 0)
+        XCTAssertNil(row.reactionsLayout)
+        XCTAssertTrue(message.attributes.contains { $0 is ReactionsMessageAttribute })
+    }
+
     func testMusicRoundAlbumAndLocationRowsShowTheirReactions() throws {
         TelegramUtilsHooks.install(.init(animationsAreLite: { false }, isLite: { _ in false }, peerTitle: { $0.displayTitle }, peerLetters: { _ in [] }, peerIsForum: { _ in false }, peerCompactTitle: { _ in "" }, repliesPeerId: { .init(0) }))
         let context = try sharedCardAccount()
