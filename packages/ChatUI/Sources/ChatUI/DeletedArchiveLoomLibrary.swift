@@ -211,7 +211,7 @@ enum DeletedArchiveLoomLibrary {
             session.cancel()
         }
         libraries.implementAction("deletedArchive.retryLocal") { _, _ in
-            LocalDeletedMessagesJournal.shared.retry()
+            session.retryLocal()
         }
         return libraries
     }
@@ -295,7 +295,7 @@ enum DeletedArchiveLoomLibrary {
         private let context: any AccountContextProtocol
         private let peerId: PeerId
         private let archive: ArchiveLockSession?
-        private let state = ValuePromise<Value>(.record(["status": .string("blocked"), "metadataIncomplete": .bool(false), "unsupportedMedia": .bool(false), "rows": .list([]), "more": .bool(false), "remote": .bool(false), "scanned": .string("0"), "found": .string("0")]), ignoreRepeated: true)
+        private let state = ValuePromise<Value>(.record(["status": .string("blocked"), "metadataIncomplete": .bool(false), "unsupportedMedia": .bool(false), "rows": .list([]), "more": .bool(false), "remote": .bool(false), "localMore": .bool(false), "localLoading": .bool(false), "scanned": .string("0"), "found": .string("0")]), ignoreRepeated: true)
         private let accessDisposable = MetaDisposable()
         private let historyImport = MetaDisposable()
         private let localHistoryImport = MetaDisposable()
@@ -318,6 +318,8 @@ enum DeletedArchiveLoomLibrary {
         private var peerAccess: DeletedArchivePeerAccess = .blocked
         private var localReadGeneration: UInt64 = 0
         private var localReadCancellation: Atomic<Bool>?
+        private var localPagination = DeletedArchiveLocalPagination()
+        private var localReadPending = false
         private var status = "blocked"
         private var localRecords: [MessageSavingRecord] = []
         private var localFailed = false
@@ -496,29 +498,42 @@ enum DeletedArchiveLoomLibrary {
 
         private func loadLocalOnly() {
             localReadGeneration &+= 1
-            let generation = localReadGeneration
             _ = localReadCancellation?.swap(true)
-            let cancelled = Atomic(value: false)
-            localReadCancellation = cancelled
+            localReadPending = false
+            localPagination = DeletedArchiveLocalPagination()
             localRecords = []
             localFailed = false
+            loadNextLocalPage()
+        }
+
+        func loadNextLocalPage() {
+            guard peerAccess == .localOnly, localPagination.hasMore, !localReadPending,
+                  DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId, archive: archive) else { return }
+            localReadGeneration &+= 1
+            let generation = localReadGeneration
+            let cancelled = Atomic(value: false)
+            localReadCancellation = cancelled
+            localReadPending = true
             let account = context.peerId.toInt64()
             let peer = peerId.toInt64()
+            let cursor = localPagination.cursor
+            let through = localPagination.through
+            publish(status: status)
             DispatchQueue.global(qos: .utility).async { [weak self] in
-                guard let result = DeletedArchiveLocalRead.read(fetch: { cursor, through in
-                    LocalDeletedMessagesJournal.shared.page(account: account, peer: peer, after: cursor, through: through)
-                }, isCancelled: { cancelled.with { $0 } }) else { return }
+                guard !cancelled.with({ $0 }) else { return }
+                let result = LocalDeletedMessagesJournal.shared.page(account: account, peer: peer, after: cursor, through: through)
+                guard !cancelled.with({ $0 }) else { return }
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.localReadGeneration == generation, self.peerAccess == .localOnly,
                           DeletedArchiveLoomLibrary.canUseArchive(context: self.context, peerId: self.peerId, archive: self.archive) else { return }
                     self.localReadCancellation = nil
+                    self.localReadPending = false
                     switch result {
-                    case let .success(records):
+                    case let .success(page) where self.localPagination.append(page):
                         self.localFailed = false
-                        self.localRecords = records
-                    case .failure:
+                        self.localRecords = self.localPagination.records
+                    case .success, .failure:
                         self.localFailed = true
-                        self.localRecords = []
                     }
                     self.publish(status: self.status)
                 }
@@ -565,7 +580,16 @@ enum DeletedArchiveLoomLibrary {
             }))
         }
 
+        func retryLocal() {
+            LocalDeletedMessagesJournal.shared.retry()
+            if peerAccess == .localOnly { loadLocalOnly() }
+        }
+
         func load() {
+            if peerAccess == .localOnly {
+                loadNextLocalPage()
+                return
+            }
             automatic.manualTakeover()
             if !run.running { finishAutomatic() }
             startRemote()
@@ -795,6 +819,8 @@ enum DeletedArchiveLoomLibrary {
             localReadGeneration &+= 1
             _ = localReadCancellation?.swap(true)
             localReadCancellation = nil
+            localReadPending = false
+            localPagination = DeletedArchiveLocalPagination()
             localRecords = []
             localFailed = false
             localRevision.reset()
@@ -835,7 +861,7 @@ enum DeletedArchiveLoomLibrary {
                     "text": .string(message.text.isEmpty && message.media != nil ? L.voiceOver.chatFile : message.text),
                 ])
             }
-            state.set(.record(["status": .string(status), "localFailed": .bool(localFailed), "metadataIncomplete": .bool(pagination.hasIncompleteMetadata), "unsupportedMedia": .bool(pagination.hasUnsupportedMedia), "rows": .list(localRows + remoteRows), "more": .bool(pagination.hasMore), "remote": .bool(peer != nil), "scanned": .string(String(scanned)), "found": .string(String(found))]))
+            state.set(.record(["status": .string(status), "localFailed": .bool(localFailed), "metadataIncomplete": .bool(pagination.hasIncompleteMetadata), "unsupportedMedia": .bool(pagination.hasUnsupportedMedia), "rows": .list(localRows + remoteRows), "more": .bool(pagination.hasMore), "remote": .bool(peer != nil), "localMore": .bool(peerAccess == .localOnly && localPagination.hasMore), "localLoading": .bool(localReadPending), "scanned": .string(String(scanned)), "found": .string(String(found))]))
             releaseIfIdle()
         }
 
