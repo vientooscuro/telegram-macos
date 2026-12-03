@@ -1,5 +1,6 @@
 import Foundation
 import CommonCrypto
+import Darwin
 
 @objc protocol TestStickerPageXPC {
     func parseStickerPage(_ file: FileHandle, length: Int64, digest: Data, request: Int64, reply: @escaping (Data?) -> Void)
@@ -25,6 +26,39 @@ func readAll(_ snapshot: PanelStickerAtomicShards.Snapshot) -> [Data?] {
 
 func check(_ value: @autoclosure () -> Bool, _ message: String) {
     guard value() else { fatalError(message) }
+}
+
+if CommandLine.arguments.contains("capacity-memory") {
+    let decoder = JSONDecoder()
+    var headers: [PanelStickerPageHeader] = []
+    var records: [DocumentStickerIndex.Record] = []
+    for value in 0..<DocumentStickerPageLimits.maximumRecords {
+        let json = "{\"fileId\":{\"namespace\":9,\"id\":\(value)},\"captionPrimary\":\"\",\"captionEnglish\":\"\",\"tags\":[],\"revision\":1,\"primaryRow\":-1,\"englishRow\":-1}"
+        records.append(try decoder.decode(DocumentStickerIndex.Record.self, from: Data(json.utf8)))
+        if records.count == 10000 || value + 1 == DocumentStickerPageLimits.maximumRecords {
+            let index = DocumentStickerIndex(dimension: 0, modelRevision: 0, rowCount: 0, records: records, vectors: Data())
+            check(index.isValid, "capacity page is invalid")
+            headers.append(PanelStickerPageHeader(index))
+            records.removeAll(keepingCapacity: false)
+        }
+    }
+    let catalog = try PanelStickerPageCatalog(pages: headers)
+    let existingID = StickerRankFileId(namespace: 9, id: 0)
+    let newID = StickerRankFileId(namespace: 9, id: Int64(DocumentStickerPageLimits.maximumRecords))
+    let description = StickerDescription(captionPrimary: "cat", captionEnglish: "cat", tags: [], hasText: false)
+    let existing = PanelStickerIndexUpdate(id: existingID, description: description, primaryLanguage: "en", timestamp: 1, primary: nil, english: nil)
+    let added = PanelStickerIndexUpdate(id: newID, description: description, primaryLanguage: "en", timestamp: 1, primary: nil, english: nil)
+    let existingPages = try catalog.pagesToUpdate([existing, existing], includeLast: false)
+    check(existingPages == [0], "existing records were counted as new")
+    do {
+        _ = try catalog.pagesToUpdate([added], includeLast: false)
+        fatalError("catalog exceeded its bounded record limit")
+    } catch PanelStickerIndexBuilderError.indexTooLarge {}
+    var usage = rusage()
+    precondition(getrusage(RUSAGE_SELF, &usage) == 0)
+    check(usage.ru_maxrss < 100 * 1024 * 1024, "maximum catalog exceeded 100 MiB")
+    print("maximum catalog peak RSS: \(usage.ru_maxrss) bytes")
+    exit(0)
 }
 
 let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -202,14 +236,29 @@ try PanelStickerPagePartition.forEachPage(fullIndex) { bytes in
 let fullUpdates = (11990..<12000).map { PanelStickerIndexUpdate(id: StickerRankFileId(namespace: 9, id: Int64($0)), description: replacementDescription, primaryLanguage: "en", timestamp: 1, primary: nil, english: nil) }
 var outputPageCount = 0
 var outputRecordCount = 0
+var committedPages: [DocumentStickerIndex] = []
 try PanelStickerPageUpdates.forEachPage(indexes: fullPages, updates: fullUpdates, dimension: 0, modelRevision: 0) { page in
     outputPageCount += 1
+    let committed: DocumentStickerIndex
     switch page {
-    case let .existing(position): outputRecordCount += fullPages[position].records.count
-    case let .data(bytes): outputRecordCount += DocumentWire.decode(DocumentStickerIndex.self, data: DocumentStickerIndexParser.parse(bytes)!)!.records.count
+    case let .existing(position): committed = fullPages[position]
+    case let .data(bytes): committed = DocumentWire.decode(DocumentStickerIndex.self, data: DocumentStickerIndexParser.parse(bytes)!)!
     }
+    committedPages.append(committed)
+    outputRecordCount += committed.records.count
 }
 check(outputRecordCount == 12000 && outputPageCount <= fullPages.count + 1, "full collection did not pack new records")
+let beyondUpdate = PanelStickerIndexUpdate(id: StickerRankFileId(namespace: 9, id: 12000), description: replacementDescription, primaryLanguage: "en", timestamp: 1, primary: nil, english: nil)
+var beyondPages: [DocumentStickerIndex] = []
+try PanelStickerPageUpdates.forEachPage(indexes: committedPages, updates: [beyondUpdate], dimension: 0, modelRevision: 0) { page in
+    switch page {
+    case let .existing(position): beyondPages.append(committedPages[position])
+    case let .data(bytes): beyondPages.append(DocumentWire.decode(DocumentStickerIndex.self, data: DocumentStickerIndexParser.parse(bytes)!)!)
+    }
+}
+let beyondCatalog = try PanelStickerPageCatalog(pages: beyondPages.map(PanelStickerPageHeader.init))
+check(beyondPages.reduce(0, { $0 + $1.records.count }) == 12001, "paged update rejected or lost a record over 12000")
+check(beyondCatalog.page(for: beyondUpdate.id) != nil, "catalog lost a record over 12000")
 let rankCandidates = (0..<240).map { value in
     StickerRankCandidate(fileId: StickerRankFileId(namespace: 1, id: Int64(value)), vector: [Float(value % 100) / 100, 0], tags: value % 7 == 0 ? ["cat"] : ["dog"])
 }

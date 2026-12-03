@@ -13,7 +13,7 @@ struct PanelStickerPageCatalog {
             shape = (page.dimension, page.modelRevision)
             for record in page.records {
                 let id = StickerRankFileId(namespace: record.fileId.namespace, id: record.fileId.id)
-                guard ids[id] == nil, ids.count < 12000 else { throw PanelStickerIndexBuilderError.invalidIndex }
+                guard ids[id] == nil, ids.count < DocumentStickerPageLimits.maximumRecords else { throw PanelStickerIndexBuilderError.invalidIndex }
                 ids[id] = position
             }
         }
@@ -23,9 +23,8 @@ struct PanelStickerPageCatalog {
 
     func pagesToUpdate(_ updates: [PanelStickerIndexUpdate], includeLast: Bool) throws -> [Int] {
         guard !updates.isEmpty, updates.count <= PanelStickerIndexBuilder.maximumBatchSize else { throw PanelStickerIndexBuilderError.invalidRecord }
-        var all = Set(locations.keys)
-        all.formUnion(updates.map(\.id))
-        guard all.count <= 12000 else { throw PanelStickerIndexBuilderError.indexTooLarge }
+        let newIds = Set(updates.lazy.map(\.id).filter { locations[$0] == nil })
+        guard newIds.count <= DocumentStickerPageLimits.maximumRecords - locations.count else { throw PanelStickerIndexBuilderError.indexTooLarge }
         var positions = Set(updates.compactMap { locations[$0.id] })
         if includeLast, !pages.isEmpty { positions.insert(pages.count - 1) }
         return positions.sorted()

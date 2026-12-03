@@ -22,6 +22,38 @@ func check(_ value: @autoclosure () -> Bool, _ message: String) {
 }
 
 let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+if CommandLine.arguments.count > 2 && CommandLine.arguments[2] == "capacity-memory" {
+    let metadataURL = directory.appendingPathComponent("capacity-records")
+    let vectorsURL = directory.appendingPathComponent("capacity-vectors")
+    _ = FileManager.default.createFile(atPath: metadataURL.path, contents: nil)
+    _ = FileManager.default.createFile(atPath: vectorsURL.path, contents: Data())
+    let writer = try FileHandle(forWritingTo: metadataURL)
+    writer.write(Data("{\"version\":1,\"dimension\":0,\"modelRevision\":0,\"rowCount\":0,\"records\":[".utf8))
+    var chunk = Data()
+    for value in 0..<DocumentStickerPageLimits.maximumRecords {
+        if value > 0 { chunk.append(44) }
+        chunk.append(Data("{\"fileId\":{\"namespace\":1,\"id\":\(value)},\"captionPrimary\":\"\",\"captionEnglish\":\"\",\"tags\":[],\"revision\":1,\"primaryRow\":-1,\"englishRow\":-1}".utf8))
+        if value % 1000 == 999 { writer.write(chunk); chunk.removeAll(keepingCapacity: true) }
+    }
+    writer.write(chunk)
+    writer.write(Data("]}".utf8))
+    writer.closeFile()
+    let metadata = try FileHandle(forReadingFrom: metadataURL)
+    let vectors = try FileHandle(forReadingFrom: vectorsURL)
+    var count = 0
+    try DocumentStickerImportStream.parse(metadata: metadata.fileDescriptor, vectors: vectors.fileDescriptor, cancelled: { false }) { page in
+        guard let parsed = DocumentStickerIndexParser.parse(page), let index = DocumentWire.decode(DocumentStickerIndex.self, data: parsed) else { fatalError("capacity page was invalid") }
+        count += index.records.count
+    }
+    check(count == DocumentStickerPageLimits.maximumRecords, "maximum index lost records")
+    metadata.closeFile()
+    vectors.closeFile()
+    var usage = rusage()
+    precondition(getrusage(RUSAGE_SELF, &usage) == 0)
+    check(usage.ru_maxrss < 100 * 1024 * 1024, "maximum index import exceeded 100 MiB")
+    print("maximum index import peak RSS: \(usage.ru_maxrss) bytes")
+    exit(0)
+}
 if CommandLine.arguments.count > 2 && CommandLine.arguments[2] == "max-memory" {
     let metadataURL = directory.appendingPathComponent("maximum-record")
     let vectorsURL = directory.appendingPathComponent("maximum-vectors")
@@ -137,6 +169,31 @@ let input = try builder.snapshot()
 let pages = try run(input.metadata, input.vectors)
 check(pages.reduce(0, { $0 + $1.records.count }) == 12000, "large valid index lost records")
 check(pages.count > 1, "large index was not paginated")
+var largeMetadata = try JSONSerialization.jsonObject(with: input.metadata) as! [String: Any]
+var largeRecords = largeMetadata["records"] as! [[String: Any]]
+var extraRecord = largeRecords[0]
+extraRecord["fileId"] = ["namespace": 1, "id": 12000]
+extraRecord["primaryRow"] = 24000
+extraRecord["englishRow"] = 24001
+largeRecords.append(extraRecord)
+largeMetadata["records"] = largeRecords
+largeMetadata["rowCount"] = 24002
+let overLimit = try JSONSerialization.data(withJSONObject: largeMetadata)
+var overLimitVectors = input.vectors
+overLimitVectors.append(Data(count: 2 * 2 * MemoryLayout<Float>.size))
+let overLimitPages = try run(overLimit, overLimitVectors)
+check(overLimitPages.reduce(0, { $0 + $1.records.count }) == 12001, "import rejected or lost a record over 12000")
+check(overLimitPages.flatMap(\.records).contains { $0.fileId.id == 12000 && $0.primaryRow >= 0 && $0.englishRow >= 0 }, "import lost rows over 24000")
+var excessiveMetadata = Data("{\"version\":1,\"dimension\":0,\"modelRevision\":0,\"rowCount\":0,\"records\":[".utf8)
+for value in 0...DocumentStickerPageLimits.maximumRecords {
+    if value > 0 { excessiveMetadata.append(44) }
+    excessiveMetadata.append(Data("{\"fileId\":{\"namespace\":1,\"id\":\(value)},\"captionPrimary\":\"\",\"captionEnglish\":\"\",\"tags\":[],\"revision\":1,\"primaryRow\":-1,\"englishRow\":-1}".utf8))
+}
+excessiveMetadata.append(Data("]}".utf8))
+do {
+    _ = try run(excessiveMetadata, Data())
+    fatalError("import exceeded its bounded record limit")
+} catch DocumentStickerImportStreamError.invalid {}
 let inputFileURL = directory.appendingPathComponent("monolithic")
 try DocumentStickerIndexWire.request(metadata: input.metadata, vectors: input.vectors)!.write(to: inputFileURL)
 let inputFile = try FileHandle(forReadingFrom: inputFileURL)

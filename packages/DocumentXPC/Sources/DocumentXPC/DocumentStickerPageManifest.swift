@@ -2,6 +2,7 @@ import Foundation
 
 public enum DocumentStickerPageLimits {
     public static let maximumBytes = 12 * 1024 * 1024
+    public static let maximumRecords = 65_536
 }
 
 public struct DocumentStickerPageManifest: Codable {

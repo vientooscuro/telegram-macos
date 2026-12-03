@@ -15,6 +15,13 @@ struct PanelStickerCollectionSnapshot {
 struct PanelStickerSearchOutcome {
     let files: [TelegramMediaFile]
     let failed: Bool
+    let truncated: Bool
+
+    init(files: [TelegramMediaFile], failed: Bool, truncated: Bool = false) {
+        self.files = files
+        self.failed = failed
+        self.truncated = truncated
+    }
 }
 
 struct PanelStickerVersionedIndex {
@@ -145,7 +152,7 @@ final class PanelStickerSemanticSearch {
         let primary = script == StickerScript.forLanguageCode(languageCode)
         return combineLatest(files.get(), index.get(), cacheFailure.get())
         |> mapToSignal { [weak self] collection, index, failed -> Signal<PanelStickerSearchOutcome, NoError> in
-            guard let self, let index, !collection.files.isEmpty, !failed else { return .single(PanelStickerSearchOutcome(files: [], failed: failed)) }
+            guard let self, let index, !collection.files.isEmpty, !failed else { return .single(PanelStickerSearchOutcome(files: [], failed: failed, truncated: collection.mayBeTruncated)) }
             return self.rank(query, tokens: tokens, script: script, language: languageCode, primary: primary, collection: collection, index: index, premiumIsBlocked: premiumIsBlocked)
         }
     }
@@ -687,7 +694,7 @@ final class PanelStickerSemanticSearch {
                         return collection.files[id]?._parse()
                     }
                 guard !cancelled.with({ $0 }) else { return }
-                subscriber.putNext(PanelStickerSearchOutcome(files: ranked, failed: false))
+                subscriber.putNext(PanelStickerSearchOutcome(files: ranked, failed: false, truncated: collection.mayBeTruncated))
                 subscriber.putCompletion()
             }
             return ActionDisposable { _ = cancelled.swap(true) }
@@ -706,7 +713,7 @@ final class PanelStickerSemanticSearch {
                 func process(_ position: Int) {
                     guard !cancelled.with({ $0 }) else { return }
                     if position == paged.manifest.pages.count {
-                        subscriber.putNext(PanelStickerSearchOutcome(files: results.compactMap { collection.files[MediaId(namespace: $0.fileId.namespace, id: $0.fileId.id)]?._parse() }, failed: false))
+                        subscriber.putNext(PanelStickerSearchOutcome(files: results.compactMap { collection.files[MediaId(namespace: $0.fileId.namespace, id: $0.fileId.id)]?._parse() }, failed: false, truncated: collection.mayBeTruncated))
                         subscriber.putCompletion()
                         return
                     }
@@ -716,7 +723,7 @@ final class PanelStickerSemanticSearch {
                         let request = DocumentClient.shared.parseStickerPage(file: file, length: descriptor.length, digest: descriptor.digest) { [weak self] page in
                             self?.queue.async { [weak self] in
                                 guard let self, !cancelled.with({ $0 }) else { return }
-                                guard let page else { subscriber.putNext(PanelStickerSearchOutcome(files: [], failed: true)); subscriber.putCompletion(); return }
+                                guard let page else { subscriber.putNext(PanelStickerSearchOutcome(files: [], failed: true, truncated: collection.mayBeTruncated)); subscriber.putCompletion(); return }
                                 let withVectors = queryVector != nil && Int(page.dimension) == self.embedder.dimension && Int(page.modelRevision) == self.embedder.modelRevision
                                 let key = CandidateKey(collection: collection.revision, index: index.revision, script: script, language: language, usePrimary: primary, withVectors: withVectors, premiumIsBlocked: premiumIsBlocked)
                                 let candidates = self.candidates(collection: collection, index: page, key: key)
@@ -726,7 +733,7 @@ final class PanelStickerSemanticSearch {
                             }
                         }
                         disposable.set(ActionDisposable { request.cancel() })
-                    } catch { subscriber.putNext(PanelStickerSearchOutcome(files: [], failed: true)); subscriber.putCompletion() }
+                    } catch { subscriber.putNext(PanelStickerSearchOutcome(files: [], failed: true, truncated: collection.mayBeTruncated)); subscriber.putCompletion() }
                 }
                 process(0)
             }
@@ -871,7 +878,7 @@ final class PanelStickerSemanticSearch {
                         guard let parsed,
                               state.pages.first.map({ $0.dimension == parsed.dimension && $0.modelRevision == parsed.modelRevision }) ?? true else { completion(nil); return }
                         for record in parsed.records {
-                            guard state.ids.insert(record.fileId).inserted, state.ids.count <= 12000 else { completion(nil); return }
+                            guard state.ids.insert(record.fileId).inserted, state.ids.count <= DocumentStickerPageLimits.maximumRecords else { completion(nil); return }
                         }
                         state.pages.append(PanelStickerPageHeader(parsed))
                         self.queue.async { validate(position + 1) }
@@ -944,7 +951,7 @@ final class PanelStickerSemanticSearch {
                                 let header = PanelStickerPageHeader(index)
                                 guard state.pages.first.map({ $0.dimension == header.dimension && $0.modelRevision == header.modelRevision }) ?? true else { fail(); return }
                                 for record in header.records {
-                                    guard state.ids.insert(record.fileId).inserted, state.ids.count <= 12000 else { fail(); return }
+                                    guard state.ids.insert(record.fileId).inserted, state.ids.count <= DocumentStickerPageLimits.maximumRecords else { fail(); return }
                                 }
                                 do {
                                     try PanelStickerPagePartition.forEachPage(index) { try scratch.append($0) }

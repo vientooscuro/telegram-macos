@@ -187,6 +187,7 @@ enum L {
         static func semanticRestoreVersion(_ p1: String) -> String { Localization.translate(key: "Stickers.Semantic.RestoreVersion", hash: 0xe9b261de0f9619f1, [p1]) }
         static var semanticRestored: String { Localization.translate(key: "Stickers.Semantic.Restored", hash: 0x7224cae27a682d13) }
         static var semanticSearchFailed: String { Localization.translate(key: "Stickers.Semantic.SearchFailed", hash: 0xcac52bf1feef86f6) }
+        static var semanticSearchIncomplete: String { Localization.translate(key: "Stickers.Semantic.SearchIncomplete", hash: 0x82d7c0ff87ebcdf3) }
         static var trending: String { Localization.translate(key: "Stickers.Trending", hash: 0x3c55689ab337a4e0) }
         static var viewControllerCreateSticker: String { Localization.translate(key: "Stickers.ViewController.CreateSticker", hash: 0xa8c995cc0e6c759d) }
     }

@@ -349,7 +349,7 @@ enum DocumentStickerImportStream {
                             let start = offset
                             _ = try record()
                             entries.append(start..<offset)
-                            guard entries.count <= 12000 else { throw DocumentStickerImportStreamError.invalid }
+                            guard entries.count <= DocumentStickerPageLimits.maximumRecords else { throw DocumentStickerImportStreamError.invalid }
                             try whitespace()
                             let separator = try take()
                             if separator == 93 { break }
@@ -366,7 +366,7 @@ enum DocumentStickerImportStream {
             try whitespace()
             guard try peek() == nil, numbers["version"] == 1,
                   let dimension = numbers["dimension"], let revision = numbers["modelRevision"], let rows = numbers["rowCount"], let ranges,
-                  (0...2048).contains(dimension), revision >= 0, (0...24000).contains(rows),
+                  (0...2048).contains(dimension), revision >= 0, (0...Int32(DocumentStickerPageLimits.maximumRecords * 2)).contains(rows),
                   (dimension == 0) == (revision == 0), dimension > 0 || rows == 0 else { throw DocumentStickerImportStreamError.invalid }
             return (dimension, revision, rows, ranges)
         }

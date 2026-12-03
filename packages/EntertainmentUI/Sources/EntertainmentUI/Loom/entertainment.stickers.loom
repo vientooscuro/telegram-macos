@@ -76,7 +76,7 @@ on change(name) {
             live = false
             stickerPanel.cancelSearch()
             if search != nil {
-                search = ["request": search.request, "loading": true, "sections": [], "semanticConflict": false, "semanticFailed": false]
+                search = ["request": search.request, "loading": true, "sections": [], "semanticConflict": false, "semanticFailed": false, "semanticTruncated": false]
             }
         } else if !live {
             live = true
@@ -99,7 +99,7 @@ on runSearch() {
         if request() == "" {
             search = nil
         } else {
-            search = ["request": request(), "loading": true, "sections": [], "semanticConflict": false, "semanticFailed": false]
+            search = ["request": request(), "loading": true, "sections": [], "semanticConflict": false, "semanticFailed": false, "semanticTruncated": false]
             stickerPanel.search("searched", generation, request(), category != nil ? category.id : "")
         }
         stickerPanel.scrollToTop()
@@ -108,7 +108,7 @@ on runSearch() {
 
 on searched(requested, result) {
     if requested == generation && search != nil {
-        search = ["request": search.request, "loading": result.loading, "sections": result.sections, "semanticConflict": result.semanticConflict, "semanticFailed": result.semanticFailed]
+        search = ["request": search.request, "loading": result.loading, "sections": result.sections, "semanticConflict": result.semanticConflict, "semanticFailed": result.semanticFailed, "semanticTruncated": result.semanticTruncated]
     }
 }
 
@@ -120,7 +120,7 @@ on retrySemanticSearch() {
     if search != nil {
         stickerPanel.cancelSearch()
         generation += 1
-        search = ["request": search.request, "loading": true, "sections": [], "semanticConflict": false, "semanticFailed": false]
+        search = ["request": search.request, "loading": true, "sections": [], "semanticConflict": false, "semanticFailed": false, "semanticTruncated": false]
         stickerPanel.search("searched", generation, search.request, category != nil ? category.id : "")
     }
 }
@@ -520,7 +520,7 @@ ZStack(alignment: .topLeading) {
     VStack(spacing: 0) {
         Spacer().frame(height: searching() ? 0 : 46).animation(duration: 0.2, curve: "easeOut")
         ScrollView {
-            Spacer().frame(height: search != nil && (search.semanticConflict || search.semanticFailed) ? 78 : 46).fillWidth()
+            Spacer().frame(height: search != nil && (search.semanticConflict || search.semanticFailed || search.semanticTruncated) ? 78 : 46).fillWidth()
             if live {
                 List(spacing: 0) {
                     for row in stickerPanel.rows(sections(), width) key row.id {
@@ -538,10 +538,13 @@ ZStack(alignment: .topLeading) {
     if search != nil && search.semanticConflict {
         Text(l10n("Stickers.Semantic.AccountBusy")).font(size: 12).color(.secondary).textAlign(.center).lineLimit(2).padding(h: 8, top: 4, bottom: 4).fillWidth().background(.card).margin(top: 46).id("semanticAccountBusy")
     }
-    if search != nil && search.semanticFailed {
+    if search != nil && !search.semanticConflict && search.semanticFailed {
         Text(l10n("Stickers.Semantic.SearchFailed")).font(size: 12).color(.secondary).textAlign(.center).lineLimit(2).padding(h: 8, top: 4, bottom: 4).fillWidth().background(.card).margin(top: 46).id("semanticSearchFailed").accessibility(l10n("Stickers.Semantic.SearchFailed"), role: "button").onTap { emit("retrySemanticSearch") }
     }
-    if semanticExport.running {
+    if search != nil && !search.semanticConflict && !search.semanticFailed && search.semanticTruncated {
+        Text(l10n("Stickers.Semantic.SearchIncomplete")).font(size: 12).color(.secondary).textAlign(.center).lineLimit(2).padding(h: 8, top: 4, bottom: 4).fillWidth().background(.card).margin(top: 46).id("semanticSearchTruncated")
+    }
+    if semanticExport.running && !(search != nil && (search.semanticConflict || search.semanticFailed || search.semanticTruncated)) {
         Text(l10n("Stickers.Semantic.ExportProgress", semanticExport.rendered, semanticExport.missing, semanticExport.total)).font(size: 12).color(.secondary).textAlign(.center).lineLimit(2).padding(h: 8, top: 4, bottom: 4).fillWidth().background(.card).margin(top: 46).id("semanticExportProgress")
     }
     Tabs().margin(top: searching() ? -46 : 0).animation(duration: 0.2, curve: "easeOut")

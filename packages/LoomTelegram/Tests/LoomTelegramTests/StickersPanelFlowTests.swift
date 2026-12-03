@@ -68,6 +68,16 @@ final class StickersPanelFlowTests: XCTestCase {
         XCTAssertNil(flow.find("semanticSearchFailed"))
     }
 
+    func testSemanticSearchTruncationShowsNotice() throws {
+        let flow = try Flow()
+        flow.query("cats")
+        flow.replySearch(0, sections: [], semanticTruncated: true)
+        XCTAssertNotNil(flow.find("semanticSearchTruncated"))
+        flow.query("dogs")
+        flow.replySearch(1, sections: [])
+        XCTAssertNil(flow.find("semanticSearchTruncated"))
+    }
+
     func testSectionsAndTabs() throws {
         let flow = try Flow()
         flow.publishPacks()
@@ -677,8 +687,8 @@ final class StickersPanelFlowTests: XCTestCase {
             drain()
         }
 
-        func replySearch(_ index: Int, sections: [Value], loading: Bool = false, semanticFailed: Bool = false) {
-            stub.searchReplies[index](.record(["loading": .bool(loading), "sections": .list(sections), "semanticConflict": .bool(false), "semanticFailed": .bool(semanticFailed)]))
+        func replySearch(_ index: Int, sections: [Value], loading: Bool = false, semanticFailed: Bool = false, semanticTruncated: Bool = false) {
+            stub.searchReplies[index](.record(["loading": .bool(loading), "sections": .list(sections), "semanticConflict": .bool(false), "semanticFailed": .bool(semanticFailed), "semanticTruncated": .bool(semanticTruncated)]))
             drain()
         }
 

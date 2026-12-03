@@ -20,7 +20,7 @@ enum PanelStickerPageUpdates {
             }
         }
         ids.formUnion(pending.keys)
-        guard ids.count <= 12000 else { throw PanelStickerIndexBuilderError.indexTooLarge }
+        guard ids.count <= DocumentStickerPageLimits.maximumRecords else { throw PanelStickerIndexBuilderError.indexTooLarge }
         let replaced = Set(pending.keys)
         var carryPosition: Int?
         var carrySize = 0

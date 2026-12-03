@@ -768,6 +768,7 @@ enum StickersPanelLoomLibrary {
         var semantic: [TelegramMediaFile] = []
         var semanticConflict = false
         var semanticFailed = false
+        var semanticTruncated = false
     }
 
     static func buildSearch(_ data: SearchData, mode: EntertainmentViewControllerMode) -> (value: Value, files: [Int64: TelegramMediaFile], references: [String: StickerPackReference], found: [ItemCollectionId]) {
@@ -776,7 +777,7 @@ enum StickersPanelLoomLibrary {
         var references: [String: StickerPackReference] = [:]
         var found: [ItemCollectionId] = []
         guard !data.loading else {
-            return (.record(["loading": .bool(true), "sections": .list([]), "semanticConflict": .bool(data.semanticConflict), "semanticFailed": .bool(data.semanticFailed)]), files, references, found)
+            return (.record(["loading": .bool(true), "sections": .list([]), "semanticConflict": .bool(data.semanticConflict), "semanticFailed": .bool(data.semanticFailed), "semanticTruncated": .bool(data.semanticTruncated)]), files, references, found)
         }
         var seen = Set<MediaId>()
         let semantic = data.semantic.filter { seen.insert($0.fileId).inserted }
@@ -824,7 +825,7 @@ enum StickersPanelLoomLibrary {
                 sections.append(.record(["id": .string("premium"), "kind": .string("premium"), "title": .string(""), "subtitle": .string(""), "packId": .string(""), "installed": .bool(false), "create": .bool(false), "items": .list(premium.map { item($0, section: "premium") })]))
             }
         }
-        return (.record(["loading": .bool(false), "sections": .list(sections), "semanticConflict": .bool(data.semanticConflict), "semanticFailed": .bool(data.semanticFailed)]), files, references, found)
+        return (.record(["loading": .bool(false), "sections": .list(sections), "semanticConflict": .bool(data.semanticConflict), "semanticFailed": .bool(data.semanticFailed), "semanticTruncated": .bool(data.semanticTruncated)]), files, references, found)
     }
 
     private final class WeakView {
@@ -1107,11 +1108,11 @@ enum StickersPanelLoomLibrary {
                 }
             }
             let relatedResults = Signal<([FoundStickerItem], Bool), NoError>.single(([], false)) |> then(related |> delay(0.15, queue: prepareQueue))
-            let semantic: Signal<([TelegramMediaFile], Bool, Bool), NoError>
+            let semantic: Signal<([TelegramMediaFile], Bool, Bool, Bool), NoError>
             if category == nil, !searchText.isSingleEmoji, searchText != "premium" {
                 semantic = semanticSearchSignal(searchText, languageCode: appCurrentLanguage.languageCode, premiumIsBlocked: context.premiumIsBlocked)
             } else {
-                semantic = .single(([], false, false))
+                semantic = .single(([], false, false, false))
             }
 
             let signal = combineLatest(queue: prepareQueue, searchLocal, searchRemote, relatedResults, premiumStickers, semantic) |> map { local, remote, related, premium, semantic in
@@ -1120,7 +1121,7 @@ enum StickersPanelLoomLibrary {
                 if let remote { sets = sets.merge(with: remote) }
                 let pending = isCategory ? !related.1 : remote == nil || !related.1
                 let loading = pending && sets.entries.isEmpty && related.0.isEmpty && premium.isEmpty && semantic.0.isEmpty
-                return buildSearch(SearchData(sets: sets, loading: loading, related: related.0, premium: premium, semantic: semantic.0, semanticConflict: semantic.1, semanticFailed: semantic.2), mode: mode)
+                return buildSearch(SearchData(sets: sets, loading: loading, related: related.0, premium: premium, semantic: semantic.0, semanticConflict: semantic.1, semanticFailed: semantic.2, semanticTruncated: semantic.3), mode: mode)
             } |> deliverOnMainQueue
 
             searchDisposable.set(signal.start(next: { [weak self] built in
@@ -1209,13 +1210,13 @@ enum StickersPanelLoomLibrary {
             }
         }
 
-        private func semanticSearchSignal(_ query: String, languageCode: String, premiumIsBlocked: Bool) -> Signal<([TelegramMediaFile], Bool, Bool), NoError> {
-            guard PanelStickerSemanticSearch.supports(query: query) else { return .single(([], false, false)) }
+        private func semanticSearchSignal(_ query: String, languageCode: String, premiumIsBlocked: Bool) -> Signal<([TelegramMediaFile], Bool, Bool, Bool), NoError> {
+            guard PanelStickerSemanticSearch.supports(query: query) else { return .single(([], false, false, false)) }
             return PanelStickerOwnerAvailability.observe(queue: prepareQueue, retryDelay: 1, acquire: { [weak self] in
                 self?.semanticSearchOwner()
-            }) |> mapToSignal { owner -> Signal<([TelegramMediaFile], Bool, Bool), NoError> in
-                guard let owner else { return .single(([], true, false)) }
-                return owner.search(query, languageCode: languageCode, premiumIsBlocked: premiumIsBlocked) |> map { ($0.files, false, $0.failed) }
+            }) |> mapToSignal { owner -> Signal<([TelegramMediaFile], Bool, Bool, Bool), NoError> in
+                guard let owner else { return .single(([], true, false, false)) }
+                return owner.search(query, languageCode: languageCode, premiumIsBlocked: premiumIsBlocked) |> map { ($0.files, false, $0.failed, $0.truncated) }
             }
         }
 

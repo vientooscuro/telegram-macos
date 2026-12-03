@@ -1,5 +1,6 @@
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 root = Path(__file__).resolve().parents[3]
@@ -29,6 +30,9 @@ with tempfile.TemporaryDirectory() as temporary:
     executable = directory / "test"
     additional = [sources / name for name in ["StickerIndexRecord.swift", "StickerRanker.swift", "StickerScript.swift"]]
     subprocess.run(["swiftc", "-O", "-DSWIFT_PACKAGE", str(directory / "Model.swift"), str(directory / "main.swift"), *map(str, additional), "-o", str(executable)], check=True)
-    subprocess.run([str(executable), str(directory)], check=True)
-    subprocess.run([str(executable), str(directory), "memory"], check=True)
-    subprocess.run([str(executable), str(directory), "max-memory"], check=True)
+    if "--capacity-memory" in sys.argv:
+        subprocess.run([str(executable), str(directory), "capacity-memory"], check=True)
+    else:
+        subprocess.run([str(executable), str(directory)], check=True)
+        subprocess.run([str(executable), str(directory), "memory"], check=True)
+        subprocess.run([str(executable), str(directory), "max-memory"], check=True)
