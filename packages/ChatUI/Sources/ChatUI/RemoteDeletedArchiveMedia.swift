@@ -70,24 +70,39 @@ enum RemoteDeletedArchiveMedia {
     }
 
     static func build(_ descriptor: DocumentRelayArchiveMedia, resource: LocalFileMediaResource, dimensions: Dimensions? = nil) -> Media {
-        return LocalDeletedArchiveMedia.build(kind: descriptor.kind, mime: descriptor.mimeType,
+        let documentFallback = requiresDocumentFallback(descriptor)
+        return LocalDeletedArchiveMedia.build(kind: documentFallback ? .document : descriptor.kind,
+            mime: documentFallback ? "application/octet-stream" : descriptor.mimeType,
             width: dimensions?.width ?? descriptor.width, height: dimensions?.height ?? descriptor.height,
             duration: dimensions?.duration ?? descriptor.duration, emoji: descriptor.emoji,
             fileName: "attachment." + descriptor.fileExtension, identifier: resource.fileId, resource: resource, size: descriptor.size)
     }
 
+    private static func requiresDocumentFallback(_ descriptor: DocumentRelayArchiveMedia) -> Bool {
+        switch descriptor.kind {
+        case .photo, .sticker:
+            return descriptor.size > 64 * 1024 * 1024
+        case .gif where descriptor.mimeType.lowercased() == "image/gif":
+            return descriptor.size > 64 * 1024 * 1024
+        case .animatedSticker:
+            return descriptor.size > 8 * 1024 * 1024
+        default:
+            return false
+        }
+    }
+
     private static func inspect(_ file: DocumentRelayArchiveMediaFile, descriptor: DocumentRelayArchiveMedia) -> Signal<Dimensions?, NoError> {
+        if requiresDocumentFallback(descriptor) {
+            return .single(Dimensions(width: nil, height: nil, duration: nil))
+        }
         switch descriptor.kind {
         case .document:
             return .single(Dimensions(width: nil, height: nil, duration: nil))
         case .photo, .sticker:
-            guard descriptor.size <= 64 * 1024 * 1024 else { return .single(nil) }
             return inspectImage(file)
         case .gif where descriptor.mimeType.lowercased() == "image/gif":
-            guard descriptor.size <= 64 * 1024 * 1024 else { return .single(nil) }
             return inspectImage(file)
         case .animatedSticker:
-            guard descriptor.size <= 8 * 1024 * 1024 else { return .single(nil) }
             return Signal { subscriber in
                 let data = try? Data(contentsOf: file.url, options: .mappedIfSafe)
                 let renderer = data.flatMap { LottieRenderHooks.shared.makeRendererFromData($0, nil, 8 * 1024 * 1024) }
