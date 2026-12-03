@@ -2871,7 +2871,7 @@ public enum StoryViewerLoomLibrary {
                             }
                         }
 
-                        if !story.storyItem.isForwardingDisabled, presentation.mediaCall == nil {
+                        if StoryProtectionPolicy.offersSave(restricted: story.storyItem.isForwardingDisabled, live: presentation.mediaCall != nil, bypass: ForkBypassDownloadRestrictionsSettings.enabled) {
                             let resource: TelegramMediaFile?
                             if let media = story.storyItem.media._asMedia() as? TelegramMediaImage {
                                 if let res = media.representations.last?.resource {
@@ -2887,7 +2887,9 @@ public enum StoryViewerLoomLibrary {
 
                             if let resource = resource {
                                 menu.addItem(ContextMenuItem(L.story.myInputSaveMedia, handler: {
-                                    if forkEffectiveIsPremium(accountIsPremium: context.isPremium) {
+                                    let bypass = ForkBypassDownloadRestrictionsSettings.enabled
+                                    guard StoryProtectionPolicy.offersSave(restricted: story.storyItem.isForwardingDisabled, live: presentation.mediaCall != nil, bypass: bypass) else { return }
+                                    if StoryProtectionPolicy.permitsSave(premium: forkEffectiveIsPremium(accountIsPremium: context.isPremium), bypass: bypass) {
                                         saveAs(resource, account: context.account)
                                     } else {
                                         saveGalleryPremium()

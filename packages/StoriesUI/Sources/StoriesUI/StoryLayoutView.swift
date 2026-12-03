@@ -582,7 +582,7 @@ class StoryImageView : StoryLayoutView {
             return
         }
         
-        imageView.preventsCapture = story.isForwardingDisabled && peerId != context.peerId
+        imageView.preventsCapture = StoryProtectionPolicy.preventsCapture(restricted: story.isForwardingDisabled, own: peerId == context.peerId, bypass: ForkBypassDownloadRestrictionsSettings.enabled)
         
         var updateImageSignal: Signal<ImageDataTransformation, NoError>?
         
@@ -622,7 +622,7 @@ class StoryImageView : StoryLayoutView {
                     self?.ready.set(true)
                 }
                 self?.awaitPlaying = !result.highQuality
-            }, isProtected: story.isForwardingDisabled && peerId != context.peerId)
+            }, isProtected: StoryProtectionPolicy.preventsCapture(restricted: story.isForwardingDisabled, own: peerId == context.peerId, bypass: ForkBypassDownloadRestrictionsSettings.enabled))
         } else {
             self.ready.set(true)
         }
@@ -699,7 +699,7 @@ class StoryVideoView : StoryImageView {
             }
         })
         
-        self.view.preventsCapture = story.isForwardingDisabled && peerId != context.peerId
+        self.view.preventsCapture = StoryProtectionPolicy.preventsCapture(restricted: story.isForwardingDisabled, own: peerId == context.peerId, bypass: ForkBypassDownloadRestrictionsSettings.enabled)
         
         var shouldBeResumedAfterBufferring = false
         
