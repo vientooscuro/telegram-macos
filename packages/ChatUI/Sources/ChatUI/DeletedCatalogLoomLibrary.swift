@@ -233,7 +233,11 @@ enum DeletedCatalogLoomLibrary {
                         let keys = ids.map { PostboxViewKey.peer(peerId: $0, components: [.cachedData]) }
                         var started = false
                         self.exportPeers.set((self.context.account.postbox.combinedView(keys: keys) |> deliverOnMainQueue).start(next: { [weak self] views in
-                            guard let self, self.exportIsAllowed(request, cancelled) else { self?.finishExport("failed"); return }
+                            guard let self else { return }
+                            guard self.exportIsAllowed(request, cancelled) else {
+                                if started { _ = cancelled.swap(true) } else { self.finishExport("failed") }
+                                return
+                            }
                             let restricted = Set(ids.filter { id in
                                 let key = PostboxViewKey.peer(peerId: id, components: [.cachedData])
                                 let peer = (views.views[key] as? PeerView)?.peers[id]
