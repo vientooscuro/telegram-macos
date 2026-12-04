@@ -1165,20 +1165,27 @@ enum StickersPanelLoomLibrary {
         func importStickerDescriptions() {
             let window = context.window
             let account = context.account
-            let sharedContext = context.sharedContext
+            let context = self.context
             let scope = Self.manualImportScope(account)
             filePanel(with: ["jsonl"], allowMultiple: false, for: window) { [weak self] paths in
                 guard let self, let path = paths?.first else { return }
+                guard PanelStickerManualImportStore.shouldPresent(isCurrentAccount: context.isCurrent, operationCurrent: true) else { return }
                 let store = PanelStickerManualImportStore()
-                let operation = store.begin(scope: scope)
+                let operation: String
+                switch store.begin(scope: scope) {
+                case let .started(id): operation = id
+                case .busy:
+                    showModalText(for: window, text: L.stickers.semanticJSONLAutoRunning)
+                    return
+                case .failed:
+                    showModalText(for: window, text: L.stickers.semanticJSONLResultSaveFailed)
+                    return
+                }
                 let finish: (PanelStickerManualImportRecord) -> Void = { record in
-                    guard store.complete(record, scope: scope, operation: operation) else { return }
-                    _ = (sharedContext.activeAccounts |> take(1) |> deliverOnMainQueue).start(next: { accounts in
-                        let current = store.isCurrent(scope: scope, operation: operation)
-                        if PanelStickerManualImportStore.shouldNotify(completed: current, origin: account.id.int64, active: accounts.primary?.id.int64) {
-                            showModalText(for: window, text: Self.manualImportText(record))
-                        }
-                    })
+                    let result = store.complete(record, scope: scope, operation: operation)
+                    guard result != .obsolete,
+                          PanelStickerManualImportStore.shouldPresent(isCurrentAccount: context.isCurrent, operationCurrent: store.isCurrent(scope: scope, operation: operation)) else { return }
+                    showModalText(for: window, text: result == .saved ? Self.manualImportText(record) : L.stickers.semanticJSONLResultSaveFailed)
                 }
                 guard let owner = self.semanticSearchOwner() else {
                     finish(.init(status: .failed, imported: 0, rejected: 0, unmatched: 0))
@@ -1212,7 +1219,8 @@ enum StickersPanelLoomLibrary {
 
         func manualImportStatus() {
             let scope = Self.manualImportScope(context.account)
-            let text = PanelStickerManualImportStore().load(scope: scope).map(Self.manualImportText) ?? L.stickers.semanticJSONLResultEmpty
+            let store = PanelStickerManualImportStore()
+            let text = store.hasWriteFailure(scope: scope) ? L.stickers.semanticJSONLResultSaveFailed : (store.load(scope: scope).map(Self.manualImportText) ?? L.stickers.semanticJSONLResultEmpty)
             showModalText(for: context.window, text: text)
         }
 

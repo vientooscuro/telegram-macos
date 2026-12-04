@@ -190,6 +190,7 @@ enum L {
         static func semanticJSONLModelUnavailable(_ p1: String) -> String { Localization.translate(key: "Stickers.Semantic.JSONLModelUnavailable", hash: 0x06ac4bccd3709187, [p1]) }
         static func semanticJSONLPartial(_ p1: String) -> String { Localization.translate(key: "Stickers.Semantic.JSONLPartial", hash: 0xf9ce9ad36dff1cf5, [p1]) }
         static var semanticJSONLResultEmpty: String { Localization.translate(key: "Stickers.Semantic.JSONLResultEmpty", hash: 0x77f84465df9b309a) }
+        static var semanticJSONLResultSaveFailed: String { Localization.translate(key: "Stickers.Semantic.JSONLResultSaveFailed", hash: 0xd5857d24d945be13) }
         static var semanticJSONLResultTitle: String { Localization.translate(key: "Stickers.Semantic.JSONLResultTitle", hash: 0x954d8cd4f9e9df84) }
         static var semanticJSONLTruncated: String { Localization.translate(key: "Stickers.Semantic.JSONLTruncated", hash: 0x8765de989b7d7238) }
         static func semanticJSONLUncertain(_ p1: String) -> String { Localization.translate(key: "Stickers.Semantic.JSONLUncertain", hash: 0x74937f2d82d4fadd, [p1]) }

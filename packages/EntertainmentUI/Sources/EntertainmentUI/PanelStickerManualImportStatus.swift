@@ -23,6 +23,8 @@ struct PanelStickerManualImportRecord: Codable, Equatable {
 }
 
 struct PanelStickerManualImportStore {
+    enum Start: Equatable { case started(String), busy, failed }
+    enum Completion: Equatable { case saved, obsolete, failed }
     private struct Entry: Codable {
         let operation: String
         let session: String
@@ -31,22 +33,29 @@ struct PanelStickerManualImportStore {
 
     private static let queue = DispatchQueue(label: "PanelStickerManualImportStore")
     private static let processSession = UUID().uuidString
+    private static var writeFailures = Set<String>()
     var defaults = UserDefaults.standard
     var session = processSession
+    var synchronize: (UserDefaults) -> Bool = { $0.synchronize() }
 
-    func begin(scope: String) -> String {
-        let operation = UUID().uuidString
-        let entry = Entry(operation: operation, session: session, result: .init(status: .running, imported: 0, rejected: 0, unmatched: 0))
-        Self.queue.sync { write(entry, scope: scope) }
-        return operation
+    func begin(scope: String) -> Start {
+        Self.queue.sync {
+            if let entry = read(scope: scope), entry.session == session, entry.result.status == .running, !Self.writeFailures.contains(key(scope)) { return .busy }
+            let operation = UUID().uuidString
+            let entry = Entry(operation: operation, session: session, result: .init(status: .running, imported: 0, rejected: 0, unmatched: 0))
+            return write(entry, scope: scope) ? .started(operation) : .failed
+        }
     }
 
-    func complete(_ result: PanelStickerManualImportRecord, scope: String, operation: String) -> Bool {
+    func complete(_ result: PanelStickerManualImportRecord, scope: String, operation: String) -> Completion {
         Self.queue.sync {
-            guard let entry = read(scope: scope), entry.operation == operation, entry.session == session, entry.result.status == .running else { return false }
-            write(Entry(operation: operation, session: session, result: result), scope: scope)
-            return true
+            guard let entry = read(scope: scope), entry.operation == operation, entry.session == session, entry.result.status == .running else { return .obsolete }
+            return write(Entry(operation: operation, session: session, result: result), scope: scope) ? .saved : .failed
         }
+    }
+
+    func hasWriteFailure(scope: String) -> Bool {
+        Self.queue.sync { Self.writeFailures.contains(key(scope)) }
     }
 
     func load(scope: String) -> PanelStickerManualImportRecord? {
@@ -60,17 +69,26 @@ struct PanelStickerManualImportStore {
     }
 
     func isCurrent(scope: String, operation: String) -> Bool {
-        Self.queue.sync { read(scope: scope).map { $0.operation == operation && $0.session == session && $0.result.status != .running } ?? false }
+        Self.queue.sync { read(scope: scope).map { $0.operation == operation && $0.session == session } ?? false }
     }
 
-    static func shouldNotify(completed: Bool, origin: Int64, active: Int64?) -> Bool {
-        completed && origin == active
+    static func shouldPresent(isCurrentAccount: Bool, operationCurrent: Bool) -> Bool {
+        isCurrentAccount && operationCurrent
     }
 
-    private func write(_ entry: Entry, scope: String) {
-        guard let data = try? JSONEncoder().encode(entry) else { return }
-        defaults.set(data, forKey: key(scope))
-        defaults.synchronize()
+    private func write(_ entry: Entry, scope: String) -> Bool {
+        let key = key(scope)
+        guard let data = try? JSONEncoder().encode(entry) else { Self.writeFailures.insert(key); return false }
+        let previous = defaults.data(forKey: key)
+        defaults.set(data, forKey: key)
+        guard synchronize(defaults) else {
+            if let previous { defaults.set(previous, forKey: key) } else { defaults.removeObject(forKey: key) }
+            _ = defaults.synchronize()
+            Self.writeFailures.insert(key)
+            return false
+        }
+        Self.writeFailures.remove(key)
+        return true
     }
 
     private func read(scope: String) -> Entry? {

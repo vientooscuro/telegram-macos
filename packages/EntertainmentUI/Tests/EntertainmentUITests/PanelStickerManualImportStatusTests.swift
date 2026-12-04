@@ -10,10 +10,9 @@ final class PanelStickerManualImportStatusTests: XCTestCase {
         let first = PanelStickerManualImportRecord(status: .partial, imported: 23, rejected: 4, unmatched: 5)
         let second = PanelStickerManualImportRecord(status: .success, imported: 9, rejected: 0, unmatched: 2)
         let store = PanelStickerManualImportStore(defaults: defaults, session: "first-process")
-        let firstOperation = store.begin(scope: "/profile-one/account-one")
-        let secondOperation = store.begin(scope: "/profile-two/account-one")
-        XCTAssertTrue(store.complete(first, scope: "/profile-one/account-one", operation: firstOperation))
-        XCTAssertTrue(store.complete(second, scope: "/profile-two/account-one", operation: secondOperation))
+        guard case let .started(firstOperation) = store.begin(scope: "/profile-one/account-one"), case let .started(secondOperation) = store.begin(scope: "/profile-two/account-one") else { return XCTFail("Expected starts") }
+        XCTAssertEqual(store.complete(first, scope: "/profile-one/account-one", operation: firstOperation), .saved)
+        XCTAssertEqual(store.complete(second, scope: "/profile-two/account-one", operation: secondOperation), .saved)
         let reopened = PanelStickerManualImportStore(defaults: defaults)
         XCTAssertEqual(reopened.load(scope: "/profile-one/account-one"), first)
         XCTAssertEqual(reopened.load(scope: "/profile-two/account-one"), second)
@@ -25,23 +24,56 @@ final class PanelStickerManualImportStatusTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let old = PanelStickerManualImportStore(defaults: defaults, session: "old-process")
-        let oldOperation = old.begin(scope: "/profile/account")
+        guard case let .started(oldOperation) = old.begin(scope: "/profile/account") else { return XCTFail("Expected start") }
         XCTAssertEqual(old.load(scope: "/profile/account")?.status, .running)
         let restarted = PanelStickerManualImportStore(defaults: defaults, session: "new-process")
         XCTAssertEqual(restarted.load(scope: "/profile/account")?.status, .interrupted)
-        let newOperation = restarted.begin(scope: "/profile/account")
+        guard case let .started(newOperation) = restarted.begin(scope: "/profile/account") else { return XCTFail("Expected start") }
         let oldResult = PanelStickerManualImportRecord(status: .partial, imported: 23, rejected: 0, unmatched: 0)
-        XCTAssertFalse(old.complete(oldResult, scope: "/profile/account", operation: oldOperation))
+        XCTAssertEqual(old.complete(oldResult, scope: "/profile/account", operation: oldOperation), .obsolete)
         XCTAssertEqual(restarted.load(scope: "/profile/account")?.status, .running)
         let result = PanelStickerManualImportRecord(status: .success, imported: 3, rejected: 1, unmatched: 2)
-        XCTAssertTrue(restarted.complete(result, scope: "/profile/account", operation: newOperation))
+        XCTAssertEqual(restarted.complete(result, scope: "/profile/account", operation: newOperation), .saved)
         XCTAssertEqual(restarted.load(scope: "/profile/account"), result)
     }
 
     func testNoticeRequiresOriginalAccountAndCurrentOperation() {
-        XCTAssertTrue(PanelStickerManualImportStore.shouldNotify(completed: true, origin: 1, active: 1))
-        XCTAssertFalse(PanelStickerManualImportStore.shouldNotify(completed: true, origin: 1, active: 2))
-        XCTAssertFalse(PanelStickerManualImportStore.shouldNotify(completed: false, origin: 1, active: 1))
+        XCTAssertTrue(PanelStickerManualImportStore.shouldPresent(isCurrentAccount: true, operationCurrent: true))
+        XCTAssertFalse(PanelStickerManualImportStore.shouldPresent(isCurrentAccount: false, operationCurrent: true))
+        XCTAssertFalse(PanelStickerManualImportStore.shouldPresent(isCurrentAccount: true, operationCurrent: false))
+    }
+
+    func testSecondStartIsBusyUntilFirstCompletes() throws {
+        let suite = "sticker-import-tests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = PanelStickerManualImportStore(defaults: defaults, session: "process")
+        for status in [PanelStickerManualImportRecord.Status.success, .failed] {
+            guard case let .started(first) = store.begin(scope: "/profile/account") else { return XCTFail("Expected start") }
+            XCTAssertEqual(store.begin(scope: "/profile/account"), .busy)
+            XCTAssertEqual(store.load(scope: "/profile/account")?.status, .running)
+            let result = PanelStickerManualImportRecord(status: status, imported: 3, rejected: 1, unmatched: 2)
+            XCTAssertEqual(store.complete(result, scope: "/profile/account", operation: first), .saved)
+            XCTAssertEqual(store.load(scope: "/profile/account"), result)
+        }
+    }
+
+    func testWriteFailureDoesNotPretendToSaveOrReplaceRunning() throws {
+        let suite = "sticker-import-tests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var fail = true
+        let store = PanelStickerManualImportStore(defaults: defaults, session: "process", synchronize: { $0.synchronize() && !fail })
+        XCTAssertEqual(store.begin(scope: "/profile/account"), .failed)
+        XCTAssertNil(store.load(scope: "/profile/account"))
+        XCTAssertTrue(store.hasWriteFailure(scope: "/profile/account"))
+        fail = false
+        guard case let .started(operation) = store.begin(scope: "/profile/account") else { return XCTFail("Expected start") }
+        fail = true
+        let result = PanelStickerManualImportRecord(status: .success, imported: 1, rejected: 0, unmatched: 0)
+        XCTAssertEqual(store.complete(result, scope: "/profile/account", operation: operation), .failed)
+        XCTAssertEqual(store.load(scope: "/profile/account")?.status, .running)
+        XCTAssertTrue(store.hasWriteFailure(scope: "/profile/account"))
     }
 
     func testStatusSelectionPreservesFailuresAndCounts() {
