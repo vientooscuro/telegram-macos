@@ -396,6 +396,7 @@ final class DocumentSession: NSObject, DocumentServiceXPC {
         guard kind != DocumentNativeKind.contact.rawValue || (surface == nil && data.count <= DocumentLimits.maximumContactBytes) else { reply(nil); return }
         guard kind != DocumentNativeKind.relayArchive.rawValue || (surface == nil && data.count <= DocumentRelayArchiveWire.maximumInputBytes) else { reply(nil); return }
         guard kind != DocumentNativeKind.relayArchivePeers.rawValue || (surface == nil && data.count <= DocumentRelayArchivePeersWire.maximumInputBytes) else { reply(nil); return }
+        guard kind != DocumentNativeKind.relayArchivePeersError.rawValue || (surface == nil && data.count <= DocumentRelayArchivePeersErrorWire.maximumInputBytes) else { reply(nil); return }
         perform(request: request, reply: reply) {
             DocumentNativeParser.parse(data: data, kind: kind, surface: surface)
         }

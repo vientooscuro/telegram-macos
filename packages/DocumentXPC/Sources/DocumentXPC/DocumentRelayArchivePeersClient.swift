@@ -24,6 +24,21 @@ public struct ArchivePeersRelayClient {
         self.callbackQueue = callbackQueue
     }
 
+    static func handleBadRequest(_ data: Data, hasCursor: Bool, cancellation: DocumentCancellation,
+                                 parse: (Data, @escaping (Bool) -> Void) -> DocumentCancellation,
+                                 completion: @escaping (DocumentRelayArchiveFailure) -> Void) {
+        guard !cancellation.isCancelled else { return }
+        guard hasCursor, !data.isEmpty, data.count <= DocumentRelayArchivePeersErrorWire.maximumInputBytes else {
+            completion(.serverStatus(400))
+            return
+        }
+        let operation = parse(data) { restart in
+            guard !cancellation.isCancelled else { return }
+            completion(restart ? .restartScan : .serverStatus(400))
+        }
+        cancellation.install { operation.cancel() }
+    }
+
     @discardableResult
     public func fetchPage(token: String, accountId: Int64, limit: Int = 100, cursor: DocumentRelayArchivePeersCursor? = nil,
                           completion: @escaping (Result<DocumentRelayArchivePeersPage, DocumentRelayArchiveFailure>) -> Void) -> DocumentCancellation {
@@ -37,7 +52,13 @@ public struct ArchivePeersRelayClient {
             deliver(.failure(.invalidConfiguration))
             return cancellation
         }
-        DocumentRelayArchiveLoader.load(request, cancellation: cancellation, maximumBytes: DocumentRelayArchivePeersWire.maximumInputBytes) { result in
+        DocumentRelayArchiveLoader.load(request, cancellation: cancellation, maximumBytes: DocumentRelayArchivePeersWire.maximumInputBytes, badRequest: { data in
+            Self.handleBadRequest(data, hasCursor: cursor != nil, cancellation: cancellation, parse: { data, completion in
+                documentClient.parseNative(data: data, kind: DocumentNativeKind.relayArchivePeersError.rawValue, validate: DocumentRelayArchivePeersErrorWire.isRestart) { reply in
+                    completion(reply.map(DocumentRelayArchivePeersErrorWire.isRestart) ?? false)
+                }
+            }, completion: { deliver(.failure($0)) })
+        }) { result in
             guard !cancellation.isCancelled else { return }
             switch result {
             case let .failure(error):

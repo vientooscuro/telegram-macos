@@ -30,3 +30,19 @@ enum DocumentRelayArchivePeersParser {
         return DocumentRelayArchivePeersWire.encode(.init(peerIds: page.peerIds, hasMore: page.hasMore, nextCursor: page.nextCursor))
     }
 }
+
+enum DocumentRelayArchivePeersErrorParser {
+    private struct ErrorPage: Decodable {
+        let error: String
+        let restartScan: Bool
+    }
+
+    static func parse(_ data: Data) -> Data? {
+        guard !data.isEmpty, data.count <= DocumentRelayArchivePeersErrorWire.maximumInputBytes else { return nil }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard let page = try? decoder.decode(ErrorPage.self, from: data),
+              page.error == "invalid archive cursor", page.restartScan else { return nil }
+        return DocumentRelayArchivePeersErrorWire.restartReply()
+    }
+}

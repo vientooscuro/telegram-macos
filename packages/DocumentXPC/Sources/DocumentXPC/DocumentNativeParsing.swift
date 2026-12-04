@@ -21,6 +21,7 @@ public enum DocumentNativeKind: Int32 {
     case relayProvisioning
     case savedMessagesBackup
     case relayArchivePeers
+    case relayArchivePeersError
 }
 
 public struct DocumentContact: Codable {

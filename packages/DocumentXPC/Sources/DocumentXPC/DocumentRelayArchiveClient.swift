@@ -7,6 +7,7 @@ public enum DocumentRelayArchiveFailure: Error, Equatable {
     case invalidResponse
     case responseTooLarge
     case transport
+    case restartScan
 }
 
 public struct DeletedArchiveRelayClient {
@@ -78,14 +79,17 @@ public struct DeletedArchiveRelayClient {
 final class DocumentRelayArchiveLoader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let completion: (Result<Data, DocumentRelayArchiveFailure>) -> Void
     private let maximumBytes: Int
+    private let badRequest: ((Data) -> Void)?
     private var data = Data()
     private var isAccepted = false
+    private var receivingBadRequest = false
     private var failure: DocumentRelayArchiveFailure?
 
     static func load(_ request: URLRequest, cancellation: DocumentCancellation,
                      maximumBytes: Int = DocumentRelayArchiveWire.maximumInputBytes, resourceTimeout: TimeInterval = 90,
+                     badRequest: ((Data) -> Void)? = nil,
                      completion: @escaping (Result<Data, DocumentRelayArchiveFailure>) -> Void) {
-        let loader = DocumentRelayArchiveLoader(maximumBytes: maximumBytes, completion: completion)
+        let loader = DocumentRelayArchiveLoader(maximumBytes: maximumBytes, badRequest: badRequest, completion: completion)
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.urlCredentialStorage = nil
@@ -100,8 +104,9 @@ final class DocumentRelayArchiveLoader: NSObject, URLSessionDataDelegate, @unche
         task.resume()
     }
 
-    init(maximumBytes: Int = DocumentRelayArchiveWire.maximumInputBytes, completion: @escaping (Result<Data, DocumentRelayArchiveFailure>) -> Void) {
+    init(maximumBytes: Int = DocumentRelayArchiveWire.maximumInputBytes, badRequest: ((Data) -> Void)? = nil, completion: @escaping (Result<Data, DocumentRelayArchiveFailure>) -> Void) {
         self.maximumBytes = maximumBytes
+        self.badRequest = badRequest
         self.completion = completion
     }
 
@@ -124,6 +129,13 @@ final class DocumentRelayArchiveLoader: NSObject, URLSessionDataDelegate, @unche
                     }
                 case 200:
                     failure = .invalidResponse
+                case 400 where badRequest != nil && response.mimeType?.lowercased() == "application/json":
+                    if response.expectedContentLength > Int64(DocumentRelayArchivePeersErrorWire.maximumInputBytes) {
+                        failure = .responseTooLarge
+                    } else {
+                        receivingBadRequest = true
+                        isAccepted = true
+                    }
                 default:
                     failure = .serverStatus(response.statusCode)
                 }
@@ -136,7 +148,8 @@ final class DocumentRelayArchiveLoader: NSObject, URLSessionDataDelegate, @unche
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
         guard failure == nil else { return }
-        guard chunk.count <= maximumBytes - data.count else {
+        let limit = receivingBadRequest ? DocumentRelayArchivePeersErrorWire.maximumInputBytes : maximumBytes
+        guard chunk.count <= limit - data.count else {
             failure = .responseTooLarge
             data.removeAll(keepingCapacity: false)
             dataTask.cancel()
@@ -151,6 +164,10 @@ final class DocumentRelayArchiveLoader: NSObject, URLSessionDataDelegate, @unche
             completion(.failure(failure))
         } else if error != nil {
             completion(.failure(.transport))
+        } else if receivingBadRequest, isAccepted, !data.isEmpty, let badRequest {
+            badRequest(data)
+        } else if receivingBadRequest {
+            completion(.failure(.serverStatus(400)))
         } else if isAccepted, !data.isEmpty {
             completion(.success(data))
         } else {

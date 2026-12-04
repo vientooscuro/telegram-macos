@@ -95,3 +95,11 @@ public enum DocumentRelayArchivePeersWire {
         }
     }
 }
+
+public enum DocumentRelayArchivePeersErrorWire {
+    public static let maximumInputBytes = 1024
+    private static let restart = Data([68, 79, 67, 80, 69, 82, 82, 1])
+
+    public static func restartReply() -> Data { restart }
+    static func isRestart(_ data: Data) -> Bool { data == restart }
+}

@@ -64,4 +64,90 @@ final class DocumentRelayArchivePeersTests: XCTestCase {
         XCTAssertNil(DocumentRelayArchivePeersParser.parse(Data(tooMany.utf8)))
         XCTAssertNil(DocumentRelayArchivePeersParser.parse(Data(repeating: 32, count: DocumentRelayArchivePeersWire.maximumInputBytes + 1)))
     }
+
+    func testSandboxRecognizesOnlyExplicitCursorRestart() throws {
+        let valid = Data(#"{"error":"invalid archive cursor","restart_scan":true}"#.utf8)
+        let parsed = try XCTUnwrap(DocumentNativeParser.parse(data: valid, kind: DocumentNativeKind.relayArchivePeersError.rawValue, surface: nil))
+        XCTAssertTrue(DocumentRelayArchivePeersErrorWire.isRestart(parsed))
+        for source in [#"{"error":"bad request","restart_scan":true}"#,
+                       #"{"error":"invalid archive cursor","restart_scan":false}"#,
+                       #"{"error":"invalid archive cursor"}"#, "not json"] {
+            XCTAssertNil(DocumentRelayArchivePeersErrorParser.parse(Data(source.utf8)))
+        }
+        XCTAssertNil(DocumentRelayArchivePeersErrorParser.parse(Data(repeating: 32, count: DocumentRelayArchivePeersErrorWire.maximumInputBytes + 1)))
+    }
+
+    func testOnlyPeersLoaderCapturesBoundedBadRequestJSON() {
+        let url = URL(string: "https://archive.example.invalid/v1/archive-peers")!
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let task = session.dataTask(with: url)
+        let response = HTTPURLResponse(url: url, statusCode: 400, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+        var captured: Data?
+        let loader = DocumentRelayArchiveLoader(badRequest: { captured = $0 }, completion: { _ in XCTFail("Unexpected completion") })
+        loader.urlSession(session, dataTask: task, didReceive: response) { XCTAssertEqual($0, .allow) }
+        let body = Data(#"{"error":"invalid archive cursor","restart_scan":true}"#.utf8)
+        loader.urlSession(session, dataTask: task, didReceive: body)
+        loader.urlSession(session, task: task, didCompleteWithError: nil)
+        XCTAssertEqual(captured, body)
+
+        var ordinary: DocumentRelayArchiveFailure?
+        let defaultLoader = DocumentRelayArchiveLoader { if case let .failure(error) = $0 { ordinary = error } }
+        defaultLoader.urlSession(session, dataTask: task, didReceive: response) { XCTAssertEqual($0, .cancel) }
+        defaultLoader.urlSession(session, task: task, didCompleteWithError: nil)
+        XCTAssertEqual(ordinary, .serverStatus(400))
+
+        var oversized: DocumentRelayArchiveFailure?
+        let oversizedLoader = DocumentRelayArchiveLoader(badRequest: { _ in XCTFail("Unexpected error body") }, completion: { if case let .failure(error) = $0 { oversized = error } })
+        let large = HTTPURLResponse(url: url, statusCode: 400, httpVersion: nil, headerFields: ["Content-Type": "application/json", "Content-Length": "1025"])!
+        oversizedLoader.urlSession(session, dataTask: task, didReceive: large) { XCTAssertEqual($0, .cancel) }
+        oversizedLoader.urlSession(session, task: task, didCompleteWithError: nil)
+        XCTAssertEqual(oversized, .responseTooLarge)
+
+        var nonJSON: DocumentRelayArchiveFailure?
+        let nonJSONLoader = DocumentRelayArchiveLoader(badRequest: { _ in XCTFail("Unexpected error body") }, completion: { if case let .failure(error) = $0 { nonJSON = error } })
+        let text = HTTPURLResponse(url: url, statusCode: 400, httpVersion: nil, headerFields: ["Content-Type": "text/plain"])!
+        nonJSONLoader.urlSession(session, dataTask: task, didReceive: text) { XCTAssertEqual($0, .cancel) }
+        nonJSONLoader.urlSession(session, task: task, didCompleteWithError: nil)
+        XCTAssertEqual(nonJSON, .serverStatus(400))
+    }
+
+    func testBadRequestClassificationAndCancellation() {
+        let data = Data("fixture".utf8)
+        let cancellation = DocumentCancellation()
+        var parsed: ((Bool) -> Void)?
+        let operation = DocumentCancellation()
+        var result: DocumentRelayArchiveFailure?
+        ArchivePeersRelayClient.handleBadRequest(data, hasCursor: true, cancellation: cancellation, parse: { _, completion in
+            parsed = completion
+            return operation
+        }, completion: { result = $0 })
+        parsed?(true)
+        XCTAssertEqual(result, .restartScan)
+
+        result = nil
+        ArchivePeersRelayClient.handleBadRequest(data, hasCursor: true, cancellation: DocumentCancellation(), parse: { _, completion in
+            completion(false)
+            return DocumentCancellation()
+        }, completion: { result = $0 })
+        XCTAssertEqual(result, .serverStatus(400))
+
+        result = nil
+        let cancelled = DocumentCancellation()
+        let delayed = DocumentCancellation()
+        ArchivePeersRelayClient.handleBadRequest(data, hasCursor: true, cancellation: cancelled, parse: { _, completion in
+            parsed = completion
+            return delayed
+        }, completion: { result = $0 })
+        cancelled.cancel()
+        parsed?(true)
+        XCTAssertTrue(delayed.isCancelled)
+        XCTAssertNil(result)
+
+        ArchivePeersRelayClient.handleBadRequest(data, hasCursor: false, cancellation: DocumentCancellation(), parse: { _, _ in
+            XCTFail("An initial request has no cursor to reset")
+            return DocumentCancellation()
+        }, completion: { result = $0 })
+        XCTAssertEqual(result, .serverStatus(400))
+    }
 }

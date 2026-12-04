@@ -667,6 +667,7 @@ public final class DocumentClient {
         guard !data.isEmpty, data.count <= DocumentLimits.maximumInputBytes, DocumentNativeKind(rawValue: kind) != nil else { return reject { completion(nil) } }
         guard kind != DocumentNativeKind.contact.rawValue || (image == nil && data.count <= DocumentLimits.maximumContactBytes) else { return reject { completion(nil) } }
         guard kind != DocumentNativeKind.relayArchivePeers.rawValue || (image == nil && data.count <= DocumentRelayArchivePeersWire.maximumInputBytes) else { return reject { completion(nil) } }
+        guard kind != DocumentNativeKind.relayArchivePeersError.rawValue || (image == nil && data.count <= DocumentRelayArchivePeersErrorWire.maximumInputBytes) else { return reject { completion(nil) } }
         var cost = data.count
         if let image {
             guard DocumentLimits.validPixels(width: image.width, height: image.height, bytesPerRow: IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, image.width * 4)) else { return reject { completion(nil) } }
