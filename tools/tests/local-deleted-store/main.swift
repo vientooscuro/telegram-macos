@@ -574,6 +574,30 @@ let gateStage = try LocalMessageRestoreStage(directory: restoreDirectory, accoun
 _ = try gateStage.append(.init(identity: gateStage.sourceIdentity, fromOffset: 0, nextOffset: 4, fromState: .start, nextState: .trailing, complete: true, records: [.init(id: "gate-import", accountPeerId: 1, peerId: 1, messageId: 9, date: 9, text: "guarded")]))
 _ = try gateStage.prepareAttachments(from: nil, to: restoreDirectory, isAllowed: { true })
 let gateCheckpoint = try restoreDeleted.restoreCheckpoint(account: 1, edits: restoreEdits)
+let mutationGate = LocalMessageRestoreAccessGate.acquire(ifAllowed: { true }, validate: { true })!
+LocalMessageRestoreAccessGate.withAccessMutation {}
+do {
+    try mutationGate.commit { throw TestFailure.failed }
+    throw TestFailure.failed
+} catch LocalDeletedMessagesJournal.RestoreError.accessChanged {}
+let validationGate = LocalMessageRestoreAccessGate.acquire(ifAllowed: { true }, validate: { false })!
+do {
+    try validationGate.commit { throw TestFailure.failed }
+    throw TestFailure.failed
+} catch LocalDeletedMessagesJournal.RestoreError.accessChanged {}
+let serialGate = LocalMessageRestoreAccessGate.acquire(ifAllowed: { true }, validate: { true })!
+let startedMutation = DispatchSemaphore(value: 0)
+let finishedMutation = DispatchSemaphore(value: 0)
+try serialGate.commit {
+    DispatchQueue.global().async {
+        startedMutation.signal()
+        LocalMessageRestoreAccessGate.withAccessMutation {}
+        finishedMutation.signal()
+    }
+    try check(startedMutation.wait(timeout: .now() + 5) == .success)
+    try check(finishedMutation.wait(timeout: .now() + 0.1) == .timedOut)
+}
+try check(finishedMutation.wait(timeout: .now() + 5) == .success && !serialGate.isValid)
 let accessGate = LocalMessageRestoreAccessGate()
 var gateChecks = 0
 do {
