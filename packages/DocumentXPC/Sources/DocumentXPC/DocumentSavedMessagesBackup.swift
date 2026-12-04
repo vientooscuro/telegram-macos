@@ -91,6 +91,10 @@ public struct DocumentSavedMessageRecord: Codable, Equatable {
     public var isValid: Bool {
         !id.isEmpty && id.utf8.count <= 1024 && authorName.utf8.count <= 4096 && text.utf8.count <= DocumentSavedMessagesBackup.maximumTextBytes && (mediaMimeType?.utf8.count ?? 0) <= 1024 && (mediaEmoji?.utf8.count ?? 0) <= 1024 && (mediaDuration?.isFinite ?? true) && (attachmentName.map(DocumentSavedMessagesBackup.isValidAttachmentName) ?? true) && (sourceMediaPath.map { !$0.isEmpty && $0.utf8.count <= 4096 && !$0.utf8.contains(0) } ?? true) && (sourceMetadataVersion == nil || sourceMetadataVersion == 1)
     }
+
+    public var isValidLegacy: Bool {
+        sourceMetadataVersion == 2 && attachmentName == nil && [id, authorName, text, mediaMimeType ?? "", mediaEmoji ?? "", sourceMediaPath ?? ""].allSatisfy { $0.utf8.count <= DocumentSavedMessagesFileLimits.maximumRecordBytes && !$0.utf8.contains(0) } && (mediaDuration?.isFinite ?? true)
+    }
 }
 
 public struct DocumentSavedMessagesBackup: Codable, Equatable {
@@ -153,7 +157,9 @@ public struct DocumentSavedMessagesFilePage: Codable {
         self.continuation = continuation
     }
 
-    public var isValid: Bool {
-        identity.size > 0 && identity.size <= DocumentSavedMessagesFileLimits.maximumFileBytes && nextOffset >= 0 && nextOffset <= identity.size && records.count <= DocumentSavedMessagesFileLimits.maximumBatch && records.allSatisfy(\.isValid) && complete == (nextOffset == identity.size) && (!complete || continuation == .trailing) && (continuation != .start && continuation != .firstRecordOrEnd || records.isEmpty)
+    public var isValid: Bool { isValid(legacy: false) }
+
+    public func isValid(legacy: Bool) -> Bool {
+        identity.size > 0 && identity.size <= DocumentSavedMessagesFileLimits.maximumFileBytes && nextOffset >= 0 && nextOffset <= identity.size && records.count <= DocumentSavedMessagesFileLimits.maximumBatch && records.allSatisfy { legacy ? $0.isValidLegacy : $0.isValid } && complete == (nextOffset == identity.size) && (!complete || continuation == .trailing) && (continuation != .start && continuation != .firstRecordOrEnd || records.isEmpty)
     }
 }

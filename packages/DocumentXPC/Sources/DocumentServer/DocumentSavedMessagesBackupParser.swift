@@ -24,9 +24,9 @@ enum DocumentSavedMessagesBackupParser {
         let mediaDuration: Double?
         let isSyntheticText: Bool?
 
-        func validated() -> DocumentSavedMessageRecord? {
+        func validated(legacy: Bool = false) -> DocumentSavedMessageRecord? {
             var name: String?
-            if let mediaPath {
+            if let mediaPath, !legacy {
                 guard !mediaPath.isEmpty, mediaPath.utf8.count <= 4096,
                       !mediaPath.contains("\\"), !mediaPath.hasSuffix("/"),
                       let last = mediaPath.split(separator: "/", omittingEmptySubsequences: false).last else { return nil }
@@ -34,8 +34,8 @@ enum DocumentSavedMessagesBackupParser {
                 guard DocumentSavedMessagesBackup.isValidAttachmentName(candidate) else { return nil }
                 name = candidate
             }
-            let record = DocumentSavedMessageRecord(id: id, accountPeerId: accountPeerId, peerId: peerId, messageId: messageId, namespace: namespace, date: date, authorId: authorId, authorName: authorName, text: text, kind: kind, savedAt: savedAt, topicId: topicId, attachmentName: name, mediaKind: mediaKind, mediaMimeType: mediaMimeType, mediaEmoji: mediaEmoji, mediaWidth: mediaWidth, mediaHeight: mediaHeight, mediaDuration: mediaDuration, isSyntheticText: isSyntheticText ?? false, sourceMediaPath: mediaPath, sourceMetadataVersion: 1)
-            return record.isValid ? record : nil
+            let record = DocumentSavedMessageRecord(id: id, accountPeerId: accountPeerId, peerId: peerId, messageId: messageId, namespace: namespace, date: date, authorId: authorId, authorName: authorName, text: text, kind: kind, savedAt: savedAt, topicId: topicId, attachmentName: name, mediaKind: mediaKind, mediaMimeType: mediaMimeType, mediaEmoji: mediaEmoji, mediaWidth: mediaWidth, mediaHeight: mediaHeight, mediaDuration: mediaDuration, isSyntheticText: isSyntheticText ?? false, sourceMediaPath: mediaPath, sourceMetadataVersion: legacy ? 2 : 1)
+            return (legacy ? record.isValidLegacy : record.isValid) ? record : nil
         }
     }
 
