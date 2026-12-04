@@ -37,6 +37,7 @@ final class LocalDeletedMessagesDatabase {
             try execute("create index if not exists local_events_peer on local_events(account, peer, date desc, message desc)")
             try execute("create index if not exists local_events_message on local_events(account, peer, namespace, message)")
             try execute("create table if not exists archive_identity (key text primary key, value text not null)")
+            try execute("create table if not exists archive_restore_applied (session_id text primary key, account integer not null)")
             try initializeIdentity()
             try upgradeEventOrdering()
             try execute("create index if not exists local_events_catalog_version on local_events(account, peer, namespace, message, event_time, source_rank)")
@@ -197,13 +198,422 @@ final class LocalDeletedMessagesDatabase {
     }
 
     private func legacyFingerprint() throws -> String {
+        try fingerprint(legacy)
+    }
+
+    private func fingerprint(_ file: URL) throws -> String {
         var info = stat()
-        let result = legacy.path.withCString { lstat($0, &info) }
+        let result = file.path.withCString { lstat($0, &info) }
         if result != 0 {
             guard errno == ENOENT else { throw Failure.sqlite }
             return "absent"
         }
         return "\(info.st_dev):\(info.st_ino):\(info.st_size):\(info.st_mtimespec.tv_sec):\(info.st_mtimespec.tv_nsec):\(info.st_ctimespec.tv_sec):\(info.st_ctimespec.tv_nsec)"
+    }
+
+    func dataVersion() throws -> Int32 {
+        let query = try statement("pragma data_version")
+        defer { sqlite3_finalize(query) }
+        guard sqlite3_step(query) == SQLITE_ROW else { throw Failure.sqlite }
+        return sqlite3_column_int(query, 0)
+    }
+
+    func wasRestoreApplied(session: String, account: Int64) throws -> Bool {
+        let query = try statement("select account from archive_restore_applied where session_id = ?")
+        defer { sqlite3_finalize(query) }
+        try bindText(session, to: query, at: 1)
+        let status = sqlite3_step(query)
+        guard status == SQLITE_ROW || status == SQLITE_DONE else { throw Failure.sqlite }
+        if status == SQLITE_DONE { return false }
+        guard sqlite3_column_int64(query, 0) == account else { throw Failure.corrupt }
+        return true
+    }
+
+    func restoreRecoveryStatus(session: String, account: Int64) throws -> Bool {
+        var fresh: OpaquePointer?
+        let path = legacy.deletingLastPathComponent().appendingPathComponent("message-deleted-history-v2.sqlite3").path
+        guard sqlite3_open_v2(path, &fresh, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK, let fresh else {
+            if let fresh { sqlite3_close_v2(fresh) }
+            throw Failure.sqlite
+        }
+        defer { sqlite3_close_v2(fresh) }
+        sqlite3_busy_timeout(fresh, 5000)
+        guard sqlite3_exec(fresh, "begin", nil, nil, nil) == SQLITE_OK else { throw Failure.sqlite }
+        do {
+            var identityQuery: OpaquePointer?
+            guard sqlite3_prepare_v2(fresh, "select value from archive_identity where key = 'database'", -1, &identityQuery, nil) == SQLITE_OK, let identityQuery else { throw Failure.sqlite }
+            let identityStatus = sqlite3_step(identityQuery)
+            let freshIdentity = identityStatus == SQLITE_ROW ? sqlite3_column_text(identityQuery, 0).map { String(cString: $0) } : nil
+            sqlite3_finalize(identityQuery)
+            guard freshIdentity == identity else { throw Failure.corrupt }
+            var query: OpaquePointer?
+            guard sqlite3_prepare_v2(fresh, "select account from archive_restore_applied where session_id = ?", -1, &query, nil) == SQLITE_OK, let query else { throw Failure.sqlite }
+            guard sqlite3_bind_text(query, 1, session, -1, transient) == SQLITE_OK else { sqlite3_finalize(query); throw Failure.sqlite }
+            let status = sqlite3_step(query)
+            let stored = status == SQLITE_ROW ? sqlite3_column_int64(query, 0) : nil
+            sqlite3_finalize(query)
+            guard status == SQLITE_ROW || status == SQLITE_DONE, stored == nil || stored == account else { throw Failure.corrupt }
+            let result = stored != nil
+            guard sqlite3_exec(fresh, "commit", nil, nil, nil) == SQLITE_OK else { throw Failure.sqlite }
+            return result
+        } catch {
+            _ = sqlite3_exec(fresh, "rollback", nil, nil, nil)
+            throw error
+        }
+    }
+
+    func restoreFingerprints() throws -> (deleted: String, edits: String) {
+        let deleted = try legacyFingerprint()
+        let edits = try fingerprint(legacy.deletingLastPathComponent().appendingPathComponent("message-edit-history-v1.json"))
+        let deletedState = try statement("select fingerprint from legacy_state where key = 'source'")
+        guard sqlite3_step(deletedState) == SQLITE_ROW, let deletedValue = sqlite3_column_text(deletedState, 0) else { sqlite3_finalize(deletedState); throw Failure.sqlite }
+        let storedDeleted = String(cString: deletedValue)
+        sqlite3_finalize(deletedState)
+        let editState = try statement("select value from edit_metadata where key = 'json_fingerprint'")
+        guard sqlite3_step(editState) == SQLITE_ROW, let editValue = sqlite3_column_text(editState, 0) else { sqlite3_finalize(editState); throw Failure.sqlite }
+        let storedEdits = String(cString: editValue)
+        sqlite3_finalize(editState)
+        guard storedDeleted == deleted, storedEdits == edits, try legacyFingerprint() == deleted,
+              try fingerprint(legacy.deletingLastPathComponent().appendingPathComponent("message-edit-history-v1.json")) == edits else { throw Failure.sqlite }
+        return (deleted, edits)
+    }
+
+    func preflightRestore(stageURL: URL, checkpoint: LocalDeletedMessagesJournal.RestoreCheckpoint, currentRevision: Int, currentConnection: UUID, mode: LocalDeletedMessagesJournal.RestoreMode, isPeerAllowed: (Int64) -> Bool, isAllowed: () -> Bool) throws {
+        guard isAllowed() else { throw LocalDeletedMessagesJournal.RestoreError.accessChanged }
+        guard checkpoint.revision == currentRevision, checkpoint.connection == currentConnection, checkpoint.databaseId == identity,
+              try dataVersion() == checkpoint.dataVersion else { throw LocalDeletedMessagesJournal.RestoreError.changed }
+        let fingerprints = try restoreFingerprints()
+        guard fingerprints.deleted == checkpoint.deletedFingerprint, fingerprints.edits == checkpoint.editsFingerprint else { throw LocalDeletedMessagesJournal.RestoreError.changed }
+        let attach = try statement("attach database ? as restore_stage")
+        guard sqlite3_bind_text(attach, 1, stageURL.path, -1, transient) == SQLITE_OK, sqlite3_step(attach) == SQLITE_DONE else { sqlite3_finalize(attach); throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+        sqlite3_finalize(attach)
+        defer { try? execute("detach database restore_stage") }
+        let state = try statement("select account, complete, cancelled, selected, records_only from restore_stage.stage_state")
+        guard sqlite3_step(state) == SQLITE_ROW, sqlite3_column_int64(state, 0) == checkpoint.account,
+              sqlite3_column_int(state, 1) == 1, sqlite3_column_int(state, 2) == 0 else { sqlite3_finalize(state); throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+        let selected = sqlite3_column_int64(state, 3)
+        let recordsOnly = sqlite3_column_int(state, 4)
+        sqlite3_finalize(state)
+        guard recordsOnly == 0 || recordsOnly == 1 else { throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+        if mode == .replace { try checkRestoreAccountAccess(checkpoint.account, isPeerAllowed: isPeerAllowed, isAllowed: isAllowed) }
+        let records = try statement("select r.payload, a.missing from restore_stage.stage_records r left join restore_stage.stage_attachments a on a.source_name = r.attachment order by r.rowid")
+        defer { sqlite3_finalize(records) }
+        var count: Int64 = 0
+        while true {
+            guard isAllowed() else { throw LocalDeletedMessagesJournal.RestoreError.accessChanged }
+            let status = sqlite3_step(records)
+            if status == SQLITE_DONE { break }
+            guard status == SQLITE_ROW else { throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+            let size = Int(sqlite3_column_bytes(records, 0))
+            guard size > 0, size <= 1024 * 1024, let bytes = sqlite3_column_blob(records, 0) else { throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+            let record = try JSONDecoder().decode(MessageSavingRecord.self, from: Data(bytes: bytes, count: size))
+            guard record.accountPeerId == checkpoint.account else { throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+            guard isPeerAllowed(record.peerId) else { throw LocalDeletedMessagesJournal.RestoreError.accessChanged }
+            let missing = sqlite3_column_type(records, 1) != SQLITE_NULL && sqlite3_column_int(records, 1) == 1
+            if mode == .merge { try checkRestoreConflict(recordsOnly == 1 || missing ? record.withMediaPath(nil) : record) }
+            count += 1
+        }
+        guard count == selected else { throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+        let final = try restoreFingerprints()
+        guard final.deleted == checkpoint.deletedFingerprint, final.edits == checkpoint.editsFingerprint,
+              try dataVersion() == checkpoint.dataVersion else { throw LocalDeletedMessagesJournal.RestoreError.changed }
+    }
+
+    func applyRestore(stageURL: URL, session: String, checkpoint: LocalDeletedMessagesJournal.RestoreCheckpoint, currentRevision: Int, currentConnection: UUID, mode: LocalDeletedMessagesJournal.RestoreMode, gate: LocalMessageRestoreAccessGate, verify: () throws -> Void, isPeerAllowed: (Int64) -> Bool, isAllowed: () -> Bool) throws -> LocalDeletedMessagesJournal.RestoreOutcome {
+        let syncQuery = try statement("pragma fullfsync")
+        guard sqlite3_step(syncQuery) == SQLITE_ROW else { sqlite3_finalize(syncQuery); throw Failure.sqlite }
+        let previousFullSync = sqlite3_column_int(syncQuery, 0) != 0
+        sqlite3_finalize(syncQuery)
+        try execute("pragma fullfsync = on")
+        defer { if !previousFullSync { try? execute("pragma fullfsync = off") } }
+        let attach = try statement("attach database ? as restore_stage")
+        guard sqlite3_bind_text(attach, 1, stageURL.path, -1, transient) == SQLITE_OK, sqlite3_step(attach) == SQLITE_DONE else { sqlite3_finalize(attach); throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+        sqlite3_finalize(attach)
+        defer { try? execute("detach database restore_stage") }
+        return try restoreTransaction(gate: gate) {
+            let previous = try statement("select account from archive_restore_applied where session_id = ?")
+            try bindText(session, to: previous, at: 1)
+            let previousStatus = sqlite3_step(previous)
+            let previousAccount = previousStatus == SQLITE_ROW ? sqlite3_column_int64(previous, 0) : nil
+            sqlite3_finalize(previous)
+            guard previousStatus == SQLITE_ROW || previousStatus == SQLITE_DONE else { throw Failure.sqlite }
+            if let previousAccount {
+                guard previousAccount == checkpoint.account else { throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+                return .alreadyApplied
+            }
+            guard isAllowed() else { throw LocalDeletedMessagesJournal.RestoreError.accessChanged }
+            guard checkpoint.revision == currentRevision, checkpoint.connection == currentConnection,
+                  checkpoint.databaseId == identity, try dataVersion() == checkpoint.dataVersion else { throw LocalDeletedMessagesJournal.RestoreError.changed }
+            let originalFingerprints: (deleted: String, edits: String)
+            do { originalFingerprints = try restoreFingerprints() } catch { throw LocalDeletedMessagesJournal.RestoreError.changed }
+            guard originalFingerprints.deleted == checkpoint.deletedFingerprint, originalFingerprints.edits == checkpoint.editsFingerprint else { throw LocalDeletedMessagesJournal.RestoreError.changed }
+            let state = try statement("select account, complete, attachments_ready, selected, target_root, cancelled, records_only from restore_stage.stage_state")
+            guard sqlite3_step(state) == SQLITE_ROW, sqlite3_column_int64(state, 0) == checkpoint.account,
+                  sqlite3_column_int(state, 1) == 1, sqlite3_column_int(state, 2) == 1, sqlite3_column_int(state, 5) == 0 else { sqlite3_finalize(state); throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+            let expected = sqlite3_column_int64(state, 3)
+            let targetRoot = sqlite3_column_text(state, 4).map { String(cString: $0) }
+            let recordsOnly = sqlite3_column_int(state, 6)
+            sqlite3_finalize(state)
+            guard expected >= 0, recordsOnly == 0 || recordsOnly == 1 else { throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+            try verify()
+            if mode == .replace {
+                try checkRestoreAccountAccess(checkpoint.account, isPeerAllowed: isPeerAllowed, isAllowed: isAllowed)
+                try clearRestoreAccount(checkpoint.account)
+            }
+            let records = try statement("select r.payload, r.attachment, a.target_name, a.copied, r.synthetic, a.missing from restore_stage.stage_records r left join restore_stage.stage_attachments a on a.source_name = r.attachment order by r.rowid")
+            defer { sqlite3_finalize(records) }
+            var count: Int64 = 0
+            while true {
+                guard isAllowed() else { throw LocalDeletedMessagesJournal.RestoreError.accessChanged }
+                let result = sqlite3_step(records)
+                if result == SQLITE_DONE { break }
+                guard result == SQLITE_ROW else { throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+                let length = Int(sqlite3_column_bytes(records, 0))
+                guard length > 0, length <= 1024 * 1024, let data = sqlite3_column_blob(records, 0) else { throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+                var record = try JSONDecoder().decode(MessageSavingRecord.self, from: Data(bytes: data, count: length))
+                guard record.accountPeerId == checkpoint.account else { throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+                guard isPeerAllowed(record.peerId) else { throw LocalDeletedMessagesJournal.RestoreError.accessChanged }
+                var missingAttachment: String?
+                if sqlite3_column_type(records, 1) != SQLITE_NULL {
+                    if recordsOnly == 1 || (sqlite3_column_type(records, 5) != SQLITE_NULL && sqlite3_column_int(records, 5) == 1) {
+                        guard let name = sqlite3_column_text(records, 1) else { throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+                        missingAttachment = String(cString: name)
+                        record = record.withMediaPath(nil)
+                    } else {
+                        guard sqlite3_column_type(records, 5) != SQLITE_NULL, sqlite3_column_int(records, 5) == 0, sqlite3_column_int(records, 3) == 1, let targetRoot, let name = sqlite3_column_text(records, 2) else { throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+                        let fileName = String(cString: name)
+                        guard fileName.hasPrefix("restore-"), !fileName.contains("/"), !fileName.contains("\\"), !fileName.isEmpty else { throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+                        record = record.withMediaPath(URL(fileURLWithPath: targetRoot, isDirectory: true).appendingPathComponent(fileName).path)
+                    }
+                } else if record.mediaPath != nil {
+                    throw LocalDeletedMessagesJournal.RestoreError.invalidStage
+                }
+                let existed = try mode == .merge && restoreRecordExists(record)
+                if mode == .merge { try checkRestoreConflict(record) }
+                if record.kind == .deleted {
+                    _ = try insert(record)
+                } else if record.kind == .edited {
+                    try insertRestoreEdit(record)
+                } else {
+                    throw LocalDeletedMessagesJournal.RestoreError.invalidStage
+                }
+                let synthetic = sqlite3_column_int(records, 4)
+                guard synthetic == 0 || synthetic == 1 else { throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+                if synthetic == 1 && !existed { try markSynthetic(record) }
+                if synthetic == 0 && existed { try markConfirmed(record) }
+                if let missingAttachment, try existingMediaPath(record) == nil { try markMissingAttachment(record, name: missingAttachment) }
+                count += 1
+            }
+            guard count == expected else { throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+            guard isAllowed() else { throw LocalDeletedMessagesJournal.RestoreError.accessChanged }
+            try verify()
+            let finalFingerprints: (deleted: String, edits: String)
+            do { finalFingerprints = try restoreFingerprints() } catch { throw LocalDeletedMessagesJournal.RestoreError.changed }
+            guard finalFingerprints.deleted == checkpoint.deletedFingerprint, finalFingerprints.edits == checkpoint.editsFingerprint,
+                  try dataVersion() == checkpoint.dataVersion else { throw LocalDeletedMessagesJournal.RestoreError.changed }
+            let marker = try statement("insert into archive_restore_applied(session_id, account) values (?, ?)")
+            defer { sqlite3_finalize(marker) }
+            try bindText(session, to: marker, at: 1)
+            sqlite3_bind_int64(marker, 2, checkpoint.account)
+            guard sqlite3_step(marker) == SQLITE_DONE else { throw Failure.sqlite }
+            return .applied
+        }
+    }
+
+    private func checkRestoreConflict(_ record: MessageSavingRecord) throws {
+        let sql: String
+        if record.kind == .deleted {
+            sql = "select payload, media from local_events where account = ? and peer = ? and namespace = ? and message = ? and event_id = ?"
+        } else if record.kind == .edited {
+            sql = "select payload, null from edit_events where account = ? and peer = ? and namespace = ? and message = ? and event_id = ?"
+        } else {
+            throw LocalDeletedMessagesJournal.RestoreError.invalidStage
+        }
+        let query = try statement(sql)
+        defer { sqlite3_finalize(query) }
+        bindKey(query, account: record.accountPeerId, peer: record.peerId, namespace: record.namespace, message: record.messageId)
+        try bindText(record.id, to: query, at: 5)
+        let status = sqlite3_step(query)
+        guard status == SQLITE_ROW || status == SQLITE_DONE else { throw Failure.sqlite }
+        if status == SQLITE_ROW {
+            let existing = try decode(query, payload: 0, media: 1)
+            guard try comparableRecord(existing) == comparableRecord(record) else { throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+            if record.mediaPath != nil && (existing.mediaPath != nil || record.kind == .edited) {
+                throw LocalDeletedMessagesJournal.RestoreError.invalidStage
+            }
+        }
+    }
+
+    private func comparableRecord(_ record: MessageSavingRecord) throws -> Data {
+        let encoded = try JSONEncoder().encode(record.withMediaPath(nil))
+        guard var fields = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] else { throw Failure.corrupt }
+        fields.removeValue(forKey: "isSyntheticText")
+        return try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])
+    }
+
+    private func restoreRecordExists(_ record: MessageSavingRecord) throws -> Bool {
+        let table = record.kind == .deleted ? "local_events" : "edit_events"
+        let query = try statement("select 1 from \(table) where account = ? and peer = ? and namespace = ? and message = ? and event_id = ?")
+        defer { sqlite3_finalize(query) }
+        bindKey(query, account: record.accountPeerId, peer: record.peerId, namespace: record.namespace, message: record.messageId)
+        try bindText(record.id, to: query, at: 5)
+        let status = sqlite3_step(query)
+        guard status == SQLITE_ROW || status == SQLITE_DONE else { throw Failure.sqlite }
+        return status == SQLITE_ROW
+    }
+
+    private func restoreTransaction<T>(gate: LocalMessageRestoreAccessGate, _ action: () throws -> T) throws -> T {
+        try execute("begin immediate")
+        do {
+            let result = try action()
+            try gate.commit { try execute("commit") }
+            return result
+        } catch {
+            try? execute("rollback")
+            throw error
+        }
+    }
+
+    private func checkRestoreAccountAccess(_ account: Int64, isPeerAllowed: (Int64) -> Bool, isAllowed: () -> Bool) throws {
+        for table in ["local_events", "records", "pending_media", "edit_events"] {
+            let query = try statement("select distinct peer from \(table) where account = ?")
+            defer { sqlite3_finalize(query) }
+            sqlite3_bind_int64(query, 1, account)
+            while true {
+                guard isAllowed() else { throw LocalDeletedMessagesJournal.RestoreError.accessChanged }
+                let result = sqlite3_step(query)
+                if result == SQLITE_DONE { break }
+                guard result == SQLITE_ROW else { throw Failure.sqlite }
+                guard isPeerAllowed(sqlite3_column_int64(query, 0)) else { throw LocalDeletedMessagesJournal.RestoreError.accessChanged }
+            }
+        }
+    }
+
+    private func clearRestoreAccount(_ account: Int64) throws {
+        for sql in [
+            "insert or ignore into legacy_cleared(account, peer, namespace, message, event_id) select account, peer, namespace, message, event_id from local_events where account = ?",
+            "insert or ignore into edit_legacy_cleared(account, peer, namespace, message, event_id) select account, peer, namespace, message, event_id from edit_events where account = ?",
+            "delete from local_events where account = ?",
+            "delete from records where account = ?",
+            "delete from pending_media where account = ?",
+            "delete from edit_events where account = ?"
+        ] {
+            let query = try statement(sql)
+            sqlite3_bind_int64(query, 1, account)
+            let result = sqlite3_step(query)
+            sqlite3_finalize(query)
+            guard result == SQLITE_DONE else { throw Failure.sqlite }
+        }
+    }
+
+    private func insertRestoreEdit(_ record: MessageSavingRecord) throws {
+        let query = try statement("insert or ignore into edit_events(account, peer, namespace, message, event_id, payload) values (?, ?, ?, ?, ?, ?)")
+        defer { sqlite3_finalize(query) }
+        bindKey(query, account: record.accountPeerId, peer: record.peerId, namespace: record.namespace, message: record.messageId)
+        try bindText(record.id, to: query, at: 5)
+        try bindBlob(JSONEncoder().encode(record), to: query, at: 6)
+        guard sqlite3_step(query) == SQLITE_DONE else { throw Failure.sqlite }
+    }
+
+    private struct PayloadMetadata: Decodable {
+        let isSyntheticText: Bool?
+        let missingAttachmentName: String?
+    }
+
+    private func existingMediaPath(_ record: MessageSavingRecord) throws -> String? {
+        let table = record.kind == .deleted ? "local_events" : "edit_events"
+        let media = record.kind == .deleted ? "media" : "null"
+        let query = try statement("select payload, \(media) from \(table) where account = ? and peer = ? and namespace = ? and message = ? and event_id = ?")
+        defer { sqlite3_finalize(query) }
+        bindKey(query, account: record.accountPeerId, peer: record.peerId, namespace: record.namespace, message: record.messageId)
+        try bindText(record.id, to: query, at: 5)
+        guard sqlite3_step(query) == SQLITE_ROW else { throw Failure.corrupt }
+        return try decode(query, payload: 0, media: 1).mediaPath
+    }
+
+    private func payloadMetadata(_ record: MessageSavingRecord) throws -> PayloadMetadata {
+        let table = record.kind == .deleted ? "local_events" : "edit_events"
+        let query = try statement("select payload from \(table) where account = ? and peer = ? and namespace = ? and message = ? and event_id = ?")
+        defer { sqlite3_finalize(query) }
+        bindKey(query, account: record.accountPeerId, peer: record.peerId, namespace: record.namespace, message: record.messageId)
+        try bindText(record.id, to: query, at: 5)
+        guard sqlite3_step(query) == SQLITE_ROW, let bytes = sqlite3_column_blob(query, 0) else { throw Failure.corrupt }
+        let count = Int(sqlite3_column_bytes(query, 0))
+        guard count > 0, count <= 1024 * 1024 else { throw Failure.corrupt }
+        return try JSONDecoder().decode(PayloadMetadata.self, from: Data(bytes: bytes, count: count))
+    }
+
+    func isSyntheticText(_ record: MessageSavingRecord) throws -> Bool {
+        try payloadMetadata(record).isSyntheticText == true
+    }
+
+    func missingAttachmentName(_ record: MessageSavingRecord) throws -> String? {
+        try payloadMetadata(record).missingAttachmentName
+    }
+
+    private func markSynthetic(_ record: MessageSavingRecord) throws {
+        guard try !isSyntheticText(record) else { return }
+        try addPayloadProperty(record, name: "isSyntheticText", value: Data("true".utf8))
+    }
+
+    private func markConfirmed(_ record: MessageSavingRecord) throws {
+        guard try isSyntheticText(record) else { return }
+        let table = record.kind == .deleted ? "local_events" : "edit_events"
+        let query = try statement("select payload from \(table) where account = ? and peer = ? and namespace = ? and message = ? and event_id = ?")
+        bindKey(query, account: record.accountPeerId, peer: record.peerId, namespace: record.namespace, message: record.messageId)
+        try bindText(record.id, to: query, at: 5)
+        guard sqlite3_step(query) == SQLITE_ROW, let bytes = sqlite3_column_blob(query, 0) else { sqlite3_finalize(query); throw Failure.corrupt }
+        let count = Int(sqlite3_column_bytes(query, 0))
+        guard count > 0, count <= 1024 * 1024 else { sqlite3_finalize(query); throw Failure.corrupt }
+        let data = Data(bytes: bytes, count: count)
+        sqlite3_finalize(query)
+        guard var fields = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw Failure.corrupt }
+        fields.removeValue(forKey: "isSyntheticText")
+        let payload = try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])
+        let update = try statement("update \(table) set payload = ? where account = ? and peer = ? and namespace = ? and message = ? and event_id = ?")
+        defer { sqlite3_finalize(update) }
+        try bindBlob(payload, to: update, at: 1)
+        sqlite3_bind_int64(update, 2, record.accountPeerId)
+        sqlite3_bind_int64(update, 3, record.peerId)
+        sqlite3_bind_int(update, 4, record.namespace)
+        sqlite3_bind_int(update, 5, record.messageId)
+        try bindText(record.id, to: update, at: 6)
+        guard sqlite3_step(update) == SQLITE_DONE, sqlite3_changes(db) == 1 else { throw Failure.sqlite }
+    }
+
+    private func markMissingAttachment(_ record: MessageSavingRecord, name: String) throws {
+        if let existing = try missingAttachmentName(record) {
+            guard existing == name else { throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+            return
+        }
+        try addPayloadProperty(record, name: "missingAttachmentName", value: JSONEncoder().encode(name))
+    }
+
+    private func addPayloadProperty(_ record: MessageSavingRecord, name: String, value: Data) throws {
+        let table = record.kind == .deleted ? "local_events" : "edit_events"
+        let query = try statement("select payload from \(table) where account = ? and peer = ? and namespace = ? and message = ? and event_id = ?")
+        bindKey(query, account: record.accountPeerId, peer: record.peerId, namespace: record.namespace, message: record.messageId)
+        try bindText(record.id, to: query, at: 5)
+        guard sqlite3_step(query) == SQLITE_ROW, let bytes = sqlite3_column_blob(query, 0) else { sqlite3_finalize(query); throw Failure.corrupt }
+        let count = Int(sqlite3_column_bytes(query, 0))
+        guard count > 0, count <= 1024 * 1024 else { sqlite3_finalize(query); throw Failure.corrupt }
+        var payload = Data(bytes: bytes, count: count)
+        sqlite3_finalize(query)
+        guard payload.last == 0x7d else { throw Failure.corrupt }
+        payload.removeLast()
+        payload.append(contentsOf: ",\"\(name)\":".utf8)
+        payload.append(value)
+        payload.append(0x7d)
+        guard payload.count <= 1024 * 1024 else { throw Failure.corrupt }
+        let update = try statement("update \(table) set payload = ? where account = ? and peer = ? and namespace = ? and message = ? and event_id = ?")
+        defer { sqlite3_finalize(update) }
+        try bindBlob(payload, to: update, at: 1)
+        sqlite3_bind_int64(update, 2, record.accountPeerId)
+        sqlite3_bind_int64(update, 3, record.peerId)
+        sqlite3_bind_int(update, 4, record.namespace)
+        sqlite3_bind_int(update, 5, record.messageId)
+        try bindText(record.id, to: update, at: 6)
+        guard sqlite3_step(update) == SQLITE_DONE, sqlite3_changes(db) == 1 else { throw Failure.sqlite }
     }
 
     func refreshLegacy() throws -> Bool {

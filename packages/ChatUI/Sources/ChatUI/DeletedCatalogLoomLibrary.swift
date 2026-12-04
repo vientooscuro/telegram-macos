@@ -24,6 +24,20 @@ enum DeletedCatalogLoomLibrary {
             let disposable = session.exportState.get().start(next: update)
             return { disposable.dispose() }
         }
+        libraries.implementSource("deletedCatalog.restoreState") { _, _, update in
+            let disposable = session.restore.state.get().start(next: update)
+            return { disposable.dispose() }
+        }
+        libraries.implementAction("deletedCatalog.restore") { args, _ in
+            switch args.first?.asString {
+            case "choose": session.restore.choose()
+            case "apply": session.restore.apply(recordsOnly: false)
+            case "recordsOnly": session.restore.apply(recordsOnly: true)
+            case "chooseAttachments": session.restore.chooseAttachments()
+            case "discard": session.restore.discard()
+            default: break
+            }
+        }
         libraries.implementAction("deletedCatalog.search") { args, _ in
             session.search(args.first?.asString ?? "")
         }
@@ -63,6 +77,7 @@ enum DeletedCatalogLoomLibrary {
         private var exportBusy = false
         private var exportCancellation: Atomic<Bool>?
         private var exportRestricted = Set<PeerId>()
+        lazy var restore = LocalMessageArchiveRestoreSession(context: context, allowed: { [weak self] peer in self?.allowed(peer) == true })
 
         init(context: any AccountContextProtocol) { self.context = context }
 
@@ -96,6 +111,7 @@ enum DeletedCatalogLoomLibrary {
                 subscriber.dispose()
                 self?.access.set(nil)
                 self?.permitted = false
+                self?.restore.discard()
                 self?.epoch &+= 1
                 self?.pending?.cancel()
                 _ = self?.cancellation?.swap(true)
@@ -328,14 +344,19 @@ enum DeletedCatalogLoomLibrary {
                 self.exportCancellation = cancelled
                 let account = self.context.peerId.toInt64()
                 DispatchQueue.global(qos: .utility).async { [weak self] in
-                    guard case let .success(edits) = LocalEditHistoryJournal.shared.backupSnapshot(account: account),
-                          let result = LocalDeletedMessagesJournal.scanCatalog(search: "", fetch: { cursor, through in
+                    guard let editResult = LocalEditHistoryJournal.shared.backupPeers(account: account, isCancelled: { cancelled.with { $0 } }),
+                          case let .success(rawEditPeers) = editResult else {
+                        DispatchQueue.main.async { [weak self] in self?.finishExport("failed") }
+                        return
+                    }
+                    let editPeers = Set(rawEditPeers.map { PeerId($0) })
+                    guard let result = LocalDeletedMessagesJournal.scanCatalog(search: "", fetch: { cursor, through in
                               LocalDeletedMessagesJournal.shared.catalogPage(account: account, after: cursor, through: through)
                           }, isCancelled: { cancelled.with { $0 } }), case let .success(entries) = result else {
                         DispatchQueue.main.async { [weak self] in self?.finishExport("failed") }
                         return
                     }
-                    let ids = Set(entries.map { PeerId($0.peer) } + edits.records.map { PeerId($0.peerId) })
+                    let ids = editPeers.union(entries.map { PeerId($0.peer) })
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.exportIsAllowed(request, cancelled) else { self?.finishExport("failed"); return }
                         if ids.isEmpty {

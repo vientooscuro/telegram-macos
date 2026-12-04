@@ -104,10 +104,12 @@ public final class ArchiveLockSession {
 
     private func update(_ f: (inout State) -> Void) {
         assert(Queue.mainQueue().isCurrent())
-        let state = stateValue.modify { existing in
-            var updated = existing
-            f(&updated)
-            return updated
+        let state = LocalMessageRestoreAccessGate.withAccessMutation {
+            stateValue.modify { existing in
+                var updated = existing
+                f(&updated)
+                return updated
+            }
         }
         statePromise.set(state)
     }

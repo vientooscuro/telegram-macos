@@ -184,7 +184,9 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
             MediaBoxPlaintextLeaseStore.shared.purgeAll()
         }
         applyAgentAccess(agentAccess(for: value))
-        _lockedValue = value
+        LocalMessageRestoreAccessGate.withAccessMutation {
+            _lockedValue = value
+        }
         if #available(macOS 10.15, *) {
             PasscodeSession.setApplicationAvailable(!_lockedValue.passcodeLock)
         }

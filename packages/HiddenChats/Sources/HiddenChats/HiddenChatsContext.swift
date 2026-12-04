@@ -3,6 +3,7 @@ import Postbox
 import TelegramCore
 import SwiftSignalKit
 import HiddenSpace
+import InAppSettings
 
 public final class HiddenChatsContext {
     private static let lock = NSLock()
@@ -206,7 +207,7 @@ public final class HiddenChatsContext {
         |> distinctUntilChanged)
         let associatedValue = self.associatedValue
         self.associatedDisposable.set(self.associatedPromise.get().start(next: { associated in
-            _ = associatedValue.swap(associated)
+            LocalMessageRestoreAccessGate.withAccessMutation { _ = associatedValue.swap(associated) }
         }))
         self.visibility = combineLatest(settings, self.privatePromise.get(), self.associatedPromise.get())
         |> map { settings, privateState, associated -> HiddenChatsVisibility in
@@ -222,7 +223,7 @@ public final class HiddenChatsContext {
             _ = mainMessageIdsValue.swap(Dictionary(grouping: settings.mainMessageIds, by: { $0.peerId }).mapValues { Set($0) })
             _ = mainSessionsValue.swap(Dictionary(grouping: settings.mainSessions, by: { $0.peerId }))
             _ = releasedValue.swap(Set(settings.releasedPeerIds))
-            _ = hiddenValue.swap(Set(settings.peerIds))
+            LocalMessageRestoreAccessGate.withAccessMutation { _ = hiddenValue.swap(Set(settings.peerIds)) }
             visibilityLoaded.set(true)
         }))
     }
@@ -395,12 +396,14 @@ public final class HiddenChatsContext {
     }
 
     public func releaseFromMain(_ peerId: PeerId) -> Signal<Never, NoError> {
-        _ = self.hiddenValue.modify { hidden in
-            guard var hidden = hidden else {
+        LocalMessageRestoreAccessGate.withAccessMutation {
+            _ = self.hiddenValue.modify { hidden in
+                guard var hidden = hidden else {
+                    return hidden
+                }
+                hidden.remove(peerId)
                 return hidden
             }
-            hidden.remove(peerId)
-            return hidden
         }
         _ = self.releasedValue.modify { released in
             var released = released
@@ -463,13 +466,13 @@ public final class HiddenChatsContext {
             try? slot.writePaddedSealedFile(HiddenChatsContext.encode(peerIds), name: self.chatsFileName, label: HiddenChatsContext.chatsLabel)
         }
         let addHintDismissed = slot.readPaddedSealedFile(name: self.prefsFileName, label: HiddenChatsContext.prefsLabel)?.first == 1
-        _ = self.privateValue.swap(PrivateSpace(slot: slot, peerIds: peerIds, addHintDismissed: addHintDismissed))
+        LocalMessageRestoreAccessGate.withAccessMutation { _ = self.privateValue.swap(PrivateSpace(slot: slot, peerIds: peerIds, addHintDismissed: addHintDismissed)) }
         self.privatePromise.set(PrivateState(peerIds: peerIds, addHintDismissed: addHintDismissed))
         HiddenChatsEntry.shared.refreshSlotFiles()
     }
 
     public func leavePrivate() {
-        _ = self.privateValue.swap(nil)
+        LocalMessageRestoreAccessGate.withAccessMutation { _ = self.privateValue.swap(nil) }
         self.privatePromise.set(nil)
     }
 
@@ -524,20 +527,22 @@ public final class HiddenChatsContext {
 
     private func updatePrivate(_ f: (Set<PeerId>) -> Set<PeerId>) -> PrivateState? {
         var result: PrivateState?
-        _ = self.privateValue.modify { current in
-            guard var current = current else {
-                return nil
-            }
-            let updated = f(current.peerIds)
-            do {
-                try current.slot.writePaddedSealedFile(HiddenChatsContext.encode(updated), name: self.chatsFileName, label: HiddenChatsContext.chatsLabel)
-            } catch {
-                result = nil
+        LocalMessageRestoreAccessGate.withAccessMutation {
+            _ = self.privateValue.modify { current in
+                guard var current = current else {
+                    return nil
+                }
+                let updated = f(current.peerIds)
+                do {
+                    try current.slot.writePaddedSealedFile(HiddenChatsContext.encode(updated), name: self.chatsFileName, label: HiddenChatsContext.chatsLabel)
+                } catch {
+                    result = nil
+                    return current
+                }
+                current.peerIds = updated
+                result = PrivateState(peerIds: updated, addHintDismissed: current.addHintDismissed)
                 return current
             }
-            current.peerIds = updated
-            result = PrivateState(peerIds: updated, addHintDismissed: current.addHintDismissed)
-            return current
         }
         return result
     }

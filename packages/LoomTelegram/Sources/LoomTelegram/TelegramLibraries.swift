@@ -1029,6 +1029,8 @@ public enum LoomTelegramLibraries {
         LoomFunction("state", kind: .source, access: .app, summary: "Observes the local archive catalog."),
         LoomFunction("result", kind: .source, access: .app, summary: "Observes the selected archived message."),
         LoomFunction("exportState", kind: .source, access: .app, summary: "Observes the local archive backup operation."),
+        LoomFunction("restoreState", kind: .source, access: .app, summary: "Observes local archive restoration."),
+        LoomFunction("restore", ["action"], kind: .action, access: .app, summary: "Selects, merges or discards a local archive."),
         LoomFunction("search", ["text"], kind: .action, access: .app, summary: "Filters chats by name, author, or message text."),
         LoomFunction("open", ["peer"], kind: .action, access: .app, summary: "Opens a chat archive or an archived search result."),
         LoomFunction("closeResult", kind: .action, access: .app, summary: "Returns to archive search results."),

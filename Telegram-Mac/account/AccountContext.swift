@@ -353,6 +353,11 @@ final class AccountContext {
 
     
     var isCurrent: Bool = false {
+        willSet {
+            if newValue != isCurrent {
+                LocalMessageRestoreAccessGate.withAccessMutation {}
+            }
+        }
         didSet {
             if !self.isCurrent {
                 //self.callManager = nil
@@ -719,7 +724,7 @@ final class AccountContext {
         let appConfiguration = _appConfiguration
         prefDisposable.add(account.postbox.preferencesView(keys: [PreferencesKeys.appConfiguration]).start(next: { view in
             let configuration = view.values[PreferencesKeys.appConfiguration]?.get(AppConfiguration.self) ?? AppConfiguration.defaultValue
-            _ = appConfiguration.swap(configuration)
+            LocalMessageRestoreAccessGate.withAccessMutation { _ = appConfiguration.swap(configuration) }
             #if !SHARE
             let flag = configuration.data?["macos_accessibility_disabled"]
             let disabled = (flag as? Bool) ?? ((flag as? Double).map { $0 != 0 } ?? false)
