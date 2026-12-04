@@ -32,6 +32,10 @@ final class ArchiveAllPeersCoordinator {
     private let retry: Retry
     private let restore: Restore
     private let finished: () -> Void
+    private let worker: (@escaping () -> Void) -> Void
+    private let commitGate = DispatchQueue(label: "ArchiveAllPeersCoordinator.commitGate")
+    private var gateRunning = false
+    private var gateEpoch: UInt64 = 0
     private var running = false
     private var epoch: UInt64 = 0
     private var current: UUID?
@@ -41,14 +45,16 @@ final class ArchiveAllPeersCoordinator {
     private var fetchUnavailable = false
 
     init(queue: ArchiveAllPeersQueue, spool: ArchiveAllPeersSpoolOperations, authorized: @escaping () -> Bool, fetch: @escaping Fetch,
-         retry: @escaping Retry, restore: @escaping Restore, finished: @escaping () -> Void) {
+         retry: @escaping Retry, restore: @escaping Restore, finished: @escaping () -> Void,
+         worker: @escaping (@escaping () -> Void) -> Void = { work in DispatchQueue.global(qos: .utility).async(execute: work) }) {
         self.queue = queue; self.spool = spool; self.authorized = authorized; self.fetch = fetch; self.retry = retry
-        self.restore = restore; self.finished = finished
+        self.restore = restore; self.finished = finished; self.worker = worker
     }
 
     func start() {
         guard !running, queue.isValid, authorized() else { return }
         running = true
+        commitGate.sync { gateRunning = true; gateEpoch = epoch }
         attemptedPeers.removeAll(); attemptedRetry.removeAll(); fetchUnavailable = false
         commit { try self.spool.rearm() }
     }
@@ -56,6 +62,7 @@ final class ArchiveAllPeersCoordinator {
     func restartCompleted() {
         guard !running, queue.isValid, queue.isComplete, authorized() else { return }
         running = true
+        commitGate.sync { gateRunning = true; gateEpoch = epoch }
         attemptedPeers.removeAll(); attemptedRetry.removeAll(); fetchUnavailable = false
         commit { try self.queue.restartRetainingRetry() }
     }
@@ -63,6 +70,7 @@ final class ArchiveAllPeersCoordinator {
     func stop() {
         running = false
         epoch &+= 1
+        commitGate.sync { gateRunning = false; gateEpoch = epoch }
         current = nil
         let cancel = cancelCurrent; cancelCurrent = nil; cancel?()
     }
@@ -86,10 +94,22 @@ final class ArchiveAllPeersCoordinator {
 
     private func commit(_ change: @escaping () throws -> Void) {
         let captured = epoch
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let result = Result { try change() }
+        worker { [weak self] in
+            guard let self else { return }
+            let permitted = DispatchQueue.main.sync { self.running && self.epoch == captured && self.queue.isValid && self.authorized() }
+            guard permitted else {
+                DispatchQueue.main.async {
+                    if self.running && self.epoch == captured { self.stop() }
+                }
+                return
+            }
+            let result: Result<Void, Error>? = self.commitGate.sync {
+                guard self.gateRunning, self.gateEpoch == captured else { return nil }
+                return Result { try change() }
+            }
+            guard let result else { return }
             DispatchQueue.main.async {
-                guard let self, self.running, self.epoch == captured else { return }
+                guard self.running, self.epoch == captured else { return }
                 guard self.authorized() else { self.stop(); return }
                 switch result {
                 case .success: self.pump()

@@ -71,4 +71,26 @@ wait { outstanding != nil }
 isolated.stop()
 outstanding?(.page(peerIds: [18], deferred: [], nextCursor: nil))
 precondition(isolatedSpool.ready.isEmpty && isolatedQueue.checkpoint.scanning)
+let gatedStore = Store(), gatedSpool = Spool()
+let saved = ArchiveAllPeersCheckpoint(scope: scope, cursor: nil, generation: 0, scanning: false, pending: [], retained: [], confirmed: [])
+let savedBytes = try gatedStore.compareAndSave(expected: nil, next: saved)
+let gatedQueue = try ArchiveAllPeersQueue(scope: scope, storage: gatedStore, saved: saved, bytes: savedBytes)
+try gatedSpool.enqueue([44])
+var jobs: [() -> Void] = []
+let gated = ArchiveAllPeersCoordinator(queue: gatedQueue, spool: gatedSpool, authorized: { true }, fetch: { _, _, _, _, _ in {} },
+    retry: { _, _ in {} }, restore: { _, done in done(true); return {} }, finished: {}, worker: { jobs.append($0) })
+gated.start()
+precondition(jobs.count == 1)
+DispatchQueue.global().async(execute: jobs.removeFirst())
+wait { !jobs.isEmpty }
+let oldRemoval = jobs.removeFirst()
+gated.stop()
+let newerQueue = try ArchiveAllPeersQueue(scope: scope, storage: gatedStore, saved: saved, bytes: savedBytes)
+try newerQueue.restartRetainingRetry()
+try gatedSpool.enqueue([44])
+try newerQueue.applyPage(generation: 1, expectedCursor: nil, peerIds: [], deferred: [], nextCursor: "newcursor")
+var oldFinished = false
+DispatchQueue.global().async { oldRemoval(); DispatchQueue.main.async { oldFinished = true } }
+wait { oldFinished }
+precondition(gatedSpool.ready == [44] && newerQueue.checkpoint.cursor == "newcursor")
 print("archive coordinator checks passed")
