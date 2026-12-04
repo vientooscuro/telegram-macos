@@ -14,7 +14,7 @@ final class ArchiveAllPeersFileStorage: ArchiveAllPeersStorage {
     enum WriteStage { case beforeRename, afterRename }
     private let basePath: URL
     private let scope: ArchiveAllPeersScope
-    private let name: String
+    let name: String
     private let fault: (WriteStage) throws -> Void
     private static let limit = 128 * 1024
 
@@ -33,7 +33,7 @@ final class ArchiveAllPeersFileStorage: ArchiveAllPeersStorage {
 
     private func systemError() -> ArchiveAllPeersStorageError { .system(errno) }
 
-    private func withLockedDirectory<T>(_ body: (Int32) throws -> T) throws -> T {
+    func withLockedDirectory<T>(_ body: (Int32) throws -> T) throws -> T {
         let base = open(basePath.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
         guard base >= 0 else { throw systemError() }
         defer { close(base) }

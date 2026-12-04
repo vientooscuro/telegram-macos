@@ -669,6 +669,7 @@ public final class DocumentClient {
         guard kind != DocumentNativeKind.relayArchivePeers.rawValue || (image == nil && data.count <= DocumentRelayArchivePeersWire.maximumInputBytes) else { return reject { completion(nil) } }
         guard kind != DocumentNativeKind.relayArchivePeersError.rawValue || (image == nil && data.count <= DocumentRelayArchivePeersErrorWire.maximumInputBytes) else { return reject { completion(nil) } }
         guard ![DocumentNativeKind.relayArchivePeerRetry.rawValue, DocumentNativeKind.relayArchivePeerRetryError.rawValue].contains(kind) || (image == nil && data.count <= DocumentRelayArchivePeerRetryWire.maximumInputBytes) else { return reject { completion(nil) } }
+        guard kind != DocumentNativeKind.archivePeersSpool.rawValue || (image == nil && data.count <= DocumentArchivePeersSpoolWire.maximumInputBytes) else { return reject { completion(nil) } }
         guard kind != DocumentNativeKind.archivePeersCheckpoint.rawValue || (image == nil && data.count <= DocumentArchivePeersCheckpointWire.maximumInputBytes) else { return reject { completion(nil) } }
         var cost = data.count
         if let image {

@@ -484,6 +484,7 @@ struct TrailingSidebarStack {
 }
 
 final class AuthorizedApplicationContext: NSObject, LoomSplitViewDelegate {
+    private var archiveAllPeersDisposable: Disposable?
     
         
     var rootView: View {
@@ -669,6 +670,7 @@ final class AuthorizedApplicationContext: NSObject, LoomSplitViewDelegate {
                 
         
         super.init()
+        archiveAllPeersDisposable = beginArchiveAllPeers(context: context)
         
 
                 
@@ -1822,6 +1824,7 @@ final class AuthorizedApplicationContext: NSObject, LoomSplitViewDelegate {
     }
     
     deinit {
+        archiveAllPeersDisposable?.dispose()
         self.loggedOutDisposable.dispose()
         window.removeAllHandlers(for: self)
         altTabPreloadDisposable.dispose()

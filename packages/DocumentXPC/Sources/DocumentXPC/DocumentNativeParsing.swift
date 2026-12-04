@@ -25,6 +25,7 @@ public enum DocumentNativeKind: Int32 {
     case relayArchivePeerRetry
     case relayArchivePeerRetryError
     case archivePeersCheckpoint
+    case archivePeersSpool
 }
 
 public struct DocumentContact: Codable {

@@ -229,6 +229,16 @@ enum DeletedArchiveLoomLibrary {
         }
     }
 
+    static func beginBackgroundRestore(context: any AccountContextProtocol, peerId: PeerId, completion: @escaping (Bool) -> Void) -> Disposable {
+        precondition(Thread.isMainThread)
+        let item = Session(context: context, peerId: peerId, offset: nil, source: nil, preview: nil, generation: 0, backgroundCompletion: completion)
+        item.attachBackground()
+        return ActionDisposable {
+            if Thread.isMainThread { item.cancelBackground() }
+            else { DispatchQueue.main.async { item.cancelBackground() } }
+        }
+    }
+
     private static func session(context: any AccountContextProtocol, peerId: PeerId) -> Session {
         observeCacheLifecycle(context: context)
         let key = SessionKey(account: context.account.id.int64, peer: peerId.toInt64())
@@ -334,10 +344,12 @@ enum DeletedArchiveLoomLibrary {
         private var scanned = 0
         private var found = 0
         private var pageFound = 0
+        private var backgroundCompletion: ((Bool) -> Void)?
 
-        init(context: any AccountContextProtocol, peerId: PeerId, offset: Int?, source: Data?, preview: Snapshot?, generation: UInt64) {
+        init(context: any AccountContextProtocol, peerId: PeerId, offset: Int?, source: Data?, preview: Snapshot?, generation: UInt64, backgroundCompletion: ((Bool) -> Void)? = nil) {
             self.context = context
             self.peerId = peerId
+            self.backgroundCompletion = backgroundCompletion
             self.archive = AppActions.perform(.archiveLockSession, context)
             self.cacheGeneration = generation
             self.pagination = preview?.pagination ?? Pagination(offset: offset ?? 0)
@@ -387,6 +399,7 @@ enum DeletedArchiveLoomLibrary {
                     wasBlocked = true
                 }
                 self.peer = relayPeer
+                if nextAccess == .localOnly || relayPeer == nil { finishBackground(false) }
                 if wasBlocked && nextAccess.canRestore { _ = validateSource() }
                 if localRevision.shouldRestore(revision: revision, accessChanged: wasBlocked) {
                     if nextAccess == .localOnly {
@@ -784,10 +797,26 @@ enum DeletedArchiveLoomLibrary {
                         let rescan = self.automatic.completed()
                         self.finishAutomatic()
                         self.publish(status: "loaded")
+                        if !rescan { self.finishBackground(true) }
                         if rescan { self.scheduleAutomatic() }
                     }
                 })
             }))
+        }
+
+        private func finishBackground(_ success: Bool) {
+            let completion = backgroundCompletion
+            backgroundCompletion = nil
+            completion?(success)
+        }
+
+        func attachBackground() {
+            if backgroundCompletion != nil { attachAutomatic() }
+        }
+
+        func cancelBackground() {
+            backgroundCompletion = nil
+            detachAutomatic()
         }
 
         func cancel() {
@@ -844,6 +873,7 @@ enum DeletedArchiveLoomLibrary {
 
         private func publish(status: String) {
             self.status = status
+            if ["blocked", "failed", "oversized", "setup", "unauthorized"].contains(status) { finishBackground(false) }
             var localIds = Set<MessageId>()
             let localRows: [Value] = localRecords.compactMap { record in
                 let id = MessageId(peerId: peerId, namespace: record.namespace, id: record.messageId)
