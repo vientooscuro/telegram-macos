@@ -4,162 +4,221 @@ import TelegramCore
 
 public final class LocalEditHistoryJournal {
     public static let shared = LocalEditHistoryJournal()
-    public enum BackupError: Error { case unavailable }
+    public enum BackupError: Error { case unavailable, changed, tooLarge }
     public struct BackupSnapshot {
         public let records: [MessageSavingRecord]
         public let revision: Int
     }
-
-    private struct Key: Hashable {
-        let account: Int64
-        let peer: Int64
-        let namespace: Int32
-        let message: Int32
-
-        init(account: Int64, peer: Int64, namespace: Int32, message: Int32) {
-            self.account = account
-            self.peer = peer
-            self.namespace = namespace
-            self.message = message
-        }
-
-        init(_ record: MessageSavingRecord) {
-            self.init(account: record.accountPeerId, peer: record.peerId, namespace: record.namespace, message: record.messageId)
-        }
+    public struct BackupPage {
+        public let records: [MessageSavingRecord]
+        public let nextCursor: Int64?
+        public let through: Int64
+        public let revision: Int
+        public let databaseId: String
     }
 
-    private final class Index {
-        var records: [Key: [MessageSavingRecord]] = [:]
+    private enum Operation {
+        case append(MessageSavingRecord)
+        case remove(id: String, account: Int64, peer: Int64, namespace: Int32, message: Int32)
+    }
+
+    private final class LookupState {
+        var reader: LocalEditHistoryLookup?
     }
 
     private let queue = DispatchQueue(label: "Telegram.LocalEditHistory", qos: .utility)
-    private let index = Atomic(value: Index())
+    private let lookup = Atomic(value: LookupState())
     private let revision = ValuePromise<Int>(0, ignoreRepeated: true)
     private var revisionNumber = 0
-    private var records: [MessageSavingRecord] = []
-    private var url: URL?
-    private var pendingWrite: DispatchWorkItem?
-    private var dirty = false
-    private var loadFailed = false
+    private var directory: URL?
+    private var database: LocalEditHistoryDatabase?
+    private var observedDataVersion: Int32?
+    private var failed = false
+    private var operations: [Operation] = []
+    private var retryWork: DispatchWorkItem?
 
     public init() {}
-
     public var changes: Signal<Int, NoError> { revision.get() }
 
     public func start(in directory: URL) {
         queue.async { [self] in
-            guard url == nil else { return }
-            let destination = directory.appendingPathComponent("message-edit-history-v1.json", isDirectory: false)
-            url = destination
-            guard FileManager.default.fileExists(atPath: destination.path) else { return }
-            guard let data = try? Data(contentsOf: destination),
-                  let saved = try? JSONDecoder().decode([MessageSavingRecord].self, from: data) else {
-                loadFailed = true
-                return
-            }
-            for record in saved.suffix(5000) where record.kind == .edited {
-                _ = insert(record, suppressDuplicate: false)
-            }
-            if !records.isEmpty { publishChange() }
+            guard self.directory == nil else { return }
+            self.directory = directory
+            drain()
         }
     }
 
     public func append(_ record: MessageSavingRecord) {
         guard record.kind == .edited else { return }
         queue.async { [self] in
-            guard url != nil, insert(record) else { return }
-            scheduleWrite()
-            publishChange()
+            operations.append(.append(record))
+            drain()
         }
     }
 
     public func remove(id: String, account: Int64, peer: Int64, namespace: Int32, message: Int32) {
-        let key = Key(account: account, peer: peer, namespace: namespace, message: message)
         queue.async { [self] in
-            let removed = index.with { index -> Bool in
-                guard let offset = index.records[key]?.firstIndex(where: { $0.id == id }) else { return false }
-                index.records[key]?.remove(at: offset)
-                if index.records[key]?.isEmpty == true { index.records.removeValue(forKey: key) }
-                return true
-            }
-            guard removed else { return }
-            records.removeAll { $0.id == id && Key($0) == key }
-            scheduleWrite()
-            publishChange()
+            operations.append(.remove(id: id, account: account, peer: peer, namespace: namespace, message: message))
+            drain()
         }
     }
 
     public func hasEdits(account: Int64, peer: Int64, namespace: Int32, message: Int32) -> Bool {
-        let key = Key(account: account, peer: peer, namespace: namespace, message: message)
-        return index.with { $0.records[key]?.isEmpty == false }
+        lookup.with { $0.reader?.hasEdits(account: account, peer: peer, namespace: namespace, message: message) ?? false }
     }
 
     public func edits(account: Int64, peer: Int64, namespace: Int32, message: Int32) -> [MessageSavingRecord] {
-        let key = Key(account: account, peer: peer, namespace: namespace, message: message)
-        return index.with { $0.records[key].map { Array($0.reversed()) } ?? [] }
+        queue.sync {
+            guard let database, !failed else { return [] }
+            return (try? database.edits(account: account, peer: peer, namespace: namespace, message: message)) ?? []
+        }
     }
 
     public func backupSnapshot(account: Int64) -> Result<BackupSnapshot, BackupError> {
         queue.sync {
-            guard url != nil, !loadFailed else { return .failure(.unavailable) }
-            return .success(.init(records: records.filter { $0.accountPeerId == account }, revision: revisionNumber))
+            do {
+                guard let database, !failed, operations.isEmpty else { return .failure(.unavailable) }
+                if try database.refreshLegacy() { publishChange() }
+                try refreshExternalChange(database)
+                let snapshotRevision = revisionNumber
+                let page = try database.page(account: account, after: 0, through: nil, limit: 5001)
+                try refreshExternalChange(database)
+                guard snapshotRevision == revisionNumber else { return .failure(.changed) }
+                guard page.records.count <= 5000 else { return .failure(.tooLarge) }
+                return .success(.init(records: page.records, revision: revisionNumber))
+            } catch { return .failure(.unavailable) }
         }
+    }
+
+    public func backupPage(account: Int64, after cursor: Int64? = nil, through: Int64? = nil, revision: Int? = nil, limit: Int = 128) -> Result<BackupPage, BackupError> {
+        queue.sync {
+            do {
+                guard let database, !failed, operations.isEmpty else { return .failure(.unavailable) }
+                if try database.refreshLegacy() { publishChange() }
+                try refreshExternalChange(database)
+                if cursor != nil || through != nil || revision != nil {
+                    guard cursor != nil, through != nil, revision == revisionNumber else { return .failure(.changed) }
+                }
+                let snapshotRevision = revisionNumber
+                let page = try database.page(account: account, after: cursor ?? 0, through: through, limit: max(1, min(limit, 500)))
+                try refreshExternalChange(database)
+                guard snapshotRevision == revisionNumber else { return .failure(.changed) }
+                return .success(.init(records: page.records, nextCursor: page.cursor, through: page.through, revision: revisionNumber, databaseId: database.identity))
+            } catch { return .failure(.unavailable) }
+        }
+    }
+
+    public func backupPeers(account: Int64, isCancelled: () -> Bool) -> Result<Set<Int64>, BackupError>? {
+        var peers = Set<Int64>()
+        var cursor: Int64?
+        var through: Int64?
+        var revision: Int?
+        var identity: String?
+        repeat {
+            guard !isCancelled() else { return nil }
+            let page: BackupPage
+            switch backupPage(account: account, after: cursor, through: through, revision: revision) {
+            case let .success(value): page = value
+            case let .failure(error): return .failure(error)
+            }
+            guard identity == nil || identity == page.databaseId else { return .failure(.changed) }
+            peers.formUnion(page.records.map(\.peerId))
+            cursor = page.nextCursor
+            through = page.through
+            revision = page.revision
+            identity = page.databaseId
+        } while cursor != nil
+        guard !isCancelled() else { return nil }
+        guard let revision, isBackupSnapshotCurrent(revision) else { return .failure(.changed) }
+        return .success(peers)
     }
 
     public func isBackupSnapshotCurrent(_ revision: Int) -> Bool {
-        queue.sync { url != nil && !loadFailed && revisionNumber == revision }
-    }
-
-    public func flush() {
-        queue.sync { [self] in
-            pendingWrite?.cancel()
-            pendingWrite = nil
-            write()
+        queue.sync {
+            guard let database, !failed, operations.isEmpty else { return false }
+            do {
+                if try database.refreshLegacy() { publishChange() }
+                try refreshExternalChange(database)
+                return revisionNumber == revision
+            } catch { return false }
         }
     }
 
-    private func insert(_ record: MessageSavingRecord, suppressDuplicate: Bool = true) -> Bool {
-        let key = Key(record)
-        var related = index.with { $0.records[key] ?? [] }
-        guard !suppressDuplicate || related.last?.text != record.text else { return false }
-        related.append(record)
-        records.append(record)
-        if related.count > 32 {
-            let oldest = related.removeFirst()
-            records.removeAll { $0.id == oldest.id }
+    @discardableResult
+    public func flush() -> Bool {
+        queue.sync {
+            drain()
+            return database != nil && !failed && operations.isEmpty
         }
-        let evicted = records.count > 5000 ? records.removeFirst() : nil
-        index.with { index in
-            index.records[key] = related
-            if let evicted {
-                let evictedKey = Key(evicted)
-                index.records[evictedKey]?.removeFirst()
-                if index.records[evictedKey]?.isEmpty == true {
-                    index.records.removeValue(forKey: evictedKey)
+    }
+
+    private func drain() {
+        guard let directory else { return }
+        retryWork?.cancel()
+        retryWork = nil
+        do {
+            let created = database == nil
+            if database == nil {
+                database = try openDatabase(in: directory)
+                observedDataVersion = try database?.dataVersion()
+                let reader = try LocalEditHistoryLookup(directory: directory)
+                lookup.with { $0.reader = reader }
+            }
+            guard let database else { throw BackupError.unavailable }
+            let legacyChanged = try database.refreshLegacy()
+            var changed = false
+            while !operations.isEmpty {
+                switch operations[0] {
+                case let .append(record):
+                    changed = try database.insert(record) || changed
+                case let .remove(id, account, peer, namespace, message):
+                    changed = try database.remove(id: id, account: account, peer: peer, namespace: namespace, message: message) || changed
                 }
+                operations.removeFirst()
+            }
+            let recovered = failed
+            failed = false
+            try refreshExternalChange(database)
+            if changed || recovered || created || legacyChanged { publishChange() }
+            scheduleRetry()
+        } catch {
+            database = nil
+            observedDataVersion = nil
+            lookup.with { $0.reader = nil }
+            if !failed { failed = true; publishChange() }
+            scheduleRetry()
+        }
+    }
+
+    private func openDatabase(in directory: URL) throws -> LocalEditHistoryDatabase {
+        for attempt in 0..<4 {
+            do {
+                return try LocalEditHistoryDatabase(directory: directory)
+            } catch LocalEditHistoryDatabase.Failure.unavailable where attempt < 3 {
+                Thread.sleep(forTimeInterval: 0.05)
             }
         }
-        return true
+        throw BackupError.unavailable
     }
 
-    private func write() {
-        guard dirty, let url else { return }
-        do {
-            let data = try JSONEncoder().encode(records)
-            try data.write(to: url, options: .atomic)
-            dirty = false
-        } catch {}
+    private func scheduleRetry() {
+        guard retryWork == nil, directory != nil else { return }
+        let work = DispatchWorkItem { [weak self] in self?.drain() }
+        retryWork = work
+        queue.asyncAfter(deadline: .now() + 5, execute: work)
     }
 
-    private func scheduleWrite() {
-        dirty = true
-        guard pendingWrite == nil else { return }
-        let write = DispatchWorkItem { [weak self] in
-            self?.pendingWrite = nil
-            self?.write()
+    private func refreshExternalChange(_ database: LocalEditHistoryDatabase) throws {
+        let current = try database.dataVersion()
+        if let observedDataVersion, observedDataVersion != current { publishChange() }
+        observedDataVersion = current
+    }
+
+    func notifyExternalRestore() {
+        queue.async { [weak self] in
+            guard let self, let database = self.database, !self.failed else { return }
+            try? self.refreshExternalChange(database)
         }
-        pendingWrite = write
-        queue.asyncAfter(deadline: .now() + 5, execute: write)
     }
 
     private func publishChange() {

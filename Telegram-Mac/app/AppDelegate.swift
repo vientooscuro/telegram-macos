@@ -409,6 +409,14 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSUserNotificationCenterD
         self.containerUrl = containerUrl.path
         LocalEditHistoryJournal.shared.start(in: containerUrl)
         LocalDeletedMessagesJournal.shared.start(in: containerUrl)
+        let restoreRoot = LocalMessageRestoreRecovery.stagingRoot(in: containerUrl)
+        DispatchQueue.global(qos: .utility).async {
+            guard FileManager.default.fileExists(atPath: restoreRoot.path) else { return }
+            let result = LocalMessageRestoreRecovery.recoverAll(stagingRoot: restoreRoot, targetDirectory: MessageSavingBridge.savedAttachmentsDirectory, deleted: .shared)
+            if result.failed > 0 || result.conflicts > 0 {
+                Logger.shared.log("MessageRestore", "recovery: \(result.failed) failures, \(result.conflicts) conflicts")
+            }
+        }
         _ = MessageSavingBridge.append.swap { record in
             LocalEditHistoryJournal.shared.append(record)
             LocalDeletedMessagesJournal.shared.append(record)

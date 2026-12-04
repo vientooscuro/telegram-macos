@@ -3,6 +3,7 @@ import Foundation
 import TelegramCore
 
 public enum LocalMessageBackupExporter {
+    private struct PayloadMetadata: Decodable { let isSyntheticText: Bool? }
     public enum ExportError: Error {
         case accessChanged
         case peerUnavailable
@@ -13,7 +14,7 @@ public enum LocalMessageBackupExporter {
 
     public static func export(account: Int64, to destination: URL, attachmentsRoot: URL, deleted: LocalDeletedMessagesJournal, edits: LocalEditHistoryJournal, isPeerAllowed: (Int64) -> Bool, isAllowed: () -> Bool, validatePublication: () throws -> Void) throws -> Int {
         guard isAllowed() else { throw ExportError.accessChanged }
-        guard case let .success(editSnapshot) = edits.backupSnapshot(account: account) else { throw ExportError.io }
+        guard case let .success(firstEditPage) = edits.backupPage(account: account) else { throw ExportError.io }
         let fileManager = FileManager.default
         let stage = destination.deletingLastPathComponent().appendingPathComponent(".telegram-backup-\(UUID().uuidString)", isDirectory: true)
         try fileManager.createDirectory(at: stage, withIntermediateDirectories: false)
@@ -68,7 +69,30 @@ public enum LocalMessageBackupExporter {
                 }
             }
             if count != 0 { try writeAll(output, Data(",".utf8)) }
-            try writeAll(output, encoder.encode(record))
+            var payload = try encoder.encode(record)
+            switch deleted.isSyntheticText(record) {
+            case .success(true):
+                if try JSONDecoder().decode(PayloadMetadata.self, from: payload).isSyntheticText != true {
+                    guard payload.last == 0x7d else { throw ExportError.io }
+                    payload.removeLast()
+                    payload.append(contentsOf: ",\"isSyntheticText\":true}".utf8)
+                }
+            case .success(false): break
+            case .failure: throw ExportError.archiveChanged
+            }
+            if record.mediaPath == nil {
+                switch deleted.missingAttachmentName(record) {
+                case let .success(name?):
+                    guard payload.last == 0x7d else { throw ExportError.io }
+                    payload.removeLast()
+                    payload.append(contentsOf: ",\"mediaPath\":".utf8)
+                    payload.append(try encoder.encode(name))
+                    payload.append(0x7d)
+                case .success(nil): break
+                case .failure: throw ExportError.archiveChanged
+                }
+            }
+            try writeAll(output, payload)
             count += 1
         }
         try writeAll(output, Data("[".utf8))
@@ -91,11 +115,24 @@ public enum LocalMessageBackupExporter {
             revision = page.revision
             databaseId = page.databaseId
         } while cursor != nil
-        for record in editSnapshot.records { try append(record) }
+        for record in firstEditPage.records { try append(record) }
+        var editCursor = firstEditPage.nextCursor
+        while let cursor = editCursor {
+            guard isAllowed() else { throw ExportError.accessChanged }
+            let page: LocalEditHistoryJournal.BackupPage
+            switch edits.backupPage(account: account, after: cursor, through: firstEditPage.through, revision: firstEditPage.revision) {
+            case let .success(value): page = value
+            case .failure(.changed): throw ExportError.archiveChanged
+            case .failure: throw ExportError.io
+            }
+            guard page.databaseId == firstEditPage.databaseId else { throw ExportError.archiveChanged }
+            for record in page.records { try append(record) }
+            editCursor = page.nextCursor
+        }
         try writeAll(output, Data("]".utf8))
         guard fsync(output) == 0 else { throw ExportError.io }
         guard isAllowed() else { throw ExportError.accessChanged }
-        guard let revision, let databaseId, deleted.isBackupSnapshotCurrent(revision: revision, databaseId: databaseId), edits.isBackupSnapshotCurrent(editSnapshot.revision) else { throw ExportError.archiveChanged }
+        guard let revision, let databaseId, deleted.isBackupSnapshotCurrent(revision: revision, databaseId: databaseId), edits.isBackupSnapshotCurrent(firstEditPage.revision) else { throw ExportError.archiveChanged }
         if Thread.isMainThread {
             try validatePublication()
             try fileManager.moveItem(at: stage, to: destination)
