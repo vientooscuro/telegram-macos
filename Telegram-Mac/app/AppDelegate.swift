@@ -1,4 +1,5 @@
 import ImageDecodeXPC
+import DocumentXPC
 import Cocoa
 import LoomUI
 import FFMpegBinding
@@ -80,6 +81,8 @@ import TelegramContext
 
 
 let enableBetaFeatures = true
+
+private enum LocalEditHistoryLegacyError: Error { case invalid }
 
 private(set) var appDelegate: AppDelegate?
 
@@ -407,6 +410,33 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSUserNotificationCenterD
         
         
         self.containerUrl = containerUrl.path
+        LocalEditLegacyParser.install { file, offset, expected, continuation, complete in
+            let identity = expected.map { DocumentStickerJSONLIdentity(device: $0.device, inode: $0.inode, size: $0.size, modifiedSeconds: $0.modifiedSeconds, modifiedNanoseconds: $0.modifiedNanoseconds, changedSeconds: $0.changedSeconds, changedNanoseconds: $0.changedNanoseconds) }
+            guard let cursor = DocumentSavedMessagesCursorState(rawValue: continuation) else { complete(nil); return {} }
+            let request = DocumentClient.fast.parseSavedMessagesFile(file: file, offset: offset, expected: identity, continuation: cursor) { page in
+                guard let page else { complete(nil); return }
+                do {
+                    let records = try page.records.map { record -> Data in
+                        guard record.sourceMetadataVersion == 1, let kind = MessageSavingKind(rawValue: record.kind.rawValue) else { throw LocalEditHistoryLegacyError.invalid }
+                        if let name = record.attachmentName {
+                            guard let sourcePath = record.sourceMediaPath, URL(fileURLWithPath: sourcePath).lastPathComponent == name else { throw LocalEditHistoryLegacyError.invalid }
+                        } else if record.sourceMediaPath != nil {
+                            throw LocalEditHistoryLegacyError.invalid
+                        }
+                        let media: MessageSavingMediaKind?
+                        if let input = record.mediaKind {
+                            guard let result = MessageSavingMediaKind(rawValue: input.rawValue) else { throw LocalEditHistoryLegacyError.invalid }
+                            media = result
+                        } else { media = nil }
+                        let value = MessageSavingRecord(id: record.id, accountPeerId: record.accountPeerId, peerId: record.peerId, messageId: record.messageId, namespace: record.namespace, date: record.date, authorId: record.authorId, authorName: record.authorName, text: record.text, kind: kind, savedAt: record.savedAt, topicId: record.topicId, mediaPath: record.sourceMediaPath, mediaKind: media, mediaMimeType: record.mediaMimeType, mediaEmoji: record.mediaEmoji, mediaWidth: record.mediaWidth, mediaHeight: record.mediaHeight, mediaDuration: record.mediaDuration, isSyntheticText: record.isSyntheticText)
+                        return try JSONEncoder().encode(value)
+                    }
+                    let source = page.identity
+                    complete(.init(identity: .init(device: source.device, inode: source.inode, size: source.size, modifiedSeconds: source.modifiedSeconds, modifiedNanoseconds: source.modifiedNanoseconds, changedSeconds: source.changedSeconds, changedNanoseconds: source.changedNanoseconds), nextOffset: page.nextOffset, continuation: page.continuation.rawValue, complete: page.complete, records: records))
+                } catch { complete(nil) }
+            }
+            return { request.cancel() }
+        }
         LocalEditHistoryJournal.shared.start(in: containerUrl)
         LocalDeletedMessagesJournal.shared.start(in: containerUrl)
         let restoreRoot = LocalMessageRestoreRecovery.stagingRoot(in: containerUrl)

@@ -29,8 +29,10 @@ public struct DocumentSavedMessageRecord: Codable, Equatable {
     public let mediaHeight: Int32?
     public let mediaDuration: Double?
     public let isSyntheticText: Bool
+    public let sourceMediaPath: String?
+    public let sourceMetadataVersion: Int?
 
-    public init(id: String, accountPeerId: Int64, peerId: Int64, messageId: Int32, namespace: Int32, date: Int32, authorId: Int64?, authorName: String, text: String, kind: DocumentSavedMessageKind, savedAt: Int32, topicId: Int64, attachmentName: String?, mediaKind: DocumentSavedMessageMediaKind?, mediaMimeType: String?, mediaEmoji: String?, mediaWidth: Int32?, mediaHeight: Int32?, mediaDuration: Double?, isSyntheticText: Bool = false) {
+    public init(id: String, accountPeerId: Int64, peerId: Int64, messageId: Int32, namespace: Int32, date: Int32, authorId: Int64?, authorName: String, text: String, kind: DocumentSavedMessageKind, savedAt: Int32, topicId: Int64, attachmentName: String?, mediaKind: DocumentSavedMessageMediaKind?, mediaMimeType: String?, mediaEmoji: String?, mediaWidth: Int32?, mediaHeight: Int32?, mediaDuration: Double?, isSyntheticText: Bool = false, sourceMediaPath: String? = nil, sourceMetadataVersion: Int? = nil) {
         self.id = id
         self.accountPeerId = accountPeerId
         self.peerId = peerId
@@ -51,11 +53,13 @@ public struct DocumentSavedMessageRecord: Codable, Equatable {
         self.mediaHeight = mediaHeight
         self.mediaDuration = mediaDuration
         self.isSyntheticText = isSyntheticText
+        self.sourceMediaPath = sourceMediaPath
+        self.sourceMetadataVersion = sourceMetadataVersion
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, accountPeerId, peerId, messageId, namespace, date, authorId, authorName, text, kind, savedAt, topicId
-        case attachmentName, mediaKind, mediaMimeType, mediaEmoji, mediaWidth, mediaHeight, mediaDuration, isSyntheticText
+        case attachmentName, mediaKind, mediaMimeType, mediaEmoji, mediaWidth, mediaHeight, mediaDuration, isSyntheticText, sourceMediaPath, sourceMetadataVersion
     }
 
     public init(from decoder: Decoder) throws {
@@ -79,11 +83,13 @@ public struct DocumentSavedMessageRecord: Codable, Equatable {
                   mediaWidth: try values.decodeIfPresent(Int32.self, forKey: .mediaWidth),
                   mediaHeight: try values.decodeIfPresent(Int32.self, forKey: .mediaHeight),
                   mediaDuration: try values.decodeIfPresent(Double.self, forKey: .mediaDuration),
-                  isSyntheticText: try values.decodeIfPresent(Bool.self, forKey: .isSyntheticText) ?? false)
+                  isSyntheticText: try values.decodeIfPresent(Bool.self, forKey: .isSyntheticText) ?? false,
+                  sourceMediaPath: try values.decodeIfPresent(String.self, forKey: .sourceMediaPath),
+                  sourceMetadataVersion: try values.decodeIfPresent(Int.self, forKey: .sourceMetadataVersion))
     }
 
     public var isValid: Bool {
-        !id.isEmpty && id.utf8.count <= 1024 && authorName.utf8.count <= 4096 && text.utf8.count <= DocumentSavedMessagesBackup.maximumTextBytes && (mediaMimeType?.utf8.count ?? 0) <= 1024 && (mediaEmoji?.utf8.count ?? 0) <= 1024 && (mediaDuration?.isFinite ?? true) && (attachmentName.map(DocumentSavedMessagesBackup.isValidAttachmentName) ?? true)
+        !id.isEmpty && id.utf8.count <= 1024 && authorName.utf8.count <= 4096 && text.utf8.count <= DocumentSavedMessagesBackup.maximumTextBytes && (mediaMimeType?.utf8.count ?? 0) <= 1024 && (mediaEmoji?.utf8.count ?? 0) <= 1024 && (mediaDuration?.isFinite ?? true) && (attachmentName.map(DocumentSavedMessagesBackup.isValidAttachmentName) ?? true) && (sourceMediaPath.map { !$0.isEmpty && $0.utf8.count <= 4096 && !$0.utf8.contains(0) } ?? true) && (sourceMetadataVersion == nil || sourceMetadataVersion == 1)
     }
 }
 

@@ -2,6 +2,8 @@ import Darwin
 import Foundation
 import TelegramCore
 
+installSyntheticLegacyParser()
+
 func check(_ condition: @autoclosure () throws -> Bool) throws { if try !condition() { fatalError("check failed") } }
 
 let args = CommandLine.arguments
