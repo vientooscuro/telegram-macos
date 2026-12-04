@@ -3,6 +3,7 @@ import Foundation
 import TelegramCore
 
 public enum LocalMessageBackupExporter {
+    private struct PayloadMetadata: Decodable { let isSyntheticText: Bool? }
     public enum ExportError: Error {
         case accessChanged
         case archiveChanged
@@ -69,11 +70,25 @@ public enum LocalMessageBackupExporter {
             var payload = try encoder.encode(record)
             switch deleted.isSyntheticText(record) {
             case .success(true):
-                guard payload.last == 0x7d else { throw ExportError.io }
-                payload.removeLast()
-                payload.append(contentsOf: ",\"isSyntheticText\":true}".utf8)
+                if try JSONDecoder().decode(PayloadMetadata.self, from: payload).isSyntheticText != true {
+                    guard payload.last == 0x7d else { throw ExportError.io }
+                    payload.removeLast()
+                    payload.append(contentsOf: ",\"isSyntheticText\":true}".utf8)
+                }
             case .success(false): break
             case .failure: throw ExportError.archiveChanged
+            }
+            if record.mediaPath == nil {
+                switch deleted.missingAttachmentName(record) {
+                case let .success(name?):
+                    guard payload.last == 0x7d else { throw ExportError.io }
+                    payload.removeLast()
+                    payload.append(contentsOf: ",\"mediaPath\":".utf8)
+                    payload.append(try encoder.encode(name))
+                    payload.append(0x7d)
+                case .success(nil): break
+                case .failure: throw ExportError.archiveChanged
+                }
             }
             try writeAll(output, payload)
             count += 1

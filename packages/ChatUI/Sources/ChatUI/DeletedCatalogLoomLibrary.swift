@@ -23,7 +23,9 @@ enum DeletedCatalogLoomLibrary {
         libraries.implementAction("deletedCatalog.restore") { args, _ in
             switch args.first?.asString {
             case "choose": session.restore.choose()
-            case "apply": session.restore.apply()
+            case "apply": session.restore.apply(recordsOnly: false)
+            case "recordsOnly": session.restore.apply(recordsOnly: true)
+            case "chooseAttachments": session.restore.chooseAttachments()
             case "discard": session.restore.discard()
             default: break
             }

@@ -125,7 +125,7 @@ public final class LocalMessageRestoreStage {
             try execute("begin immediate")
             try execute("create table stage_records (account integer not null, peer integer not null, namespace integer not null, message integer not null, event_id text not null, kind text not null, payload blob not null, attachment text, synthetic integer not null default 0, unique(account, peer, namespace, message, event_id, kind))")
             try execute("create index stage_peer_order on stage_records(peer)")
-            try execute("create table stage_state (account integer not null, identity blob not null, next_offset integer not null, cursor_state integer not null, complete integer not null, selected integer not null, other_accounts integer not null, source_root text, target_root text, source_directory_id text, target_directory_id text, attachments_ready integer not null default 0, cancelled integer not null default 0)")
+            try execute("create table stage_state (account integer not null, identity blob not null, next_offset integer not null, cursor_state integer not null, complete integer not null, selected integer not null, other_accounts integer not null, source_root text, target_root text, source_directory_id text, target_directory_id text, attachments_ready integer not null default 0, cancelled integer not null default 0, records_only integer not null default 0)")
             try execute("create table stage_attachments (source_name text primary key, target_name text not null unique, temp_name text not null unique, staged integer not null default 0, copied integer not null default 0, source_stamp text, temp_identity text, temp_content_stamp text, target_stamp text)")
             try execute("create table stage_abandoned (target_name text primary key)")
             let identity = try JSONEncoder().encode(sourceIdentity)
@@ -173,6 +173,8 @@ public final class LocalMessageRestoreStage {
         }
         sqlite3_finalize(columns)
         if !hasSynthetic, sqlite3_exec(handle, "alter table stage_records add column synthetic integer not null default 0", nil, nil, nil) != SQLITE_OK { throw Failure.storage }
+        if sqlite3_table_column_metadata(handle, nil, "stage_state", "records_only", nil, nil, nil, nil, nil) != SQLITE_OK,
+           sqlite3_exec(handle, "alter table stage_state add column records_only integer not null default 0", nil, nil, nil) != SQLITE_OK { throw Failure.storage }
         var query: OpaquePointer?
         guard sqlite3_prepare_v2(handle, "select account, identity, next_offset, cursor_state, complete, selected, other_accounts, cancelled from stage_state", -1, &query, nil) == SQLITE_OK, let query else { throw Failure.storage }
         defer { sqlite3_finalize(query) }
@@ -272,6 +274,36 @@ public final class LocalMessageRestoreStage {
         }
     }
 
+    public func containsAttachments() throws -> Bool {
+        try queue.sync {
+            try withStageLock {
+                try reloadState()
+                guard complete else { throw Failure.incomplete }
+                let query = try prepare("select 1 from stage_records where attachment is not null limit 1")
+                defer { sqlite3_finalize(query) }
+                let status = sqlite3_step(query)
+                guard status == SQLITE_ROW || status == SQLITE_DONE else { throw Failure.storage }
+                return status == SQLITE_ROW
+            }
+        }
+    }
+
+    public func prepareRecordsOnly(isAllowed: () -> Bool) throws {
+        try queue.sync {
+            try withStageLock {
+                try reloadState()
+                guard complete else { throw Failure.incomplete }
+                guard isAllowed() else { throw Failure.accessChanged }
+                guard try Self.identity(source.fileDescriptor) == sourceIdentity else { throw Failure.sourceChanged }
+                let query = try prepare("select 1 from stage_attachments limit 1")
+                let status = sqlite3_step(query)
+                sqlite3_finalize(query)
+                guard status == SQLITE_DONE else { throw Failure.storage }
+                try execute("update stage_state set records_only = 1, attachments_ready = 1")
+            }
+        }
+    }
+
     public func append(_ page: Page) throws -> Counts {
         try queue.sync {
           try withStageLock {
@@ -346,6 +378,9 @@ public final class LocalMessageRestoreStage {
           try withStageLock {
             try reloadState()
             guard complete else { throw Failure.incomplete }
+            let mode = try prepare("select records_only from stage_state")
+            guard sqlite3_step(mode) == SQLITE_ROW, sqlite3_column_int(mode, 0) == 0 else { sqlite3_finalize(mode); throw Failure.storage }
+            sqlite3_finalize(mode)
             try execute("update stage_state set attachments_ready = 0")
             guard isAllowed() else { throw Failure.accessChanged }
             guard limits.maximumFileBytes >= 0, limits.maximumTotalBytes >= 0, limits.minimumFreeBytes >= 0 else { throw Failure.capacity }
@@ -485,10 +520,19 @@ public final class LocalMessageRestoreStage {
         guard complete else { throw Failure.incomplete }
         guard isAllowed() else { throw Failure.accessChanged }
         guard try Self.identity(source.fileDescriptor) == sourceIdentity else { throw Failure.sourceChanged }
-        let state = try prepare("select attachments_ready, source_root, target_root, source_directory_id, target_directory_id from stage_state")
+        let state = try prepare("select attachments_ready, source_root, target_root, source_directory_id, target_directory_id, records_only from stage_state")
         guard sqlite3_step(state) == SQLITE_ROW, sqlite3_column_int(state, 0) == 1 else { sqlite3_finalize(state); throw Failure.incomplete }
         let values = (1...4).map { sqlite3_column_text(state, Int32($0)).map { String(cString: $0) } }
+        let recordsOnly = sqlite3_column_int(state, 5)
         sqlite3_finalize(state)
+        guard recordsOnly == 0 || recordsOnly == 1 else { throw Failure.storage }
+        if recordsOnly == 1 {
+            let mappings = try prepare("select 1 from stage_attachments limit 1")
+            let status = sqlite3_step(mappings)
+            sqlite3_finalize(mappings)
+            guard status == SQLITE_DONE else { throw Failure.storage }
+            return
+        }
         let count = try prepare("select count(*) from stage_records where attachment is not null")
         guard sqlite3_step(count) == SQLITE_ROW else { sqlite3_finalize(count); throw Failure.storage }
         let hasAttachments = sqlite3_column_int64(count, 0) > 0

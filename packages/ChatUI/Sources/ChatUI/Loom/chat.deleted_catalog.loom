@@ -9,12 +9,14 @@ import ui
 
 state query = ""
 state data = ["ready": false, "failed": false, "rows": []] from deletedCatalog.state()
-state restore = ["status": "", "busy": false, "preview": false, "count": 0, "other": 0] from deletedCatalog.restoreState()
+state restore = ["status": "", "busy": false, "preview": false, "attachments": false, "needsFolder": false, "count": 0, "other": 0] from deletedCatalog.restoreState()
 
 func restoreStatus() = restore.status == "reading" ? l10n("Chat.DeletedCatalog.RestoreReading") :
     restore.status == "preview" ? l10n("Chat.DeletedCatalog.RestorePreview", restore.count, restore.other) :
     restore.status == "applying" ? l10n("Chat.DeletedCatalog.RestoreApplying") :
     restore.status == "done" ? l10n("Chat.DeletedCatalog.RestoreDone") :
+    restore.status == "doneRecordsOnly" ? l10n("Chat.DeletedCatalog.RestoreDoneRecordsOnly") :
+    restore.status == "folderRequired" ? l10n("Chat.DeletedCatalog.RestoreFolderRequired") :
     restore.status == "cleanup" ? l10n("Chat.DeletedCatalog.RestoreCleanup") :
     restore.status == "changed" ? l10n("Chat.DeletedCatalog.RestoreChanged") :
     restore.status == "failed" ? l10n("Chat.DeletedCatalog.RestoreFailed") : ""
@@ -34,8 +36,16 @@ Screen {
             ActionRow(title: l10n("Chat.DeletedCatalog.RestoreDiscard"), id: "restore-cancel").onTap { deletedCatalog.restore("discard") }
         }
         if restore.preview {
+            if restore.needsFolder {
+                RowSeparator()
+                ActionRow(title: l10n("Chat.DeletedCatalog.RestoreChooseFolder"), id: "restore-folder", color: "accent").onTap { deletedCatalog.restore("chooseAttachments") }
+            }
             RowSeparator()
             ActionRow(title: l10n("Chat.DeletedCatalog.RestoreApply"), id: "restore-apply", color: "accent").onTap { deletedCatalog.restore("apply") }
+            if restore.attachments {
+                RowSeparator()
+                ActionRow(title: l10n("Chat.DeletedCatalog.RestoreRecordsOnly"), id: "restore-records", color: "accent").onTap { deletedCatalog.restore("recordsOnly") }
+            }
             RowSeparator()
             ActionRow(title: l10n("Chat.DeletedCatalog.RestoreDiscard"), id: "restore-discard").onTap { deletedCatalog.restore("discard") }
         }

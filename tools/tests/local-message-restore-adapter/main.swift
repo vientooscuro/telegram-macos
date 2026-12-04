@@ -101,3 +101,8 @@ lateReply?(page)
 callbackQueue.sync {}
 precondition(cancellationCallbacks == 1)
 print("local message archive adapter tests passed")
+
+let selectedFile = URL(fileURLWithPath: "/example/archive/records.json")
+let selectedFolder = URL(fileURLWithPath: "/example/archive", isDirectory: true)
+precondition(LocalMessageArchivePaths.siblingAttachments(file: selectedFile, authorizedFolder: selectedFolder)?.path == "/example/archive/Saved Attachments")
+precondition(LocalMessageArchivePaths.siblingAttachments(file: selectedFile, authorizedFolder: URL(fileURLWithPath: "/example/other")) == nil)

@@ -13,7 +13,7 @@ import TelegramCore
 import TelegramTheme
 
 final class LocalMessageArchiveRestoreSession {
-    let state = ValuePromise<Value>(.record(["status": .string(""), "busy": .bool(false), "preview": .bool(false), "count": .int(0), "other": .int(0)]), ignoreRepeated: true)
+    let state = ValuePromise<Value>(.record(["status": .string(""), "busy": .bool(false), "preview": .bool(false), "attachments": .bool(false), "needsFolder": .bool(false), "count": .int(0), "other": .int(0)]), ignoreRepeated: true)
     private let context: any AccountContextProtocol
     private let allowed: (PeerId?) -> Bool
     private let peerWatch = MetaDisposable()
@@ -22,6 +22,9 @@ final class LocalMessageArchiveRestoreSession {
     private var reader: LocalMessageArchiveReader?
     private var sourceDirectory: URL?
     private var sourceIsDirectory = false
+    private var attachmentsFolder: URL?
+    private var attachmentsScope = false
+    private var hasAttachments = false
     private var sourceScope = false
     private var visibility: HiddenChatsVisibility?
     private var epoch: UInt64 = 0
@@ -84,7 +87,9 @@ final class LocalMessageArchiveRestoreSession {
                             case let .success(counts):
                                 self.selected = counts.selected
                                 self.other = counts.otherAccounts
-                                self.checkPeers(stage, gate: gate, epoch: epoch)
+                                self.checkPeers(stage, gate: gate, epoch: epoch) { [weak self] visibility, hasAttachments in
+                                    self?.ready(visibility, hasAttachments: hasAttachments)
+                                }
                             case .failure:
                                 self.finishFailure(gate.isValid ? "failed" : "changed")
                             }
@@ -100,16 +105,17 @@ final class LocalMessageArchiveRestoreSession {
         }
     }
 
-    private func checkPeers(_ stage: LocalMessageRestoreStage, gate: LocalMessageRestoreAccessGate, epoch: UInt64, after: Int64? = nil) {
+    private func checkPeers(_ stage: LocalMessageRestoreStage, gate: LocalMessageRestoreAccessGate, epoch: UInt64, after: Int64? = nil, complete: @escaping (HiddenChatsVisibility, Bool) -> Void) {
         DispatchQueue.global(qos: .utility).async { [weak self] in
             do {
                 let ids = try stage.selectedPeers(after: after).map { PeerId($0) }
+                let hasAttachments = ids.isEmpty ? try stage.containsAttachments() : false
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.epoch == epoch else { return }
                     guard gate.isValid, self.allowed(nil), ids.allSatisfy({ self.allowed($0) }) else { self.finishFailure("changed"); return }
                     if ids.isEmpty {
                         guard let visibility = HiddenChatsContext.context(for: self.context.account).currentIfLoaded else { self.finishFailure("changed"); return }
-                        self.ready(visibility)
+                        complete(visibility, hasAttachments)
                         return
                     }
                     let keys = ids.map { PostboxViewKey.peer(peerId: $0, components: [.cachedData]) }
@@ -121,7 +127,7 @@ final class LocalMessageArchiveRestoreSession {
                             return peer?.restrictionText(self.context.contentSettings) == nil && self.allowed(id)
                         }
                         guard permitted, gate.isValid else { self.finishFailure("changed"); return }
-                        self.checkPeers(stage, gate: gate, epoch: epoch, after: ids.last?.toInt64())
+                        self.checkPeers(stage, gate: gate, epoch: epoch, after: ids.last?.toInt64(), complete: complete)
                     }))
                 }
             } catch {
@@ -133,21 +139,43 @@ final class LocalMessageArchiveRestoreSession {
         }
     }
 
-    private func ready(_ visibility: HiddenChatsVisibility) {
+    private func ready(_ visibility: HiddenChatsVisibility, hasAttachments: Bool) {
         self.visibility = visibility
+        self.hasAttachments = hasAttachments
         busy = false
         preview = true
         publish("preview")
     }
 
-    func apply() {
+    func chooseAttachments() {
+        guard preview, !busy, !sourceIsDirectory, let sourceDirectory, gate?.isValid == true else { return }
+        let parent = sourceDirectory.deletingLastPathComponent().standardizedFileURL
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = parent
+        let request = epoch
+        panel.beginSheetModal(for: context.window) { [weak self] response in
+            guard let self, self.epoch == request, response == .OK, let folder = panel.url, LocalMessageArchivePaths.siblingAttachments(file: sourceDirectory, authorizedFolder: folder) != nil,
+                  self.gate?.isValid == true, self.allowed(nil) else { return }
+            if self.attachmentsScope { self.attachmentsFolder?.stopAccessingSecurityScopedResource() }
+            self.attachmentsFolder = folder
+            self.attachmentsScope = folder.startAccessingSecurityScopedResource()
+            self.publish("preview")
+        }
+    }
+
+    func apply(recordsOnly: Bool) {
         guard !busy, preview, let stage, let gate, gate.isValid, let sourceDirectory, let visibility, allowed(nil) else { return }
+        if !recordsOnly && hasAttachments && !sourceIsDirectory && attachmentsFolder == nil { publish("folderRequired"); return }
         busy = true
         preview = false
         publish("applying")
         let account = context.peerId.toInt64()
         let target = MessageSavingBridge.savedAttachmentsDirectory
-        let attachments = sourceIsDirectory ? sourceDirectory.appendingPathComponent("Saved Attachments", isDirectory: true) : nil
+        let parent = sourceIsDirectory ? sourceDirectory : attachmentsFolder
+        let attachments = sourceIsDirectory ? parent?.appendingPathComponent("Saved Attachments", isDirectory: true) : parent.flatMap { LocalMessageArchivePaths.siblingAttachments(file: sourceDirectory, authorizedFolder: $0) }
         let epoch = self.epoch
         DispatchQueue.global(qos: .utility).async { [weak self] in
             do {
@@ -155,13 +183,34 @@ final class LocalMessageArchiveRestoreSession {
                 let mode: LocalDeletedMessagesJournal.RestoreMode = .merge
                 let allowed: () -> Bool = { gate.isValid }
                 let peerAllowed: (Int64) -> Bool = { gate.isValid && visibility.isVisible(PeerId($0)) }
+                if recordsOnly { try stage.prepareRecordsOnly(isAllowed: allowed) }
                 try LocalDeletedMessagesJournal.shared.preflightRestore(stage: stage, checkpoint: checkpoint, mode: mode, gate: gate, isPeerAllowed: peerAllowed, isAllowed: allowed)
-                _ = try stage.prepareAttachments(from: attachments, to: target, isAllowed: allowed)
-                let result = try LocalDeletedMessagesJournal.shared.applyRestore(stage: stage, checkpoint: checkpoint, mode: mode, edits: .shared, targetDirectory: target, gate: gate, isPeerAllowed: peerAllowed, isAllowed: allowed)
+                if !recordsOnly { _ = try stage.prepareAttachments(from: attachments, to: target, isAllowed: allowed) }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.epoch == epoch else { Self.discard(stage); return }
+                    self.checkPeers(stage, gate: gate, epoch: epoch) { [weak self] refreshed, _ in
+                        self?.commit(stage, checkpoint: checkpoint, gate: gate, visibility: refreshed, target: target, epoch: epoch, recordsOnly: recordsOnly)
+                    }
+                }
+            } catch {
+                Self.discard(stage)
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.epoch == epoch else { return }
                     self.stage = nil
-                    self.finish(result == .appliedCleanupPending || result == .alreadyAppliedCleanupPending ? "cleanup" : "done")
+                    self.finish(gate.isValid ? "failed" : "changed")
+                }
+            }
+        }
+    }
+
+    private func commit(_ stage: LocalMessageRestoreStage, checkpoint: LocalDeletedMessagesJournal.RestoreCheckpoint, gate: LocalMessageRestoreAccessGate, visibility: HiddenChatsVisibility, target: URL, epoch: UInt64, recordsOnly: Bool) {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            do {
+                let result = try LocalDeletedMessagesJournal.shared.applyRestore(stage: stage, checkpoint: checkpoint, mode: .merge, edits: .shared, targetDirectory: target, gate: gate, isPeerAllowed: { gate.isValid && visibility.isVisible(PeerId($0)) }, isAllowed: { gate.isValid })
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.epoch == epoch else { return }
+                    self.stage = nil
+                    self.finish(result == .appliedCleanupPending || result == .alreadyAppliedCleanupPending ? "cleanup" : (recordsOnly ? "doneRecordsOnly" : "done"))
                 }
             } catch {
                 Self.discard(stage)
@@ -199,9 +248,13 @@ final class LocalMessageArchiveRestoreSession {
     private func finish(_ status: String) {
         peerWatch.set(nil)
         if sourceScope { sourceDirectory?.stopAccessingSecurityScopedResource() }
+        if attachmentsScope { attachmentsFolder?.stopAccessingSecurityScopedResource() }
         sourceScope = false
+        attachmentsScope = false
+        attachmentsFolder = nil
         sourceDirectory = nil
         sourceIsDirectory = false
+        hasAttachments = false
         gate = nil
         visibility = nil
         busy = false
@@ -210,7 +263,7 @@ final class LocalMessageArchiveRestoreSession {
     }
 
     private func publish(_ status: String) {
-        state.set(.record(["status": .string(status), "busy": .bool(busy), "preview": .bool(preview), "count": .int(Int(selected)), "other": .int(Int(other))]))
+        state.set(.record(["status": .string(status), "busy": .bool(busy), "preview": .bool(preview), "attachments": .bool(hasAttachments), "needsFolder": .bool(hasAttachments && !sourceIsDirectory && attachmentsFolder == nil), "count": .int(Int(selected)), "other": .int(Int(other))]))
     }
 
     private static func discard(_ stage: LocalMessageRestoreStage) {
@@ -230,5 +283,6 @@ final class LocalMessageArchiveRestoreSession {
         peerWatch.dispose()
         if let stage { Self.discard(stage) }
         if sourceScope { sourceDirectory?.stopAccessingSecurityScopedResource() }
+        if attachmentsScope { attachmentsFolder?.stopAccessingSecurityScopedResource() }
     }
 }

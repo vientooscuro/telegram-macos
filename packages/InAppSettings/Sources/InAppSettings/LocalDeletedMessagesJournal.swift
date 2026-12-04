@@ -145,6 +145,15 @@ public final class LocalDeletedMessagesJournal {
         }
     }
 
+    public func missingAttachmentName(_ record: MessageSavingRecord) -> Result<String?, StorageError> {
+        queue.sync {
+            do {
+                guard let database, !failed, operations.isEmpty else { return .failure(.unavailable) }
+                return .success(try database.missingAttachmentName(record))
+            } catch { return .failure(.unavailable) }
+        }
+    }
+
     public func changes(account: Int64, peer: Int64) -> Signal<Int, NoError> {
         var relevantRevision = 0
         return scopedRevision.get()
