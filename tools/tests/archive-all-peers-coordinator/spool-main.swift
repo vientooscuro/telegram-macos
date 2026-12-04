@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 let base = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 let scope = ArchiveAllPeersScope(profile: "fixture", accountRecord: -5, user: 10, sourceIdentity: Data(repeating: 4, count: 32))
 let storage = try ArchiveAllPeersFileStorage(basePath: base, scope: scope)
@@ -18,7 +19,7 @@ while true {
 }
 let hasDelayed = try spool.hasDelayed()
 precondition(delayed == 1101 && hasDelayed)
-try spool.rearm()
+while try spool.rearm() {}
 var restored = 0
 while true {
     let names = try spool.readyNames()
@@ -58,4 +59,14 @@ let otherSpool = ArchiveAllPeersSpool(storage: try ArchiveAllPeersFileStorage(ba
 try afterRestart.enqueue([51])
 let isolated = try otherSpool.readyNames()
 precondition(isolated.isEmpty)
+try afterRestart.enqueue([52])
+let duplicateName = String(format: "%016llx", UInt64(52))
+let duplicate = crashBase.appendingPathComponent("archive-all-peers").appendingPathComponent(crashStorage.name + ".delayed").appendingPathComponent(duplicateName)
+let descriptor = open(duplicate.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+precondition(descriptor >= 0)
+close(descriptor)
+let hadDuplicate = try afterRestart.rearm()
+precondition(hadDuplicate)
+let recoveredNames = try afterRestart.readyNames()
+precondition(recoveredNames.contains(duplicateName))
 print("archive spool checks passed")

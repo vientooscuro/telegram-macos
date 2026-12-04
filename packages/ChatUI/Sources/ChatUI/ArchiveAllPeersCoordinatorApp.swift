@@ -160,7 +160,7 @@ private final class ArchiveAllPeersSpoolClient: ArchiveAllPeersSpoolOperations {
     func enqueue(_ peers: [Int64]) throws { try spool.enqueue(peers) }
     func deferPeer(_ peer: Int64) throws { try spool.deferPeer(peer) }
     func remove(_ peer: Int64) throws { try spool.remove(peer) }
-    func rearm() throws { try spool.rearm() }
+    func rearm() throws -> Bool { try spool.rearm() }
     func next(_ completion: @escaping (ArchiveAllPeersCoordinator.SpoolResult) -> Void) -> ArchiveAllPeersCoordinator.Cancel {
         let cancellation = ArchiveAllPeersLoadCancellation()
         DispatchQueue.global(qos: .utility).async { [spool] in

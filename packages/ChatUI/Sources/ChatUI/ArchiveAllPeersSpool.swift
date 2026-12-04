@@ -86,12 +86,23 @@ final class ArchiveAllPeersSpool {
     func readyNames(limit: Int = 100) throws -> [String] { try directories { ready, _ in try names(ready, limit: limit) } }
     func hasDelayed() throws -> Bool { try directories { _, delayed in try !names(delayed, limit: 1).isEmpty } }
 
-    func deferPeer(_ peer: Int64) throws {
-        try directories { ready, delayed in
-            let name = name(peer)
-            guard try exists(name, in: ready) else { return }
-            guard renameat(ready, name, delayed, name) == 0, fsync(delayed) == 0, fsync(ready) == 0 else { throw ArchiveAllPeersStorageError.outcomeUncertain }
+    private func move(_ name: String, from source: Int32, to destination: Int32) throws {
+        guard try exists(name, in: source) else { return }
+        if try !exists(name, in: destination) {
+            let fd = openat(destination, name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
+            guard fd >= 0 else { throw ArchiveAllPeersStorageError.system(errno) }
+            let result = fsync(fd)
+            let code = errno
+            close(fd)
+            guard result == 0 else { throw ArchiveAllPeersStorageError.system(code) }
         }
+        guard fsync(destination) == 0 else { throw ArchiveAllPeersStorageError.system(errno) }
+        guard unlinkat(source, name, 0) == 0 else { throw ArchiveAllPeersStorageError.system(errno) }
+        guard fsync(source) == 0 else { throw ArchiveAllPeersStorageError.outcomeUncertain }
+    }
+
+    func deferPeer(_ peer: Int64) throws {
+        try directories { ready, delayed in try move(name(peer), from: ready, to: delayed) }
     }
 
     func remove(_ peer: Int64) throws {
@@ -103,16 +114,11 @@ final class ArchiveAllPeersSpool {
         }
     }
 
-    func rearm() throws {
+    func rearm() throws -> Bool {
         try directories { ready, delayed in
-            while true {
-                let batch = try names(delayed)
-                if batch.isEmpty { break }
-                for name in batch {
-                    guard renameat(delayed, name, ready, name) == 0 else { throw ArchiveAllPeersStorageError.outcomeUncertain }
-                }
-            }
-            guard fsync(ready) == 0, fsync(delayed) == 0 else { throw ArchiveAllPeersStorageError.outcomeUncertain }
+            guard let name = try names(delayed, limit: 1).first else { return false }
+            try move(name, from: delayed, to: ready)
+            return true
         }
     }
 }

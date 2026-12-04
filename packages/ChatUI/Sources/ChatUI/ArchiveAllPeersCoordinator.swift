@@ -4,7 +4,7 @@ protocol ArchiveAllPeersSpoolOperations {
     func enqueue(_ peers: [Int64]) throws
     func deferPeer(_ peer: Int64) throws
     func remove(_ peer: Int64) throws
-    func rearm() throws
+    func rearm() throws -> Bool
     func next(_ completion: @escaping (ArchiveAllPeersCoordinator.SpoolResult) -> Void) -> ArchiveAllPeersCoordinator.Cancel
 }
 
@@ -56,7 +56,7 @@ final class ArchiveAllPeersCoordinator {
         running = true
         commitGate.sync { gateRunning = true; gateEpoch = epoch }
         attemptedPeers.removeAll(); attemptedRetry.removeAll(); fetchUnavailable = false
-        commit { try self.spool.rearm() }
+        rearmBatch()
     }
 
     func restartCompleted() {
@@ -93,6 +93,10 @@ final class ArchiveAllPeersCoordinator {
     }
 
     private func commit(_ change: @escaping () throws -> Void) {
+        commitStep(change) { [weak self] _ in self?.pump() }
+    }
+
+    private func commitStep<Value>(_ change: @escaping () throws -> Value, after: @escaping (Value) -> Void) {
         let captured = epoch
         worker { [weak self] in
             guard let self else { return }
@@ -103,7 +107,7 @@ final class ArchiveAllPeersCoordinator {
                 }
                 return
             }
-            let result: Result<Void, Error>? = self.commitGate.sync {
+            let result: Result<Value, Error>? = self.commitGate.sync {
                 guard self.gateRunning, self.gateEpoch == captured else { return nil }
                 return Result { try change() }
             }
@@ -112,10 +116,29 @@ final class ArchiveAllPeersCoordinator {
                 guard self.running, self.epoch == captured else { return }
                 guard self.authorized() else { self.stop(); return }
                 switch result {
-                case .success: self.pump()
+                case let .success(value): after(value)
                 case .failure: self.stop()
                 }
             }
+        }
+    }
+
+    private func rearmBatch() {
+        commitStep({ try self.spool.rearm() }) { [weak self] more in
+            guard let self else { return }
+            if more { self.rearmBatch() } else { self.pump() }
+        }
+    }
+
+    private func savePage(_ peers: [Int64], deferred: [String], next: String?, state: ArchiveAllPeersCheckpoint, index: Int = 0) {
+        guard index < peers.count else {
+            commit { try self.queue.applyPage(generation: state.generation, expectedCursor: state.cursor, peerIds: [], deferred: deferred, nextCursor: next) }
+            return
+        }
+        let end = min(index + 1, peers.count)
+        let batch = Array(peers[index..<end])
+        commitStep({ try self.spool.enqueue(batch) }) { [weak self] _ in
+            self?.savePage(peers, deferred: deferred, next: next, state: state, index: end)
         }
     }
 
@@ -142,10 +165,7 @@ final class ArchiveAllPeersCoordinator {
                     guard let self, valid() else { return }
                     switch result {
                     case let .page(peers, deferred, next):
-                        self.commit {
-                            try self.spool.enqueue(peers)
-                            try self.queue.applyPage(generation: state.generation, expectedCursor: state.cursor, peerIds: [], deferred: deferred, nextCursor: next)
-                        }
+                        self.savePage(peers, deferred: deferred, next: next, state: state)
                     case .restart:
                         self.attemptedPeers.removeAll(); self.attemptedRetry.removeAll(); self.fetchUnavailable = false
                         self.commit { try self.queue.restartRetainingRetry() }
