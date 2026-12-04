@@ -666,6 +666,7 @@ public final class DocumentClient {
     public func parseNative(data: Data, kind: Int32, image: CGImage? = nil, validate: @escaping (Data) -> Bool, completion: @escaping (Data?) -> Void) -> DocumentCancellation {
         guard !data.isEmpty, data.count <= DocumentLimits.maximumInputBytes, DocumentNativeKind(rawValue: kind) != nil else { return reject { completion(nil) } }
         guard kind != DocumentNativeKind.contact.rawValue || (image == nil && data.count <= DocumentLimits.maximumContactBytes) else { return reject { completion(nil) } }
+        guard kind != DocumentNativeKind.relayArchivePeers.rawValue || (image == nil && data.count <= DocumentRelayArchivePeersWire.maximumInputBytes) else { return reject { completion(nil) } }
         var cost = data.count
         if let image {
             guard DocumentLimits.validPixels(width: image.width, height: image.height, bytesPerRow: IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, image.width * 4)) else { return reject { completion(nil) } }

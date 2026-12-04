@@ -40,6 +40,9 @@ public enum DocumentNativeParser {
         case .relayArchive:
             guard surface == nil else { return nil }
             return DocumentRelayArchiveParser.parse(data)
+        case .relayArchivePeers:
+            guard surface == nil else { return nil }
+            return DocumentRelayArchivePeersParser.parse(data)
         case .googleTranslation, .deeplTranslation, .yandexTranslation:
             guard surface == nil, let kind = DocumentNativeKind(rawValue: kind) else { return nil }
             return DocumentTranslationParser.parse(data, kind: kind)
