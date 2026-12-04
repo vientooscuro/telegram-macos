@@ -33,6 +33,7 @@ archive_release() {
     echo "Archiving ($step), full log: ${log}.${step}"
     if ! sh scripts/time-step.sh "$step" xcodebuild archive -showBuildTimingSummary -workspace "Telegram-Mac.xcworkspace" \
     -skipPackagePluginValidation \
+    -allowProvisioningUpdates \
     -scheme Release \
     -configuration Release \
     -xcconfig buildbox/swift-optimization.xcconfig \

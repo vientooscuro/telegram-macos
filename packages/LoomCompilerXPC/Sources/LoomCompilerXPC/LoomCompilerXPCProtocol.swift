@@ -14,8 +14,11 @@ import Foundation
 }
 
 public enum LoomCompilerXPCInterface {
-    public static let serviceName = "ru.keepcoder.Telegram.LoomCompile"
     public static let bundleName = "LoomCompileService.xpc"
+    public static let serviceName: String = {
+        let url = Bundle.main.bundleURL.appendingPathComponent("Contents/XPCServices").appendingPathComponent(bundleName)
+        return Bundle(url: url)?.bundleIdentifier ?? "ru.keepcoder.Telegram.LoomCompile"
+    }()
     public static let maximumSourceBytes = 512 * 1024
     public static let maximumPreludeBytes = 512 * 1024
     public static let maximumDocumentBytes = 4 * 1024 * 1024

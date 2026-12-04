@@ -51,6 +51,7 @@ class ArchiveLinkRecordTests(unittest.TestCase):
         self.assertIn("Archiving (archive)", result.stdout)
         arguments = self.arguments.read_text().splitlines()
         self.assertEqual(arguments[:3], ["archive", "xcodebuild", "archive"])
+        self.assertIn("-allowProvisioningUpdates", arguments)
         return arguments
 
     def test_configured_cache_removes_only_missing_or_stale_records(self):
