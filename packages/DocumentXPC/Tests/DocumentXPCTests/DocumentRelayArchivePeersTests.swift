@@ -150,4 +150,112 @@ final class DocumentRelayArchivePeersTests: XCTestCase {
         }, completion: { result = $0 })
         XCTAssertEqual(result, .serverStatus(400))
     }
+
+    func testV2RequestBoundsKnownTokensAndPreservesV1() throws {
+        let known = (0..<100).map { DocumentRelayArchivePeerRetryToken(token: String(format: "%034d", $0), accountId: 42) }
+        let options = DocumentRelayArchivePeersDeferredOptions(capacity: 0, knownRetry: known)
+        let request = try XCTUnwrap(DocumentRelayArchivePeersRequest.make(origin: origin, token: "fixture", accountId: 42, limit: 100, cursor: nil, deferred: options))
+        XCTAssertLessThanOrEqual(try XCTUnwrap(request.url).absoluteString.utf8.count, 8192)
+        let query = try XCTUnwrap(URLComponents(url: XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(query.filter { $0.name == "known_retry" }.count, 100)
+        XCTAssertEqual(query.first { $0.name == "defer" }?.value, "1")
+        XCTAssertEqual(query.first { $0.name == "retry_capacity" }?.value, "0")
+        XCTAssertNil(DocumentRelayArchivePeersRequest.make(origin: origin, token: "fixture", accountId: 42, limit: 100, cursor: nil, deferred: .init(capacity: 1, knownRetry: known)))
+        XCTAssertNil(DocumentRelayArchivePeersRequest.make(origin: origin, token: "fixture", accountId: 43, limit: 1, cursor: nil, deferred: .init(capacity: 1, knownRetry: [known[0]])))
+        XCTAssertNil(DocumentRelayArchivePeersRequest.make(origin: origin, token: "fixture", accountId: 42, limit: 1, cursor: nil, deferred: .init(capacity: 0, knownRetry: [known[0], known[0]])))
+        let legacy = try XCTUnwrap(DocumentRelayArchivePeersRequest.make(origin: origin, token: "fixture", accountId: 42, limit: 1, cursor: nil))
+        XCTAssertFalse(try XCTUnwrap(legacy.url).absoluteString.contains("defer="))
+    }
+
+    func testV2PageBoundsDeferredAndAllowsRetryAfterEnd() throws {
+        let token = String(repeating: "a", count: 34)
+        let source = "{\"archive_scope\":\"account-v1\",\"peer_ids\":[-10,1],\"has_more\":false,\"next_cursor\":null,\"pagination_version\":2,\"deferred_peer_tokens\":[\"\(token)\"]}"
+        let reply = try XCTUnwrap(DocumentNativeParser.parse(data: Data(source.utf8), kind: DocumentNativeKind.relayArchivePeers.rawValue, surface: nil))
+        let page = try XCTUnwrap(DocumentRelayArchivePeersWire.decode(reply))
+        XCTAssertEqual(page.paginationVersion, 2)
+        XCTAssertEqual(page.peerIds, [-10, 1])
+        XCTAssertEqual(page.deferredPeerTokens, [token])
+        XCTAssertFalse(page.hasMore)
+        XCTAssertTrue(page.matches(limit: 3, previous: nil, deferred: .init(capacity: 1, knownRetry: [])))
+        XCTAssertFalse(page.matches(limit: 2, previous: nil, deferred: .init(capacity: 1, knownRetry: [])))
+        XCTAssertFalse(page.matches(limit: 3, previous: nil, deferred: .init(capacity: 0, knownRetry: [])))
+        XCTAssertFalse(page.matches(limit: 3, previous: nil, deferred: .init(capacity: 1, knownRetry: [.init(token: token, accountId: 42)])))
+        XCTAssertFalse(page.matches(limit: 3, previous: nil, deferred: nil))
+        XCTAssertEqual(page.retryTokens(accountId: 42), [.init(token: token, accountId: 42)])
+        XCTAssertNil(DocumentRelayArchivePeersWire.decode(reply.dropLast()))
+    }
+
+    func testV2RejectsMalformedAndDuplicateTokens() {
+        let token = String(repeating: "a", count: 34)
+        for source in [
+            #"{"archive_scope":"account-v1","peer_ids":[],"has_more":false,"next_cursor":null,"pagination_version":2}"#,
+            "{\"archive_scope\":\"account-v1\",\"peer_ids\":[],\"has_more\":false,\"next_cursor\":null,\"pagination_version\":2,\"deferred_peer_tokens\":[\"\(token)\",\"\(token)\"]}",
+            #"{"archive_scope":"account-v1","peer_ids":[],"has_more":false,"next_cursor":null,"pagination_version":2,"deferred_peer_tokens":["short"]}"#,
+            "{\"archive_scope\":\"account-v1\",\"peer_ids\":[],\"has_more\":false,\"next_cursor\":null,\"pagination_version\":1,\"deferred_peer_tokens\":[\"\(token)\"]}",
+        ] {
+            XCTAssertNil(DocumentRelayArchivePeersParser.parse(Data(source.utf8)))
+        }
+    }
+
+    func testRetryRequestAndResponseAreBoundedAndAccountScoped() throws {
+        let retry = DocumentRelayArchivePeerRetryToken(token: String(repeating: "a", count: 34), accountId: 42)
+        let request = try XCTUnwrap(DocumentRelayArchivePeerRetryRequest.make(origin: origin, token: "fixture", accountId: 42, retry: retry))
+        XCTAssertEqual(request.url?.path, "/v1/archive-peer-retry")
+        XCTAssertNil(DocumentRelayArchivePeerRetryRequest.make(origin: origin, token: "fixture", accountId: 43, retry: retry))
+        for (json, expected) in [(#"{"status":"available","peer_id":-55}"#, DocumentRelayArchivePeerRetryResult.available(-55)),
+                                 (#"{"status":"denied"}"#, .denied)] {
+            let data = try XCTUnwrap(DocumentNativeParser.parse(data: Data(json.utf8), kind: DocumentNativeKind.relayArchivePeerRetry.rawValue, surface: nil))
+            XCTAssertEqual(DocumentRelayArchivePeerRetryWire.decode(data), expected)
+            XCTAssertNil(DocumentRelayArchivePeerRetryWire.decode(data + Data([0])))
+        }
+        for invalid in [#"{"status":"denied","peer_id":-55}"#, #"{"status":"available","peer_id":0}"#,
+                        #"{"status":"available","peer_id":-9223372036854775808}"#, #"{"status":"unknown"}"#] {
+            XCTAssertNil(DocumentRelayArchivePeerRetryParser.parse(Data(invalid.utf8)))
+        }
+    }
+
+    func testRetryResetPreservesPendingAndCancellation() throws {
+        let body = Data(#"{"error":"invalid archive retry token","restart_scan":true,"retain_retry":true}"#.utf8)
+        let parsed = try XCTUnwrap(DocumentNativeParser.parse(data: body, kind: DocumentNativeKind.relayArchivePeerRetryError.rawValue, surface: nil))
+        XCTAssertTrue(DocumentRelayArchivePeerRetryWire.isRetainRestart(parsed))
+        for source in [#"{"error":"invalid archive retry token","restart_scan":true}"#,
+                       #"{"error":"invalid archive retry token","restart_scan":true,"retain_retry":false}"#,
+                       #"{"error":"bad request","restart_scan":true,"retain_retry":true}"#] {
+            XCTAssertNil(DocumentRelayArchivePeerRetryErrorParser.parse(Data(source.utf8)))
+        }
+        var completion: ((Bool) -> Void)?
+        let cancellation = DocumentCancellation()
+        let operation = DocumentCancellation()
+        var result: DocumentRelayArchiveFailure?
+        ArchivePeerRetryRelayClient.handleBadRequest(body, cancellation: cancellation, parse: { _, callback in
+            completion = callback
+            return operation
+        }, completion: { result = $0 })
+        cancellation.cancel()
+        completion?(true)
+        XCTAssertTrue(operation.isCancelled)
+        XCTAssertNil(result)
+    }
+
+    func testV2PageResetPreservesPendingAndRejectsUnrelatedErrors() {
+        let cursorError = Data(#"{"error":"invalid archive cursor","restart_scan":true}"#.utf8)
+        let retryError = Data(#"{"error":"invalid archive retry token","restart_scan":true,"retain_retry":true}"#.utf8)
+        let unrelatedError = Data(#"{"error":"bad request","restart_scan":true,"retain_retry":true}"#.utf8)
+        func classify(_ data: Data, cursor: Bool, pending: Bool) -> DocumentRelayArchiveFailure? {
+            var result: DocumentRelayArchiveFailure?
+            ArchivePeersRelayClient.handleV2BadRequest(data, hasCursor: cursor, hasKnownRetry: pending, cancellation: DocumentCancellation(), parse: { data, callback in
+                let parsed = DocumentRelayArchivePeersErrorParser.parse(data)
+                if let parsed, DocumentRelayArchivePeersErrorWire.isRestart(parsed) { callback(.restartScan) }
+                else if let parsed, DocumentRelayArchivePeerRetryWire.isRetainRestart(parsed) { callback(.restartScanRetainingRetry) }
+                else { callback(nil) }
+                return DocumentCancellation()
+            }, completion: { result = $0 })
+            return result
+        }
+        XCTAssertEqual(classify(cursorError, cursor: true, pending: false), .restartScan)
+        XCTAssertEqual(classify(cursorError, cursor: true, pending: true), .restartScanRetainingRetry)
+        XCTAssertEqual(classify(retryError, cursor: false, pending: true), .restartScanRetainingRetry)
+        XCTAssertEqual(classify(unrelatedError, cursor: true, pending: true), .serverStatus(400))
+        XCTAssertEqual(classify(retryError, cursor: true, pending: false), .serverStatus(400))
+    }
 }

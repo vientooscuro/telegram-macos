@@ -8,6 +8,7 @@ public enum DocumentRelayArchiveFailure: Error, Equatable {
     case responseTooLarge
     case transport
     case restartScan
+    case restartScanRetainingRetry
 }
 
 public struct DeletedArchiveRelayClient {
