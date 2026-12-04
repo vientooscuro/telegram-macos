@@ -43,8 +43,8 @@ struct ArchiveAllPeersCheckpoint: Codable, Equatable {
 }
 
 protocol ArchiveAllPeersStorage {
-    func load() throws -> ArchiveAllPeersCheckpoint?
-    func compareAndSave(expected: ArchiveAllPeersCheckpoint?, next: ArchiveAllPeersCheckpoint) throws
+    func load() throws -> Data?
+    @discardableResult func compareAndSave(expected: Data?, next: ArchiveAllPeersCheckpoint) throws -> Data
 }
 
 enum ArchiveAllPeersError: Error {
@@ -53,39 +53,47 @@ enum ArchiveAllPeersError: Error {
     case stalePage
     case capacity
     case invalidTransition
+    case invalidated
 }
 
 final class ArchiveAllPeersQueue {
     private let queue = DispatchQueue(label: "ArchiveAllPeersQueue")
     private let storage: ArchiveAllPeersStorage
     private var state: ArchiveAllPeersCheckpoint
-    private var persisted: Bool
+    private var persistedBytes: Data?
+    private var invalidated = false
 
-    init(scope: ArchiveAllPeersScope, storage: ArchiveAllPeersStorage) throws {
+    init(scope: ArchiveAllPeersScope, storage: ArchiveAllPeersStorage, saved: ArchiveAllPeersCheckpoint?, bytes: Data?) throws {
         guard scope.isValid else { throw ArchiveAllPeersError.invalidScope }
+        guard (saved == nil) == (bytes == nil) else { throw ArchiveAllPeersError.invalidCheckpoint }
         self.storage = storage
-        if let saved = try storage.load() {
+        self.persistedBytes = bytes
+        if let saved {
             guard saved.scope == scope else { throw ArchiveAllPeersError.invalidScope }
             guard saved.isValid else { throw ArchiveAllPeersError.invalidCheckpoint }
             state = saved
-            persisted = true
         } else {
-            persisted = false
             state = ArchiveAllPeersCheckpoint(scope: scope, cursor: nil, generation: 0, scanning: true, pending: [], retained: [], confirmed: [])
         }
     }
 
     var checkpoint: ArchiveAllPeersCheckpoint { queue.sync { state } }
-    var isComplete: Bool { queue.sync { !state.scanning && state.pending.isEmpty && state.retained.isEmpty && state.confirmed.isEmpty } }
+    var isValid: Bool { queue.sync { !invalidated } }
+    var isComplete: Bool { queue.sync { !invalidated && !state.scanning && state.pending.isEmpty && state.retained.isEmpty && state.confirmed.isEmpty } }
 
     private func transition(_ update: (inout ArchiveAllPeersCheckpoint) throws -> Void) throws {
         try queue.sync {
+            guard !invalidated else { throw ArchiveAllPeersError.invalidated }
             var next = state
             try update(&next)
             guard next.isValid else { throw ArchiveAllPeersError.invalidCheckpoint }
-            try storage.compareAndSave(expected: persisted ? state : nil, next: next)
-            state = next
-            persisted = true
+            do {
+                persistedBytes = try storage.compareAndSave(expected: persistedBytes, next: next)
+                state = next
+            } catch {
+                invalidated = true
+                throw error
+            }
         }
     }
 

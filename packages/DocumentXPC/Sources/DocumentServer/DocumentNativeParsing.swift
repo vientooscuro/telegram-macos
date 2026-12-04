@@ -49,6 +49,9 @@ public enum DocumentNativeParser {
         case .relayArchivePeerRetry:
             guard surface == nil else { return nil }
             return DocumentRelayArchivePeerRetryParser.parse(data)
+        case .archivePeersCheckpoint:
+            guard surface == nil else { return nil }
+            return DocumentArchivePeersCheckpointParser.parse(data)
         case .relayArchivePeerRetryError:
             guard surface == nil else { return nil }
             return DocumentRelayArchivePeerRetryErrorParser.parse(data)

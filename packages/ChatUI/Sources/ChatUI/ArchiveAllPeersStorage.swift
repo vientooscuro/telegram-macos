@@ -59,7 +59,7 @@ final class ArchiveAllPeersFileStorage: ArchiveAllPeersStorage {
         return try body(directory)
     }
 
-    private func read(_ directory: Int32) throws -> ArchiveAllPeersCheckpoint? {
+    private func read(_ directory: Int32) throws -> Data? {
         let descriptor = openat(directory, name + ".json", O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
         if descriptor < 0 {
             if errno == ENOENT { return nil }
@@ -70,7 +70,7 @@ final class ArchiveAllPeersFileStorage: ArchiveAllPeersStorage {
         guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1, info.st_uid == getuid(), info.st_mode & 0o077 == 0,
               info.st_size > 0, info.st_size <= Self.limit else { throw ArchiveAllPeersStorageError.invalidData }
         var data = Data(count: Int(info.st_size))
-        let filled = try data.withUnsafeMutableBytes { buffer -> Int in
+        try data.withUnsafeMutableBytes { buffer in
             var offset = 0
             while offset < buffer.count {
                 let count = Darwin.read(descriptor, buffer.baseAddress!.advanced(by: offset), buffer.count - offset)
@@ -78,19 +78,16 @@ final class ArchiveAllPeersFileStorage: ArchiveAllPeersStorage {
                 guard count > 0 else { throw ArchiveAllPeersStorageError.invalidData }
                 offset += count
             }
-            return offset
         }
-        guard filled == data.count, let checkpoint = try? JSONDecoder().decode(ArchiveAllPeersCheckpoint.self, from: data),
-              checkpoint.scope == scope, checkpoint.isValid else { throw ArchiveAllPeersStorageError.invalidData }
-        return checkpoint
+        return data
     }
 
-    func load() throws -> ArchiveAllPeersCheckpoint? {
+    func load() throws -> Data? {
         try withLockedDirectory { try read($0) }
     }
 
-    func compareAndSave(expected: ArchiveAllPeersCheckpoint?, next: ArchiveAllPeersCheckpoint) throws {
-        guard next.scope == scope, next.isValid, expected.map({ $0.scope == scope && $0.isValid }) ?? true else { throw ArchiveAllPeersStorageError.invalidScope }
+    @discardableResult func compareAndSave(expected: Data?, next: ArchiveAllPeersCheckpoint) throws -> Data {
+        guard next.scope == scope, next.isValid, expected.map({ !$0.isEmpty && $0.count <= Self.limit }) ?? true else { throw ArchiveAllPeersStorageError.invalidScope }
         let data = try JSONEncoder().encode(next)
         guard data.count <= Self.limit else { throw ArchiveAllPeersStorageError.invalidData }
         try withLockedDirectory { directory in
@@ -118,5 +115,6 @@ final class ArchiveAllPeersFileStorage: ArchiveAllPeersStorage {
                 throw ArchiveAllPeersStorageError.outcomeUncertain
             }
         }
+        return data
     }
 }
