@@ -26,6 +26,7 @@ private func passcodeRootPath() -> String? {
 
 @available(macOS 10.15, *)
 func syncPasscodeCredential(code: String, rootPath: String) {
+    guard ApiEnvironment.releaseDirectProfile == nil else { return }
     let encryption = AppEncryptionParameters(path: rootPath)
     guard encryption.hasPasscode() else {
         return
@@ -39,6 +40,7 @@ func syncPasscodeCredential(code: String, rootPath: String) {
 
 @available(macOS 10.15, *)
 func syncPasscodeCredential(code: String, verified encryption: AppEncryptionParameters) {
+    guard ApiEnvironment.releaseDirectProfile == nil else { return }
     guard encryption.hasPasscode(), encryption.decrypt() != nil else {
         return
     }
@@ -47,6 +49,7 @@ func syncPasscodeCredential(code: String, verified encryption: AppEncryptionPara
 
 @available(macOS 10.15, *)
 func adoptPasscodeCredential(code: String, isNewPasscode: Bool = false) throws {
+    guard ApiEnvironment.releaseDirectProfile == nil else { throw PasscodeCredentialSyncError.recoveryRequired }
     let store = PasscodeCredentialStore.shared
     switch try store.managedReference() {
     case .none where !isNewPasscode:

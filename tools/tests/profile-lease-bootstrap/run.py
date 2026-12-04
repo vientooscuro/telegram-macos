@@ -58,6 +58,15 @@ with tempfile.TemporaryDirectory(prefix='synthetic-', dir=here) as directory:
     assert holder.wait(timeout=5) == 0
     assert call('exclusive') == 'exclusive'
 
+    main = subprocess.Popen([str(binary), 'hold-main', str(group)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+    assert main.stdout.readline().strip() == 'ready'
+    assert call('hold-main') == 'busy'
+    assert call('hold') == 'ready'
+    main.stdin.write('\n')
+    main.stdin.flush()
+    assert main.wait(timeout=5) == 0
+    assert call('hold-main') == 'ready'
+
     session = subprocess.Popen([str(binary), 'recheck', str(group)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
     assert session.stdout.readline().strip() == 'ready'
     moved = base / 'previous-group'

@@ -1565,6 +1565,40 @@ final class DeviceBoundAppEncryptionParametersTests: AppEncryptionParametersTest
         XCTAssertFalse(makeParameters(passcode: "5678").rotationRequested())
     }
 
+    func testExistingProfileOnlyDoesNotResolvePendingOrRotate() throws {
+        let original = makeParameters()
+        XCTAssertNotNil(original.decrypt())
+        let envelope = root.appendingPathComponent(".tempkeyEncrypted.v2")
+        let pending = root.appendingPathComponent(".tempkeyEncrypted.pending")
+        let before = try Data(contentsOf: envelope)
+        let pendingData = Data("synthetic pending".utf8)
+        try pendingData.write(to: pending)
+        AppEncryptionParameters.setExistingProfileOnly(true)
+        defer { AppEncryptionParameters.setExistingProfileOnly(false) }
+        let guarded = makeParameters()
+        XCTAssertEqual(guarded.status(), .damaged)
+        XCTAssertFalse(guarded.beginRotation())
+        XCTAssertFalse(guarded.finishRotation())
+        XCTAssertEqual(try Data(contentsOf: envelope), before)
+        XCTAssertEqual(try Data(contentsOf: pending), pendingData)
+        try FileManager.default.removeItem(at: pending)
+        let unblocked = makeParameters()
+        XCTAssertNotNil(unblocked.decrypt())
+        XCTAssertEqual(try Data(contentsOf: envelope), before)
+        XCTAssertFalse(unblocked.change("1234"))
+        XCTAssertEqual(try Data(contentsOf: envelope), before)
+        let oldPlaintext = root.appendingPathComponent(".tempkey")
+        let oldBytes = Data(repeating: 5, count: 48)
+        try oldBytes.write(to: oldPlaintext)
+        XCTAssertNil(unblocked.decrypt())
+        XCTAssertEqual(try Data(contentsOf: oldPlaintext), oldBytes)
+        XCTAssertEqual(try Data(contentsOf: envelope), before)
+        let absent = root.appendingPathComponent("missing-profile")
+        _ = AppEncryptionParameters(path: absent.path)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: absent.path))
+    }
+
+
     func testUnprotectedRotationAndRequestFlag() throws {
         let original = try bytes(makeParameters())
         XCTAssertFalse(makeParameters().rotationRequested())

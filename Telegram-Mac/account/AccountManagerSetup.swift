@@ -4,6 +4,7 @@ import TelegramCore
 import Postbox
 import PasscodeCore
 import BuildConfig
+import ApiCredentials
 #if !SHARE
 import WalletContext
 #endif
@@ -321,11 +322,12 @@ func configureDatabaseDeviceKey() {
     guard #available(macOS 10.15, *) else { return }
     let owner = PasscodeEnvironment.shared.isMainApp
     AppEncryptionParameters.setDeviceKeyProvider({ rootPath, create in
-        return readDatabaseDeviceKey(rootPath: rootPath, create: create && owner)
+        return readDatabaseDeviceKey(rootPath: rootPath, create: create && owner && ApiEnvironment.releaseDirectProfile == nil)
     }, owner: owner)
 }
 
 func migrateLegacyAccountPasscode(_ challenge: PostboxAccessChallengeData, encryption: AppEncryptionParameters, migrated: (String) -> Void = { _ in }) -> Bool {
+    guard ApiEnvironment.releaseDirectProfile == nil else { return false }
     let value: String
     switch challenge {
     case let .numericalPassword(current), let .plaintextPassword(current):
@@ -352,6 +354,14 @@ func makeAccountManagerAccessChallenge(basePath: String, isTemporary: Bool, isRe
         _ = try PasscodeEnvironment.shared.sharedAccessGroup()
         PasscodeCredentialStore.shared.configureLock(directory: basePath)
         #if !SHARE
+        if ApiEnvironment.releaseDirectProfile != nil {
+            guard !isFreshInstallation else { throw NSError(domain: "DirectProfile", code: 1) }
+            if UserDefaults.standard.bool(forKey: walletPasscodeCredentialManagedKey) {
+                guard try PasscodeCredentialStore.shared.hasStoredCredential() else { throw NSError(domain: "DirectProfile", code: 2) }
+                PasscodeCredentialStore.shared.requireExistingCredential()
+            }
+            return
+        }
         if isMainProcess && !isTemporary && !isReadOnly {
             migrateWalletKeychainScopeIfNeeded(basePath: basePath, isFreshInstallation: isFreshInstallation)
         }
@@ -367,6 +377,7 @@ func makeAccountManagerAccessChallenge(basePath: String, isTemporary: Bool, isRe
         }
         #endif
     }, resolve: { current, _ in
+        guard ApiEnvironment.releaseDirectProfile == nil else { return nil }
         switch current {
         case let .numericalPassword(value)?, let .plaintextPassword(value)?:
             if !value.isEmpty { return nil }
@@ -387,7 +398,7 @@ func makeAccountManagerAccessChallenge(basePath: String, isTemporary: Bool, isRe
         let challenge: PostboxAccessChallengeData = hasPasscode ? .plaintextPassword(value: "") : .none
         return challenge
     }, finishInitialization: {
-        guard #available(macOS 10.15, *), isMainProcess else {
+        guard #available(macOS 10.15, *), isMainProcess, ApiEnvironment.releaseDirectProfile == nil else {
             return
         }
         try PasscodeCredentialStore.shared.resumeCleanup()
@@ -457,6 +468,7 @@ func databaseEnvelopeVerifiesDeviceKey(rootPath: String, status: AppEncryptionSt
 
 #if !SHARE
 func databaseKeyAfterUnlock(_ encryption: AppEncryptionParameters, unlocked: DeviceSpecificEncryptionParameters) -> DeviceSpecificEncryptionParameters {
+    guard ApiEnvironment.releaseDirectProfile == nil else { return unlocked }
     guard unlocked.previousKey == nil, encryption.rotationRequested() else {
         return unlocked
     }
@@ -508,7 +520,7 @@ final class ColdStartLaunchFlow {
 
     func retry() -> AppEncryptionStatus {
         guard !launched else { return .ok }
-        encryption.retryAccess()
+        if ApiEnvironment.releaseDirectProfile == nil { encryption.retryAccess() }
         let metadata = openAccountsMetadata()
         guard metadata == .ok else {
             return metadata

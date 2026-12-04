@@ -111,6 +111,14 @@ public final class ApiEnvironment {
         if reusesExistingProfile {
             return .invalid
         }
+        if let raw = Bundle.main.object(forInfoDictionaryKey: "TELEGRAM_RELEASE_PROFILE") {
+            guard let profile = raw as? String else { return .invalid }
+            if !profile.isEmpty {
+                guard Configuration.value(for: .source) == "STABLE", validProfile(profile), !reusesExistingProfile else { return .invalid }
+                if let environmentProfile = ProcessInfo.processInfo.environment["TG_ISOLATED_PROFILE"], !environmentProfile.isEmpty, environmentProfile != profile { return .invalid }
+                return .pinned(profile)
+            }
+        }
         guard Configuration.value(for: .source) == "DEBUG" else { return .unconfigured }
         func environmentStatus() -> ProfileBootstrapStatus {
             guard let profile = ProcessInfo.processInfo.environment["TG_ISOLATED_PROFILE"], validProfile(profile) else { return .unconfigured }
@@ -139,6 +147,11 @@ public final class ApiEnvironment {
         return value
     }
 
+    public static var releaseDirectProfile: String? {
+        guard Configuration.value(for: .source) == "STABLE", case let .pinned(profile) = profileBootstrapStatus else { return nil }
+        return profile
+    }
+
     public static var keychainScope: String? {
         if profileBootstrapStatus == .invalid { return "!invalid-bootstrap-profile!" }
         let prefix = ApiEnvironment.prefix
@@ -151,6 +164,7 @@ public final class ApiEnvironment {
     
     public static var prefix: String {
         if profileBootstrapStatus == .invalid { return "!invalid-bootstrap-profile!" }
+        if Configuration.value(for: .source) == "STABLE", case let .pinned(profile) = profileBootstrapStatus { return "debug-" + profile }
         var prefix: String = ""
         switch Configuration.value(for: .source) {
         case "DEBUG":

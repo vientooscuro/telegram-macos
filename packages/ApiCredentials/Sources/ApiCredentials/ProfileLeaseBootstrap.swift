@@ -26,10 +26,11 @@ public enum ProfileLeaseBootstrap {
 public final class ProfileLeaseSession {
     private let queue = DispatchQueue(label: "org.telegram.profile-lease-bootstrap")
     private var lease: ProfileLifetimeLease?
+    private var mainLease: ProfileLifetimeLease?
 
     public init() {}
 
-    public func begin(selection: ProfileLeaseBootstrap.Selection, recoveryRequested: Bool, groupURL: () -> URL?) -> ProfileLeaseBootstrap.Outcome {
+    public func begin(selection: ProfileLeaseBootstrap.Selection, recoveryRequested: Bool, mainProcess: Bool = false, groupURL: () -> URL?) -> ProfileLeaseBootstrap.Outcome {
         return queue.sync {
             if recoveryRequested { return .refused(.recoveryNotReady) }
             let profile: String
@@ -47,19 +48,32 @@ public final class ProfileLeaseSession {
             }
             guard chain.isValid else { return .refused(.groupUnavailable) }
             if let lease {
-                return lease.validates(groupDirectory: chain.lastDescriptor, profile: profile, mode: .shared) && chain.isValid ? .ready : .refused(.unavailable)
-            }
-            switch ProfileLifetimeLease.acquire(groupDirectory: chain.lastDescriptor, profile: profile, mode: .shared) {
-            case let .acquired(acquired):
-                guard chain.isValid, acquired.validates(groupDirectory: chain.lastDescriptor, profile: profile, mode: .shared) else {
+                guard lease.validates(groupDirectory: chain.lastDescriptor, profile: profile, mode: .shared), chain.isValid else { return .refused(.unavailable) }
+            } else {
+                switch ProfileLifetimeLease.acquire(groupDirectory: chain.lastDescriptor, profile: profile, mode: .shared) {
+                case let .acquired(acquired):
+                    guard chain.isValid, acquired.validates(groupDirectory: chain.lastDescriptor, profile: profile, mode: .shared) else {
+                        return .refused(.unavailable)
+                    }
+                    lease = acquired
+                case .busy:
+                    return .refused(.busy)
+                case .invalid, .unavailable:
                     return .refused(.unavailable)
                 }
-                lease = acquired
+            }
+            guard mainProcess else { return .ready }
+            let mainProfile = "main-" + profile
+            if let mainLease {
+                return mainLease.validates(groupDirectory: chain.lastDescriptor, profile: mainProfile, mode: .exclusive) && chain.isValid ? .ready : .refused(.unavailable)
+            }
+            switch ProfileLifetimeLease.acquire(groupDirectory: chain.lastDescriptor, profile: mainProfile, mode: .exclusive) {
+            case let .acquired(acquired):
+                guard chain.isValid, acquired.validates(groupDirectory: chain.lastDescriptor, profile: mainProfile, mode: .exclusive) else { return .refused(.unavailable) }
+                mainLease = acquired
                 return .ready
-            case .busy:
-                return .refused(.busy)
-            case .invalid, .unavailable:
-                return .refused(.unavailable)
+            case .busy: return .refused(.busy)
+            case .invalid, .unavailable: return .refused(.unavailable)
             }
         }
     }

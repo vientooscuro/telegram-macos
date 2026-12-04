@@ -18,6 +18,7 @@ typedef NS_ENUM(NSInteger, DatabasePendingState) {
 static NSString *(^databaseTransactionResolver)(void);
 static DatabaseDeviceKey *(^databaseDeviceKeyProvider)(NSString *, BOOL);
 static BOOL databaseDeviceKeyOwner;
+static BOOL databaseExistingProfileOnly;
 static NSMutableDictionary<NSString *, NSDate *> *databaseDeviceKeyCreationFailures;
 static NSMutableDictionary<NSData *, NSData *> *defaultEnvelopeKeys;
 static NSUInteger databaseKeyDerivations;
@@ -386,6 +387,10 @@ static BOOL DatabaseWrite(NSData *data, NSString *path) {
     }
 }
 
++(void)setExistingProfileOnly:(BOOL)enabled {
+    @synchronized (AppEncryptionParameters.class) { databaseExistingProfileOnly = enabled; }
+}
+
 +(DatabaseDeviceKey *)deviceKeyForPath:(NSString *)path create:(BOOL)create {
     DatabaseDeviceKey *(^provider)(NSString *, BOOL) = databaseDeviceKeyProvider;
     if (provider == nil) { return nil; }
@@ -558,11 +563,11 @@ static BOOL DatabaseWrite(NSData *data, NSString *path) {
     if (plain != nil) {
         if (DatabaseEnvelopeValid(current)) {
             self.migrationEnvelope = current;
-            if (!self.readOnlyAccess && DatabaseExists(self.path) && !DatabaseExists(self.pendingPath) && ![self legacyGuardInstalledLocked]) {
+            if (!databaseExistingProfileOnly && !self.readOnlyAccess && DatabaseExists(self.path) && !DatabaseExists(self.pendingPath) && ![self legacyGuardInstalledLocked]) {
                 NSData *digest = [self hasLegacyCiphertextLocked] ? DatabaseLegacyDigest(passcode) : nil;
                 [self installLegacyGuardLocked:plain envelope:current legacyDigest:digest];
             }
-        } else {
+        } else if (!databaseExistingProfileOnly) {
             NSData *key = nil;
             NSData *envelope = [self sealLocked:plain passcode:passcode flags:databaseFlagRotationRequested key:&key];
             [self rememberEnvelopeLocked:envelope key:key];
@@ -632,6 +637,7 @@ static BOOL DatabaseWrite(NSData *data, NSString *path) {
 }
 
 -(BOOL)prepareStorageLocked:(NSData *)plain {
+    if (databaseExistingProfileOnly) { return NO; }
     if (self.readOnlyAccess) { return NO; }
     NSData *envelope = DatabaseRead(self.path);
     if (!DatabaseEnvelopeValid(envelope) || ![[self openEnvelopeLocked:envelope] isEqualToData:plain]) {
@@ -690,6 +696,7 @@ static BOOL DatabaseWrite(NSData *data, NSString *path) {
     self.resolvedEnvelope = nil;
     self.undecidedEnvelope = nil;
     if (!DatabaseExists(self.pendingPath)) { return DatabasePendingNone; }
+    if (databaseExistingProfileOnly) { return DatabasePendingInvalid; }
     NSData *data = DatabaseRead(self.pendingPath);
     NSDictionary *pending = data == nil ? nil : [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:nil error:nil];
     if (![pending isKindOfClass:NSDictionary.class] || ![pending[@"id"] isKindOfClass:NSString.class] || ![pending[@"envelope"] isKindOfClass:NSData.class] || ![pending[@"source"] isKindOfClass:NSString.class]) { return DatabasePendingInvalid; }
@@ -738,8 +745,11 @@ static BOOL DatabaseWrite(NSData *data, NSString *path) {
 }
 
 -(void)initializeStorage {
-    [NSFileManager.defaultManager createDirectoryAtPath:self.rootPath withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions: @0700} error:nil];
+    if (!databaseExistingProfileOnly) {
+        [NSFileManager.defaultManager createDirectoryAtPath:self.rootPath withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions: @0700} error:nil];
+    }
     [self locked:^id {
+        if (databaseExistingProfileOnly && !DatabaseExists(self.path)) { return nil; }
         [self configureCredentialsLocked:AppEncryptionParameters.defaultKey];
         if (![self resolvePendingLocked] || DatabaseExists(self.path) || DatabaseExists(self.legacyEncryptedPath) || DatabaseExists(self.legacyPath)) { return nil; }
         NSArray *entries = [NSFileManager.defaultManager contentsOfDirectoryAtPath:self.rootPath error:nil];
@@ -760,6 +770,7 @@ static BOOL DatabaseWrite(NSData *data, NSString *path) {
 }
 
 -(void)retryAccess {
+    if (databaseExistingProfileOnly) { return; }
     @synchronized (AppEncryptionParameters.class) {
         [self clearCredentialsLocked];
         [databaseDeviceKeyCreationFailures removeObjectForKey:self.rootPath];
@@ -806,6 +817,10 @@ static BOOL DatabaseWrite(NSData *data, NSString *path) {
 
 -(DeviceSpecificEncryptionParameters *)decrypt {
     return [self locked:^id {
+        if (databaseExistingProfileOnly) {
+            NSData *envelope = DatabaseRead(self.path);
+            if (!DatabaseDeviceBoundEnvelope(envelope) || DatabaseEnvelopeRotationRequested(envelope) || envelope.length == databaseRotatingEnvelopeLength || DatabaseExists(self.legacyPath)) { return nil; }
+        }
         NSData *plain = [self plainLocked];
         if (plain == nil) { return nil; }
         [self prepareStorageLocked:plain];
@@ -904,6 +919,7 @@ static BOOL DatabaseWrite(NSData *data, NSString *path) {
 }
 
 -(BOOL)beginRotation {
+    if (databaseExistingProfileOnly) { return NO; }
     return [[self locked:^id {
         return @([self resealLocked:^NSData *(NSData *plain) {
             NSData *fresh = DatabaseRandom(48);
@@ -918,6 +934,7 @@ static BOOL DatabaseWrite(NSData *data, NSString *path) {
 }
 
 -(BOOL)finishRotation {
+    if (databaseExistingProfileOnly) { return NO; }
     return [[self locked:^id {
         return @([self resealLocked:^NSData *(NSData *plain) {
             return plain.length == 96 ? [plain subdataWithRange:NSMakeRange(0, 48)] : nil;

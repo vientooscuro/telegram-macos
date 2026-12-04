@@ -381,7 +381,9 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSUserNotificationCenterD
                 refuseNewerProfile()
                 return
             }
-            recoverFromCrashOnLaunchIfNeeded(containerPath: containerUrl.path)
+            if ApiEnvironment.releaseDirectProfile == nil {
+                recoverFromCrashOnLaunchIfNeeded(containerPath: containerUrl.path)
+            }
         }
         #if DEBUG || LOOM_BENCH
         LaunchTimeline.mark("app.crashRecoveryChecked")
@@ -435,11 +437,13 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSUserNotificationCenterD
         LocalEditHistoryJournal.shared.start(in: containerUrl)
         LocalDeletedMessagesJournal.shared.start(in: containerUrl)
         let restoreRoot = LocalMessageRestoreRecovery.stagingRoot(in: containerUrl)
-        DispatchQueue.global(qos: .utility).async {
-            guard FileManager.default.fileExists(atPath: restoreRoot.path) else { return }
-            let result = LocalMessageRestoreRecovery.recoverAll(stagingRoot: restoreRoot, targetDirectory: MessageSavingBridge.savedAttachmentsDirectory, deleted: .shared)
-            if result.failed > 0 || result.conflicts > 0 {
-                Logger.shared.log("MessageRestore", "recovery: \(result.failed) failures, \(result.conflicts) conflicts")
+        if ApiEnvironment.releaseDirectProfile == nil {
+            DispatchQueue.global(qos: .utility).async {
+                guard FileManager.default.fileExists(atPath: restoreRoot.path) else { return }
+                let result = LocalMessageRestoreRecovery.recoverAll(stagingRoot: restoreRoot, targetDirectory: MessageSavingBridge.savedAttachmentsDirectory, deleted: .shared)
+                if result.failed > 0 || result.conflicts > 0 {
+                    Logger.shared.log("MessageRestore", "recovery: \(result.failed) failures, \(result.conflicts) conflicts")
+                }
             }
         }
         _ = MessageSavingBridge.append.swap { record in
@@ -609,7 +613,11 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSUserNotificationCenterD
         System.updateScaleFactor(window.backingScaleFactor)
         window.minSize = NSMakeSize(400, 550)
 
-        var localWipe: LocalWipeResult = .failed
+        if ApiEnvironment.releaseDirectProfile != nil, localWipeMarkerExists(rootPath: rootPath) {
+            NSApp.terminate(nil)
+            return
+        }
+        var localWipe: LocalWipeResult = ApiEnvironment.releaseDirectProfile == nil ? .failed : .notPending
         while localWipe == .failed {
             guard let lock = waitForLocalWipeLock(rootPath: rootPath) else {
                 NSApp.terminate(nil)
@@ -631,10 +639,12 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSUserNotificationCenterD
         if localWipe != .notPending {
             Logger.shared.log("LocalWipe", "pending wipe at launch: \(localWipe)")
         }
-        Queue.concurrentBackgroundQueue().async {
-            let remaining = removeLocalWipeLeftovers(rootPath: rootPath)
-            if remaining > 0 {
-                Logger.shared.log("LocalWipe", "\(remaining) wipe leftovers could not be removed yet")
+        if ApiEnvironment.releaseDirectProfile == nil {
+            Queue.concurrentBackgroundQueue().async {
+                let remaining = removeLocalWipeLeftovers(rootPath: rootPath)
+                if remaining > 0 {
+                    Logger.shared.log("LocalWipe", "\(remaining) wipe leftovers could not be removed yet")
+                }
             }
         }
 
@@ -683,7 +693,7 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSUserNotificationCenterD
                 case let .blocked(status):
                     return status
                 }
-                let accountManager = AccountManager<TelegramAccountManagerTypes>(basePath: accountsMetadataPath, isTemporary: false, isReadOnly: false, useCaches: true, removeDatabaseOnError: true, accessChallenge: makeAccountManagerAccessChallenge(basePath: accountsMetadataPath, isTemporary: false, isReadOnly: false), encryptionParameters: encryptionParameters)
+                let accountManager = AccountManager<TelegramAccountManagerTypes>(basePath: accountsMetadataPath, isTemporary: false, isReadOnly: false, useCaches: true, removeDatabaseOnError: ApiEnvironment.releaseDirectProfile == nil, accessChallenge: makeAccountManagerAccessChallenge(basePath: accountsMetadataPath, isTemporary: false, isReadOnly: false), encryptionParameters: encryptionParameters, isMainProcess: true, removeAccountDatabaseOnError: ApiEnvironment.releaseDirectProfile == nil)
                 openedAccountManager = accountManager
                 self.applyLeanSyncCoreDefault(accountManager: accountManager)
                 #if DEBUG || LOOM_BENCH
@@ -733,7 +743,7 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSUserNotificationCenterD
                 return self.launchAfterUnlock(accountManager: accountManager, databaseKey: unlocked, appEncryption: appEncryption)
             }, passcodeAccepted: { passcode in
                 _ = self.coldStartUnlockedWithPasscode.swap(true)
-                if #available(macOS 10.15, *) {
+                if #available(macOS 10.15, *), ApiEnvironment.releaseDirectProfile == nil {
                     Queue.concurrentDefaultQueue().async {
                         syncPasscodeCredential(code: passcode, verified: appEncryption)
                     }
@@ -935,7 +945,7 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSUserNotificationCenterD
     }
 
     private func startDatabaseKeyRotationFinisher(encryptionParameters: ValueBoxEncryptionParameters, appEncryption: AppEncryptionParameters) {
-        guard encryptionParameters.previous != nil, self.databaseKeyRotation == nil else {
+        guard ApiEnvironment.releaseDirectProfile == nil, encryptionParameters.previous != nil, self.databaseKeyRotation == nil else {
             return
         }
         let rootPath = containerUrl!
@@ -989,7 +999,7 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSUserNotificationCenterD
         #if DEBUG || LOOM_BENCH
         LaunchTimeline.mark("launchApp.begin")
         #endif
-        armCrashMarker(folder: containerUrl)
+        if ApiEnvironment.releaseDirectProfile == nil { armCrashMarker(folder: containerUrl) }
         if let rootPath = containerUrl {
             Queue.concurrentBackgroundQueue().async {
                 if !recordProfileDataFormat(rootPath: rootPath) {
@@ -1056,7 +1066,7 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSUserNotificationCenterD
             #if DEBUG || LOOM_BENCH
             LaunchTimeline.mark("launchApp.upgradeChecked")
             #endif
-            armCrashMarker(folder: rootPath)
+            if ApiEnvironment.releaseDirectProfile == nil { armCrashMarker(folder: rootPath) }
             
             
             let data = combineLatest(accountManager.transaction {

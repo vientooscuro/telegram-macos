@@ -59,6 +59,7 @@ typedef NS_ENUM(NSInteger, AppEncryptionStatus) {
 -(BOOL)remove;
 +(void)setTransactionResolver:(NSString * _Nullable (^ _Nonnull)(void))resolver;
 +(void)setDeviceKeyProvider:(DatabaseDeviceKey * _Nonnull (^ _Nullable)(NSString * _Nonnull rootPath, BOOL create))provider owner:(BOOL)owner;
++(void)setExistingProfileOnly:(BOOL)enabled;
 +(DeviceSpecificEncryptionParameters * _Nullable)accountsMetadataEncryptionWithPath:(NSString * _Nonnull)path status:(DatabaseDeviceKeyStatus * _Nullable)status;
 -(BOOL)change:(NSString * _Nonnull)passcode credentialUpdate:(BOOL (^ _Nonnull)(NSString * _Nonnull))credentialUpdate;
 -(BOOL)change:(NSString * _Nonnull)passcode requestingRotation:(BOOL)requestRotation credentialUpdate:(BOOL (^ _Nonnull)(NSString * _Nonnull))credentialUpdate;

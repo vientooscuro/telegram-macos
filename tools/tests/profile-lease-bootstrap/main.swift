@@ -8,8 +8,8 @@ let groupPath = arguments[2]
 let session = ProfileLeaseSession()
 var groupReads = 0
 
-func acquire(_ selection: ProfileLeaseBootstrap.Selection, recovery: Bool = false) -> ProfileLeaseBootstrap.Outcome {
-    session.begin(selection: selection, recoveryRequested: recovery) {
+func acquire(_ selection: ProfileLeaseBootstrap.Selection, recovery: Bool = false, main: Bool = false) -> ProfileLeaseBootstrap.Outcome {
+    session.begin(selection: selection, recoveryRequested: recovery, mainProcess: main) {
         groupReads += 1
         return URL(fileURLWithPath: groupPath, isDirectory: true)
     }
@@ -32,8 +32,8 @@ case "bad-profile":
     print("\(describe(acquire(.pinned("../local-prod")))):\(groupReads)")
 case "recovery":
     print("\(describe(acquire(.pinned("local-prod"), recovery: true))):\(groupReads)")
-case "hold", "recheck":
-    print(describe(acquire(.pinned("local-prod"))))
+case "hold", "hold-main", "recheck":
+    print(describe(acquire(.pinned("local-prod"), main: command == "hold-main")))
     if readLine() != nil && command == "recheck" {
         print(describe(acquire(.pinned("local-prod"))))
     }

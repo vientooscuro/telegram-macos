@@ -39,7 +39,7 @@ enum IntegrationEnvironment {
     static var resetCount = 0
 }
 
-enum ApiEnvironment { static var containerURL: URL? }
+enum ApiEnvironment { static var containerURL: URL?; static var releaseDirectProfile: String? }
 final class IntegrationAppDelegate {
     var appEncryption: AppEncryptionParameters?
     init(encryption: AppEncryptionParameters) { appEncryption = encryption }
@@ -511,6 +511,19 @@ final class ActualPasscodeHookIntegrationTests: XCTestCase {
         rejected(operation { PasscodeCredentialHooks.shared.passcodeInstalled(AppEncryptionParameters.defaultKey(), $0) })
         XCTAssertEqual(decrypt(), originalKey)
         XCTAssertNil(IntegrationEnvironment.storage.items["credential"])
+    }
+
+    func testDirectProfileRefusesFreshInitializationAndLegacyMigration() throws {
+        ApiEnvironment.releaseDirectProfile = "local-prod"
+        defer { ApiEnvironment.releaseDirectProfile = nil }
+        let access = makeAccountManagerAccessChallenge(basePath: directory.appendingPathComponent("accounts-metadata").path, isTemporary: false, isReadOnly: false)
+        let resets = IntegrationEnvironment.resetCount
+        XCTAssertThrowsError(try access.prepare(true))
+        XCTAssertEqual(IntegrationEnvironment.resetCount, resets)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("keychain-scope-v1").path))
+        let challenge = PostboxAccessChallengeData.numericalPassword(value: "1234")
+        XCTAssertNil(try access.resolve(challenge, false))
+        XCTAssertFalse(migrateLegacyAccountPasscode(challenge, encryption: AppEncryptionParameters(path: directory.path)))
     }
 
     func testAccountManagerReconcilesCommittedInstallAndDisableWithoutResettingAccounts() throws {

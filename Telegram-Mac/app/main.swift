@@ -15,6 +15,8 @@ import MediaDecodeXPC
 import InAppSettings
 import SwiftSignalKit
 import TelegramCore
+import Darwin
+import BuildConfig
 
 private let profileLeaseSession = ProfileLeaseSession()
 private let profileBootstrapStatus = ApiEnvironment.profileBootstrapStatus
@@ -25,7 +27,7 @@ private let profileLeaseSelection: ProfileLeaseBootstrap.Selection = {
     case .invalid: return .invalid
     }
 }()
-private let profileLeaseOutcome = profileLeaseSession.begin(selection: profileLeaseSelection, recoveryRequested: ApiEnvironment.reusesExistingProfile) {
+private let profileLeaseOutcome = profileLeaseSession.begin(selection: profileLeaseSelection, recoveryRequested: ApiEnvironment.reusesExistingProfile, mainProcess: true) {
     ApiEnvironment.legacyContainerURL
 }
 private func refuseProfileBootstrap(_ reason: String) -> Never {
@@ -48,6 +50,30 @@ case .notRequired:
     break
 case let .refused(reason):
     refuseProfileBootstrap(reason.rawValue)
+}
+
+if let profile = ApiEnvironment.releaseDirectProfile {
+    AppEncryptionParameters.setExistingProfileOnly(true)
+    guard let container = ApiEnvironment.containerURL, !localWipeMarkerExists(rootPath: container.path) else {
+        refuseProfileBootstrap("pending-wipe-or-unavailable")
+    }
+    let staging = LocalMessageRestoreRecovery.stagingRoot(in: container)
+    var stagingInfo = stat()
+    if lstat(staging.path, &stagingInfo) == 0 {
+        guard stagingInfo.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR),
+              let entries = try? FileManager.default.contentsOfDirectory(atPath: staging.path), entries.isEmpty else {
+            refuseProfileBootstrap("pending-message-restore")
+        }
+    } else if errno != ENOENT {
+        refuseProfileBootstrap("message-restore-unavailable")
+    }
+    let suite = "ru.keepcoder.Telegram.isolated." + profile
+    guard let defaults = UserDefaults(suiteName: suite), defaults.persistentDomain(forName: suite) != nil,
+          let method = class_getClassMethod(UserDefaults.self, #selector(getter: UserDefaults.standard)) else {
+        refuseProfileBootstrap("defaults-unavailable")
+    }
+    let standard: @convention(block) (AnyObject) -> UserDefaults = { _ in defaults }
+    method_setImplementation(method, imp_implementationWithBlock(standard))
 }
 
 #if DEBUG || LOOM_BENCH
@@ -105,7 +131,7 @@ _ = combineLatest(FastSettings.showDeletedMessagesChanged, FastSettings.saveMess
 })
 if LockdownMode.restrictImageFormats() { ImageDecodeImageIOPolicy.restrictFormats() }
 
-if let groupURL = ApiEnvironment.legacyContainerURL {
+if ApiEnvironment.releaseDirectProfile == nil, let groupURL = ApiEnvironment.legacyContainerURL {
     armCrashMarker(folder: groupURL.appendingPathComponent(ApiEnvironment.prefix).path)
 }
 
