@@ -58,7 +58,6 @@ final class LocalEditHistoryDatabase {
             defer { sqlite3_finalize(identityStatement) }
             guard sqlite3_step(identityStatement) == SQLITE_ROW, let value = sqlite3_column_text(identityStatement, 0) else { throw Failure.corrupt }
             identity = String(cString: value)
-            _ = try refreshLegacy()
         } catch {
             if let db { sqlite3_close_v2(db) }
             db = nil
@@ -90,35 +89,99 @@ final class LocalEditHistoryDatabase {
         }
     }
 
-    func refreshLegacy() throws -> Bool {
+    final class LegacyMigration {
+        let file: FileHandle
+        let fingerprint: String
+        let identity: LocalEditLegacyParser.Identity
+        var offset: Int64 = 0
+        var continuation: Int32 = 0
+
+        init(file: FileHandle, fingerprint: String, identity: LocalEditLegacyParser.Identity) {
+            self.file = file; self.fingerprint = fingerprint; self.identity = identity
+        }
+    }
+
+    func legacyIsCurrent() throws -> Bool {
         let fingerprint = try legacyFingerprint(legacy)
         let query = try statement("select value from edit_metadata where key = 'json_fingerprint'")
         let status = sqlite3_step(query)
         let stored = status == SQLITE_ROW ? sqlite3_column_text(query, 0).map { String(cString: $0) } : nil
         sqlite3_finalize(query)
         guard status == SQLITE_DONE || status == SQLITE_ROW else { throw Failure.unavailable }
-        guard stored != fingerprint else { return false }
-        let saved: [MessageSavingRecord]
-        if fingerprint != "absent" {
-            saved = try JSONDecoder().decode([MessageSavingRecord].self, from: Data(contentsOf: legacy))
-        } else {
-            saved = []
+        return stored == fingerprint
+    }
+
+    func beginLegacyMigration() throws -> LegacyMigration? {
+        guard try !legacyIsCurrent() else { return nil }
+        let fingerprint = try legacyFingerprint(legacy)
+        if fingerprint == "absent" {
+            try transaction {
+                guard try legacyFingerprint(legacy) == fingerprint else { throw Failure.unavailable }
+                let update = try statement("insert or replace into edit_metadata(key, value) values ('json_fingerprint', ?)")
+                defer { sqlite3_finalize(update) }
+                guard sqlite3_bind_text(update, 1, fingerprint, -1, transient) == SQLITE_OK, sqlite3_step(update) == SQLITE_DONE else { throw Failure.unavailable }
+            }
+            return nil
         }
-        guard try legacyFingerprint(legacy) == fingerprint else { throw Failure.unavailable }
-        return try transaction {
+        let descriptor = open(legacy.path, O_RDONLY | O_NOFOLLOW)
+        guard descriptor >= 0 else { throw Failure.unavailable }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        let identity = try fileIdentity(descriptor)
+        guard identity.size > 0, identity.size <= 8 * 1024 * 1024 * 1024, try legacyFingerprint(legacy) == fingerprint,
+              fingerprint == fingerprintFor(identity) else { throw Failure.unavailable }
+        try execute("pragma temp_store = file")
+        try execute("pragma temp.cache_size = -2048")
+        try execute("create temp table if not exists edit_legacy_stage (seq integer primary key, account integer not null, peer integer not null, namespace integer not null, message integer not null, event_id text not null, payload blob not null, unique(account, peer, namespace, message, event_id))")
+        try execute("delete from temp.edit_legacy_stage")
+        return LegacyMigration(file: file, fingerprint: fingerprint, identity: identity)
+    }
+
+    func acceptLegacyPage(_ page: LocalEditLegacyParser.Page, migration: LegacyMigration) throws -> Bool? {
+        guard page.identity == migration.identity, page.nextOffset > migration.offset,
+              page.nextOffset <= migration.identity.size, page.nextOffset - migration.offset <= 4 * 1024 * 1024,
+              page.records.count <= 256, (1...4).contains(page.continuation),
+              page.complete == (page.nextOffset == migration.identity.size), !page.complete || page.continuation == 4,
+              try fileIdentity(migration.file.fileDescriptor) == migration.identity,
+              try legacyFingerprint(legacy) == migration.fingerprint else { throw Failure.corrupt }
+        try transaction {
+            let insert = try statement("insert into temp.edit_legacy_stage(account, peer, namespace, message, event_id, payload) values (?, ?, ?, ?, ?, ?)")
+            defer { sqlite3_finalize(insert) }
+            var totalBytes = 0
+            for payload in page.records {
+                guard !payload.isEmpty, payload.count <= 1024 * 1024 else { throw Failure.corrupt }
+                let (nextBytes, overflow) = totalBytes.addingReportingOverflow(payload.count)
+                guard !overflow, nextBytes <= 8 * 1024 * 1024 else { throw Failure.corrupt }
+                totalBytes = nextBytes
+                let record = try JSONDecoder().decode(MessageSavingRecord.self, from: payload)
+                guard record.kind == .edited else { continue }
+                bind(insert, account: record.accountPeerId, peer: record.peerId, namespace: record.namespace, message: record.messageId)
+                guard sqlite3_bind_text(insert, 5, record.id, -1, transient) == SQLITE_OK,
+                      payload.withUnsafeBytes({ sqlite3_bind_blob(insert, 6, $0.baseAddress, Int32($0.count), transient) }) == SQLITE_OK,
+                      sqlite3_step(insert) == SQLITE_DONE, sqlite3_reset(insert) == SQLITE_OK else { throw Failure.corrupt }
+                sqlite3_clear_bindings(insert)
+            }
+        }
+        migration.offset = page.nextOffset
+        migration.continuation = page.continuation
+        guard page.complete else { return nil }
+        let changed = try transaction {
             let marker = try statement("select value from edit_metadata where key = 'json_fingerprint'")
-            let current = sqlite3_step(marker)
-            let currentFingerprint = current == SQLITE_ROW ? sqlite3_column_text(marker, 0).map { String(cString: $0) } : nil
+            let status = sqlite3_step(marker)
+            let current = status == SQLITE_ROW ? sqlite3_column_text(marker, 0).map { String(cString: $0) } : nil
             sqlite3_finalize(marker)
-            guard current == SQLITE_ROW || current == SQLITE_DONE else { throw Failure.unavailable }
-            if currentFingerprint == fingerprint { return false }
-            guard try legacyFingerprint(legacy) == fingerprint else { throw Failure.unavailable }
+            guard status == SQLITE_ROW || status == SQLITE_DONE else { throw Failure.unavailable }
+            if current == migration.fingerprint { return false }
+            guard try legacyFingerprint(legacy) == migration.fingerprint, try fileIdentity(migration.file.fileDescriptor) == migration.identity else { throw Failure.unavailable }
+            let rows = try statement("select payload from temp.edit_legacy_stage order by seq")
+            defer { sqlite3_finalize(rows) }
             let tombstone = try statement("select 1 from edit_legacy_cleared where account = ? and peer = ? and namespace = ? and message = ? and event_id = ?")
             defer { sqlite3_finalize(tombstone) }
-            var seen = Set<LegacyKey>()
             var changed = false
-            for record in saved where record.kind == .edited {
-                guard seen.insert(LegacyKey(record)).inserted else { throw Failure.corrupt }
+            while true {
+                let status = sqlite3_step(rows)
+                if status == SQLITE_DONE { break }
+                guard status == SQLITE_ROW else { throw Failure.unavailable }
+                let record = try decode(rows, at: 0)
                 bind(tombstone, account: record.accountPeerId, peer: record.peerId, namespace: record.namespace, message: record.messageId)
                 guard sqlite3_bind_text(tombstone, 5, record.id, -1, transient) == SQLITE_OK else { throw Failure.unavailable }
                 let tombstoneStatus = sqlite3_step(tombstone)
@@ -128,26 +191,24 @@ final class LocalEditHistoryDatabase {
             }
             let update = try statement("insert or replace into edit_metadata(key, value) values ('json_fingerprint', ?)")
             defer { sqlite3_finalize(update) }
-            guard sqlite3_bind_text(update, 1, fingerprint, -1, transient) == SQLITE_OK, sqlite3_step(update) == SQLITE_DONE else { throw Failure.unavailable }
-            guard try legacyFingerprint(legacy) == fingerprint else { throw Failure.unavailable }
+            guard sqlite3_bind_text(update, 1, migration.fingerprint, -1, transient) == SQLITE_OK, sqlite3_step(update) == SQLITE_DONE,
+                  try legacyFingerprint(legacy) == migration.fingerprint, try fileIdentity(migration.file.fileDescriptor) == migration.identity else { throw Failure.unavailable }
             return changed
         }
+        try execute("delete from temp.edit_legacy_stage")
+        return changed
     }
 
-    private struct LegacyKey: Hashable {
-        let account: Int64
-        let peer: Int64
-        let namespace: Int32
-        let message: Int32
-        let id: String
+    func discardLegacyStage() { try? execute("delete from temp.edit_legacy_stage") }
 
-        init(_ record: MessageSavingRecord) {
-            account = record.accountPeerId
-            peer = record.peerId
-            namespace = record.namespace
-            message = record.messageId
-            id = record.id
-        }
+    private func fileIdentity(_ descriptor: Int32) throws -> LocalEditLegacyParser.Identity {
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { throw Failure.unavailable }
+        return .init(device: UInt64(bitPattern: Int64(info.st_dev)), inode: UInt64(info.st_ino), size: Int64(info.st_size), modifiedSeconds: Int64(info.st_mtimespec.tv_sec), modifiedNanoseconds: Int64(info.st_mtimespec.tv_nsec), changedSeconds: Int64(info.st_ctimespec.tv_sec), changedNanoseconds: Int64(info.st_ctimespec.tv_nsec))
+    }
+
+    private func fingerprintFor(_ identity: LocalEditLegacyParser.Identity) -> String {
+        "\(Int64(bitPattern: identity.device)):\(identity.inode):\(identity.size):\(identity.modifiedSeconds):\(identity.modifiedNanoseconds):\(identity.changedSeconds):\(identity.changedNanoseconds)"
     }
 
     private func legacyFingerprint(_ legacy: URL) throws -> String {

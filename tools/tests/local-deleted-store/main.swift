@@ -2,6 +2,8 @@ import Foundation
 import SQLite3
 import TelegramCore
 
+installSyntheticLegacyParser()
+
 let scopedChange = LocalDeletedMessagesChange(revision: 1, peers: [LocalDeletedMessagesPeer(account: 11, peer: 22)])
 precondition(scopedChange.affects(account: 11, peer: 22))
 precondition(!scopedChange.affects(account: 11, peer: 23))
@@ -481,6 +483,7 @@ let manyEdits = (0..<5100).map { i in MessageSavingRecord(id: "large-\(i)", acco
 try JSONEncoder().encode(manyEdits).write(to: largeEditDirectory.appendingPathComponent("message-edit-history-v1.json"))
 let manyJournal = LocalEditHistoryJournal()
 manyJournal.start(in: largeEditDirectory)
+try check(awaitLegacy(manyJournal))
 let emptyDeleted = LocalDeletedMessagesJournal()
 emptyDeleted.start(in: largeEditDirectory)
 try check(emptyDeleted.flush())
@@ -766,7 +769,7 @@ do {
     throw TestFailure.failed
 } catch LocalDeletedMessagesJournal.RestoreError.changed {}
 try check(try restoreDeleted.records(account: 1, peer: 1).get().map(\.id) == ["new-deleted"])
-try check(restoreEdits.flush())
+try check(awaitLegacy(restoreEdits))
 let mergeCheckpoint = try restoreDeleted.restoreCheckpoint(account: 1, edits: restoreEdits)
 try check(try restoreDeleted.applyRestoreRetainingStage(stage: mergeStage, checkpoint: mergeCheckpoint, mode: .merge, edits: restoreEdits, gate: LocalMessageRestoreAccessGate(), isPeerAllowed: { _ in true }, isAllowed: { true }) == .applied)
 try check(Set(try restoreDeleted.records(account: 1, peer: 1).get().map(\.id)) == Set(["new-deleted", "merge-deleted"]))

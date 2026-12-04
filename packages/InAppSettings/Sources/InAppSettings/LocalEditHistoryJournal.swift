@@ -36,6 +36,8 @@ public final class LocalEditHistoryJournal {
     private var failed = false
     private var operations: [Operation] = []
     private var retryWork: DispatchWorkItem?
+    private var legacyMigration: LocalEditHistoryDatabase.LegacyMigration?
+    private var cancelLegacy: (() -> Void)?
 
     public init() {}
     public var changes: Signal<Int, NoError> { revision.get() }
@@ -78,7 +80,7 @@ public final class LocalEditHistoryJournal {
         queue.sync {
             do {
                 guard let database, !failed, operations.isEmpty else { return .failure(.unavailable) }
-                if try database.refreshLegacy() { publishChange() }
+                guard legacyMigration == nil, try database.legacyIsCurrent() else { drain(); return .failure(.unavailable) }
                 try refreshExternalChange(database)
                 let snapshotRevision = revisionNumber
                 let page = try database.page(account: account, after: 0, through: nil, limit: 5001)
@@ -94,7 +96,7 @@ public final class LocalEditHistoryJournal {
         queue.sync {
             do {
                 guard let database, !failed, operations.isEmpty else { return .failure(.unavailable) }
-                if try database.refreshLegacy() { publishChange() }
+                guard legacyMigration == nil, try database.legacyIsCurrent() else { drain(); return .failure(.unavailable) }
                 try refreshExternalChange(database)
                 if cursor != nil || through != nil || revision != nil {
                     guard cursor != nil, through != nil, revision == revisionNumber else { return .failure(.changed) }
@@ -137,7 +139,7 @@ public final class LocalEditHistoryJournal {
         queue.sync {
             guard let database, !failed, operations.isEmpty else { return false }
             do {
-                if try database.refreshLegacy() { publishChange() }
+                guard legacyMigration == nil, try database.legacyIsCurrent() else { drain(); return false }
                 try refreshExternalChange(database)
                 return revisionNumber == revision
             } catch { return false }
@@ -148,7 +150,7 @@ public final class LocalEditHistoryJournal {
     public func flush() -> Bool {
         queue.sync {
             drain()
-            return database != nil && !failed && operations.isEmpty
+            return database != nil && !failed && operations.isEmpty && legacyMigration == nil
         }
     }
 
@@ -156,6 +158,7 @@ public final class LocalEditHistoryJournal {
         guard let directory else { return }
         retryWork?.cancel()
         retryWork = nil
+        guard legacyMigration == nil else { return }
         do {
             let created = database == nil
             if database == nil {
@@ -165,29 +168,73 @@ public final class LocalEditHistoryJournal {
                 lookup.with { $0.reader = reader }
             }
             guard let database else { throw BackupError.unavailable }
-            let legacyChanged = try database.refreshLegacy()
-            var changed = false
-            while !operations.isEmpty {
-                switch operations[0] {
-                case let .append(record):
-                    changed = try database.insert(record) || changed
-                case let .remove(id, account, peer, namespace, message):
-                    changed = try database.remove(id: id, account: account, peer: peer, namespace: namespace, message: message) || changed
-                }
-                operations.removeFirst()
+            if let migration = try database.beginLegacyMigration() {
+                legacyMigration = migration
+                try requestLegacyPage(database, migration: migration)
+                return
             }
+            let changed = try drainOperations(database)
             let recovered = failed
             failed = false
             try refreshExternalChange(database)
-            if changed || recovered || created || legacyChanged { publishChange() }
+            if changed || recovered || created { publishChange() }
             scheduleRetry()
         } catch {
+            cancelLegacy?()
+            cancelLegacy = nil
+            legacyMigration = nil
             database = nil
             observedDataVersion = nil
             lookup.with { $0.reader = nil }
             if !failed { failed = true; publishChange() }
             scheduleRetry()
         }
+    }
+
+    private func requestLegacyPage(_ database: LocalEditHistoryDatabase, migration: LocalEditHistoryDatabase.LegacyMigration) throws {
+        let expected = migration.offset == 0 ? nil : migration.identity
+        guard let cancel = LocalEditLegacyParser.parse(file: migration.file, offset: migration.offset, identity: expected, continuation: migration.continuation, completion: { [weak self, weak database, weak migration] page in
+            guard let self, let database, let migration else { return }
+            self.queue.async {
+                guard self.database === database, self.legacyMigration === migration else { return }
+                self.cancelLegacy = nil
+                do {
+                    guard let page else { throw LocalEditHistoryDatabase.Failure.corrupt }
+                    if page.complete, try self.drainOperations(database) { self.publishChange() }
+                    if let changed = try database.acceptLegacyPage(page, migration: migration) {
+                        let recovered = self.failed
+                        self.legacyMigration = nil
+                        self.failed = false
+                        if changed || recovered { self.publishChange() }
+                        self.drain()
+                    } else {
+                        try self.requestLegacyPage(database, migration: migration)
+                    }
+                } catch {
+                    self.cancelLegacy?()
+                    self.cancelLegacy = nil
+                    database.discardLegacyStage()
+                    self.legacyMigration = nil
+                    if !self.failed { self.failed = true; self.publishChange() }
+                    self.scheduleRetry()
+                }
+            }
+        }) else { throw LocalEditHistoryDatabase.Failure.unavailable }
+        cancelLegacy = cancel
+    }
+
+    private func drainOperations(_ database: LocalEditHistoryDatabase) throws -> Bool {
+        var changed = false
+        while !operations.isEmpty {
+            switch operations[0] {
+            case let .append(record):
+                changed = try database.insert(record) || changed
+            case let .remove(id, account, peer, namespace, message):
+                changed = try database.remove(id: id, account: account, peer: peer, namespace: namespace, message: message) || changed
+            }
+            operations.removeFirst()
+        }
+        return changed
     }
 
     private func openDatabase(in directory: URL) throws -> LocalEditHistoryDatabase {

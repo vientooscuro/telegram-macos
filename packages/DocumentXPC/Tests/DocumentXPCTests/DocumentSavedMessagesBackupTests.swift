@@ -28,6 +28,7 @@ final class DocumentSavedMessagesBackupTests: XCTestCase {
         XCTAssertEqual(result.records.map(\.accountPeerId), [7, 9])
         XCTAssertEqual(result.records.map(\.kind), [.deleted, .edited])
         XCTAssertEqual(result.records[0].attachmentName, "a.png")
+        XCTAssertEqual(result.records[0].sourceMediaPath, "/var/mobile/Containers/Data/Application/id/Saved Attachments/a.png")
         XCTAssertEqual(result.records[0].mediaKind, .photo)
         XCTAssertTrue(result.records[0].isSyntheticText)
         XCTAssertFalse(result.records[1].isSyntheticText)

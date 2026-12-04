@@ -1,6 +1,21 @@
 import Foundation
+import Darwin
 import SQLite3
 import TelegramCore
+
+if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "legacy-crash-child" {
+    let root = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
+    LocalEditLegacyParser.install { file, offset, expected, _, completion in
+        if offset > 0 { _exit(42) }
+        completion(syntheticLegacyPage(file: file, offset: offset, expected: expected))
+        return {}
+    }
+    let crashJournal = LocalEditHistoryJournal()
+    crashJournal.start(in: root)
+    dispatchMain()
+}
+
+installSyntheticLegacyParser()
 
 let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -34,7 +49,7 @@ let corruptFile = corruptDirectory.appendingPathComponent("message-edit-history-
 let brokenBytes = try Data(contentsOf: corruptFile)
 precondition(brokenBytes == Data("broken json".utf8))
 try JSONEncoder().encode([MessageSavingRecord]()).write(to: corruptFile, options: .atomic)
-precondition(corrupt.flush())
+precondition(awaitLegacy(corrupt))
 let recovered = try corrupt.backupSnapshot(account: 1).get()
 precondition(recovered.records.map(\.id) == ["queued-edit"])
 let largeDirectory = directory.appendingPathComponent("large")
@@ -44,6 +59,7 @@ try JSONEncoder().encode(original).write(to: largeDirectory.appendingPathCompone
 let largeJournal = LocalEditHistoryJournal()
 largeJournal.start(in: largeDirectory)
 if case .success = largeJournal.backupSnapshot(account: 1) { fatalError("large snapshot must not allocate all records") }
+precondition(awaitLegacy(largeJournal))
 var cursor: Int64?
 var through: Int64?
 var revision: Int?
@@ -86,7 +102,7 @@ precondition(sqlite3_exec(writer, "rollback", nil, nil, nil) == SQLITE_OK)
 precondition(sqlite3_close(writer) == SQLITE_OK)
 let updatedLegacy = original + [MessageSavingRecord(id: "legacy-new", accountPeerId: 1, peerId: 42, messageId: 1, date: 5200, text: "legacy later", kind: .edited)]
 try JSONEncoder().encode(updatedLegacy).write(to: largeDirectory.appendingPathComponent("message-edit-history-v1.json"), options: .atomic)
-precondition(reopenedAgain.flush())
+precondition(awaitLegacy(reopenedAgain))
 let afterLegacyUpdate = reopenedAgain.edits(account: 1, peer: 42, namespace: 0, message: 1)
 precondition(!afterLegacyUpdate.contains { $0.id == "history-0" })
 precondition(afterLegacyUpdate.contains { $0.id == "legacy-new" })
@@ -129,14 +145,14 @@ let conflictOriginal = try JSONEncoder().encode([edit("immutable-id", 1, "origin
 try conflictOriginal.write(to: conflictFile)
 let conflictJournal = LocalEditHistoryJournal()
 conflictJournal.start(in: conflictDirectory)
-precondition(conflictJournal.flush())
+precondition(awaitLegacy(conflictJournal))
 let conflictChanged = try JSONEncoder().encode([edit("immutable-id", 1, "changed")])
 try conflictChanged.write(to: conflictFile, options: .atomic)
 precondition(!conflictJournal.flush())
 let preservedConflict = try Data(contentsOf: conflictFile)
 precondition(preservedConflict == conflictChanged)
 try conflictOriginal.write(to: conflictFile, options: .atomic)
-precondition(conflictJournal.flush())
+precondition(awaitLegacy(conflictJournal))
 precondition(conflictJournal.edits(account: 1, peer: 42, namespace: 0, message: 1).first?.text == "original")
 let duplicateDirectory = directory.appendingPathComponent("duplicate")
 try FileManager.default.createDirectory(at: duplicateDirectory, withIntermediateDirectories: true)
@@ -149,3 +165,97 @@ if case .success = duplicateJournal.backupSnapshot(account: 1) { fatalError("dup
 let preservedDuplicateData = try Data(contentsOf: duplicateFile)
 precondition(preservedDuplicateData == duplicateData)
 print("local edit history backup tests passed")
+let heldDirectory = directory.appendingPathComponent("held")
+try FileManager.default.createDirectory(at: heldDirectory, withIntermediateDirectories: true)
+let heldURL = heldDirectory.appendingPathComponent("message-edit-history-v1.json")
+let heldRecords = [edit("remove-during-migration", 1, "old"), edit("keep-during-migration", 1, "kept")]
+try JSONEncoder().encode(heldRecords).write(to: heldURL)
+let heldReady = DispatchSemaphore(value: 0)
+var releaseHeld: (() -> Void)?
+LocalEditLegacyParser.install { file, offset, expected, _, completion in
+    let page = syntheticLegacyPage(file: file, offset: offset, expected: expected)
+    releaseHeld = { completion(page) }
+    heldReady.signal()
+    return {}
+}
+let heldJournal = LocalEditHistoryJournal()
+heldJournal.start(in: heldDirectory)
+precondition(heldReady.wait(timeout: .now() + 5) == .success)
+heldJournal.remove(id: "remove-during-migration", account: 1, peer: 42, namespace: 0, message: 1)
+heldJournal.append(edit("new-during-migration", 1, "new"))
+precondition(!heldJournal.flush())
+installSyntheticLegacyParser()
+releaseHeld?()
+precondition(awaitLegacy(heldJournal))
+let heldIDs = Set(heldJournal.edits(account: 1, peer: 42, namespace: 0, message: 1).map(\.id))
+precondition(heldIDs == ["keep-during-migration", "new-during-migration"])
+
+let partialDirectory = directory.appendingPathComponent("partial")
+try FileManager.default.createDirectory(at: partialDirectory, withIntermediateDirectories: true)
+let partialURL = partialDirectory.appendingPathComponent("message-edit-history-v1.json")
+let partialRecords = (0..<200).map { edit("partial-\($0)", 1, "value-\($0)") }
+let partialData = try JSONEncoder().encode(partialRecords)
+try partialData.write(to: partialURL)
+let partialFailed = DispatchSemaphore(value: 0)
+LocalEditLegacyParser.install { file, offset, expected, _, completion in
+    if offset == 0 { completion(syntheticLegacyPage(file: file, offset: offset, expected: expected)) }
+    else { completion(nil); partialFailed.signal() }
+    return {}
+}
+let partialJournal = LocalEditHistoryJournal()
+partialJournal.start(in: partialDirectory)
+precondition(partialFailed.wait(timeout: .now() + 5) == .success)
+precondition(!partialJournal.flush())
+var partialDB: OpaquePointer?
+precondition(sqlite3_open(partialDirectory.appendingPathComponent("message-deleted-history-v2.sqlite3").path, &partialDB) == SQLITE_OK)
+var partialQuery: OpaquePointer?
+precondition(sqlite3_prepare_v2(partialDB, "select count(*) from edit_events", -1, &partialQuery, nil) == SQLITE_OK)
+precondition(sqlite3_step(partialQuery) == SQLITE_ROW && sqlite3_column_int(partialQuery, 0) == 0)
+sqlite3_finalize(partialQuery)
+precondition(sqlite3_close(partialDB) == SQLITE_OK)
+let retainedPartialData = try Data(contentsOf: partialURL)
+precondition(retainedPartialData == partialData)
+installSyntheticLegacyParser()
+precondition(awaitLegacy(partialJournal))
+precondition(partialJournal.edits(account: 1, peer: 42, namespace: 0, message: 1).count == 200)
+
+let changedDirectory = directory.appendingPathComponent("changing")
+try FileManager.default.createDirectory(at: changedDirectory, withIntermediateDirectories: true)
+let changedURL = changedDirectory.appendingPathComponent("message-edit-history-v1.json")
+try JSONEncoder().encode([edit("stale", 1, "old")]).write(to: changedURL)
+let changedReady = DispatchSemaphore(value: 0)
+var releaseChanged: (() -> Void)?
+LocalEditLegacyParser.install { file, offset, expected, _, completion in
+    let page = syntheticLegacyPage(file: file, offset: offset, expected: expected)
+    releaseChanged = { completion(page) }
+    changedReady.signal()
+    return {}
+}
+let changedJournal = LocalEditHistoryJournal()
+changedJournal.start(in: changedDirectory)
+precondition(changedReady.wait(timeout: .now() + 5) == .success)
+try JSONEncoder().encode([edit("fresh", 1, "fresh")]).write(to: changedURL, options: .atomic)
+installSyntheticLegacyParser()
+releaseChanged?()
+precondition(awaitLegacy(changedJournal))
+precondition(changedJournal.edits(account: 1, peer: 42, namespace: 0, message: 1).map(\.id) == ["fresh"])
+print("legacy migration concurrency tests passed")
+
+let crashDirectory = directory.appendingPathComponent("legacy-crash")
+try FileManager.default.createDirectory(at: crashDirectory, withIntermediateDirectories: true)
+let crashFile = crashDirectory.appendingPathComponent("message-edit-history-v1.json")
+let crashBytes = try JSONEncoder().encode((0..<200).map { edit("crash-\($0)", 1, "version-\($0)") })
+try crashBytes.write(to: crashFile)
+let process = Process()
+process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+process.arguments = ["legacy-crash-child", crashDirectory.path]
+try process.run()
+process.waitUntilExit()
+precondition(process.terminationStatus == 42)
+let bytesAfterCrash = try Data(contentsOf: crashFile)
+precondition(bytesAfterCrash == crashBytes)
+let restartJournal = LocalEditHistoryJournal()
+restartJournal.start(in: crashDirectory)
+precondition(awaitLegacy(restartJournal))
+precondition(restartJournal.edits(account: 1, peer: 42, namespace: 0, message: 1).count == 200)
+print("legacy migration crash recovery passed")
