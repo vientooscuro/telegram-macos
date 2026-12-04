@@ -122,6 +122,7 @@ public final class LocalMessageRestoreStage {
             try execute("pragma fullfsync = on")
             try execute("begin immediate")
             try execute("create table stage_records (account integer not null, peer integer not null, namespace integer not null, message integer not null, event_id text not null, kind text not null, payload blob not null, attachment text, unique(account, peer, namespace, message, event_id, kind))")
+            try execute("create index stage_peer_order on stage_records(peer)")
             try execute("create table stage_state (account integer not null, identity blob not null, next_offset integer not null, cursor_state integer not null, complete integer not null, selected integer not null, other_accounts integer not null, source_root text, target_root text, source_directory_id text, target_directory_id text, attachments_ready integer not null default 0, cancelled integer not null default 0)")
             try execute("create table stage_attachments (source_name text primary key, target_name text not null unique, temp_name text not null unique, staged integer not null default 0, copied integer not null default 0, source_stamp text, temp_identity text, temp_content_stamp text, target_stamp text)")
             try execute("create table stage_abandoned (target_name text primary key)")
@@ -227,6 +228,27 @@ public final class LocalMessageRestoreStage {
                 try reloadState()
                 guard try Self.identity(source.fileDescriptor) == sourceIdentity, try Self.identity(requestedSource.fileDescriptor) == sourceIdentity else { throw Failure.sourceChanged }
                 return Progress(identity: sourceIdentity, offset: nextOffset, continuation: cursorState, complete: complete, counts: Counts(selected: selected, otherAccounts: otherAccounts))
+            }
+        }
+    }
+
+    public func selectedPeers(after: Int64?, limit: Int = 256) throws -> [Int64] {
+        try queue.sync {
+            try withStageLock {
+                try reloadState()
+                guard complete, limit > 0, limit <= 1024 else { throw Failure.incomplete }
+                guard try Self.identity(source.fileDescriptor) == sourceIdentity else { throw Failure.sourceChanged }
+                let query = try prepare(after == nil ? "select distinct peer from stage_records order by peer limit ?" : "select distinct peer from stage_records where peer > ? order by peer limit ?")
+                defer { sqlite3_finalize(query) }
+                if let after { sqlite3_bind_int64(query, 1, after) }
+                sqlite3_bind_int(query, after == nil ? 1 : 2, Int32(limit))
+                var peers: [Int64] = []
+                while true {
+                    let status = sqlite3_step(query)
+                    if status == SQLITE_DONE { return peers }
+                    guard status == SQLITE_ROW else { throw Failure.storage }
+                    peers.append(sqlite3_column_int64(query, 0))
+                }
             }
         }
     }

@@ -9,6 +9,15 @@ import ui
 
 state query = ""
 state data = ["ready": false, "failed": false, "rows": []] from deletedCatalog.state()
+state restore = ["status": "", "busy": false, "preview": false, "count": 0, "other": 0] from deletedCatalog.restoreState()
+
+func restoreStatus() = restore.status == "reading" ? l10n("Chat.DeletedCatalog.RestoreReading") :
+    restore.status == "preview" ? l10n("Chat.DeletedCatalog.RestorePreview", restore.count, restore.other) :
+    restore.status == "applying" ? l10n("Chat.DeletedCatalog.RestoreApplying") :
+    restore.status == "done" ? l10n("Chat.DeletedCatalog.RestoreDone") :
+    restore.status == "cleanup" ? l10n("Chat.DeletedCatalog.RestoreCleanup") :
+    restore.status == "changed" ? l10n("Chat.DeletedCatalog.RestoreChanged") :
+    restore.status == "failed" ? l10n("Chat.DeletedCatalog.RestoreFailed") : ""
 
 on change(name) {
     if name == "query" { deletedCatalog.search(query) }
@@ -17,6 +26,24 @@ on change(name) {
 on clearConfirmed() { deletedCatalog.confirmClear() }
 
 Screen {
+    SectionGap()
+    Card {
+        ActionRow(title: l10n("Chat.DeletedCatalog.RestoreChoose"), id: "restore-choose", color: "accent").onTap { if !restore.busy { deletedCatalog.restore("choose") } }
+        if restore.busy {
+            RowSeparator()
+            ActionRow(title: l10n("Chat.DeletedCatalog.RestoreDiscard"), id: "restore-cancel").onTap { deletedCatalog.restore("discard") }
+        }
+        if restore.preview {
+            RowSeparator()
+            ActionRow(title: l10n("Chat.DeletedCatalog.RestoreApply"), id: "restore-apply", color: "accent").onTap { deletedCatalog.restore("apply") }
+            RowSeparator()
+            ActionRow(title: l10n("Chat.DeletedCatalog.RestoreDiscard"), id: "restore-discard").onTap { deletedCatalog.restore("discard") }
+        }
+    }
+    if restoreStatus() != "" {
+        SectionGap()
+        Footer(restoreStatus())
+    }
     SectionGap()
     Card {
         InputRow(text: $query, id: "searchDeletedCatalog", placeholder: l10n("Chat.DeletedCatalog.Search"))

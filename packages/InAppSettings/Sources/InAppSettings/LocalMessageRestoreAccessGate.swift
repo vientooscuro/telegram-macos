@@ -8,6 +8,7 @@ public final class LocalMessageRestoreAccessGate: NSObject {
     }
     private static let coordinator = NSObject()
     private static var gates: [WeakGate] = []
+    private static var generation: UInt64 = 0
     private var valid = true
     private let validate: () -> Bool
 
@@ -27,14 +28,19 @@ public final class LocalMessageRestoreAccessGate: NSObject {
     public static func acquire(ifAllowed: () -> Bool, validate: @escaping () -> Bool) -> LocalMessageRestoreAccessGate? {
         guard Thread.isMainThread else { return nil }
         objc_sync_enter(coordinator)
-        defer { objc_sync_exit(coordinator) }
+        let snapshot = generation
+        objc_sync_exit(coordinator)
         guard ifAllowed() else { return nil }
+        objc_sync_enter(coordinator)
+        defer { objc_sync_exit(coordinator) }
+        guard generation == snapshot else { return nil }
         return LocalMessageRestoreAccessGate(validate: validate)
     }
 
     public static func withAccessMutation<T>(_ action: () throws -> T) rethrows -> T {
         objc_sync_enter(coordinator)
         defer { objc_sync_exit(coordinator) }
+        generation &+= 1
         gates.removeAll { $0.gate == nil }
         for entry in gates { entry.gate?.invalidate() }
         return try action()

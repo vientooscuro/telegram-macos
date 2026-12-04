@@ -32,6 +32,26 @@ do {
 } catch LocalMessageRestoreStage.Failure.invalidPage {}
 let final = try stage.append(.init(identity: stage.sourceIdentity, fromOffset: 66, nextOffset: 100, fromState: .afterRecord, nextState: .trailing, complete: true, records: []))
 precondition(final.selected == 3 && final.otherAccounts == 1 && stage.isComplete)
+let manyPeersStage = try LocalMessageRestoreStage(directory: root, account: 1, source: handle)
+for page in 0..<40 {
+    let records = (0..<256).compactMap { index -> MessageSavingRecord? in
+        let peer = page * 256 + index
+        guard peer <= 10_000 else { return nil }
+        return .init(id: "peer-\(peer)", accountPeerId: 1, peerId: Int64(peer), messageId: 1, date: 1, text: "test")
+    }
+    let end: Int64 = page == 39 ? 100 : Int64(page + 1)
+    _ = try manyPeersStage.append(.init(identity: manyPeersStage.sourceIdentity, fromOffset: Int64(page), nextOffset: end, fromState: page == 0 ? .start : .afterRecord, nextState: page == 39 ? .trailing : .afterRecord, complete: page == 39, records: records))
+}
+var peerCursor: Int64?
+var peerCount = 0
+while true {
+    let batch = try manyPeersStage.selectedPeers(after: peerCursor, limit: 256)
+    if batch.isEmpty { break }
+    precondition(batch.count <= 256 && (peerCursor == nil || batch[0] > peerCursor!))
+    peerCount += batch.count
+    peerCursor = batch.last
+}
+precondition(peerCount == 10_001)
 do {
     _ = try stage.append(.init(identity: stage.sourceIdentity, fromOffset: 100, nextOffset: 100, fromState: .trailing, nextState: .trailing, complete: true, records: []))
     fatalError("completed staging accepted another page")

@@ -16,6 +16,18 @@ enum DeletedCatalogLoomLibrary {
         let session = Session(context: context)
         let libraries = LoomLibraries([LoomTelegramLibraries.deletedCatalog])
         libraries.implementSource("deletedCatalog.state") { _, _, update in session.observe(update) }
+        libraries.implementSource("deletedCatalog.restoreState") { _, _, update in
+            let disposable = session.restore.state.get().start(next: update)
+            return { disposable.dispose() }
+        }
+        libraries.implementAction("deletedCatalog.restore") { args, _ in
+            switch args.first?.asString {
+            case "choose": session.restore.choose()
+            case "apply": session.restore.apply()
+            case "discard": session.restore.discard()
+            default: break
+            }
+        }
         libraries.implementAction("deletedCatalog.search") { args, _ in
             session.search(args.first?.asString ?? "")
         }
@@ -45,6 +57,7 @@ enum DeletedCatalogLoomLibrary {
         private var catalogThrough: Int64?
         private var clearRequest: DeletedCatalogClearSelection?
         private var permitted = false
+        lazy var restore = LocalMessageArchiveRestoreSession(context: context, allowed: { [weak self] peer in self?.allowed(peer) == true })
 
         init(context: any AccountContextProtocol) { self.context = context }
 
@@ -78,6 +91,7 @@ enum DeletedCatalogLoomLibrary {
                 subscriber.dispose()
                 self?.access.set(nil)
                 self?.permitted = false
+                self?.restore.discard()
                 self?.epoch &+= 1
                 self?.pending?.cancel()
                 _ = self?.cancellation?.swap(true)

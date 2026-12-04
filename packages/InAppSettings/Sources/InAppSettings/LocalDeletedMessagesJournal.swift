@@ -132,6 +132,10 @@ public final class LocalDeletedMessagesJournal {
     public init() {}
     public var changes: Signal<Int, NoError> { revision.get() }
 
+    public var restoreStagingRoot: URL? {
+        queue.sync { directory.map(LocalMessageRestoreRecovery.stagingRoot(in:)) }
+    }
+
     public func changes(account: Int64, peer: Int64) -> Signal<Int, NoError> {
         var relevantRevision = 0
         return scopedRevision.get()

@@ -335,6 +335,16 @@ enum L {
         static var deletedCatalogClearDescription: String { Localization.translate(key: "Chat.DeletedCatalog.ClearDescription", hash: 0x7e25559aa63f8e9a) }
         static var deletedCatalogClearVisible: String { Localization.translate(key: "Chat.DeletedCatalog.ClearVisible", hash: 0x376dd93093fec254) }
         static var deletedCatalogEmpty: String { Localization.translate(key: "Chat.DeletedCatalog.Empty", hash: 0x49d4448e373f375b) }
+        static var deletedCatalogRestoreApply: String { Localization.translate(key: "Chat.DeletedCatalog.RestoreApply", hash: 0x8a3b7b85f56ccb00) }
+        static var deletedCatalogRestoreApplying: String { Localization.translate(key: "Chat.DeletedCatalog.RestoreApplying", hash: 0xac204af32bc783e3) }
+        static var deletedCatalogRestoreChanged: String { Localization.translate(key: "Chat.DeletedCatalog.RestoreChanged", hash: 0xf7f09b74651599ca) }
+        static var deletedCatalogRestoreChoose: String { Localization.translate(key: "Chat.DeletedCatalog.RestoreChoose", hash: 0xe0fbebf19cc10f3d) }
+        static var deletedCatalogRestoreCleanup: String { Localization.translate(key: "Chat.DeletedCatalog.RestoreCleanup", hash: 0x67d13715b7785d45) }
+        static var deletedCatalogRestoreDiscard: String { Localization.translate(key: "Chat.DeletedCatalog.RestoreDiscard", hash: 0x13f57527117c3780) }
+        static var deletedCatalogRestoreDone: String { Localization.translate(key: "Chat.DeletedCatalog.RestoreDone", hash: 0x9b052ac178ac8cb3) }
+        static var deletedCatalogRestoreFailed: String { Localization.translate(key: "Chat.DeletedCatalog.RestoreFailed", hash: 0xa249fb1e837989e9) }
+        static func deletedCatalogRestorePreview(_ p1: String, _ p2: String) -> String { Localization.translate(key: "Chat.DeletedCatalog.RestorePreview", hash: 0x7a7a52edd1499ac5, [p1, p2]) }
+        static var deletedCatalogRestoreReading: String { Localization.translate(key: "Chat.DeletedCatalog.RestoreReading", hash: 0xc9202452954cf5b3) }
         static var deletedCatalogSearch: String { Localization.translate(key: "Chat.DeletedCatalog.Search", hash: 0x36810f0991ff20a5) }
         static var deletedCatalogTitle: String { Localization.translate(key: "Chat.DeletedCatalog.Title", hash: 0xb1fb911bee56c62c) }
         static var deletedCatalogUnavailable: String { Localization.translate(key: "Chat.DeletedCatalog.Unavailable", hash: 0x3e5941f274009656) }

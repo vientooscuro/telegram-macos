@@ -575,6 +575,11 @@ _ = try gateStage.append(.init(identity: gateStage.sourceIdentity, fromOffset: 0
 _ = try gateStage.prepareAttachments(from: nil, to: restoreDirectory, isAllowed: { true })
 let gateCheckpoint = try restoreDeleted.restoreCheckpoint(account: 1, edits: restoreEdits)
 let mutationGate = LocalMessageRestoreAccessGate.acquire(ifAllowed: { true }, validate: { true })!
+let staleSnapshot = LocalMessageRestoreAccessGate.acquire(ifAllowed: {
+    LocalMessageRestoreAccessGate.withAccessMutation {}
+    return true
+}, validate: { true })
+try check(staleSnapshot == nil)
 LocalMessageRestoreAccessGate.withAccessMutation {}
 do {
     try mutationGate.commit { throw TestFailure.failed }
