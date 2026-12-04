@@ -1164,25 +1164,42 @@ enum StickersPanelLoomLibrary {
 
         func importStickerDescriptions() {
             let window = context.window
-            let account = context.account.peerId.toInt64()
+            let account = context.account
+            let sharedContext = context.sharedContext
+            let scope = Self.manualImportScope(account)
             filePanel(with: ["jsonl"], allowMultiple: false, for: window) { [weak self] paths in
                 guard let self, let path = paths?.first else { return }
+                let store = PanelStickerManualImportStore()
+                let operation = store.begin(scope: scope)
+                let finish: (PanelStickerManualImportRecord) -> Void = { record in
+                    guard store.complete(record, scope: scope, operation: operation) else { return }
+                    _ = (sharedContext.activeAccounts |> take(1) |> deliverOnMainQueue).start(next: { accounts in
+                        let current = store.isCurrent(scope: scope, operation: operation)
+                        if PanelStickerManualImportStore.shouldNotify(completed: current, origin: account.id.int64, active: accounts.primary?.id.int64) {
+                            showModalText(for: window, text: Self.manualImportText(record))
+                        }
+                    })
+                }
                 guard let owner = self.semanticSearchOwner() else {
-                    PanelStickerManualImportStore().save(.init(status: .failed, imported: 0, rejected: 0, unmatched: 0), account: account)
-                    showModalText(for: window, text: L.stickers.semanticJSONLFailed)
+                    finish(.init(status: .failed, imported: 0, rejected: 0, unmatched: 0))
                     return
                 }
                 owner.importJSONL(URL(fileURLWithPath: path)) { result in
                     let record = PanelStickerManualImportRecord.make(imported: result.imported, rejected: result.rejected, unmatched: result.unmatched, completed: result.completed, truncated: result.collectionTruncated, uncertain: result.publicationUncertain, cancelled: result.cancelled, modelUnavailable: result.modelUnavailable)
-                    PanelStickerManualImportStore().save(record, account: account)
-                    showModalText(for: window, text: Self.manualImportText(record))
+                    finish(record)
                 }
             }
+        }
+
+        private static func manualImportScope(_ account: Account) -> String {
+            URL(fileURLWithPath: account.basePath, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath().path + "#\(account.id.int64)"
         }
 
         private static func manualImportText(_ result: PanelStickerManualImportRecord) -> String {
             let text: String
             switch result.status {
+            case .running: return L.stickers.semanticJSONLAutoRunning
+            case .interrupted: return L.stickers.semanticJSONLAutoInterrupted
             case .truncated: text = L.stickers.semanticJSONLTruncated
             case .uncertain: text = L.stickers.semanticJSONLUncertain("\(result.imported)")
             case .modelUnavailable: text = L.stickers.semanticJSONLModelUnavailable("\(result.imported)")
@@ -1194,8 +1211,8 @@ enum StickersPanelLoomLibrary {
         }
 
         func manualImportStatus() {
-            let account = context.account.peerId.toInt64()
-            let text = PanelStickerManualImportStore().load(account: account).map(Self.manualImportText) ?? L.stickers.semanticJSONLResultEmpty
+            let scope = Self.manualImportScope(context.account)
+            let text = PanelStickerManualImportStore().load(scope: scope).map(Self.manualImportText) ?? L.stickers.semanticJSONLResultEmpty
             showModalText(for: context.window, text: text)
         }
 
