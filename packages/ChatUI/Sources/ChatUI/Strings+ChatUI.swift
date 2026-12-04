@@ -346,6 +346,7 @@ enum L {
         static var deletedCatalogRestoreDoneRecordsOnly: String { Localization.translate(key: "Chat.DeletedCatalog.RestoreDoneRecordsOnly", hash: 0x2b0b790da9f34597) }
         static var deletedCatalogRestoreFailed: String { Localization.translate(key: "Chat.DeletedCatalog.RestoreFailed", hash: 0xa249fb1e837989e9) }
         static var deletedCatalogRestoreFolderRequired: String { Localization.translate(key: "Chat.DeletedCatalog.RestoreFolderRequired", hash: 0xd3f7b773ecc673db) }
+        static func deletedCatalogRestoreMissing(_ p1: String) -> String { Localization.translate(key: "Chat.DeletedCatalog.RestoreMissing", hash: 0x7e3cce6f43ed9479, [p1]) }
         static func deletedCatalogRestorePreview(_ p1: String, _ p2: String) -> String { Localization.translate(key: "Chat.DeletedCatalog.RestorePreview", hash: 0x7a7a52edd1499ac5, [p1, p2]) }
         static var deletedCatalogRestoreReading: String { Localization.translate(key: "Chat.DeletedCatalog.RestoreReading", hash: 0xc9202452954cf5b3) }
         static var deletedCatalogRestoreRecordsOnly: String { Localization.translate(key: "Chat.DeletedCatalog.RestoreRecordsOnly", hash: 0x4505a99c4de3f5d3) }

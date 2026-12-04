@@ -13,7 +13,7 @@ import TelegramCore
 import TelegramTheme
 
 final class LocalMessageArchiveRestoreSession {
-    let state = ValuePromise<Value>(.record(["status": .string(""), "busy": .bool(false), "preview": .bool(false), "attachments": .bool(false), "needsFolder": .bool(false), "count": .int(0), "other": .int(0)]), ignoreRepeated: true)
+    let state = ValuePromise<Value>(.record(["status": .string(""), "busy": .bool(false), "preview": .bool(false), "attachments": .bool(false), "needsFolder": .bool(false), "count": .int(0), "other": .int(0), "missing": .int(0)]), ignoreRepeated: true)
     private let context: any AccountContextProtocol
     private let allowed: (PeerId?) -> Bool
     private let peerWatch = MetaDisposable()
@@ -32,6 +32,7 @@ final class LocalMessageArchiveRestoreSession {
     private var preview = false
     private var selected: Int64 = 0
     private var other: Int64 = 0
+    private var missing = 0
 
     init(context: any AccountContextProtocol, allowed: @escaping (PeerId?) -> Bool) {
         self.context = context
@@ -41,6 +42,7 @@ final class LocalMessageArchiveRestoreSession {
     func choose() {
         guard !busy, allowed(nil) else { return }
         discard()
+        missing = 0
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = true
@@ -184,10 +186,14 @@ final class LocalMessageArchiveRestoreSession {
                 let allowed: () -> Bool = { gate.isValid }
                 let peerAllowed: (Int64) -> Bool = { gate.isValid && visibility.isVisible(PeerId($0)) }
                 if recordsOnly { try stage.prepareRecordsOnly(isAllowed: allowed) }
+                else { try stage.inspectAttachments(from: attachments, to: target, isAllowed: allowed) }
                 try LocalDeletedMessagesJournal.shared.preflightRestore(stage: stage, checkpoint: checkpoint, mode: mode, gate: gate, isPeerAllowed: peerAllowed, isAllowed: allowed)
                 if !recordsOnly { _ = try stage.prepareAttachments(from: attachments, to: target, isAllowed: allowed) }
+                let missing: Int
+                if recordsOnly { missing = 0 } else { missing = try stage.missingAttachmentCount() }
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.epoch == epoch else { Self.discard(stage); return }
+                    self.missing = missing
                     self.checkPeers(stage, gate: gate, epoch: epoch) { [weak self] refreshed, _ in
                         self?.commit(stage, checkpoint: checkpoint, gate: gate, visibility: refreshed, target: target, epoch: epoch, recordsOnly: recordsOnly)
                     }
@@ -263,7 +269,7 @@ final class LocalMessageArchiveRestoreSession {
     }
 
     private func publish(_ status: String) {
-        state.set(.record(["status": .string(status), "busy": .bool(busy), "preview": .bool(preview), "attachments": .bool(hasAttachments), "needsFolder": .bool(hasAttachments && !sourceIsDirectory && attachmentsFolder == nil), "count": .int(Int(selected)), "other": .int(Int(other))]))
+        state.set(.record(["status": .string(status), "busy": .bool(busy), "preview": .bool(preview), "attachments": .bool(hasAttachments), "needsFolder": .bool(hasAttachments && !sourceIsDirectory && attachmentsFolder == nil), "count": .int(Int(selected)), "other": .int(Int(other)), "missing": .int(missing)]))
     }
 
     private static func discard(_ stage: LocalMessageRestoreStage) {
