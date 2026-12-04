@@ -17,7 +17,7 @@ public func beginArchiveAllPeers(context: any AccountContextProtocol) -> Disposa
 private final class ArchiveAllPeersLifecycle {
     private let context: any AccountContextProtocol
     private let lockObserver = MetaDisposable()
-    private var timer: Timer?
+    private var timer: Foundation.Timer?
     private var loader: ArchiveAllPeersLoadCancellation?
     private var coordinator: ArchiveAllPeersCoordinator?
     private var queue: ArchiveAllPeersQueue?
@@ -37,7 +37,7 @@ private final class ArchiveAllPeersLifecycle {
         lockObserver.set((combineLatest(locked, active, FastSettings.showDeletedMessagesChanged, archiveChanges, frozen) |> deliverOnMainQueue).start(next: { [weak self] _, _, _, _, _ in
             self?.refresh()
         }))
-        timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.refresh() }
+        timer = Foundation.Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.refresh() }
         DispatchQueue.main.async { [weak self] in self?.refresh() }
     }
 
