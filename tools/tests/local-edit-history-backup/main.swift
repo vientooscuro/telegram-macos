@@ -3,6 +3,24 @@ import Darwin
 import SQLite3
 import TelegramCore
 
+if CommandLine.arguments.count == 4 && CommandLine.arguments[1] == "legacy-durable-child" {
+    let root = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
+    let scenario = CommandLine.arguments[3]
+    if scenario == "unavailable" {
+        LocalEditLegacyParser.install { _, _, _, _, completion in completion(nil); return {} }
+    } else if scenario == "hanging" {
+        LocalEditLegacyParser.install { _, _, _, _, _ in return {} }
+    } else {
+        installSyntheticLegacyParser()
+    }
+    let childJournal = LocalEditHistoryJournal()
+    childJournal.start(in: root)
+    childJournal.append(MessageSavingRecord(id: "new-durable", accountPeerId: 1, peerId: 42, messageId: 1, date: 10, text: "new", kind: .edited))
+    childJournal.remove(id: "old-removed", account: 1, peer: 42, namespace: 0, message: 1)
+    _ = childJournal.flush()
+    _exit(42)
+}
+
 if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "legacy-crash-child" {
     let root = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
     LocalEditLegacyParser.install { file, offset, expected, _, completion in
@@ -259,3 +277,24 @@ restartJournal.start(in: crashDirectory)
 precondition(awaitLegacy(restartJournal))
 precondition(restartJournal.edits(account: 1, peer: 42, namespace: 0, message: 1).count == 200)
 print("legacy migration crash recovery passed")
+
+for scenario in ["unavailable", "hanging", "damaged"] {
+    let testDirectory = directory.appendingPathComponent("durable-\(scenario)")
+    try FileManager.default.createDirectory(at: testDirectory, withIntermediateDirectories: true)
+    let legacyFile = testDirectory.appendingPathComponent("message-edit-history-v1.json")
+    let validLegacy = try JSONEncoder().encode([edit("old-removed", 1, "old")])
+    try (scenario == "damaged" ? Data("invalid json".utf8) : validLegacy).write(to: legacyFile)
+    let child = Process()
+    child.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+    child.arguments = ["legacy-durable-child", testDirectory.path, scenario]
+    try child.run()
+    child.waitUntilExit()
+    precondition(child.terminationStatus == 42)
+    try validLegacy.write(to: legacyFile, options: .atomic)
+    let journalAfterRestart = LocalEditHistoryJournal()
+    journalAfterRestart.start(in: testDirectory)
+    precondition(awaitLegacy(journalAfterRestart))
+    let ids = journalAfterRestart.edits(account: 1, peer: 42, namespace: 0, message: 1).map(\.id)
+    precondition(ids == ["new-durable"], "durable operations lost or tombstone resurrected: \(scenario)")
+}
+print("durable operations across XPC failure tests passed")

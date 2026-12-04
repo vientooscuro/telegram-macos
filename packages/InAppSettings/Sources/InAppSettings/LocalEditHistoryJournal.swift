@@ -158,7 +158,6 @@ public final class LocalEditHistoryJournal {
         guard let directory else { return }
         retryWork?.cancel()
         retryWork = nil
-        guard legacyMigration == nil else { return }
         do {
             let created = database == nil
             if database == nil {
@@ -168,16 +167,18 @@ public final class LocalEditHistoryJournal {
                 lookup.with { $0.reader = reader }
             }
             guard let database else { throw BackupError.unavailable }
+            let changed = try drainOperations(database)
+            if changed || created { publishChange() }
+            guard legacyMigration == nil else { return }
             if let migration = try database.beginLegacyMigration() {
                 legacyMigration = migration
                 try requestLegacyPage(database, migration: migration)
                 return
             }
-            let changed = try drainOperations(database)
             let recovered = failed
             failed = false
             try refreshExternalChange(database)
-            if changed || recovered || created { publishChange() }
+            if recovered { publishChange() }
             scheduleRetry()
         } catch {
             cancelLegacy?()
