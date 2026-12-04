@@ -177,6 +177,10 @@ enum StickersPanelLoomLibrary {
             session.automaticImportStatus()
         }
 
+        libraries.implementAction("stickerPanel.manualImportStatus") { _, _ in
+            session.manualImportStatus()
+        }
+
         func recoveryChoices(_ names: [String]) -> [Value] {
             let root = URL(fileURLWithPath: session.context.account.basePath, isDirectory: true).appendingPathComponent("sticker-semantic-index-shards", isDirectory: true)
             let formatter = DateFormatter()
@@ -1160,30 +1164,39 @@ enum StickersPanelLoomLibrary {
 
         func importStickerDescriptions() {
             let window = context.window
+            let account = context.account.peerId.toInt64()
             filePanel(with: ["jsonl"], allowMultiple: false, for: window) { [weak self] paths in
                 guard let self, let path = paths?.first else { return }
                 guard let owner = self.semanticSearchOwner() else {
+                    PanelStickerManualImportStore().save(.init(status: .failed, imported: 0, rejected: 0, unmatched: 0), account: account)
                     showModalText(for: window, text: L.stickers.semanticJSONLFailed)
                     return
                 }
                 owner.importJSONL(URL(fileURLWithPath: path)) { result in
-                    let text: String
-                    if result.collectionTruncated {
-                        text = L.stickers.semanticJSONLTruncated
-                    } else if result.publicationUncertain {
-                        text = L.stickers.semanticJSONLUncertain("\(result.imported)")
-                    } else if result.modelUnavailable {
-                        text = L.stickers.semanticJSONLModelUnavailable("\(result.imported)")
-                    } else if result.completed {
-                        text = L.stickers.semanticJSONLImported("\(result.imported)", "\(result.rejected)", "\(result.unmatched)")
-                    } else if result.imported > 0 {
-                        text = L.stickers.semanticJSONLPartial("\(result.imported)")
-                    } else {
-                        text = L.stickers.semanticJSONLFailed
-                    }
-                    showModalText(for: window, text: text)
+                    let record = PanelStickerManualImportRecord.make(imported: result.imported, rejected: result.rejected, unmatched: result.unmatched, completed: result.completed, truncated: result.collectionTruncated, uncertain: result.publicationUncertain, cancelled: result.cancelled, modelUnavailable: result.modelUnavailable)
+                    PanelStickerManualImportStore().save(record, account: account)
+                    showModalText(for: window, text: Self.manualImportText(record))
                 }
             }
+        }
+
+        private static func manualImportText(_ result: PanelStickerManualImportRecord) -> String {
+            let text: String
+            switch result.status {
+            case .truncated: text = L.stickers.semanticJSONLTruncated
+            case .uncertain: text = L.stickers.semanticJSONLUncertain("\(result.imported)")
+            case .modelUnavailable: text = L.stickers.semanticJSONLModelUnavailable("\(result.imported)")
+            case .success: return L.stickers.semanticJSONLImported("\(result.imported)", "\(result.rejected)", "\(result.unmatched)")
+            case .partial: text = L.stickers.semanticJSONLPartial("\(result.imported)")
+            case .failed: text = L.stickers.semanticJSONLFailed
+            }
+            return text + L.stickers.semanticJSONLAutoCounts("\(result.imported)", "\(result.rejected)", "\(result.unmatched)")
+        }
+
+        func manualImportStatus() {
+            let account = context.account.peerId.toInt64()
+            let text = PanelStickerManualImportStore().load(account: account).map(Self.manualImportText) ?? L.stickers.semanticJSONLResultEmpty
+            showModalText(for: context.window, text: text)
         }
 
         func automaticImportStatus() {

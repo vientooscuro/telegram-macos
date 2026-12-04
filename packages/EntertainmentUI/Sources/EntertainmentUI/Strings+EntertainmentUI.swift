@@ -189,6 +189,8 @@ enum L {
         static func semanticJSONLImported(_ p1: String, _ p2: String, _ p3: String) -> String { Localization.translate(key: "Stickers.Semantic.JSONLImported", hash: 0x24997a4aa3a7b300, [p1, p2, p3]) }
         static func semanticJSONLModelUnavailable(_ p1: String) -> String { Localization.translate(key: "Stickers.Semantic.JSONLModelUnavailable", hash: 0x06ac4bccd3709187, [p1]) }
         static func semanticJSONLPartial(_ p1: String) -> String { Localization.translate(key: "Stickers.Semantic.JSONLPartial", hash: 0xf9ce9ad36dff1cf5, [p1]) }
+        static var semanticJSONLResultEmpty: String { Localization.translate(key: "Stickers.Semantic.JSONLResultEmpty", hash: 0x77f84465df9b309a) }
+        static var semanticJSONLResultTitle: String { Localization.translate(key: "Stickers.Semantic.JSONLResultTitle", hash: 0x954d8cd4f9e9df84) }
         static var semanticJSONLTruncated: String { Localization.translate(key: "Stickers.Semantic.JSONLTruncated", hash: 0x8765de989b7d7238) }
         static func semanticJSONLUncertain(_ p1: String) -> String { Localization.translate(key: "Stickers.Semantic.JSONLUncertain", hash: 0x74937f2d82d4fadd, [p1]) }
         static var semanticNoRecovery: String { Localization.translate(key: "Stickers.Semantic.NoRecovery", hash: 0x08d1eb929952d253) }
