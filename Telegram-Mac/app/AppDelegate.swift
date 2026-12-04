@@ -413,16 +413,11 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSUserNotificationCenterD
         LocalEditLegacyParser.install { file, offset, expected, continuation, complete in
             let identity = expected.map { DocumentStickerJSONLIdentity(device: $0.device, inode: $0.inode, size: $0.size, modifiedSeconds: $0.modifiedSeconds, modifiedNanoseconds: $0.modifiedNanoseconds, changedSeconds: $0.changedSeconds, changedNanoseconds: $0.changedNanoseconds) }
             guard let cursor = DocumentSavedMessagesCursorState(rawValue: continuation) else { complete(nil); return {} }
-            let request = DocumentClient.fast.parseSavedMessagesFile(file: file, offset: offset, expected: identity, continuation: cursor) { page in
+            let request = DocumentClient.fast.parseSavedMessagesFile(file: file, offset: offset, expected: identity, continuation: cursor, legacy: true) { page in
                 guard let page else { complete(nil); return }
                 do {
                     let records = try page.records.map { record -> Data in
-                        guard record.sourceMetadataVersion == 1, let kind = MessageSavingKind(rawValue: record.kind.rawValue) else { throw LocalEditHistoryLegacyError.invalid }
-                        if let name = record.attachmentName {
-                            guard let sourcePath = record.sourceMediaPath, URL(fileURLWithPath: sourcePath).lastPathComponent == name else { throw LocalEditHistoryLegacyError.invalid }
-                        } else if record.sourceMediaPath != nil {
-                            throw LocalEditHistoryLegacyError.invalid
-                        }
+                        guard record.sourceMetadataVersion == 2, let kind = MessageSavingKind(rawValue: record.kind.rawValue) else { throw LocalEditHistoryLegacyError.invalid }
                         let media: MessageSavingMediaKind?
                         if let input = record.mediaKind {
                             guard let result = MessageSavingMediaKind(rawValue: input.rawValue) else { throw LocalEditHistoryLegacyError.invalid }

@@ -7,7 +7,7 @@ enum DocumentSavedMessagesFileError: Error {
 }
 
 enum DocumentSavedMessagesFileParser {
-    static func parse(fd: Int32, offset: Int64, expected: DocumentStickerJSONLIdentity?, continuation: DocumentSavedMessagesCursorState = .start, cancelled: () -> Bool) throws -> DocumentSavedMessagesFilePage {
+    static func parse(fd: Int32, offset: Int64, expected: DocumentStickerJSONLIdentity?, continuation: DocumentSavedMessagesCursorState = .start, legacy: Bool = false, cancelled: () -> Bool) throws -> DocumentSavedMessagesFilePage {
         if cancelled() { throw DocumentSavedMessagesFileError.cancelled }
         let identity = try fileIdentity(fd)
         guard (offset == 0 ? expected == nil && continuation == .start : expected != nil), expected == nil || expected == identity, offset >= 0, offset < identity.size else { throw DocumentSavedMessagesFileError.invalid }
@@ -34,7 +34,7 @@ enum DocumentSavedMessagesFileParser {
             let complete = next == identity.size
             guard position > 0, !complete || state == .trailing else { throw DocumentSavedMessagesFileError.invalid }
             let page = DocumentSavedMessagesFilePage(identity: identity, nextOffset: next, records: records, complete: complete, continuation: state)
-            guard page.isValid else { throw DocumentSavedMessagesFileError.invalid }
+            guard page.isValid(legacy: legacy) else { throw DocumentSavedMessagesFileError.invalid }
             return page
         }
         while position < bytes.count {
@@ -84,7 +84,7 @@ enum DocumentSavedMessagesFileParser {
                 }
                 guard position - start <= DocumentSavedMessagesFileLimits.maximumRecordBytes,
                       let source = try? JSONDecoder().decode(DocumentSavedMessagesBackupParser.SourceRecord.self, from: data.subdata(in: start..<position)),
-                      let record = source.validated() else { throw DocumentSavedMessagesFileError.invalid }
+                      let record = source.validated(legacy: legacy) else { throw DocumentSavedMessagesFileError.invalid }
                 records.append(record)
                 state = .afterRecord
                 if records.count >= DocumentSavedMessagesFileLimits.maximumBatch { return try finish() }

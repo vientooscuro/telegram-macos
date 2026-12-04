@@ -40,4 +40,16 @@ let oversized = open(oversizedURL.path, O_RDWR)
 precondition(oversized >= 0 && ftruncate(oversized, off_t(8 * 1024 * 1024 * 1024 + 1)) == 0)
 do { _ = try DocumentSavedMessagesFileParser.parse(fd: oversized, offset: 0, expected: nil, cancelled: { false }); fatalError("oversized file accepted") } catch {}
 close(oversized)
+let compatibilityURL = root.appendingPathComponent("compatibility.json")
+var compatibilityRecord = record(1)
+compatibilityRecord["text"] = String(repeating: "t", count: 128 * 1024 + 1)
+compatibilityRecord["authorName"] = String(repeating: "a", count: 4097)
+compatibilityRecord["mediaPath"] = "odd\\legacy-path"
+try JSONSerialization.data(withJSONObject: [compatibilityRecord]).write(to: compatibilityURL)
+let compatibilityFile = try FileHandle(forReadingFrom: compatibilityURL)
+do { _ = try DocumentSavedMessagesFileParser.parse(fd: compatibilityFile.fileDescriptor, offset: 0, expected: nil, cancelled: { false }); fatalError("strict parser accepted legacy-only record") } catch {}
+let legacyPage = try DocumentSavedMessagesFileParser.parse(fd: compatibilityFile.fileDescriptor, offset: 0, expected: nil, legacy: true, cancelled: { false })
+precondition(legacyPage.records.count == 1 && legacyPage.records[0].text.utf8.count == 128 * 1024 + 1)
+precondition(legacyPage.records[0].authorName.utf8.count == 4097 && legacyPage.records[0].sourceMediaPath == "odd\\legacy-path")
+precondition(legacyPage.isValid(legacy: true) && !legacyPage.isValid)
 print("legacy XPC parser tests passed")

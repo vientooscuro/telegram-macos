@@ -430,9 +430,11 @@ final class DocumentSession: NSObject, DocumentServiceXPC {
     func parseSavedMessagesFile(_ file: FileHandle, offset: Int64, expected: Data?, continuation: Int32, request: Int64, reply: @escaping (Data?) -> Void) {
         guard expected == nil || expected!.count <= 2048 else { reply(nil); return }
         let identity = expected.flatMap { DocumentWire.decode(DocumentStickerJSONLIdentity.self, data: $0) }
-        guard expected == nil || identity != nil, let state = DocumentSavedMessagesCursorState(rawValue: continuation) else { reply(nil); return }
+        let legacy = continuation >= 16
+        let stateValue = legacy ? continuation - 16 : continuation
+        guard expected == nil || identity != nil, let state = DocumentSavedMessagesCursorState(rawValue: stateValue) else { reply(nil); return }
         perform(request: request, reply: reply) { [self, file] in
-            let result = try? DocumentSavedMessagesFileParser.parse(fd: file.fileDescriptor, offset: offset, expected: identity, continuation: state, cancelled: {
+            let result = try? DocumentSavedMessagesFileParser.parse(fd: file.fileDescriptor, offset: offset, expected: identity, continuation: state, legacy: legacy, cancelled: {
                 self.lock.lock()
                 defer { self.lock.unlock() }
                 return self.cancelled || self.invalidated || self.active != request
