@@ -57,5 +57,7 @@
 	<string>Copyright © 2024 Telegram. All rights reserved.</string>
 	<key>SOURCE</key>
 	<string>${SOURCE}</string>
+	<key>TELEGRAM_BOOTSTRAP_PROFILE</key>
+	<string>$(TELEGRAM_BOOTSTRAP_PROFILE)</string>
 </dict>
 </plist>

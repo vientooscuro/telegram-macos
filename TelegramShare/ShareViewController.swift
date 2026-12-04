@@ -16,6 +16,39 @@ import LoomCompilerXPC
 import InputView
 import LoomUI
 
+private enum ShareProfileLease {
+    static let session = ProfileLeaseSession()
+
+    static func unavailableError(_ reason: ProfileLeaseBootstrap.Failure) -> NSError {
+        let message = NSLocalizedString("ColdStart.ShareExtension.DiskUnavailable", tableName: nil, bundle: .main, value: "Telegram can't open its data right now. Try again in a moment.", comment: "")
+        return NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError, userInfo: [NSLocalizedDescriptionKey: message, "ProfileBootstrapFailure": reason.rawValue])
+    }
+
+    static func begin() -> ProfileLeaseBootstrap.Outcome {
+        let status = ApiEnvironment.profileBootstrapStatus
+        let selection: ProfileLeaseBootstrap.Selection
+        switch status {
+        case .unconfigured: selection = .unconfigured
+        case let .pinned(profile), let .environment(profile): selection = .pinned(profile)
+        case .invalid: selection = .invalid
+        }
+        let outcome = session.begin(selection: selection, recoveryRequested: ApiEnvironment.reusesExistingProfile) {
+            ApiEnvironment.legacyContainerURL
+        }
+        if case .ready = outcome {
+            let profile: String
+            switch status {
+            case let .pinned(value), let .environment(value): profile = value
+            default: return .refused(.unavailable)
+            }
+            guard setenv("TG_ISOLATED_PROFILE", profile, 1) == 0 else {
+                return .refused(.unavailable)
+            }
+        }
+        return outcome
+    }
+}
+
 class ShareViewController: NSViewController {
 
     override var nibName: NSNib.Name? {
@@ -35,7 +68,16 @@ class ShareViewController: NSViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
 
+        let profileLease = ShareProfileLease.begin()
+        if case let .refused(reason) = profileLease {
+            extensionContext?.cancelRequest(withError: ShareProfileLease.unavailableError(reason))
+            return
+        }
+
         guard let containerUrl = ApiEnvironment.containerURL else {
+            if case .ready = profileLease {
+                extensionContext?.cancelRequest(withError: ShareProfileLease.unavailableError(.unavailable))
+            }
             return
         }
         if localWipeMarkerExists(rootPath: containerUrl.path) || profileDataAccess(rootPath: containerUrl.path) != .allowed {

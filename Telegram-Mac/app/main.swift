@@ -16,6 +16,40 @@ import InAppSettings
 import SwiftSignalKit
 import TelegramCore
 
+private let profileLeaseSession = ProfileLeaseSession()
+private let profileBootstrapStatus = ApiEnvironment.profileBootstrapStatus
+private let profileLeaseSelection: ProfileLeaseBootstrap.Selection = {
+    switch profileBootstrapStatus {
+    case .unconfigured: return .unconfigured
+    case let .pinned(profile), let .environment(profile): return .pinned(profile)
+    case .invalid: return .invalid
+    }
+}()
+private let profileLeaseOutcome = profileLeaseSession.begin(selection: profileLeaseSelection, recoveryRequested: ApiEnvironment.reusesExistingProfile) {
+    ApiEnvironment.legacyContainerURL
+}
+private func refuseProfileBootstrap(_ reason: String) -> Never {
+    fputs("Telegram: profile bootstrap failed (\(reason)).\n", stderr)
+    let message = NSLocalizedString("ColdStart.PasslockController.DiskUnavailable", tableName: nil, bundle: .main, value: "Telegram can't open its data right now. Close other copies and try again.", comment: "")
+    _ = CFUserNotificationDisplayAlert(0, CFOptionFlags(kCFUserNotificationStopAlertLevel), nil, nil, nil, "Telegram" as CFString, message as CFString, nil, nil, nil, nil)
+    exit(EXIT_FAILURE)
+}
+switch profileLeaseOutcome {
+case .ready:
+    let profile: String
+    switch profileBootstrapStatus {
+    case let .pinned(value), let .environment(value): profile = value
+    default: refuseProfileBootstrap("invalid-profile")
+    }
+    guard setenv("TG_ISOLATED_PROFILE", profile, 1) == 0 else {
+        refuseProfileBootstrap("environment-unavailable")
+    }
+case .notRequired:
+    break
+case let .refused(reason):
+    refuseProfileBootstrap(reason.rawValue)
+}
+
 #if DEBUG || LOOM_BENCH
 LaunchTimeline.start()
 #endif
@@ -170,4 +204,6 @@ DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
 #if DEBUG || LOOM_BENCH
 LaunchTimeline.mark("main.applicationMain")
 #endif
-_ = NSApplicationMain(CommandLine.argc, CommandLine.unsafeArgv)
+withExtendedLifetime(profileLeaseSession) {
+    _ = NSApplicationMain(CommandLine.argc, CommandLine.unsafeArgv)
+}

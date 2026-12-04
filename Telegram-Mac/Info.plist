@@ -98,6 +98,8 @@
 	<true/>
 	<key>SOURCE</key>
 	<string>${SOURCE}</string>
+	<key>TELEGRAM_BOOTSTRAP_PROFILE</key>
+	<string>$(TELEGRAM_BOOTSTRAP_PROFILE)</string>
 	<key>LoomPluginRepositoryURL</key>
 	<string>$(LOOM_PLUGIN_REPOSITORY_URL)</string>
 	<key>LoomPluginPublisherKey</key>

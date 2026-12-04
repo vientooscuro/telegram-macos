@@ -1,6 +1,14 @@
 import Cocoa
+import Darwin
 
 public final class ApiEnvironment {
+    public enum ProfileBootstrapStatus: Equatable {
+        case unconfigured
+        case pinned(String)
+        case environment(String)
+        case invalid
+    }
+
     public static var apiId:Int32 {
         return 9
     }
@@ -18,28 +26,38 @@ public final class ApiEnvironment {
     
     
     public static var containerURL: URL? {
+        if profileBootstrapStatus == .invalid { return nil }
         let appGroupName = ApiEnvironment.group
-        let containerUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)?.appendingPathComponent(prefix)
-        if let containerUrl = containerUrl {
-            try? FileManager.default.createDirectory(at: containerUrl, withIntermediateDirectories: true, attributes: nil)
-            return containerUrl
+        guard let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName) else {
+            return nil
         }
-        return nil
+        if case let .pinned(profile) = profileBootstrapStatus {
+            return pinnedContainerURL(groupURL: groupURL, profile: profile)
+        }
+        let containerUrl = groupURL.appendingPathComponent(prefix)
+        try? FileManager.default.createDirectory(at: containerUrl, withIntermediateDirectories: true, attributes: nil)
+        return containerUrl
     }
     
     public static func migrate() {
-        if isolatedTestProfile != nil {
+        if profileBootstrapStatus == .invalid || isolatedTestProfile != nil {
             return
         }
-        if let containerURL = containerURL, let legacy = legacyContainerURL, let sequence = FileManager.default.enumerator(atPath: legacy.path) {
-            let contents = try? FileManager.default.contentsOfDirectory(at: containerURL, includingPropertiesForKeys: nil, options: [])
+        if let containerURL = containerURL, let legacy = legacyContainerURL {
+            migrateLegacyContents(legacy: legacy, container: containerURL)
+        }
+    }
+
+    static func migrateLegacyContents(legacy: URL, container: URL) {
+        if let sequence = FileManager.default.enumerator(atPath: legacy.path) {
+            let contents = try? FileManager.default.contentsOfDirectory(at: container, includingPropertiesForKeys: nil, options: [])
             if let contents = contents, !contents.isEmpty {
                 return
             }
             for value in sequence {
                 if let value = value as? String {
-                    if !prefixList.contains(value) && !value.hasPrefix("debug-") {
-                        try? FileManager.default.moveItem(at: legacy.appendingPathComponent(value), to: containerURL.appendingPathComponent(value))
+                    if !prefixList.contains(value) && !value.hasPrefix("debug-") && !value.hasPrefix(".profile-lifetime-") {
+                        try? FileManager.default.moveItem(at: legacy.appendingPathComponent(value), to: container.appendingPathComponent(value))
                     }
                 }
             }
@@ -65,18 +83,64 @@ public final class ApiEnvironment {
         return "macos"
     }
     
-    public static var isolatedTestProfile: String? {
-        guard Configuration.value(for: .source) == "DEBUG", let value = ProcessInfo.processInfo.environment["TG_ISOLATED_PROFILE"], !value.isEmpty, value.count <= 32 else {
-            return nil
+    private static func validProfile(_ value: String) -> Bool {
+        guard !value.isEmpty, value.count <= 32 else {
+            return false
         }
         let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789-")
-        guard value.unicodeScalars.allSatisfy({ allowed.contains($0) }) else {
+        return value.unicodeScalars.allSatisfy { allowed.contains($0) }
+    }
+
+    static func pinnedContainerURL(groupURL: URL, profile: String) -> URL? {
+        guard validProfile(profile) else { return nil }
+        let root = groupURL.appendingPathComponent("debug-" + profile, isDirectory: true)
+        func validDirectory(_ url: URL) -> Bool {
+            var information = stat()
+            guard lstat(url.path, &information) == 0 else { return false }
+            return information.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR) && information.st_uid == getuid() && information.st_mode & 0o022 == 0
+        }
+        guard validDirectory(groupURL), validDirectory(root) else { return nil }
+        return root
+    }
+
+    public static var reusesExistingProfile: Bool {
+        return Bundle.main.infoDictionary?["TELEGRAM_RECOVERY_PROFILE"] != nil || Bundle.main.infoDictionary?["TELEGRAM_RECOVERY_NAMESPACE"] != nil
+    }
+
+    public static var profileBootstrapStatus: ProfileBootstrapStatus {
+        if reusesExistingProfile {
+            return .invalid
+        }
+        guard Configuration.value(for: .source) == "DEBUG" else { return .unconfigured }
+        func environmentStatus() -> ProfileBootstrapStatus {
+            guard let profile = ProcessInfo.processInfo.environment["TG_ISOLATED_PROFILE"], validProfile(profile) else { return .unconfigured }
+            return .environment(profile)
+        }
+        guard let raw = Bundle.main.object(forInfoDictionaryKey: "TELEGRAM_BOOTSTRAP_PROFILE") else { return environmentStatus() }
+        guard let profile = raw as? String else { return .invalid }
+        if profile.isEmpty { return environmentStatus() }
+        guard validProfile(profile) else { return .invalid }
+        if let environmentProfile = ProcessInfo.processInfo.environment["TG_ISOLATED_PROFILE"], !environmentProfile.isEmpty, environmentProfile != profile {
+            return .invalid
+        }
+        return .pinned(profile)
+    }
+
+    public static var isolatedTestProfile: String? {
+        switch profileBootstrapStatus {
+        case let .pinned(profile): return profile
+        case let .environment(profile): return profile
+        case .invalid: return nil
+        case .unconfigured: break
+        }
+        guard Configuration.value(for: .source) == "DEBUG", let value = ProcessInfo.processInfo.environment["TG_ISOLATED_PROFILE"], validProfile(value) else {
             return nil
         }
         return value
     }
 
     public static var keychainScope: String? {
+        if profileBootstrapStatus == .invalid { return "!invalid-bootstrap-profile!" }
         let prefix = ApiEnvironment.prefix
         return prefix == "debug" || prefix.hasPrefix("debug-") ? prefix : nil
     }
@@ -86,6 +150,7 @@ public final class ApiEnvironment {
     }
     
     public static var prefix: String {
+        if profileBootstrapStatus == .invalid { return "!invalid-bootstrap-profile!" }
         var prefix: String = ""
         switch Configuration.value(for: .source) {
         case "DEBUG":
