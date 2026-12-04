@@ -7,8 +7,8 @@ public final class LocalMessageRestoreStage {
         public init(device: UInt64, inode: UInt64, size: Int64, modifiedSeconds: Int64, modifiedNanoseconds: Int64, changedSeconds: Int64, changedNanoseconds: Int64) { self.device = device; self.inode = inode; self.size = size; self.modifiedSeconds = modifiedSeconds; self.modifiedNanoseconds = modifiedNanoseconds; self.changedSeconds = changedSeconds; self.changedNanoseconds = changedNanoseconds }
     }
     public struct Page {
-        public let identity: SourceIdentity, fromOffset: Int64, nextOffset: Int64, fromState: CursorState, nextState: CursorState, complete: Bool, records: [MessageSavingRecord]
-        public init(identity: SourceIdentity, fromOffset: Int64, nextOffset: Int64, fromState: CursorState, nextState: CursorState, complete: Bool, records: [MessageSavingRecord]) { self.identity = identity; self.fromOffset = fromOffset; self.nextOffset = nextOffset; self.fromState = fromState; self.nextState = nextState; self.complete = complete; self.records = records }
+        public let identity: SourceIdentity, fromOffset: Int64, nextOffset: Int64, fromState: CursorState, nextState: CursorState, complete: Bool, records: [MessageSavingRecord], syntheticText: [Bool]
+        public init(identity: SourceIdentity, fromOffset: Int64, nextOffset: Int64, fromState: CursorState, nextState: CursorState, complete: Bool, records: [MessageSavingRecord], syntheticText: [Bool]? = nil) { self.syntheticText = syntheticText ?? Array(repeating: false, count: records.count); self.identity = identity; self.fromOffset = fromOffset; self.nextOffset = nextOffset; self.fromState = fromState; self.nextState = nextState; self.complete = complete; self.records = records }
     }
     public struct Counts { public let selected: Int64, otherAccounts: Int64 }
     public struct Progress {

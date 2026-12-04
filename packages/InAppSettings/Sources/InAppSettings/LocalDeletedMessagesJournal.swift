@@ -136,6 +136,15 @@ public final class LocalDeletedMessagesJournal {
         queue.sync { directory.map(LocalMessageRestoreRecovery.stagingRoot(in:)) }
     }
 
+    public func isSyntheticText(_ record: MessageSavingRecord) -> Result<Bool, StorageError> {
+        queue.sync {
+            do {
+                guard let database, !failed, operations.isEmpty else { return .failure(.unavailable) }
+                return .success(try database.isSyntheticText(record))
+            } catch { return .failure(.unavailable) }
+        }
+    }
+
     public func changes(account: Int64, peer: Int64) -> Signal<Int, NoError> {
         var relevantRevision = 0
         return scopedRevision.get()

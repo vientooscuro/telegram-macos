@@ -40,8 +40,9 @@ public final class LocalMessageRestoreStage {
         public let nextState: CursorState
         public let complete: Bool
         public let records: [MessageSavingRecord]
+        public let syntheticText: [Bool]
 
-        public init(identity: SourceIdentity, fromOffset: Int64, nextOffset: Int64, fromState: CursorState, nextState: CursorState, complete: Bool, records: [MessageSavingRecord]) {
+        public init(identity: SourceIdentity, fromOffset: Int64, nextOffset: Int64, fromState: CursorState, nextState: CursorState, complete: Bool, records: [MessageSavingRecord], syntheticText: [Bool]? = nil) {
             self.identity = identity
             self.fromOffset = fromOffset
             self.nextOffset = nextOffset
@@ -49,6 +50,7 @@ public final class LocalMessageRestoreStage {
             self.nextState = nextState
             self.complete = complete
             self.records = records
+            self.syntheticText = syntheticText ?? Array(repeating: false, count: records.count)
         }
     }
 
@@ -121,7 +123,7 @@ public final class LocalMessageRestoreStage {
             try execute("pragma synchronous = full")
             try execute("pragma fullfsync = on")
             try execute("begin immediate")
-            try execute("create table stage_records (account integer not null, peer integer not null, namespace integer not null, message integer not null, event_id text not null, kind text not null, payload blob not null, attachment text, unique(account, peer, namespace, message, event_id, kind))")
+            try execute("create table stage_records (account integer not null, peer integer not null, namespace integer not null, message integer not null, event_id text not null, kind text not null, payload blob not null, attachment text, synthetic integer not null default 0, unique(account, peer, namespace, message, event_id, kind))")
             try execute("create index stage_peer_order on stage_records(peer)")
             try execute("create table stage_state (account integer not null, identity blob not null, next_offset integer not null, cursor_state integer not null, complete integer not null, selected integer not null, other_accounts integer not null, source_root text, target_root text, source_directory_id text, target_directory_id text, attachments_ready integer not null default 0, cancelled integer not null default 0)")
             try execute("create table stage_attachments (source_name text primary key, target_name text not null unique, temp_name text not null unique, staged integer not null default 0, copied integer not null default 0, source_stamp text, temp_identity text, temp_content_stamp text, target_stamp text)")
@@ -163,6 +165,14 @@ public final class LocalMessageRestoreStage {
         defer { if !keep { sqlite3_close_v2(handle) } }
         sqlite3_extended_result_codes(handle, 1)
         guard sqlite3_exec(handle, "pragma fullfsync = on", nil, nil, nil) == SQLITE_OK else { throw Failure.storage }
+        var columns: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, "pragma table_info(stage_records)", -1, &columns, nil) == SQLITE_OK, let columns else { throw Failure.storage }
+        var hasSynthetic = false
+        while sqlite3_step(columns) == SQLITE_ROW {
+            if let name = sqlite3_column_text(columns, 1), String(cString: name) == "synthetic" { hasSynthetic = true }
+        }
+        sqlite3_finalize(columns)
+        if !hasSynthetic, sqlite3_exec(handle, "alter table stage_records add column synthetic integer not null default 0", nil, nil, nil) != SQLITE_OK { throw Failure.storage }
         var query: OpaquePointer?
         guard sqlite3_prepare_v2(handle, "select account, identity, next_offset, cursor_state, complete, selected, other_accounts, cancelled from stage_state", -1, &query, nil) == SQLITE_OK, let query else { throw Failure.storage }
         defer { sqlite3_finalize(query) }
@@ -270,17 +280,17 @@ public final class LocalMessageRestoreStage {
             guard page.identity == sourceIdentity, page.fromOffset == nextOffset, page.fromState == cursorState,
                   page.nextOffset > page.fromOffset, page.nextOffset <= sourceIdentity.size,
                   page.nextOffset - page.fromOffset <= 4 * 1024 * 1024,
-                  page.records.count <= 256, page.complete == (page.nextOffset == sourceIdentity.size),
+                  page.records.count <= 256, page.syntheticText.count == page.records.count, page.complete == (page.nextOffset == sourceIdentity.size),
                   !page.complete || page.nextState == .trailing,
                   (page.nextState != .start && page.nextState != .firstRecordOrEnd) || page.records.isEmpty else { throw Failure.invalidPage }
             guard try Self.identity(source.fileDescriptor) == sourceIdentity else { throw Failure.sourceChanged }
             try execute("begin immediate")
             do {
-                let insert = try prepare("insert into stage_records(account, peer, namespace, message, event_id, kind, payload, attachment) values (?, ?, ?, ?, ?, ?, ?, ?)")
+                let insert = try prepare("insert into stage_records(account, peer, namespace, message, event_id, kind, payload, attachment, synthetic) values (?, ?, ?, ?, ?, ?, ?, ?, ?)")
                 defer { sqlite3_finalize(insert) }
                 var pageSelected: Int64 = 0
                 var pageOther: Int64 = 0
-                for record in page.records {
+                for (index, record) in page.records.enumerated() {
                     guard Self.valid(record) else { throw Failure.invalidRecord }
                     if record.accountPeerId != account {
                         pageOther += 1
@@ -300,6 +310,7 @@ public final class LocalMessageRestoreStage {
                     } else {
                         sqlite3_bind_null(insert, 8)
                     }
+                    sqlite3_bind_int(insert, 9, page.syntheticText[index] ? 1 : 0)
                     let status = sqlite3_step(insert)
                     if status == SQLITE_CONSTRAINT | (8 << 8) { throw Failure.duplicateRecord }
                     guard status == SQLITE_DONE, sqlite3_reset(insert) == SQLITE_OK else { throw Failure.storage }

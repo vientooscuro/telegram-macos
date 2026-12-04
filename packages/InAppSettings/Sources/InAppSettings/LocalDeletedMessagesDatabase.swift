@@ -356,7 +356,7 @@ final class LocalDeletedMessagesDatabase {
                 try checkRestoreAccountAccess(checkpoint.account, isPeerAllowed: isPeerAllowed, isAllowed: isAllowed)
                 try clearRestoreAccount(checkpoint.account)
             }
-            let records = try statement("select r.payload, r.attachment, a.target_name, a.copied from restore_stage.stage_records r left join restore_stage.stage_attachments a on a.source_name = r.attachment order by r.rowid")
+            let records = try statement("select r.payload, r.attachment, a.target_name, a.copied, r.synthetic from restore_stage.stage_records r left join restore_stage.stage_attachments a on a.source_name = r.attachment order by r.rowid")
             defer { sqlite3_finalize(records) }
             var count: Int64 = 0
             while true {
@@ -385,6 +385,9 @@ final class LocalDeletedMessagesDatabase {
                 } else {
                     throw LocalDeletedMessagesJournal.RestoreError.invalidStage
                 }
+                let synthetic = sqlite3_column_int(records, 4)
+                guard synthetic == 0 || synthetic == 1 else { throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
+                if synthetic == 1 { try markSynthetic(record) }
                 count += 1
             }
             guard count == expected else { throw LocalDeletedMessagesJournal.RestoreError.invalidStage }
@@ -478,6 +481,48 @@ final class LocalDeletedMessagesDatabase {
         try bindText(record.id, to: query, at: 5)
         try bindBlob(JSONEncoder().encode(record), to: query, at: 6)
         guard sqlite3_step(query) == SQLITE_DONE else { throw Failure.sqlite }
+    }
+
+    private struct PayloadMetadata: Decodable {
+        let isSyntheticText: Bool?
+    }
+
+    func isSyntheticText(_ record: MessageSavingRecord) throws -> Bool {
+        let table = record.kind == .deleted ? "local_events" : "edit_events"
+        let query = try statement("select payload from \(table) where account = ? and peer = ? and namespace = ? and message = ? and event_id = ?")
+        defer { sqlite3_finalize(query) }
+        bindKey(query, account: record.accountPeerId, peer: record.peerId, namespace: record.namespace, message: record.messageId)
+        try bindText(record.id, to: query, at: 5)
+        guard sqlite3_step(query) == SQLITE_ROW, let bytes = sqlite3_column_blob(query, 0) else { throw Failure.corrupt }
+        let count = Int(sqlite3_column_bytes(query, 0))
+        guard count > 0, count <= 1024 * 1024 else { throw Failure.corrupt }
+        return try JSONDecoder().decode(PayloadMetadata.self, from: Data(bytes: bytes, count: count)).isSyntheticText == true
+    }
+
+    private func markSynthetic(_ record: MessageSavingRecord) throws {
+        guard try !isSyntheticText(record) else { return }
+        let table = record.kind == .deleted ? "local_events" : "edit_events"
+        let query = try statement("select payload from \(table) where account = ? and peer = ? and namespace = ? and message = ? and event_id = ?")
+        bindKey(query, account: record.accountPeerId, peer: record.peerId, namespace: record.namespace, message: record.messageId)
+        try bindText(record.id, to: query, at: 5)
+        guard sqlite3_step(query) == SQLITE_ROW, let bytes = sqlite3_column_blob(query, 0) else { sqlite3_finalize(query); throw Failure.corrupt }
+        let count = Int(sqlite3_column_bytes(query, 0))
+        guard count > 0, count <= 1024 * 1024 else { sqlite3_finalize(query); throw Failure.corrupt }
+        var payload = Data(bytes: bytes, count: count)
+        sqlite3_finalize(query)
+        guard payload.last == 0x7d else { throw Failure.corrupt }
+        payload.removeLast()
+        payload.append(contentsOf: ",\"isSyntheticText\":true}".utf8)
+        guard payload.count <= 1024 * 1024 else { throw Failure.corrupt }
+        let update = try statement("update \(table) set payload = ? where account = ? and peer = ? and namespace = ? and message = ? and event_id = ?")
+        defer { sqlite3_finalize(update) }
+        try bindBlob(payload, to: update, at: 1)
+        sqlite3_bind_int64(update, 2, record.accountPeerId)
+        sqlite3_bind_int64(update, 3, record.peerId)
+        sqlite3_bind_int(update, 4, record.namespace)
+        sqlite3_bind_int(update, 5, record.messageId)
+        try bindText(record.id, to: update, at: 6)
+        guard sqlite3_step(update) == SQLITE_DONE, sqlite3_changes(db) == 1 else { throw Failure.sqlite }
     }
 
     func refreshLegacy() throws -> Bool {

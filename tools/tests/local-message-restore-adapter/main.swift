@@ -14,7 +14,11 @@ let record = result.records[0]
 precondition(record.id == "event" && record.accountPeerId == 1 && record.peerId == 7 && record.messageId == 8 && record.namespace == 9 && record.date == 10)
 precondition(record.authorId == 11 && record.authorName == "author" && record.text == "text" && record.kind == .edited && record.savedAt == 12 && record.topicId == 13)
 precondition(record.mediaPath == "asset.jpg" && record.mediaKind == .photo && record.mediaMimeType == "image/jpeg" && record.mediaEmoji == "e" && record.mediaWidth == 14 && record.mediaHeight == 15 && record.mediaDuration == 16)
-for invalid in [DocumentSavedMessagesFilePage(records: [], isValid: false), DocumentSavedMessagesFilePage(records: [.init(accountPeerId: 1, isSyntheticText: true)])] {
+precondition(result.syntheticText == [false, true])
+let syntheticStage = LocalMessageRestoreStage(account: 1)
+_ = try LocalMessageArchivePageAdapter.append(DocumentSavedMessagesFilePage(records: [.init(accountPeerId: 1, isSyntheticText: true)]), to: syntheticStage, offset: 0, continuation: .start)
+precondition(syntheticStage.page?.syntheticText == [true])
+for invalid in [DocumentSavedMessagesFilePage(records: [], isValid: false)] {
     let fresh = LocalMessageRestoreStage(account: 1)
     do { _ = try LocalMessageArchivePageAdapter.append(invalid, to: fresh, offset: 0, continuation: .start); fatalError("accepted invalid page") } catch {}
     precondition(fresh.page == nil)

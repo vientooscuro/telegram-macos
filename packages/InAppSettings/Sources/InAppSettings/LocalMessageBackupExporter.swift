@@ -66,7 +66,16 @@ public enum LocalMessageBackupExporter {
                 }
             }
             if count != 0 { try writeAll(output, Data(",".utf8)) }
-            try writeAll(output, encoder.encode(record))
+            var payload = try encoder.encode(record)
+            switch deleted.isSyntheticText(record) {
+            case .success(true):
+                guard payload.last == 0x7d else { throw ExportError.io }
+                payload.removeLast()
+                payload.append(contentsOf: ",\"isSyntheticText\":true}".utf8)
+            case .success(false): break
+            case .failure: throw ExportError.archiveChanged
+            }
+            try writeAll(output, payload)
             count += 1
         }
         try writeAll(output, Data("[".utf8))

@@ -16,8 +16,7 @@ enum LocalMessageArchivePageAdapter {
         let source = page.identity
         let identity = LocalMessageRestoreStage.SourceIdentity(device: source.device, inode: source.inode, size: source.size, modifiedSeconds: source.modifiedSeconds, modifiedNanoseconds: source.modifiedNanoseconds, changedSeconds: source.changedSeconds, changedNanoseconds: source.changedNanoseconds)
         let records = try page.records.map { record -> MessageSavingRecord in
-            guard record.accountPeerId != stage.account || !record.isSyntheticText,
-                  let kind = MessageSavingKind(rawValue: record.kind.rawValue) else { throw Failure.unsupportedRecord }
+            guard let kind = MessageSavingKind(rawValue: record.kind.rawValue) else { throw Failure.unsupportedRecord }
             let mediaKind: MessageSavingMediaKind?
             if let input = record.mediaKind {
                 guard let converted = MessageSavingMediaKind(rawValue: input.rawValue) else { throw Failure.unsupportedRecord }
@@ -27,7 +26,7 @@ enum LocalMessageArchivePageAdapter {
             }
             return MessageSavingRecord(id: record.id, accountPeerId: record.accountPeerId, peerId: record.peerId, messageId: record.messageId, namespace: record.namespace, date: record.date, authorId: record.authorId, authorName: record.authorName, text: record.text, kind: kind, savedAt: record.savedAt, topicId: record.topicId, mediaPath: record.attachmentName, mediaKind: mediaKind, mediaMimeType: record.mediaMimeType, mediaEmoji: record.mediaEmoji, mediaWidth: record.mediaWidth, mediaHeight: record.mediaHeight, mediaDuration: record.mediaDuration)
         }
-        return try stage.append(.init(identity: identity, fromOffset: offset, nextOffset: page.nextOffset, fromState: from, nextState: next, complete: page.complete, records: records))
+        return try stage.append(.init(identity: identity, fromOffset: offset, nextOffset: page.nextOffset, fromState: from, nextState: next, complete: page.complete, records: records, syntheticText: page.records.map(\.isSyntheticText)))
     }
 }
 
