@@ -884,8 +884,8 @@ final class ChatLoomDrawnAudioLive: NSObject, APDelegate {
         images.secret(message: message, file: file)
     }
 
-    func playerSource(stableId: UInt32) -> String {
-        "\(Self.playerPrefix)\(stableId)"
+    func playerSource(stableId: UInt32, protected: Bool) -> String {
+        "\(Self.playerPrefix)\(stableId):\(protected ? 1 : 0)"
     }
 
     private func entry(stableId: UInt32) -> Tracked? {
@@ -923,8 +923,11 @@ final class ChatLoomDrawnAudioLive: NSObject, APDelegate {
     }
 
     func hostedLayer(source: String, size: CGSize) -> LoomHostedLayer? {
-        guard Self.hostsLayer(source), let id = UInt32(source.dropFirst(Self.playerPrefix.count)),
+        guard Self.hostsLayer(source) else { return nil }
+        let fields = source.dropFirst(Self.playerPrefix.count).split(separator: ":")
+        guard fields.count == 2, let id = UInt32(fields[0]),
               let entry = entry(stableId: id), let compact = entry.item as? ChatCompactMediaAudioItem, entry.kind == .round,
+              source == playerSource(stableId: id, protected: entry.parameters.isProtected),
               Self.mountsRoundPlayer(entry.message) else { return nil }
         if players.count >= 512 { players.removeAll(keepingCapacity: true) }
         players[source] = entry.message.id
