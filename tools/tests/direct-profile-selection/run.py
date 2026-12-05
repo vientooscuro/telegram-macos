@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -7,6 +8,15 @@ import tempfile
 root = Path(__file__).resolve().parents[3]
 sources = root / 'packages/ApiCredentials/Sources/ApiCredentials'
 invalid = '!invalid-bootstrap-profile!'
+project = json.loads(subprocess.check_output(['plutil', '-convert', 'json', '-o', '-', str(root / 'Telegram.xcodeproj/project.pbxproj')]))
+objects = project['objects']
+target = next(value for value in objects.values() if value.get('isa') == 'PBXNativeTarget' and value.get('name') == 'Telegram')
+configurations = objects[target['buildConfigurationList']]['buildConfigurations']
+release = next(objects[ref]['buildSettings'] for ref in configurations if objects[ref]['name'] == 'Release')
+app_group = release['DEVELOPMENT_TEAM'] + '.' + release['PRODUCT_BUNDLE_IDENTIFIER']
+for name in ('Telegram-Mac/Telegram-Mac.entitlements', 'Telegram-Mac/Telegram-Sandbox.entitlements'):
+    with (root / name).open('rb') as f:
+        assert app_group in plistlib.load(f)['com.apple.security.application-groups']
 cases = [
     ('STABLE', 'local-prod', None, 'pinned:local-prod', 'local-prod', 'debug-local-prod', 'debug-local-prod'),
     ('STABLE', '', None, 'unconfigured', '', 'stable', ''),
@@ -28,7 +38,7 @@ with tempfile.TemporaryDirectory(prefix='direct-profile-selection-') as tmp:
             env.pop('TG_ISOLATED_PROFILE', None)
             if profile_env is not None:
                 env['TG_ISOLATED_PROFILE'] = profile_env
-            env.update(TEST_STATUS=status, TEST_PROFILE=profile, TEST_PREFIX=prefix, TEST_SCOPE=scope)
+            env.update(TEST_STATUS=status, TEST_PROFILE=profile, TEST_PREFIX=prefix, TEST_SCOPE=scope, TEST_APP_GROUP=app_group)
             subprocess.run([str(binary)], env=env, check=True)
 for path in ('Telegram-Mac/Info.plist', 'TelegramShare/Info.plist'):
     with (root / path).open('rb') as f:

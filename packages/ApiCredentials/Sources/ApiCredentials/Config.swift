@@ -17,10 +17,10 @@ public final class ApiEnvironment {
     }
     
     public static var bundleId: String {
-        return "ru.keepcoder.Telegram"
+        return "com.vientooscuro.telegrammac"
     }
     public static var teamId: String {
-        return "6N38VWS5BX"
+        return "XTPJK8U436"
     }
     
     
