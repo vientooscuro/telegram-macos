@@ -4,31 +4,31 @@ import CoreVideo
 
 public enum CaptureProtectedMask {
     public static func update(on view: NSView, enabled: Bool) {
-        guard #available(macOS 10.15, *), let layer = view.layer else {
-            return
+        if enabled {
+            _ = enable(on: view, covering: CGRect(origin: .zero, size: view.bounds.size))
+        } else if let layer = view.layer, layer.mask is MaskLayer {
+            layer.mask = nil
         }
-        if !enabled {
-            if layer.mask is MaskLayer {
-                layer.mask = nil
-            }
-            return
-        }
+    }
 
-        let frame = CGRect(origin: .zero, size: view.bounds.size)
+    public static func enable(on view: NSView, covering frame: CGRect) -> Bool {
+        guard #available(macOS 10.15, *), let layer = view.layer else { return false }
         if let mask = layer.mask as? MaskLayer {
-            mask.frame = frame
-        } else if layer.mask == nil, let sample = Self.opaqueSample {
-            let mask = MaskLayer()
-            mask.preventsCapture = true
-            mask.videoGravity = .resize
-            mask.frame = frame
-            layer.mask = mask
-            if #available(macOS 14.0, *) {
-                mask.sampleBufferRenderer.enqueue(sample)
-            } else {
-                mask.enqueue(sample)
-            }
+            if mask.frame != frame { mask.frame = frame }
+            return true
         }
+        guard layer.mask == nil, let sample = Self.opaqueSample else { return false }
+        let mask = MaskLayer()
+        mask.preventsCapture = true
+        mask.videoGravity = .resize
+        mask.frame = frame
+        layer.mask = mask
+        if #available(macOS 14.0, *) {
+            mask.sampleBufferRenderer.enqueue(sample)
+        } else {
+            mask.enqueue(sample)
+        }
+        return true
     }
 
     private final class MaskLayer: AVSampleBufferDisplayLayer {

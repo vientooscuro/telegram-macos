@@ -286,6 +286,7 @@ public final class StoryMediaController<Context: AccountContextProtocol> : Teleg
     private let archiveContext: PeerStoryListContext?
     
     public weak var parentController: (any StoryMediaParentController)?
+    public var allowsStoryMorph: () -> Bool = { true }
     
     private var peerListContext: PeerStoryListContext? {
         return listContext as? PeerStoryListContext
@@ -465,8 +466,9 @@ public final class StoryMediaController<Context: AccountContextProtocol> : Teleg
         guard let item = self.grid.stories[key], let arguments = self.panelArguments else { return }
         weak var page = self.gridController
         let stateValue = self.stateValue
+        let allowsStoryMorph = self.allowsStoryMorph
         arguments.openStory(.init(peerId: item.id.peerId, id: item.storyItem.id, messageId: nil, takeControl: { peerId, _, storyId in
-            guard let view = page?.loomView else { return nil }
+            guard allowsStoryMorph(), let view = page?.loomView else { return nil }
             let id: StoryId
             if let storyId {
                 id = StoryId(peerId: peerId, id: storyId)

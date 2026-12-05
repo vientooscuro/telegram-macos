@@ -530,6 +530,9 @@ final class PeerMediaLoomLibrary<Context: AccountContextProtocol> {
         view.didMoveToWindow = { [weak self] in
             self?.profileViewDidMoveToWindow()
         }
+        view.captureProtectionFrameChanged = { [weak self] in
+            self?.applyCaptureExclusion()
+        }
         profileViewDidMoveToWindow()
         view.layer?.masksToBounds = headerOverflow == nil
         screen.view.background = .clear
@@ -577,6 +580,7 @@ final class PeerMediaLoomLibrary<Context: AccountContextProtocol> {
             if let screen = screenProvider(), screen.isLoaded() {
                 screen.updateContainerContentInsets(screen.containerContentInsets, transition: .immediate)
             }
+            applyCaptureExclusion()
             for case let page as LoomScreenController in controllers.values where !page.isLoaded() {
                 profileScroll.prepareInitialInsets(page)
             }
@@ -1066,6 +1070,9 @@ final class PeerMediaLoomLibrary<Context: AccountContextProtocol> {
         if isProtected {
             applyCaptureExclusion()
         } else {
+            if isProfileIntended, let screen = screenProvider(), screen.isLoaded() {
+                CaptureProtectedMask.update(on: screen.view, enabled: false)
+            }
             removeCaptureExclusion()
         }
     }
@@ -1079,8 +1086,20 @@ final class PeerMediaLoomLibrary<Context: AccountContextProtocol> {
     }
 
     private func applyCaptureExclusion() {
-        guard isCaptureProtected, captureToken == nil else { return }
+        guard isCaptureProtected else { return }
         let screen = screenProvider()
+        if isProfileIntended, let profileView, profileView.window != nil, let screen, screen.isLoaded() {
+            let view = screen.view
+            let overflow = headerOverflow ?? 0
+            let bounds = view.convert(profileView.bounds, from: profileView)
+            let offset = view.isFlipped ? -overflow : overflow
+            let frame = view.convertToLayer(bounds.union(bounds.offsetBy(dx: 0, dy: offset)))
+            if CaptureProtectedMask.enable(on: view, covering: frame) {
+                removeCaptureExclusion()
+                return
+            }
+        }
+        guard captureToken == nil else { return }
         let view = isProfileIntended ? profileView : screen?.view
         let window = isProfileIntended ? view?.window : screen?.window
         guard let view, let window else { return }
@@ -1247,6 +1266,9 @@ final class PeerMediaLoomLibrary<Context: AccountContextProtocol> {
             guard let listContext = availableContext else { return nil }
             let stories = StoryMediaController(context: context, peerId: peerId, listContext: listContext, isArchived: archived, isEmbeddedInProfile: isProfileIntended)
             stories.navigationController = navigationProvider()
+            if isProfileIntended {
+                stories.allowsStoryMorph = { [weak self] in self?.isCaptureProtected == false }
+            }
             if myStoriesOnly {
                 stories.parentController = self
                 stories.onSelectionChanged = { [weak self] selecting in
