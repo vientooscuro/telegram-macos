@@ -476,6 +476,7 @@ enum DeletedArchiveLoomLibrary {
 
         func observe(_ update: @escaping (Value) -> Void) -> () -> Void {
             observers += 1
+            if run.running { automatic.screenObservesRun() }
             if available {
                 if !DeletedArchiveLoomLibrary.canUseArchive(context: context, peerId: peerId, archive: self.archive) {
                     clear()
@@ -621,6 +622,7 @@ enum DeletedArchiveLoomLibrary {
                 if !run.running { finishAutomatic() }
                 return
             }
+            if observers > 0 { automatic.screenObservesRun() }
             found = 0
             pageFound = 0
             loadPage()
