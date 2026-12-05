@@ -43,6 +43,8 @@ enum LocalDeletedArchiveHistoryImport {
         var seen = Set<MessageId>()
         let matching = Array(records.enumerated().reversed().filter { _, record in
             record.kind == .deleted && record.accountPeerId == accountPeerId.toInt64() && record.peerId == peerId.toInt64()
+                && !Namespaces.Message.allScheduled.contains(record.namespace)
+                && !DeletedArchiveHistoryImport.isScheduledTimestamp(record.date)
                 && seen.insert(MessageId(peerId: peerId, namespace: record.namespace, id: record.messageId)).inserted
         }.reversed())
         return (Signal<[(offset: Int, element: MessageSavingRecord)], NoError>.single(matching)

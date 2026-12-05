@@ -9,6 +9,21 @@ import TelegramCore
 
 public func beginArchiveAllPeers(context: any AccountContextProtocol) -> Disposable {
     precondition(Thread.isMainThread)
+    if !context.isFrozen, !context.isExternal, !context.isSupport {
+        let accountPeerId = context.peerId
+        _ = context.account.postbox.transaction { transaction -> Int in
+            guard (transaction.getState() as? AuthorizedAccountState)?.peerId == accountPeerId else { return 0 }
+            return Set(transaction.chatListGetAllPeerIds()).reduce(into: 0) { removed, peerId in
+                guard let index = transaction.getPeerChatListIndex(peerId)?.1.messageIndex,
+                      DeletedArchiveHistoryImport.isScheduledTimestamp(index.timestamp) else { return }
+                removed += DeletedArchiveHistoryImport.removeInvalidRestoredMessages(in: transaction, peerId: peerId)
+            }
+        }.startStandalone(next: { removed in
+            if removed > 0 {
+                Logger.shared.log("DeletedArchive", "Removed \(removed) invalid restored messages from local history")
+            }
+        })
+    }
     let lifecycle = ArchiveAllPeersLifecycle(context: context)
     lifecycle.start()
     return ActionDisposable { lifecycle.stop() }

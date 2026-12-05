@@ -55,7 +55,8 @@ final class DeletedArchiveRelayMediaQueue {
                  completion: @escaping (Bool) -> Void) {
         precondition(batch == nil)
         for message in page.messages {
-            guard let descriptor = message.media, known.insert(message.messageId).inserted else { continue }
+            guard !DeletedArchiveHistoryImport.isScheduledTimestamp(message.date),
+                  let descriptor = message.media, known.insert(message.messageId).inserted else { continue }
             waiting.append(Job(message: message, descriptor: descriptor, client: client, token: token, relayPeer: relayPeer,
                                contentSettings: contentSettings, authorize: authorize, isAllowed: isAllowed))
         }
