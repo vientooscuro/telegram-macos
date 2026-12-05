@@ -463,6 +463,18 @@ do {
 }
 let historicalSearchPage = try backup.searchPage(account: 1, after: nil, through: nil).get()
 try check(historicalSearchPage.records.contains { $0.id == "one" } && historicalSearchPage.records.contains { $0.id == "two" })
+let substringRecord = MessageSavingRecord(id: "substring", accountPeerId: 7, peerId: 42, messageId: 1, date: 1, text: "Smart phone", authorName: "Marina")
+try check(LocalDeletedMessagesJournal.CatalogAccumulator.matches(record: substringRecord, search: "ART"))
+try check(LocalDeletedMessagesJournal.CatalogAccumulator.matches(record: substringRecord, search: "ARI"))
+try check(LocalDeletedMessagesJournal.CatalogAccumulator.matches(record: substringRecord, search: "pho sma"))
+try check(!LocalDeletedMessagesJournal.CatalogAccumulator.matches(record: substringRecord, search: "absent"))
+let cappedRows = (1...230).map { n in MessageSavingRecord(id: "cap\(n)", accountPeerId: 7, peerId: n <= 30 ? 42 : 99, messageId: Int32(n), date: Int32(n), text: "Smart phone") }
+let cappedPage = LocalDeletedMessagesJournal.CatalogPage(records: cappedRows, nextCursor: nil, through: 230, databaseId: "cap")
+let cappedMatches = LocalDeletedMessagesJournal.scanMatches(search: "art", allowedPeers: [42, 99], through: 230, databaseId: "cap", fetch: { _, _ in .success(cappedPage) }, isCancelled: { false })
+if case let .success(records)? = cappedMatches { try check(records.count == 200 && records.allSatisfy { $0.peerId == 99 }) } else { throw TestFailure.failed }
+var cappedCatalog = LocalDeletedMessagesJournal.CatalogAccumulator(search: "art")
+cappedCatalog.append(cappedRows)
+try check(cappedCatalog.result.first(where: { $0.peer == 42 })?.matchesSearch == true)
 let emojiMatch = MessageSavingRecord(id: "emoji", accountPeerId: 7, peerId: 42, messageId: 1, date: 1, text: "Hi 🐈")
 let noEmoji = MessageSavingRecord(id: "plain", accountPeerId: 7, peerId: 42, messageId: 2, date: 2, text: "Hi there")
 try check(LocalDeletedMessagesJournal.CatalogAccumulator.matches(record: emojiMatch, search: "🐈"))

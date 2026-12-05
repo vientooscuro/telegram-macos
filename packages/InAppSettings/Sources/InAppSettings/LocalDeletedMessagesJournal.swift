@@ -107,6 +107,9 @@ public final class LocalDeletedMessagesJournal {
                 value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
                     .components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
             }
+            if !search.isEmpty && (record.text.localizedCaseInsensitiveContains(search) || record.authorName.localizedCaseInsensitiveContains(search)) {
+                return true
+            }
             let rawText = record.text + " " + record.authorName
             let query = words(search)
             guard !query.isEmpty else {

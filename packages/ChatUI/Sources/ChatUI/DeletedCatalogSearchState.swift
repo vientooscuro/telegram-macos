@@ -52,3 +52,7 @@ struct DeletedCatalogRestrictionTracker<Id: Hashable> {
         return true
     }
 }
+
+func deletedCatalogRowMatchesSearch(_ query: String, title: String, identifier: String, matchesContent: Bool) -> Bool {
+    return query.isEmpty || matchesContent || title.localizedCaseInsensitiveContains(query) || identifier.localizedCaseInsensitiveContains(query)
+}

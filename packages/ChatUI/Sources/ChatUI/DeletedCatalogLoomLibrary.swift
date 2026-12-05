@@ -227,7 +227,7 @@ enum DeletedCatalogLoomLibrary {
                     continue
                 }
                 let title = knownPeers[id]?.displayTitle ?? (entry.latest.authorName.isEmpty ? L.chat.deletedCatalogUnavailable + " " + identifier : entry.latest.authorName)
-                guard trimmed.isEmpty || title.localizedCaseInsensitiveContains(trimmed) || identifier.localizedCaseInsensitiveContains(trimmed) else { continue }
+                guard deletedCatalogRowMatchesSearch(trimmed, title: title, identifier: identifier, matchesContent: entry.matchesSearch) else { continue }
                 visiblePeers.insert(id)
                 peers.insert(id)
                 rows.append(.record(["id": .string(identifier), "peer": .string(identifier), "title": .string(title), "count": .string(String(entry.count)), "preview": .string(entry.latest.text), "available": .bool(true)]))
