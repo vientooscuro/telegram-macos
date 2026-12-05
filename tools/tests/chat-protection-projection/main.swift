@@ -24,4 +24,11 @@ for bypass in [false, true, false] {
     let secretWithoutCopyFlag = FakeMessage(containsSecretMedia: true, serverProtected: false, bypass: bypass)
     precondition(mediaProtection(secretWithoutCopyFlag))
 }
+let cachedProtected = FakeMessage(containsSecretMedia: false, serverProtected: true, bypass: false)
+let cachedSecret = FakeMessage(containsSecretMedia: true, serverProtected: false, bypass: false)
+for bypass in [false, true, false] {
+    precondition(roundMediaProtection(cachedProtected, kind: .round, copyProtectionBypass: bypass) == !bypass)
+    precondition(roundMediaProtection(cachedProtected, kind: .music, copyProtectionBypass: bypass))
+    precondition(roundMediaProtection(cachedSecret, kind: .round, copyProtectionBypass: bypass))
+}
 print("chat protection projection tests passed")

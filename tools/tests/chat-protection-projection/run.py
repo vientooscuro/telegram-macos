@@ -29,6 +29,17 @@ func mediaProtection(_ message: FakeMessage) -> Bool {
     return parameters.isProtected
 }
 """)
+    round_source = (root / 'packages/ChatUI/Sources/ChatUI/ChatCompactMediaAudioItem.swift').read_text()
+    round_condition = next(line.strip() for line in round_source.splitlines() if line.strip().startswith('parameters.isProtected = message.containsSecretMedia'))
+    round_media = pathlib.Path(directory) / 'RoundProtection.swift'
+    round_media.write_text("""enum FakeAudioKind { case round, music }
+func roundMediaProtection(_ message: FakeMessage, kind: FakeAudioKind, copyProtectionBypass: Bool) -> Bool {
+    let parameters = FakeParameters()
+    let interaction = FakeInteraction()
+    """ + round_condition + """
+    return parameters.isProtected
+}
+""")
     output = pathlib.Path(directory) / 'test'
-    subprocess.run(['swiftc', str(data), str(media), str(root / 'packages/ChatHistoryModel/Sources/ChatHistoryModel/ChatHistoryProtectionProjection.swift'), str(tests / 'main.swift'), '-o', str(output)], check=True)
+    subprocess.run(['swiftc', str(data), str(media), str(round_media), str(root / 'packages/ChatHistoryModel/Sources/ChatHistoryModel/ChatHistoryProtectionProjection.swift'), str(tests / 'main.swift'), '-o', str(output)], check=True)
     subprocess.run([str(output)], check=True)

@@ -419,7 +419,7 @@ struct ChatLoomDrawnAudio {
         let extra: [String: Field] = [
             "kind": .string(Kind.round.rawValue),
             "cx": .number(content.minX), "cy": .number(content.minY), "cw": .number(size.width), "ch": .number(size.height),
-            "player": .string(Self.roundPlayerSource(message) { live?.playerSource(stableId: stableId) }),
+            "player": .string(Self.roundPlayerSource(message) { live?.playerSource(stableId: stableId, protected: parameters.isProtected) }),
             "spoiler": .string(viewOnce ? (live?.secretThumb(message: message, file: file) ?? "") : ""),
             "pbl": .bool(item.presentation.shouldBlurService && !TelegramUtilsHooks.shared.isLite(.blur)),
             "pbc": .string(ChatLoomTextBubble.color(item.presentation.blurServiceColor)),

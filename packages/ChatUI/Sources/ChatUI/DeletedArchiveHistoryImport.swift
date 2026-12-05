@@ -7,6 +7,29 @@ import TelegramCore
 enum DeletedArchiveHistoryImport {
     static var placeholderText: String { L.chat.bookmarksUnavailable }
 
+    static func isScheduledTimestamp(_ timestamp: Int32) -> Bool {
+        timestamp >= scheduleWhenOnlineTimestamp
+    }
+
+    @discardableResult
+    static func removeInvalidRestoredMessages(in transaction: Transaction, peerId: PeerId) -> Int {
+        let namespace = Namespaces.Message.Cloud
+        let upperBound = MessageIndex.upperBound(peerId: peerId, namespace: namespace)
+        let lowerBound = MessageIndex.upperBound(peerId: peerId, timestamp: scheduleWhenOnlineTimestamp - 1, namespace: namespace)
+        var messages = transaction.getMessages(peerId: peerId, namespace: namespace, from: upperBound,
+                                               includeFrom: false, to: lowerBound, limit: 0)
+        if let lastMessage = transaction.getMessage(upperBound.id), lastMessage.index == upperBound {
+            messages.append(lastMessage)
+        }
+        let ids = messages.compactMap { message in
+            isScheduledTimestamp(message.timestamp) && archived(message) ? message.id : nil
+        }
+        if !ids.isEmpty {
+            transaction.deleteMessages(ids, forEachMedia: nil)
+        }
+        return ids.count
+    }
+
     enum MediaDisposition: Equatable {
         case blocked
         case skip
@@ -36,11 +59,12 @@ enum DeletedArchiveHistoryImport {
             }
 
             let restoredAt = Int32(clamping: Int64(Date().timeIntervalSince1970))
-            let found = page.messages.reduce(into: 0) { count, message in
+            let eligibleMessages = page.messages.lazy.filter { !isScheduledTimestamp($0.date) }
+            let found = eligibleMessages.reduce(into: 0) { count, message in
                 let id = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: message.messageId)
                 if transaction.getMessage(id) == nil { count += 1 }
             }
-            let messages: [StoreMessage] = page.messages.compactMap { message in
+            let messages: [StoreMessage] = eligibleMessages.compactMap { message in
                 let id = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: message.messageId)
                 if let existing = transaction.getMessage(id) {
                     if !message.text.isEmpty, archived(existing), hasPlaceholder(existing) {
@@ -94,6 +118,7 @@ enum DeletedArchiveHistoryImport {
             guard authorized(transaction, accountPeerId: accountPeerId, peerId: peerId, contentSettings: contentSettings, isAllowed: isAllowed) else {
                 return false
             }
+            guard !isScheduledTimestamp(message.date) else { return true }
             let id = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: message.messageId)
             if let existing = transaction.getMessage(id) {
                 let decision = mediaDecision(existing, resourceId: resourceId, descriptor: descriptor, account: account, peerId: peerId)
