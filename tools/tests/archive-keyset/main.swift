@@ -9,6 +9,14 @@ func page(_ json: String) -> DocumentRelayArchivePage? {
 }
 let firstToken = token(1000000, 10)
 let secondToken = token(1000000, 9)
+let metadataPage = page("""
+{"archive_scope":"account-v1","messages":[{"message_id":10,"text":"Hello","sender_id":42,"date":"2026-01-01T00:00:00Z","outgoing":false,"metadata":{"v":1,"thread_id":7}}],"has_more":true,"next_offset":1,"pagination_version":1,"paging":"keyset","scanned_count":1,"next_cursor":"\(firstToken)"}
+""")!
+precondition(metadataPage.messages.first?.metadata?.threadId == 7)
+precondition(metadataPage.messages.first?.text == "Hello")
+precondition(metadataPage.paginationVersion == 1 && metadataPage.scannedCount == 1)
+precondition(metadataPage.hasMore && metadataPage.nextOffset == 1 && metadataPage.nextCursor?.token == firstToken)
+precondition(metadataPage.acceptsCursor(offset: 0, limit: 1, useKeyset: true, previous: nil, accountId: 42, peerId: -123))
 let first = page("""
 {"archive_scope":"account-v1","messages":[],"has_more":true,"next_offset":2,"pagination_version":1,"paging":"keyset","scanned_count":2,"next_cursor":"\(firstToken)"}
 """)!
