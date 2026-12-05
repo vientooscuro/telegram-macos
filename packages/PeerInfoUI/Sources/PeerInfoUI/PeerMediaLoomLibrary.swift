@@ -290,11 +290,14 @@ final class PeerMediaLoomLibrary<Context: AccountContextProtocol> {
         let peerId = self.peerId
         let firstPeerView = ValuePromise<Bool>(ignoreRepeated: true)
         let peerViews = isProfileIntended ? context.account.viewTracker.peerView(peerId) : context.account.postbox.peerView(id: peerId)
-        peerDisposable.set((peerViews |> deliverOnMainQueue).start(next: { [weak self] view in
+        let bypassCapture = isProfileIntended ? ForkBypassPreference.changed : .single(false)
+        peerDisposable.set(combineLatest(queue: .mainQueue(), peerViews, bypassCapture).start(next: { [weak self] view, bypass in
             guard let self else { return }
             let peer = peerViewMainPeer(view)
             self.peer = peer
-            if let peer {
+            if bypass {
+                self.updateCaptureExclusion(false)
+            } else if let peer {
                 self.updateCaptureExclusion(peer.id.isSecretChat || peer.isCopyProtected(cachedData: view.cachedData))
             }
             if self.isProfileIntended {
