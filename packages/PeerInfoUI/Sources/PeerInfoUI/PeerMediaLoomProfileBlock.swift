@@ -83,7 +83,6 @@ final class PeerMediaLoomProfileBlock<Context: AccountContextProtocol>: ViewCont
 final class PeerMediaLoomProfileView: View {
     weak var accessibilityHost: AnyObject?
     var didMoveToWindow: (() -> Void)?
-    var captureProtectionFrameChanged: (() -> Void)?
     var paneWindowObserver: (owner: ObjectIdentifier, update: (Bool) -> Void)?
 
     func attachScreenView(_ screenView: NSView) {
@@ -97,12 +96,6 @@ final class PeerMediaLoomProfileView: View {
         super.viewDidMoveToWindow()
         didMoveToWindow?()
         paneWindowObserver?.update(window != nil)
-    }
-
-    override func setFrameSize(_ newSize: NSSize) {
-        let previousSize = frame.size
-        super.setFrameSize(newSize)
-        if frame.size != previousSize { captureProtectionFrameChanged?() }
     }
 
     override func isAccessibilityElement() -> Bool {
