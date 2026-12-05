@@ -68,8 +68,8 @@ do
         -project "$PROJECT_DIR/$FWNAME.xcodeproj" \
         -configuration Release BUILD_LIBRARY_FOR_DISTRIBUTION=YES \
         -scheme "$FWNAME" \
-        -derivedDataPath "$TELEGRAM_FRAMEWORK_DERIVED_DATA_PATH/$LIB" \
-        -destination 'generic/platform=macOS'
+        -destination 'generic/platform=macOS' \
+        ${MACOSX_DEPLOYMENT_TARGET:+MACOSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET"}
 
     if ! framework_outputs_present "$ROOT_DIR" "$LIB" || ! framework_outputs_consistent "$ROOT_DIR" "$LIB"; then
         echo "error: $LIB did not produce complete, consistent outputs" >&2

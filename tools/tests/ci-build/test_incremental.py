@@ -166,6 +166,7 @@ class FrameworkTests(TemporaryTest):
         (self.root / "buildbox").mkdir(exist_ok=True)
         shutil.copy2(ROOT / "buildbox/cache-paths.sh", self.root / "buildbox/cache-paths.sh")
         write(self.root / "core-xprojects/tlottie/build.sh", "exit 0\n")
+        write(self.root / "core-xprojects/tinyasr/build.sh", "exit 0\n")
         write(self.root / "core-xprojects/litehtml-parser/build.sh", "exit 0\n")
         write(self.root / "submodules/telegram-ios/third-party/opus/opus-1.6.1.tar.gz", "opus fixture")
         for lib, project in zip(self.libraries, self.projects):
@@ -179,6 +180,7 @@ class FrameworkTests(TemporaryTest):
         mock_build = '''#!/bin/bash
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+printf '%s\n' "$@" >> "$ROOT/arguments"
 while [ "$1" != "-project" ]; do shift; done
 shift
 LIB=$(basename "$(dirname "$1")")
@@ -219,6 +221,12 @@ fi
         self.assertEqual(self.runs(), self.libraries)
         self.configure()
         self.assertEqual(self.runs(), self.libraries)
+
+    def test_standard_derived_data_and_deployment_override(self):
+        self.configure(MACOSX_DEPLOYMENT_TARGET="12.0")
+        arguments = (self.root / "arguments").read_text().splitlines()
+        self.assertNotIn("-derivedDataPath", arguments)
+        self.assertEqual(arguments.count("MACOSX_DEPLOYMENT_TARGET=12.0"), len(self.libraries))
 
     def test_missing_native_output_and_xcframework_are_repaired(self):
         self.configure()
