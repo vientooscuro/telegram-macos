@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 
 set -e
 set -x
@@ -21,7 +21,6 @@ PKG_CONFIG="$SOURCE_DIR/pkg-config"
 
 
 
-rm -rf "$BUILD_DIR" || true
 mkdir -p "$BUILD_DIR" || true
 
 
