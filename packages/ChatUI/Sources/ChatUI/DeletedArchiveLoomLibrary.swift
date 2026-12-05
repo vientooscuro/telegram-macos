@@ -218,6 +218,13 @@ enum DeletedArchiveLoomLibrary {
 
     static func beginAutomatic(context: any AccountContextProtocol, peerId: PeerId) -> Disposable {
         precondition(Thread.isMainThread)
+        if !context.isFrozen, !context.isExternal, !context.isSupport {
+            let accountPeerId = context.peerId
+            _ = context.account.postbox.transaction { transaction in
+                guard (transaction.getState() as? AuthorizedAccountState)?.peerId == accountPeerId else { return }
+                DeletedArchiveHistoryImport.removeInvalidRestoredMessages(in: transaction, peerId: peerId)
+            }.startStandalone()
+        }
         let session = session(context: context, peerId: peerId)
         session.attachAutomatic()
         return ActionDisposable { [weak session] in

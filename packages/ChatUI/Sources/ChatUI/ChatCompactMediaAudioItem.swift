@@ -125,12 +125,12 @@ final class ChatCompactMediaAudioItem: HostedRowItem, ChatCompactMediaHostedRow,
         }
         return ChatCompactMediaItem.prepare {
             ChatCompactMediaAudioItem(size, entry: entry, interaction: interaction, presentation: presentation,
-                                      message: message, file: file, kind: kind, read: read, type: type)
+                                      message: message, file: file, kind: kind, read: read, type: type, copyProtectionBypass: data.copyProtectionBypass)
         }
     }
 
     private init?(_ size: CGSize, entry: ChatHistoryEntry, interaction: ChatInteraction, presentation: TelegramPresentationTheme,
-                  message: Message, file: TelegramMediaFile, kind: ChatLoomDrawnAudio.Kind, read: Bool, type: ChatItemType) {
+                  message: Message, file: TelegramMediaFile, kind: ChatLoomDrawnAudio.Kind, read: Bool, type: ChatItemType, copyProtectionBypass: Bool) {
         let context = interaction.interactionContext
         let bubbled = entry.renderType == .bubble
         let incoming = message.isIncoming(context.account, bubbled)
@@ -189,7 +189,7 @@ final class ChatCompactMediaAudioItem: HostedRowItem, ChatCompactMediaHostedRow,
             messageMediaFileCancelInteractiveFetch(context: interaction.interactionContext, messageId: message.id, file: file)
         }
         parameters.feedInteraction = interaction
-        parameters.isProtected = message.containsSecretMedia || message.isCopyProtected(cachedData: interaction.presentation.cachedData)
+        parameters.isProtected = message.containsSecretMedia || (!(kind == .round && copyProtectionBypass) && message.isCopyProtected(cachedData: interaction.presentation.cachedData))
         parameters.chatMode = interaction.mode
         parameters.chatLocationInput = interaction.chatLocationInput
         self.entry = entry

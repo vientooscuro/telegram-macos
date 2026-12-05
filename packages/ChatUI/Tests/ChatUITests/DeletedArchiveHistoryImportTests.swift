@@ -317,6 +317,123 @@ extension ChatHistoryMediaModeTests {
         XCTAssertTrue(result??.media.contains { ($0 as? TelegramMediaFile)?.resource.id == resource.id } == true)
     }
 
+    func testRelayArchiveSkipsScheduledTimestampsForTextAndMedia() throws {
+        let directory = try archiveFixtureDirectory()
+        let account = try openAccount(at: directory.appendingPathComponent("account").path).account
+        let peerId = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(42))
+        let peer = user(peerId, name: "Peer")
+        _ = archiveImportResult(account.postbox.transaction { transaction in
+            transaction.updatePeersInternal([peer], update: { _, updated in updated })
+            transaction.updatePeerCachedData(peerIds: [peerId], update: { _, _ in
+                CachedUserData().withUpdatedAutoremoveTimeout(.known(nil))
+            })
+        })
+
+        let descriptor = DocumentRelayArchiveMedia(kind: .photo, mimeType: "image/jpeg", size: 10, width: 64, height: 32)
+        let scheduled = DocumentRelayArchiveMessage(messageId: 51, text: "", senderId: 42, date: scheduleWhenOnlineTimestamp,
+                                                    outgoing: false, media: descriptor)
+        let page = DocumentRelayArchivePage(messages: [
+            scheduled,
+            .init(messageId: 52, text: "Reserved", senderId: 42, date: Int32.max, outgoing: false),
+            .init(messageId: 53, text: "Restorable", senderId: 42, date: 100, outgoing: false),
+        ], hasMore: false, nextOffset: 3)
+        XCTAssertEqual(archiveImportResult(DeletedArchiveHistoryImport.restoreFoundCount(page, into: account, recordId: account.id,
+            accountPeerId: account.peerId, peerId: peerId, contentSettings: .default, isAllowed: { true })), 1)
+
+        let resource = RemoteDeletedArchiveMedia.resource(for: scheduled.messageId, account: account, peerId: peerId, size: descriptor.size)
+        let media = RemoteDeletedArchiveMedia.build(descriptor, resource: resource)
+        XCTAssertEqual(archiveImportResult(DeletedArchiveHistoryImport.restoreMedia(scheduled, descriptor: descriptor, media: media,
+            resourceId: resource.id, into: account, recordId: account.id, accountPeerId: account.peerId, peerId: peerId,
+            contentSettings: .default, isAllowed: { true })), true)
+        let restored = archiveImportResult(account.postbox.transaction { transaction in
+            (51 ... 53).map { transaction.getMessage(MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: $0))?.text }
+        })
+        XCTAssertEqual(restored, [nil, nil, "Restorable"])
+    }
+
+    func testLocalArchiveSkipsScheduledRecordsBeforeDeduplication() throws {
+        let directory = try archiveFixtureDirectory()
+        let account = try openAccount(at: directory.appendingPathComponent("account").path).account
+        let peerId = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(42))
+        let peer = user(peerId, name: "Peer")
+        _ = archiveImportResult(account.postbox.transaction { transaction in
+            transaction.updatePeersInternal([peer], update: { _, updated in updated })
+        })
+
+        let eligible = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: 51)
+        let scheduledCloud = MessageId(peerId: peerId, namespace: Namespaces.Message.ScheduledCloud, id: 52)
+        let scheduledLocal = MessageId(peerId: peerId, namespace: Namespaces.Message.ScheduledLocal, id: 53)
+        func record(_ id: MessageId, date: Int32, text: String) -> MessageSavingRecord {
+            .init(id: text, accountPeerId: account.peerId.toInt64(), peerId: peerId.toInt64(), messageId: id.id,
+                  namespace: id.namespace, date: date, authorId: peerId.toInt64(), authorName: "Peer",
+                  text: text, kind: .deleted, savedAt: 100, topicId: 0)
+        }
+        let records = [
+            record(eligible, date: 100, text: "Restorable"),
+            record(scheduledCloud, date: 101, text: "Scheduled on server"),
+            record(eligible, date: scheduleWhenOnlineTimestamp, text: "Reserved date"),
+            record(scheduledLocal, date: 101, text: "Scheduled locally"),
+        ]
+        XCTAssertEqual(archiveImportResult(LocalDeletedArchiveHistoryImport.restore(records, into: account, recordId: account.id,
+            accountPeerId: account.peerId, peerId: peerId, databaseId: "run", sequences: [11, 12, 13, 14],
+            isAllowed: { true })), true)
+        let restored = archiveImportResult(account.postbox.transaction { transaction in
+            let message = transaction.getMessage(eligible)
+            let mark = message?.attributes.compactMap { $0 as? DeletedMessageAttribute }.first
+            return (message?.text, mark?.localArchiveSequence, transaction.getMessage(scheduledCloud), transaction.getMessage(scheduledLocal))
+        })
+        XCTAssertEqual(restored?.0, "Restorable")
+        XCTAssertEqual(restored?.1, 11)
+        XCTAssertNil(restored?.2)
+        XCTAssertNil(restored?.3)
+    }
+
+    func testCleanupRemovesOnlyRestoredSentinelsFromTheSpecifiedCloudHistory() throws {
+        let directory = try archiveFixtureDirectory()
+        let account = try openAccount(at: directory.appendingPathComponent("account").path).account
+        let peerId = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(42))
+        let otherId = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(43))
+        let peer = user(peerId, name: "Peer")
+        let other = user(otherId, name: "Other")
+        let placeholder = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: 1)
+        let resolved = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: Int32.max - 1)
+        let lastId = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: Int32.max)
+        let earlier = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: 2)
+        let unmarked = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: 3)
+        let scheduled = MessageId(peerId: peerId, namespace: Namespaces.Message.ScheduledCloud, id: 4)
+        let unrelated = MessageId(peerId: otherId, namespace: Namespaces.Message.Cloud, id: 5)
+        let archive = DeletedMessageAttribute(date: 100, isSafeForMacHistory: true)
+        let archivePlaceholder = DeletedMessageAttribute(date: 100, isSafeForMacHistory: true, isArchivePlaceholder: true)
+        func message(_ id: MessageId, date: Int32, attributes: [MessageAttribute]) -> StoreMessage {
+            StoreMessage(id: id, customStableId: nil, globallyUniqueId: nil, groupingKey: nil, threadId: nil,
+                         timestamp: date, flags: [.Incoming], tags: [], globalTags: [], localTags: [], forwardInfo: nil,
+                         authorId: id.peerId, text: "Example", attributes: attributes, media: [])
+        }
+        _ = archiveImportResult(account.postbox.transaction { transaction in
+            transaction.updatePeersInternal([peer, other], update: { _, updated in updated })
+            _ = transaction.addMessages([
+                message(placeholder, date: scheduleWhenOnlineTimestamp, attributes: [archivePlaceholder]),
+                message(resolved, date: Int32.max, attributes: [archive]),
+                message(lastId, date: Int32.max, attributes: [archive]),
+                message(earlier, date: scheduleWhenOnlineTimestamp - 1, attributes: [archive]),
+                message(unmarked, date: scheduleWhenOnlineTimestamp, attributes: []),
+                message(scheduled, date: scheduleWhenOnlineTimestamp, attributes: [archive]),
+                message(unrelated, date: scheduleWhenOnlineTimestamp, attributes: [archive]),
+            ], location: .Random)
+        })
+        let removed = archiveImportResult(account.postbox.transaction { transaction in
+            DeletedArchiveHistoryImport.removeInvalidRestoredMessages(in: transaction, peerId: peerId)
+        })
+        XCTAssertEqual(removed, 3)
+        let remaining = archiveImportResult(account.postbox.transaction { transaction in
+            [placeholder, resolved, lastId, earlier, unmarked, scheduled, unrelated].map { transaction.getMessage($0) != nil }
+        })
+        XCTAssertEqual(remaining, [false, false, false, true, true, true, true])
+        XCTAssertEqual(archiveImportResult(account.postbox.transaction {
+            DeletedArchiveHistoryImport.removeInvalidRestoredMessages(in: $0, peerId: peerId)
+        }), 0)
+    }
+
     func archiveImportResult<T>(_ signal: Signal<T, NoError>, file: StaticString = #filePath, line: UInt = #line) -> T? {
         let completed = expectation(description: "Offline archive transaction")
         var result: T?
