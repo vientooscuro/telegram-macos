@@ -709,6 +709,13 @@ enum DeletedArchiveLoomLibrary {
                     mediaQueue.cancel()
                     resetPagination()
                     publish(status: "unauthorized")
+                case .failure(.serverStatus(403)):
+                    run.cancel()
+                    automatic.finished()
+                    finishAutomatic()
+                    mediaQueue.cancel()
+                    resetPagination()
+                    publish(status: "forbidden")
                 case .failure(.invalidConfiguration):
                     run.cancel()
                     automatic.finished()
@@ -873,7 +880,7 @@ enum DeletedArchiveLoomLibrary {
 
         private func publish(status: String) {
             self.status = status
-            if ["blocked", "failed", "oversized", "setup", "unauthorized"].contains(status) { finishBackground(false) }
+            if ["blocked", "failed", "oversized", "setup", "unauthorized", "forbidden"].contains(status) { finishBackground(false) }
             var localIds = Set<MessageId>()
             let localRows: [Value] = localRecords.compactMap { record in
                 let id = MessageId(peerId: peerId, namespace: record.namespace, id: record.messageId)

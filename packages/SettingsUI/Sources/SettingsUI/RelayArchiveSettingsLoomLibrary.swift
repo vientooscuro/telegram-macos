@@ -40,7 +40,7 @@ enum RelayArchiveSettingsLoomLibrary {
             switch result {
             case let .success(.grant(accountID, token)) where accountID == userID:
                 save(token, call: call)
-            case .failure(.unauthorized):
+            case .failure(.unauthorized), .failure(.serverStatus(403)):
                 call.reply(.string("rejected"))
             default:
                 call.reply(.string("unavailable"))

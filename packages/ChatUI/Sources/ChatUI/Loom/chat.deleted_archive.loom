@@ -12,6 +12,7 @@ state data = ["status": "blocked", "localFailed": false, "metadataIncomplete": f
 func statusText() = data.status == "blocked" ? l10n("Chat.DeletedArchive.Unavailable") :
     data.status == "setup" ? l10n("Chat.DeletedArchive.SetupRequired") :
     data.status == "unauthorized" ? l10n("Chat.DeletedArchive.Unauthorized") :
+    data.status == "forbidden" ? l10n("Chat.DeletedArchive.Forbidden") :
     data.status == "failed" ? l10n("Chat.DeletedArchive.Failed") :
     data.status == "oversized" ? l10n("Chat.DeletedArchive.Oversized") :
     data.status == "loaded" && count(data.rows) == 0 && !data.localLoading ? l10n("Chat.DeletedArchive.Empty") : ""

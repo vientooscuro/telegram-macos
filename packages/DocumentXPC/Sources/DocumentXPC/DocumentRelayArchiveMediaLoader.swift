@@ -67,7 +67,7 @@ final class DocumentRelayArchiveMediaLoader: NSObject, URLSessionDataDelegate, @
         if failure == nil {
             if let response = response as? HTTPURLResponse {
                 switch response.statusCode {
-                case 401, 403:
+                case 401:
                     failure = .unauthorized
                 case 200 where response.mimeType?.lowercased() == "application/octet-stream":
                     if response.expectedContentLength > expectedSize {

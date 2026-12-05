@@ -54,7 +54,7 @@ public struct DocumentForkReleaseClient {
             switch result {
             case let .failure(error):
                 switch error {
-                case .unauthorized, .serverStatus(404): deliver(.inaccessible)
+                case .unauthorized, .serverStatus(403), .serverStatus(404): deliver(.inaccessible)
                 default: deliver(.failed)
                 }
             case let .success(data):

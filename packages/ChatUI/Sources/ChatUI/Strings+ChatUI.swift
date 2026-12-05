@@ -320,6 +320,7 @@ enum L {
         static var deletedArchiveDescription: String { Localization.translate(key: "Chat.DeletedArchive.Description", hash: 0x4579a8c187b21c0e) }
         static var deletedArchiveEmpty: String { Localization.translate(key: "Chat.DeletedArchive.Empty", hash: 0xa75ca91cadf5d46a) }
         static var deletedArchiveFailed: String { Localization.translate(key: "Chat.DeletedArchive.Failed", hash: 0x18062ad5ba1e159e) }
+        static var deletedArchiveForbidden: String { Localization.translate(key: "Chat.DeletedArchive.Forbidden", hash: 0x2d4a3546b11382d7) }
         static var deletedArchiveLoad: String { Localization.translate(key: "Chat.DeletedArchive.Load", hash: 0x65a9f436e04c79d2) }
         static var deletedArchiveLoadMore: String { Localization.translate(key: "Chat.DeletedArchive.LoadMore", hash: 0x8e91b67b0acd564f) }
         static var deletedArchiveMetadataIncomplete: String { Localization.translate(key: "Chat.DeletedArchive.MetadataIncomplete", hash: 0xe81921fc48429725) }
