@@ -66,13 +66,14 @@ fi
   local target_specific_flags=""
 
 
-  mkdir "${ARCH}"
+  mkdir -p "${ARCH}"
   cd "${ARCH}"
   cp -R "${LIBVPX_SOURCE_DIR}"/* ./
-  ./configure --target="${target}" \
+  ././configure --target="${target}" \
     ${CONFIGURE_ARGS} ${EXTRA_CONFIGURE_ARGS} ${target_specific_flags} \
 
   export DIST_DIR
+  make target=libs
   make dist
   cd "${old_pwd}"
 }
@@ -86,9 +87,6 @@ build_framework() {
   local targets=$ARCHS
   local target=""
   local target_dist_dir=""
-
-  # Clean up from previous build(s).
-  rm -rf "${BUILD_ROOT}" "${FRAMEWORK_DIR}"
 
   # Create output dirs.
   mkdir -p "${BUILD_ROOT}"
@@ -110,7 +108,7 @@ build_framework() {
   cp -p "${target_dist_dir}"/include/vpx/* "${HEADER_DIR}"
 
   # Build the fat library.
-  mkdir "${FRAMEWORK_DIR}/lib"
+  mkdir -p "${FRAMEWORK_DIR}/lib"
   lipo -create ${lib_list} -output "${FRAMEWORK_DIR}/lib/libvpx.a"
 
 
