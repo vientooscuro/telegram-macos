@@ -21,7 +21,7 @@ rm -rf build || true
 mkdir build
 
 OUT_DIR="${BUILD_DIR}build"
-mkdir -p $OUT_DIR
+mkdir -p "$OUT_DIR"
 
 
 
@@ -39,9 +39,9 @@ COMMON_ARGS="-DWEBP_LINK_STATIC=1 -DWEBP_BUILD_CWEBP=0 -DWEBP_BUILD_DWEBP=0 -DWE
 
 
 MACOS_PLATFORMDIR="$PLATFORM_DIR"
-MACOS_SYSROOT=($SDK_DIR)
+MACOS_SYSROOT="$SDK_DIR"
 
-cd $OUT_DIR
+cd "$OUT_DIR"
 mkdir libwebp
 
 
@@ -66,38 +66,38 @@ fi
 
 echo "set(CMAKE_C_COMPILER $(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang)" >> toolchain.cmake
 
-cmake -G"Unix Makefiles" -DCMAKE_TOOLCHAIN_FILE=toolchain.cmake -DCMAKE_OSX_SYSROOT=${MACOS_SYSROOT[0]} $COMMON_ARGS ../libwebp-master
+cmake -G"Unix Makefiles" -DCMAKE_TOOLCHAIN_FILE=toolchain.cmake -DCMAKE_OSX_SYSROOT="$MACOS_SYSROOT" $COMMON_ARGS ../libwebp-master
 make
 
 cd ..
 
-LIBLIST+=" ${ROOTDIR}/libwebp.a"
-DECLIBLIST+=" ${ROOTDIR}/libwebpdecoder.a"
-SHARPLIBLIST+=" ${ROOTDIR}/libsharpyuv.a"
-DEMUXLIBLIST+=" ${ROOTDIR}/libwebpdemux.a"
+LIBLIST+=("${ROOTDIR}/libwebp.a")
+DECLIBLIST+=("${ROOTDIR}/libwebpdecoder.a")
+SHARPLIBLIST+=("${ROOTDIR}/libsharpyuv.a")
+DEMUXLIBLIST+=("${ROOTDIR}/libwebpdemux.a")
 
 done
 
-mkdir -p ${OUT_DIR}/libwebp/lib
-mkdir -p ${OUT_DIR}/libwebp/include
+mkdir -p "${OUT_DIR}/libwebp/lib"
+mkdir -p "${OUT_DIR}/libwebp/include"
 
 echo "LIBLIST = ${LIBLIST}"
-cp -a ${SOURCE_DIR}/src/webp/{decode,encode,types}.h ${OUT_DIR}/libwebp/include/
-lipo -create ${LIBLIST} -output ${OUT_DIR}/libwebp/lib/libwebp.a
+cp -a "${SOURCE_DIR}/src/webp/"{decode,encode,types}.h "${OUT_DIR}/libwebp/include/"
+lipo -create "${LIBLIST[@]}" -output "${OUT_DIR}/libwebp/lib/libwebp.a"
 
 
 echo "DECLIBLIST = ${DECLIBLIST}"
-cp -a ${SOURCE_DIR}/src/webp/{decode,types}.h ${OUT_DIR}/libwebp/include/
-lipo -create ${DECLIBLIST} -output ${OUT_DIR}/libwebp/lib/libwebpdecoder.a
+cp -a "${SOURCE_DIR}/src/webp/"{decode,types}.h "${OUT_DIR}/libwebp/include/"
+lipo -create "${DECLIBLIST[@]}" -output "${OUT_DIR}/libwebp/lib/libwebpdecoder.a"
 
 
 echo "SHARPLIBLIST = ${SHARPLIBLIST}"
-cp -a ${SOURCE_DIR}/src/webp/{types,mux,mux_types}.h ${OUT_DIR}/libwebp/include/
-lipo -create ${SHARPLIBLIST} -output ${OUT_DIR}/libwebp/lib/libsharpyuv.a
+cp -a "${SOURCE_DIR}/src/webp/"{types,mux,mux_types}.h "${OUT_DIR}/libwebp/include/"
+lipo -create "${SHARPLIBLIST[@]}" -output "${OUT_DIR}/libwebp/lib/libsharpyuv.a"
 
 echo "DEMUXLIBLIST = ${DEMUXLIBLIST}"
-cp -a ${SOURCE_DIR}/src/webp/{decode,types,mux_types,demux}.h ${OUT_DIR}/libwebp/include/
-lipo -create ${DEMUXLIBLIST} -output ${OUT_DIR}/libwebp/lib/libwebpdemux.a
+cp -a "${SOURCE_DIR}/src/webp/"{decode,types,mux_types,demux}.h "${OUT_DIR}/libwebp/include/"
+lipo -create "${DEMUXLIBLIST[@]}" -output "${OUT_DIR}/libwebp/lib/libwebpdemux.a"
 
 #
 #  mv "${SOURCE_DIR}/src/.libs/libwebp.a" ${ROOTDIR}/libwebp.a

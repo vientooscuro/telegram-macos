@@ -154,7 +154,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "if [ ! -d \"$PROJECT_DIR/build\" ]; then\nsh $PROJECT_DIR/OpenH264/build.sh \nfi\n";
+			shellScript = "if [ ! -f \"$PROJECT_DIR/build/output/lib/libopenh264.a\" ]; then\nsh \"$PROJECT_DIR/OpenH264/build.sh\" \nfi\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

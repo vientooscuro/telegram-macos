@@ -10,7 +10,7 @@ BUILD_DIR=$(echo "$(cd "$(dirname "$3")"; pwd -P)/$(basename "$3")")
 OUTPUTNAME="libjpeg.a"
 
 MACOS_PLATFORMDIR="$PLATFORM_DIR"
-MACOS_SYSROOT=($SDK_DIR)
+MACOS_SYSROOT="$SDK_DIR"
 DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET
 
 
@@ -35,7 +35,7 @@ echo "set(CMAKE_SYSTEM_PROCESSOR AMD64)" >> toolchain.cmake
 fi
 echo "set(CMAKE_C_COMPILER $(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang)" >> toolchain.cmake
 
-cmake -G"Unix Makefiles" -DCMAKE_TOOLCHAIN_FILE=toolchain.cmake -DCMAKE_OSX_SYSROOT=${MACOS_SYSROOT[0]} -DPNG_SUPPORTED=FALSE -DENABLE_SHARED=FALSE -DWITH_JPEG8=1 ../../$SOURCE_DIR
+cmake -G"Unix Makefiles" -DCMAKE_TOOLCHAIN_FILE=toolchain.cmake -DCMAKE_OSX_SYSROOT="$MACOS_SYSROOT" -DPNG_SUPPORTED=FALSE -DENABLE_SHARED=FALSE -DWITH_JPEG8=1 "../../$SOURCE_DIR"
 make
 
 cd ..
@@ -50,12 +50,12 @@ cd build
 ARCH_COUNT=( $ARCHS )
 ARCH_COUNT=${#ARCH_COUNT[@]}
 if [[ $ARCH_COUNT -gt 1 ]] ; then
-LIBRARIES=""
+LIBRARIES=()
 for ARCH in $ARCHS
 do
-LIBRARIES="$LIBRARIES ${BUILD_DIR}build/$ARCH/$OUTPUTNAME"
+LIBRARIES+=("${BUILD_DIR}build/$ARCH/$OUTPUTNAME")
 done
-lipo -create -output $OUTPUTNAME $LIBRARIES
+lipo -create -output "$OUTPUTNAME" "${LIBRARIES[@]}"
 else
 mv "${BUILD_DIR}build/$ARCHS/$OUTPUTNAME" "${BUILD_DIR}build/$OUTPUTNAME"
 fi

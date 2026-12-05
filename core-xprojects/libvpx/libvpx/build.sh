@@ -68,7 +68,7 @@ fi
 
   mkdir "${ARCH}"
   cd "${ARCH}"
-  cp -R ${LIBVPX_SOURCE_DIR}/* ./
+  cp -R "${LIBVPX_SOURCE_DIR}"/* ./
   ./configure --target="${target}" \
     ${CONFIGURE_ARGS} ${EXTRA_CONFIGURE_ARGS} ${target_specific_flags} \
 

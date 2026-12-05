@@ -13,13 +13,13 @@ if [ "$(shasum -a 256 "$SOURCE_ARCHIVE" | cut -d' ' -f1)" != "$SOURCE_ARCHIVE_SH
   exit 1
 fi
 
-cd $BUILD_DIR
+cd "$BUILD_DIR"
 
 rm -rf build || true
 mkdir build
 
 OUT_DIR="${BUILD_DIR}build"
-mkdir -p $OUT_DIR
+mkdir -p "$OUT_DIR"
 
 SOURCE_DIR="$OUT_DIR/opus-$OPUS_VERSION"
 rm -rf "$SOURCE_DIR"
@@ -31,7 +31,7 @@ DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET
 DEVROOT=`xcode-select --print-path`/Toolchains/XcodeDefault.xctoolchain
 export PATH="${DEVROOT}/usr/bin:${PATH}"
 
-LIBLIST=""
+LIBLIST=()
 for ARCH in $ARCHS
 do
   if [[ "${ARCH}" == "arm64" ]]; then
@@ -63,18 +63,18 @@ do
 
   make -j"$(sysctl -n hw.ncpu)"
 
-  mv "${SOURCE_DIR}/.libs/libopus.a" ${ROOTDIR}/libopus.a
+  mv "${SOURCE_DIR}/.libs/libopus.a" "${ROOTDIR}/libopus.a"
 
-  LIBLIST+=" ${ROOTDIR}/libopus.a"
+  LIBLIST+=("${ROOTDIR}/libopus.a")
 
   make distclean
 
 done
 
-mkdir -p ${OUT_DIR}/libopus/lib
-mkdir -p ${OUT_DIR}/libopus/include/opus
+mkdir -p "${OUT_DIR}/libopus/lib"
+mkdir -p "${OUT_DIR}/libopus/include/opus"
 
-cp -a ${SOURCE_DIR}/include/ ${OUT_DIR}/libopus/include/opus
-mkdir -p ${OUT_DIR}/libopus/webrtc/third_party/opus/src/include
-cp -a ${SOURCE_DIR}/include/ ${OUT_DIR}/libopus/webrtc/third_party/opus/src/include
-lipo -create ${LIBLIST} -output ${OUT_DIR}/libopus/lib/libopus.a
+cp -a "${SOURCE_DIR}/include/" "${OUT_DIR}/libopus/include/opus"
+mkdir -p "${OUT_DIR}/libopus/webrtc/third_party/opus/src/include"
+cp -a "${SOURCE_DIR}/include/" "${OUT_DIR}/libopus/webrtc/third_party/opus/src/include"
+lipo -create "${LIBLIST[@]}" -output "${OUT_DIR}/libopus/lib/libopus.a"

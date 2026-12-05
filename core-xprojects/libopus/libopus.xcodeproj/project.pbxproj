@@ -154,7 +154,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "# Type a script or drag a script file from your workspace to insert its path.\nif [ ! -d \"$PROJECT_DIR/build\" ]; then\nsh $PROJECT_DIR/libopus/build.sh .\nfi\n";
+			shellScript = "# Type a script or drag a script file from your workspace to insert its path.\nif [ ! -d \"$PROJECT_DIR/build\" ]; then\nsh \"$PROJECT_DIR/libopus/build.sh\" .\nfi\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

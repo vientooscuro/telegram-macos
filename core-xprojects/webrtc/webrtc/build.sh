@@ -16,10 +16,10 @@ BUILD_DIR="${PROJECT_DIR}/build/"
 
 REPOSITORY_ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 REPOSITORY_ROOT_PHYSICAL="$(cd "$REPOSITORY_ROOT" && pwd -P)"
-PATH_PREFIX_MAP="-fmacro-prefix-map=$REPOSITORY_ROOT=telegrammacos -fmacro-prefix-map=$REPOSITORY_ROOT_PHYSICAL=telegrammacos -fmacro-prefix-map=$HOME=~"
+PATH_PREFIX_MAP="-fmacro-prefix-map=$(printf %q "$REPOSITORY_ROOT=telegrammacos") -fmacro-prefix-map=$(printf %q "$REPOSITORY_ROOT_PHYSICAL=telegrammacos") -fmacro-prefix-map=$(printf %q "$HOME=~")"
 
-rm -rf $BUILD_DIR || true
-mkdir -p $BUILD_DIR || true
+rm -rf "$BUILD_DIR" || true
+mkdir -p "$BUILD_DIR" || true
 
 
 git -C "$SOURCE_DIR" ls-files -z | rsync -a -0 --files-from=- "$SOURCE_DIR" "$BUILD_DIR"
@@ -32,11 +32,11 @@ done
 
 
 
-LIBS=""
+LIBS=()
 for ARCH in $ARCHS
 do
 
-pushd $BUILD_DIR
+pushd "$BUILD_DIR"
 
 CURRENT_ARCH=$ARCH
 
@@ -55,16 +55,16 @@ cmake -G Ninja \
     -DCMAKE_OBJC_FLAGS="$PATH_PREFIX_MAP" \
     -DCMAKE_OBJCXX_FLAGS="$PATH_PREFIX_MAP" \
     -DTG_OWT_BUILD_AUDIO_BACKENDS=ON \
-    -DTG_OWT_LIBJPEG_INCLUDE_PATH=$JPEG_DIR \
-    -DTG_OWT_OPENSSL_INCLUDE_PATH=$OPENSSL_DIR \
-    -DTG_OWT_OPUS_INCLUDE_PATH=$OPUS_DIR \
-    -DTG_OWT_LIBVPX_INCLUDE_PATH=$LIBVPX_DIR \
-    -DTG_OWT_OPENH264_INCLUDE_PATH=$OPENH264_DIR \
+    -DTG_OWT_LIBJPEG_INCLUDE_PATH="$JPEG_DIR" \
+    -DTG_OWT_OPENSSL_INCLUDE_PATH="$OPENSSL_DIR" \
+    -DTG_OWT_OPUS_INCLUDE_PATH="$OPUS_DIR" \
+    -DTG_OWT_LIBVPX_INCLUDE_PATH="$LIBVPX_DIR" \
+    -DTG_OWT_OPENH264_INCLUDE_PATH="$OPENH264_DIR" \
     -DTG_OWT_DAV1D_INCLUDE_PATH="$REPOSITORY_ROOT/core-xprojects/dav1d/build/dav1d/include" \
-    -DTG_OWT_FFMPEG_INCLUDE_PATH=$FFMPEG_DIR ..
+    -DTG_OWT_FFMPEG_INCLUDE_PATH="$FFMPEG_DIR" ..
 
 ninja
-LIBS="$LIBS ${BUILD_DIR}$OUT_DIR/libtg_owt.a"
+LIBS+=("${BUILD_DIR}$OUT_DIR/libtg_owt.a")
     # -DCMAKE_BUILD_TYPE=Debug
 
 cd ..
@@ -72,9 +72,9 @@ cd ..
 done
 #
 LIB_PATH=${BUILD_DIR}webrtc
-rm -rf $LIB_PATH || true
-mkdir -p $LIB_PATH
-lipo -create $LIBS -output "$LIB_PATH/libmac_framework_objc_static.a" || exit 1
+rm -rf "$LIB_PATH" || true
+mkdir -p "$LIB_PATH"
+lipo -create "${LIBS[@]}" -output "$LIB_PATH/libmac_framework_objc_static.a" || exit 1
 
 
 #popd

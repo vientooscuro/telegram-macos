@@ -21,8 +21,8 @@ PKG_CONFIG="$SOURCE_DIR/pkg-config"
 
 
 
-rm -rf $BUILD_DIR || true
-mkdir -p $BUILD_DIR || true
+rm -rf "$BUILD_DIR" || true
+mkdir -p "$BUILD_DIR" || true
 
 
 LIBOPUS_PATH="${BUILD_DIR}../../libopus/build/libopus"
@@ -90,12 +90,12 @@ then
 		echo "PATH=$PATH"
 		echo "pkg-config=$(which pkg-config)"
 	fi
-	if [ ! `which "$GAS_PREPROCESSOR_PATH"` ]; then
+	if [ ! -x "$GAS_PREPROCESSOR_PATH" ]; then
 		echo '$GAS_PREPROCESSOR_PATH not found.'
 		exit 1
 	fi
 
-	if [ ! -r $SOURCE ]; then
+	if [ ! -r "$SOURCE" ]; then
 		echo "FFmpeg source not found at $SOURCE"
 		exit 1
 	fi
@@ -105,6 +105,14 @@ then
 		echo "building $ARCH..."
 		mkdir -p "$SCRATCH/$ARCH"
 		pushd "$SCRATCH/$ARCH"
+		ln -sf "$GAS_PREPROCESSOR_PATH" gas-preprocessor.pl
+		ln -sf "$PKG_CONFIG" telegram-pkg-config
+		if [ ! -e src ] && [ ! -L src ]; then
+			ln -s "$SOURCE" src
+		elif [ "$(readlink src)" != "$SOURCE" ]; then
+			echo "Unexpected FFmpeg source link in $PWD/src" >&2
+			exit 1
+		fi
 
 		
 
@@ -127,9 +135,9 @@ then
 
 		if [ "$ARCH" = "arm64" ]
 		then
-		    AS="$GAS_PREPROCESSOR_PATH -arch aarch64 -- $CC"
+		    AS="./gas-preprocessor.pl -arch aarch64 -- $CC"
 		else
-		    AS="$GAS_PREPROCESSOR_PATH -- $CC"
+		    AS="./gas-preprocessor.pl -- $CC"
 		fi
 
 		CXXFLAGS="$CFLAGS"
@@ -146,7 +154,7 @@ then
 			echo "1" >/dev/null
 		else
 			mkdir -p "$THIN/$ARCH"
-			TMPDIR=${TMPDIR/%\/} "$SOURCE/configure" \
+			TMPDIR=${TMPDIR/%\/} ./src/configure \
 			    --target-os=darwin \
 			    --arch=$ARCH \
 			    --cc="$CC" \
@@ -154,9 +162,9 @@ then
 			    $CONFIGURE_FLAGS \
 			    --extra-cflags="$CFLAGS" \
 			    --extra-ldflags="$LDFLAGS" \
-			    --prefix="$THIN/$ARCH" \
-			    --pkg-config="$PKG_CONFIG" \
-                --pkg-config-flags="--libopus_path $LIBOPUS_PATH --libvpx_path $LIBVPX_PATH --libdav1d_path $LIBDAV1D_PATH" \
+			    --prefix="../../thin/$ARCH" \
+			    --pkg-config=./telegram-pkg-config \
+                --pkg-config-flags="--libopus_path ../../../../libopus/build/libopus --libvpx_path ../../../../libvpx/build/libvpx --libdav1d_path ../../../../dav1d/build/dav1d" \
 			|| exit 1
 			echo "$CONFIGURE_FLAGS" > "$CONFIGURED_MARKER"
 		fi
@@ -173,9 +181,10 @@ mkdir -p "$FAT"/lib
 set - $ARCHS
 for LIB in "$THIN/$1/lib/"*.a
 do
-    LIB_NAME="$(basename $LIB)"
+    LIB_NAME="$(basename "$LIB")"
     echo "LIPO_INPUT command find \"$THIN\" -name \"$LIB_NAME\""
-    LIPO_INPUT=`find "$THIN" -name "$LIB_NAME"`
-    lipo -create $LIPO_INPUT -output "$FAT/lib/$LIB_NAME" || exit 1
+    LIPO_INPUT=()
+    while IFS= read -r -d '' path; do LIPO_INPUT+=("$path"); done < <(find "$THIN" -name "$LIB_NAME" -print0)
+    lipo -create "${LIPO_INPUT[@]}" -output "$FAT/lib/$LIB_NAME" || exit 1
 done
 cp -rf "$THIN/$1/include" "$FAT"
