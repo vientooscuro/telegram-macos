@@ -148,7 +148,8 @@ public final class ApiEnvironment {
     }
 
     public static var releaseDirectProfile: String? {
-        guard Configuration.value(for: .source) == "STABLE", case let .pinned(profile) = profileBootstrapStatus else { return nil }
+        guard case let .pinned(profile) = profileBootstrapStatus,
+              Configuration.value(for: .source) == "STABLE" || (Configuration.value(for: .source) == "DEBUG" && profile == "local-prod") else { return nil }
         return profile
     }
 

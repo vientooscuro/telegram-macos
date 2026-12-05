@@ -4891,7 +4891,7 @@
 			outputPaths = ();
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "if [ \"$CONFIGURATION\" = Release ] && { [ \"$SOURCE\" != STABLE ] || [ \"$TELEGRAM_RELEASE_PROFILE\" != local-prod ]; }; then\n    echo \"error: Telegram Release requires STABLE and the local-prod profile\" >&2\n    exit 1\nfi\n";
+			shellScript = "if [ \"$CONFIGURATION\" = Release ] && { [ \"$SOURCE\" != STABLE ] || [ \"$TELEGRAM_RELEASE_PROFILE\" != local-prod ]; }; then\n    echo \"error: Telegram Release requires STABLE and the local-prod profile\" >&2\n    exit 1\nfi\nif [ \"$CONFIGURATION\" = Debug ] && { [ \"$SOURCE\" != DEBUG ] || [ \"$TELEGRAM_BOOTSTRAP_PROFILE\" != local-prod ]; }; then\n    echo \"error: Telegram Debug requires DEBUG and the local-prod profile\" >&2\n    exit 1\nfi\n";
 		};
 		CE4D72C9B2A34D84A52D6A02 /* Check TelegramApi Sources */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -5778,6 +5778,7 @@
 				PROVISIONING_PROFILE_REQUIRED = YES;
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				PROVISIONING_PROFILE_SUPPORTED = YES;
+				TELEGRAM_BOOTSTRAP_PROFILE = "local-prod";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_COMPILATION_MODE = singlefile;
 				SWIFT_ENFORCE_EXCLUSIVE_ACCESS = off;
