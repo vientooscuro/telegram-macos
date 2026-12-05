@@ -3819,6 +3819,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = D098C7221D7E175A007784E4 /* Build configuration list for PBXNativeTarget "Telegram" */;
 			buildPhases = (
+				B4F1372E62A04E82971AC103 /* Check Release Profile */,
 				CE4D72C9B2A34D84A52D6A02 /* Check TelegramApi Sources */,
 				C21D16A00100000000000005 /* Build On-Device Speech */,
 				161B8B778DC5A90FA234F9E6 /* Check Wallet Engine Bindings */,
@@ -4880,6 +4881,18 @@
 			shellPath = /bin/sh;
 			shellScript = "/usr/bin/env python3 \"$SRCROOT/scripts/prepare-telegram-api.py\" --check\n";
 		};
+		B4F1372E62A04E82971AC103 /* Check Release Profile */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ();
+			name = "Check Release Profile";
+			outputPaths = ();
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "if [ \"$CONFIGURATION\" = Release ] && { [ \"$SOURCE\" != STABLE ] || [ \"$TELEGRAM_RELEASE_PROFILE\" != local-prod ]; }; then\n    echo \"error: Telegram Release requires STABLE and the local-prod profile\" >&2\n    exit 1\nfi\n";
+		};
 		CE4D72C9B2A34D84A52D6A02 /* Check TelegramApi Sources */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
@@ -5516,6 +5529,7 @@
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				PROVISIONING_PROFILE_SUPPORTED = YES;
 				STRINGS_FILE_OUTPUT_ENCODING = binary;
+				TELEGRAM_RELEASE_PROFILE = "local-prod";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = PRODUCTION;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_ENFORCE_EXCLUSIVE_ACCESS = off;
