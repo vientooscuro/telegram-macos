@@ -72,6 +72,9 @@ struct ArchiveAutomaticRestoreState {
         manual = true
         needsScan = false
     }
+    mutating func screenObservesRun() {
+        manualTakeover()
+    }
     mutating func finished() {
         manual = false
         rescanAfterResume = false
