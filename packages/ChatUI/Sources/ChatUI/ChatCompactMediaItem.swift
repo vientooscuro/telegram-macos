@@ -19,6 +19,7 @@ import TGUIKit
 final class ChatCompactMediaItem: HostedRowItem, ChatCompactMediaHostedRow, ChatCompactMediaChromeRow, ChatReactionsRow, ChatCompactListRow {
     let chatInteraction: ChatInteraction
     let entry: ChatHistoryEntry
+    private let copyProtectionBypass: Bool
     let presentation: TelegramPresentationTheme
     let isIncoming: Bool
     let itemType: ChatItemType
@@ -180,7 +181,7 @@ final class ChatCompactMediaItem: HostedRowItem, ChatCompactMediaHostedRow, Chat
         } else {
             entries = [entry]
         }
-        guard case let .MessageEntry(parent, _, read, render, type, _, _) = entries[0] else { return nil }
+        guard case let .MessageEntry(parent, _, read, render, type, _, data) = entries[0] else { return nil }
         guard !ChatCompactChrome.hasTopicLink(parent, renderType: render, itemType: type, interaction: interaction) else { return nil }
         var messages: [Message] = []
         for entry in entries {
@@ -199,7 +200,7 @@ final class ChatCompactMediaItem: HostedRowItem, ChatCompactMediaHostedRow, Chat
         } ?? entry
         return prepare {
             ChatCompactMediaItem(size, entry: entry, interaction: interaction, presentation: presentation, messages: messages,
-                                 captionMessage: captions.first, captionEntry: captionEntry, read: read, type: type, first: entries[0])
+                                 captionMessage: captions.first, captionEntry: captionEntry, read: read, type: type, first: entries[0], copyProtectionBypass: data.copyProtectionBypass)
         }
     }
 
@@ -270,7 +271,8 @@ final class ChatCompactMediaItem: HostedRowItem, ChatCompactMediaHostedRow, Chat
     }
 
     private init?(_ size: CGSize, entry: ChatHistoryEntry, interaction: ChatInteraction, presentation: TelegramPresentationTheme,
-                  messages: [Message], captionMessage: Message?, captionEntry: ChatHistoryEntry, read: Bool, type: ChatItemType, first: ChatHistoryEntry) {
+                  messages: [Message], captionMessage: Message?, captionEntry: ChatHistoryEntry, read: Bool, type: ChatItemType, first: ChatHistoryEntry, copyProtectionBypass: Bool) {
+        self.copyProtectionBypass = copyProtectionBypass
         let parent = messages[0]
         let media = Self.visualMedia(parent) ?? parent.media[0]
         let context = interaction.interactionContext
@@ -682,7 +684,7 @@ final class ChatCompactMediaItem: HostedRowItem, ChatCompactMediaHostedRow, Chat
         parameters.feedInteraction = chatInteraction
         parameters.chatLocationInput = chatInteraction.chatLocationInput
         parameters.chatMode = chatInteraction.mode
-        parameters.isProtected = message.containsSecretMedia || message.isCopyProtected(cachedData: chatInteraction.presentation.cachedData)
+        parameters.isProtected = message.containsSecretMedia || (!copyProtectionBypass && message.isCopyProtected(cachedData: chatInteraction.presentation.cachedData))
         if hasBubble {
             parameters.bubbleCorners = { [neighbors, isIncoming] in
                 messageBubbleCorners(incoming: isIncoming, neighbors: neighbors, inset: ChatCompactMediaGeometry.cornerInset)

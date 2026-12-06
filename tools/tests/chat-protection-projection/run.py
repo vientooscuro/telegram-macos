@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory() as directory:
     let containsSecretMedia: Bool
     let serverProtected: Bool
     let bypass: Bool
-    func isCopyProtected(cachedData: Int?) -> Bool { serverProtected && !bypass }
+    func isCopyProtected(cachedData: Int?) -> Bool { serverProtected }
 }
 struct FakePresentation { let cachedData: Int? = nil }
 struct FakeInteraction { let presentation = FakePresentation() }
@@ -25,6 +25,7 @@ final class FakeParameters { var isProtected = false }
 func mediaProtection(_ message: FakeMessage) -> Bool {
     let parameters = FakeParameters()
     let chatInteraction = FakeInteraction()
+    let copyProtectionBypass = message.bypass
     """ + media_condition + """
     return parameters.isProtected
 }
