@@ -888,6 +888,9 @@ enum L {
     }
 
     enum notificationSettings {
+        static var accountsBadgeFooter: String { Localization.translate(key: "NotificationSettings.Accounts.BadgeFooter", hash: 0x21a6b762292ff2d2) }
+        static var accountsBadgeHeader: String { Localization.translate(key: "NotificationSettings.Accounts.BadgeHeader", hash: 0x131922b95fc4f2bf) }
+        static var accountsNotifyFooter: String { Localization.translate(key: "NotificationSettings.Accounts.NotifyFooter", hash: 0x17725ecfe412e56a) }
         static var allAccounts: String { Localization.translate(key: "NotificationSettings.AllAccounts", hash: 0xb89415da94955bf9) }
         static var badgeDesc: String { Localization.translate(key: "NotificationSettings.BadgeDesc", hash: 0x97fa190f5ee0dd22) }
         static var badgeEnabled: String { Localization.translate(key: "NotificationSettings.BadgeEnabled", hash: 0x34f76c0c92734e09) }
@@ -941,8 +944,6 @@ enum L {
         static var resetAllInfo: String { Localization.translate(key: "NotificationSettings.ResetAllInfo", hash: 0x4b78fbb4efe53a7f) }
         static var sendMessageEffect: String { Localization.translate(key: "NotificationSettings.SendMessageEffect", hash: 0x519e6b64277e289a) }
         static var showNotificationsFrom: String { Localization.translate(key: "NotificationSettings.ShowNotificationsFrom", hash: 0xa0bf4520313f9828) }
-        static var showNotificationsFromOff: String { Localization.translate(key: "NotificationSettings.ShowNotificationsFrom.Off", hash: 0x80fc87ca3f2e3687) }
-        static var showNotificationsFromOn: String { Localization.translate(key: "NotificationSettings.ShowNotificationsFrom.On", hash: 0x89f1457ee4e2d9e4) }
         static var snoof: String { Localization.translate(key: "NotificationSettings.Snoof", hash: 0xfb527dcddb9ccc45) }
         static var snoofHeader: String { Localization.translate(key: "NotificationSettings.SnoofHeader", hash: 0x3007f75d0ec099ec) }
         static var snoofOff: String { Localization.translate(key: "NotificationSettings.Snoof.Off", hash: 0xc9ec39993bf73ab5) }

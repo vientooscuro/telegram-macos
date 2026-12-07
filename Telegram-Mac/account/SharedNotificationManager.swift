@@ -399,7 +399,7 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
                 self.archivePrivacyDisposables.set(nil, forKey: id)
             }
             for account in accounts.accounts {
-                self.startNotifyListener(with: account.1, primary: account.0 == accounts.primary?.id)
+                self.startNotifyListener(with: account.1)
                 self.archivePrivacyDisposables.set((archiveProtectedPeerIds(account: account.1, session: self.archiveLock) |> deliverOnMainQueue).start(next: { peers in
                     UNUserNotifications.current?.clearNotifies(peerIds: peers, accountId: account.0)
                 }), forKey: account.0)
@@ -690,7 +690,7 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
         }
     }
     
-    func startNotifyListener(with account: Account, primary: Bool) {
+    func startNotifyListener(with account: Account) {
         let screenLocked = self.screenLocked
         var alreadyNotified:Set<String> = Set()
         var alreadyNotifiedOrder:[String] = []
@@ -878,7 +878,7 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
                 }
             } |> deliverOnMainQueue).start(next: { sources, images, inAppSettings, screenIsLocked, accountPeer, presentations, soundPaths in
                 
-                if !primary, !inAppSettings.notifyAllAccounts {
+                if !inAppSettings.notifies(accountPeerId: account.peerId) {
                     return
                 }
 
@@ -1105,7 +1105,7 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
                 }
             }), forKey: account.id)
         
-        startStoryNotifyListener(with: account, primary: primary)
+        startStoryNotifyListener(with: account)
     }
     
     private func deliver(_ notification: NSUserNotification) {
@@ -1168,7 +1168,7 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
         let sound: PeerMessageSound
     }
     
-    private func startStoryNotifyListener(with account: Account, primary: Bool) {
+    private func startStoryNotifyListener(with account: Account) {
         let engine = TelegramEngine(account: account)
         let screenLocked = self.screenLocked
         let accountManager = self.accountManager
@@ -1282,7 +1282,7 @@ final class SharedNotificationManager : NSObject, NSUserNotificationCenterDelega
             guard let self else {
                 return
             }
-            if !primary, !inAppSettings.notifyAllAccounts {
+            if !inAppSettings.notifies(accountPeerId: account.peerId) {
                 return
             }
             if !self.shouldPresent(accountId: account.id, wasScheduled: false) {

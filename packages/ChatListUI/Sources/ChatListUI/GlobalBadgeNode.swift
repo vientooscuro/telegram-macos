@@ -88,10 +88,16 @@ public class GlobalBadgeNode: Node {
             }
         }
         
+        let badgeAccounts: Signal<[AccountWithInfo], NoError> = combineLatest(sharedContext.activeAccountsWithInfo, appNotificationSettings(accountManager: sharedContext.accountManager))
+            |> map { accounts, inAppSettings in
+                accounts.accounts.filter { $0.account.id != account.id && inAppSettings.countsInBadge(accountPeerId: $0.account.peerId) }
+            }
+            |> distinctUntilChanged
+
         let signal: Signal<[(Int32, RenderedTotalUnreadCountType)], NoError>
         if collectAllAccounts {
-            signal = sharedContext.activeAccountsWithInfo |> mapToSignal { primaryId, accounts in
-                return combineLatest(accounts.filter { $0.account.id != account.id }.map { renderedTotalUnreadCount(accountManager: sharedContext.accountManager, postbox: $0.account.postbox) })
+            signal = badgeAccounts |> mapToSignal { accounts in
+                combineLatest(accounts.map { renderedTotalUnreadCount(accountManager: sharedContext.accountManager, postbox: $0.account.postbox) })
             }
         } else {
             signal = renderedTotalUnreadCount(accountManager: sharedContext.accountManager, postbox: account.postbox) |> map { [$0] }
@@ -99,8 +105,7 @@ public class GlobalBadgeNode: Node {
         
         let excludedCounts: Signal<[ExcludedUnreadCount], NoError>
         if collectAllAccounts {
-            excludedCounts = sharedContext.activeAccountsWithInfo |> mapToSignal { _, accounts -> Signal<[ExcludedUnreadCount], NoError> in
-                let others = accounts.filter { $0.account.id != account.id }
+            excludedCounts = badgeAccounts |> mapToSignal { others -> Signal<[ExcludedUnreadCount], NoError> in
                 if others.isEmpty {
                     return .single([])
                 }
@@ -115,7 +120,7 @@ public class GlobalBadgeNode: Node {
         let baseSignal: Signal<Result, NoError> = combineLatest(signal, appNotificationSettings(accountManager: sharedContext.accountManager), excludedCounts) |> map { (counts, inAppSettings, excludedCounts) in
             let excludedValue = excludedUnreadValue(excludedCounts, inAppSettings: inAppSettings)
             var dockText: String?
-            let totalValue = !inAppSettings.badgeEnabled ? 0 : (collectAllAccounts && !inAppSettings.notifyAllAccounts ? 0 : max(0, counts.reduce(0, { $0 + $1.0 }) - excludedValue))
+            let totalValue = !inAppSettings.badgeEnabled ? 0 : max(0, counts.reduce(0, { $0 + $1.0 }) - excludedValue)
             if totalValue > 0 {
                 dockText = "\(max(0, totalValue))"
             }

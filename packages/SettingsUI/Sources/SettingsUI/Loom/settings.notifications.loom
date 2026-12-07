@@ -60,8 +60,22 @@ SettingsScreen {
         }
         if prefs.accounts {
             Header(text: l10n("NotificationSettings.ShowNotificationsFrom"))
-            Card { SwitchRow(title: l10n("NotificationSettings.AllAccounts"), on: prefs.allAccounts, id: "allAccounts").onTap { notifications.toggle("allAccounts") } }
-            Footer(text: prefs.allAccounts ? l10n("NotificationSettings.ShowNotificationsFrom.On") : l10n("NotificationSettings.ShowNotificationsFrom.Off"))
+            Card {
+                for account, index in prefs.accountList key account.id {
+                    if index > 0 { RowSeparator() }
+                    SwitchRow(title: account.title, on: account.notify, id: "notify." + account.id).onTap { notifications.toggleAccount("notify", account.id) }
+                }
+            }.id("allAccounts")
+            Footer(text: l10n("NotificationSettings.Accounts.NotifyFooter"))
+            SectionGap()
+            Header(text: l10n("NotificationSettings.Accounts.BadgeHeader"))
+            Card {
+                for account, index in prefs.accountList key account.id {
+                    if index > 0 { RowSeparator() }
+                    SwitchRow(title: account.title, on: account.badge, id: "badge." + account.id).onTap { notifications.toggleAccount("badge", account.id) }
+                }
+            }
+            Footer(text: l10n("NotificationSettings.Accounts.BadgeFooter"))
             SectionGap()
         }
         Header(text: l10n("NotificationSettings.MessageNotifications"))

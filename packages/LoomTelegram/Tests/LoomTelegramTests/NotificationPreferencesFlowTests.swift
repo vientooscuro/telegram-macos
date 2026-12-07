@@ -31,9 +31,23 @@ final class NotificationPreferencesFlowTests: XCTestCase {
         _ = runtime.flush()
     }
 
-    private func preferences(denied: Bool = false, accounts: Bool = false, badge: Bool = true, session: Bool = true, privateExceptions: Int = 0, storiesMute: String = "default", reactions: Bool = true, inFocus: Bool = true, allAccounts: Bool = true) -> Value {
-        .record([
-            "loaded": .bool(true), "denied": .bool(denied), "accounts": .bool(accounts), "allAccounts": .bool(allAccounts),
+    private func switchOn(_ runtime: LoomRuntime, _ id: String) throws -> Bool {
+        let row = try XCTUnwrap(element(runtime, id), id)
+        var value: Bool?
+        func visit(_ e: Element) { if e.kind == .toggle { value = e.style.value != 0 }; e.children.forEach(visit) }
+        visit(row)
+        return try XCTUnwrap(value, id)
+    }
+
+    private func preferences(denied: Bool = false, accounts: Bool = false, badge: Bool = true, session: Bool = true, privateExceptions: Int = 0, storiesMute: String = "default", reactions: Bool = true, inFocus: Bool = true) -> Value {
+        let accountList: [Value] = accounts ? [
+            .record(["id": .string("11"), "title": .string("Alice"), "notify": .bool(true), "badge": .bool(false)]),
+            .record(["id": .string("22"), "title": .string("Bob"), "notify": .bool(false), "badge": .bool(true)]),
+        ] : [
+            .record(["id": .string("11"), "title": .string("Alice"), "notify": .bool(true), "badge": .bool(true)]),
+        ]
+        return .record([
+            "loaded": .bool(true), "denied": .bool(denied), "accounts": .bool(accounts), "accountList": .list(accountList),
             "enabled": .bool(true), "previews": .bool(true), "tone": .string("Note"), "attention": .bool(false), "inFocus": .bool(inFocus),
             "inAppSounds": .bool(true), "badge": .bool(badge), "groups": .bool(false), "channels": .bool(true), "countMessages": .bool(true),
             "contactsJoined": .bool(true), "session": .bool(session), "secretChats": .bool(true), "calls": .bool(false),
@@ -55,6 +69,7 @@ final class NotificationPreferencesFlowTests: XCTestCase {
             return {}
         }
         libraries.implementAction("notifications.toggle") { args, _ in calls("toggle:" + args[0].text) }
+        libraries.implementAction("notifications.toggleAccount") { args, _ in calls("account:" + args[0].text + ":" + args[1].text) }
         libraries.implementAction("notifications.tone") { _, _ in calls("tone") }
         libraries.implementAction("notifications.openCategory") { args, _ in calls("category:" + args[0].text) }
         libraries.implementAction("notifications.openReactions") { _, _ in calls("reactions") }
@@ -80,8 +95,8 @@ final class NotificationPreferencesFlowTests: XCTestCase {
             "NotificationSettings.Stories": "Stories",
             "NotificationSettings.Snoof.On": "snoof on",
             "NotificationSettings.Snoof.Off": "snoof off",
-            "NotificationSettings.ShowNotificationsFrom.On": "all on",
-            "NotificationSettings.ShowNotificationsFrom.Off": "all off",
+            "NotificationSettings.Accounts.NotifyFooter": "notify footer",
+            "NotificationSettings.Accounts.BadgeFooter": "badge footer",
             "NotificationSettings.Confirm.Reset": "Reset notifications",
             "Chat.Confirm.ActionUndonable": "This action can't be undone",
         ])
@@ -106,27 +121,54 @@ final class NotificationPreferencesFlowTests: XCTestCase {
         XCTAssertEqual(all.filter { $0 == "Off" }.count, 2, "group chats and reactions")
         XCTAssertNil(element(runtime, "turnOn"))
         XCTAssertNil(element(runtime, "allAccounts"))
+        XCTAssertNil(element(runtime, "notify.11"))
         XCTAssertNotNil(element(runtime, "secretChats"))
         XCTAssertTrue(all.contains("snoof on"))
 
-        push(preferences(denied: true, accounts: true, session: false, storiesMute: "muted", inFocus: false, allAccounts: false))
+        push(preferences(denied: true, accounts: true, session: false, storiesMute: "muted", inFocus: false))
         XCTAssertNotNil(element(runtime, "turnOn"))
         XCTAssertNotNil(element(runtime, "allAccounts"))
         XCTAssertNil(element(runtime, "secretChats"))
         XCTAssertFalse(texts(runtime).contains("Top 5"))
         XCTAssertFalse(texts(runtime).contains("3 exceptions"))
         XCTAssertTrue(texts(runtime).contains("snoof off"))
-        XCTAssertTrue(texts(runtime).contains("all off"))
+        XCTAssertTrue(texts(runtime).contains("notify footer"))
+        XCTAssertTrue(texts(runtime).contains("badge footer"))
+    }
+
+    func testEveryAccountHasItsOwnNotificationAndBadgeSwitch() throws {
+        var calls: [String] = []
+        let (runtime, push) = try make { calls.append($0) }
+        push(preferences(accounts: true))
+        XCTAssertTrue(try switchOn(runtime, "notify.11"))
+        XCTAssertFalse(try switchOn(runtime, "notify.22"))
+        XCTAssertFalse(try switchOn(runtime, "badge.11"))
+        XCTAssertTrue(try switchOn(runtime, "badge.22"))
+        XCTAssertEqual(texts(runtime).filter { $0 == "Alice" }.count, 2)
+        for id in ["notify.11", "notify.22", "badge.11", "badge.22"] {
+            try tap(runtime, id)
+        }
+        XCTAssertEqual(calls, ["account:notify:11", "account:notify:22", "account:badge:11", "account:badge:22"])
+    }
+
+    func testSettingsSearchForAccountsRevealsTheNotificationList() throws {
+        var calls: [String] = []
+        let (runtime, push) = try make(focus: "allAccounts") { calls.append($0) }
+        push(preferences(accounts: true))
+        XCTAssertTrue(runtime.handle("appear"))
+        _ = runtime.flush()
+        XCTAssertEqual(calls, ["reveal:allAccounts"])
+        XCTAssertNotNil(element(runtime, "allAccounts"))
     }
 
     func testRowsRunTheirActions() throws {
         var calls: [String] = []
         let (runtime, push) = try make { calls.append($0) }
         push(preferences(denied: true, accounts: true))
-        for id in ["allAccounts", "enabled", "messagePreviews", "bounce", "snoof", "secretChats", "calls", "messageEffect", "badgeEnabled", "includeGroups", "includeChannels", "unreadCountCategory", "joinedNotifications"] {
+        for id in ["enabled", "messagePreviews", "bounce", "snoof", "secretChats", "calls", "messageEffect", "badgeEnabled", "includeGroups", "includeChannels", "unreadCountCategory", "joinedNotifications"] {
             try tap(runtime, id)
         }
-        XCTAssertEqual(calls, ["toggle:allAccounts", "toggle:enabled", "toggle:previews", "toggle:attention", "toggle:inFocus", "toggle:secretChats", "toggle:calls", "toggle:inAppSounds", "toggle:badge", "toggle:groups", "toggle:channels", "toggle:countMessages", "toggle:contactsJoined"])
+        XCTAssertEqual(calls, ["toggle:enabled", "toggle:previews", "toggle:attention", "toggle:inFocus", "toggle:secretChats", "toggle:calls", "toggle:inAppSounds", "toggle:badge", "toggle:groups", "toggle:channels", "toggle:countMessages", "toggle:contactsJoined"])
         calls = []
         for id in ["privateChats", "groupChats", "channels", "stories", "reactions", "tone", "turnOn"] {
             try tap(runtime, id)

@@ -11,6 +11,11 @@ import LoomCore
 import LoomTelegram
 import SystemPermissions
 
+private struct AccountRow: Equatable {
+    let peerId: PeerId
+    let title: String
+}
+
 enum NotificationsLoomLibrary {
     private final class Holder {
         let context: any AccountContextProtocol
@@ -69,6 +74,10 @@ enum NotificationsLoomLibrary {
         libraries.implementAction("notifications.toggle") { args, _ in
             guard let key = args.first?.text else { return }
             holder.store.toggle(key)
+        }
+        libraries.implementAction("notifications.toggleAccount") { args, _ in
+            guard args.count == 2, let id = Int64(args[1].text) else { return }
+            holder.store.toggleAccount(kind: args[0].text, id: id)
         }
         libraries.implementAction("notifications.tone") { _, _ in
             LoomScreens.open("settings.notificationsound", context: context, presentation: .push)
@@ -175,7 +184,7 @@ private final class NotificationPreferencesStore {
 
     var preferences: Signal<Value, NoError> {
         let accountManager = context.sharedContext.accountManager
-        let accounts = context.sharedContext.activeAccountsWithInfo |> map { $0.accounts.count > 1 } |> distinctUntilChanged
+        let accounts = context.sharedContext.activeAccountsWithInfo |> map { $0.accounts.map { AccountRow(peerId: $0.account.peerId, title: $0.peer.displayTitle) } } |> distinctUntilChanged
         let denied = (AppActions.perform(.notificationAuthorizationStatus, context) ?? .single(.authorized)) |> map { $0 == .denied } |> distinctUntilChanged
         let base = combineLatest(queue: .mainQueue(), appNotificationSettings(accountManager: accountManager), globalNotificationSettings(postbox: context.account.postbox), exceptions.exceptions, accounts, denied, context.engine.peers.notificationSoundList())
         return combineLatest(queue: .mainQueue(), base, session.get(), inAppSounds.get()) |> map { base, session, inAppSounds -> Value in
@@ -196,8 +205,15 @@ private final class NotificationPreferencesStore {
             return .record([
                 "loaded": .bool(true),
                 "denied": .bool(denied),
-                "accounts": .bool(accounts),
-                "allAccounts": .bool(settings.notifyAllAccounts),
+                "accounts": .bool(accounts.count > 1),
+                "accountList": .list(accounts.map { account in
+                    .record([
+                        "id": .string("\(account.peerId.toInt64())"),
+                        "title": .string(account.title),
+                        "notify": .bool(settings.notifies(accountPeerId: account.peerId)),
+                        "badge": .bool(settings.countsInBadge(accountPeerId: account.peerId)),
+                    ])
+                }),
                 "enabled": .bool(settings.enabled),
                 "previews": .bool(settings.displayPreviews),
                 "tone": .string(localizedPeerNotificationSoundString(sound: settings.tone, list: soundList?.sounds)),
@@ -223,6 +239,17 @@ private final class NotificationPreferencesStore {
         }
     }
 
+    func toggleAccount(kind: String, id: Int64) {
+        let peerId = PeerId(id)
+        _ = updateInAppNotificationSettingsInteractively(accountManager: context.sharedContext.accountManager) { settings in
+            switch kind {
+            case "notify": settings.togglingNotifications(accountPeerId: peerId)
+            case "badge": settings.togglingBadge(accountPeerId: peerId)
+            default: settings
+            }
+        }.start()
+    }
+
     func toggle(_ key: String) {
         let accountManager = context.sharedContext.accountManager
         func update(_ f: @escaping (InAppNotificationSettings) -> InAppNotificationSettings) {
@@ -240,8 +267,6 @@ private final class NotificationPreferencesStore {
             }
         }
         switch key {
-        case "allAccounts":
-            update { $0.withUpdatedNotifyAllAccounts(!$0.notifyAllAccounts) }
         case "enabled":
             update { $0.withUpdatedEnables(!$0.enabled) }
         case "previews":
