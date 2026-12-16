@@ -1274,7 +1274,13 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
 
         var lastEventTimestamp: Double = 0.0
         self.networkSpeedEventsDisposable = (self.context.account.network.networkSpeedLimitedEvents
-        |> deliverOnMainQueue).start(next: { event in
+        |> deliverOnMainQueue).start(next: { [weak self] event in
+            guard let self, self.isLoaded(), self.navigationController?.controller === self,
+                  self.genericView.window === context.window, context.window.isKeyWindow,
+                  !context.isPremium, !context.premiumIsBlocked else { return }
+            if case let .download(.message(id)) = event, !self.visibleMessageIdsForReading([id]).contains(id) {
+                return
+            }
 
             let timestamp = CFAbsoluteTimeGetCurrent()
             if lastEventTimestamp + 10.0 < timestamp {
@@ -1296,6 +1302,7 @@ open class ChatController<Context: AccountContextProtocol>: TelegramGenericViewC
                 text = L.chat.uploadLimitText(Int(speedIncreaseFactor))
             }
             
+            context.account.network.markNetworkSpeedLimitDisplayed()
             showModalText(for: context.window, text: text, title: title, callback: { _ in
                 prem(with: PremiumBoardingController(context: context, source: .upload_limit, openFeatures: true), for: context.window)
             })

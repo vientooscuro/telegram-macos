@@ -46,17 +46,12 @@ func chatListFilterBadgeCounts(engine: TelegramEngine, filters: [ChatListFilter]
             return chatListFilterBadgePeerIds(peerIds, secretChatsByUserId: secretChatsByUserId)
         }
 
-        var unreadCountItems: [EngineRawUnreadMessageCountsItem] = []
-        unreadCountItems.append(.totalInGroup(.root))
+        var unreadCountItems: [EngineRawUnreadMessageCountsItem] = [.totalInGroup(.root)]
         var additionalPeerIds = Set<EnginePeer.Id>()
-        var additionalGroupIds = Set<EnginePeerGroupId>()
         for case let .filter(_, _, _, data) in filters {
             additionalPeerIds.formUnion(expand(data.includePeers.peers))
             additionalPeerIds.formUnion(expand(data.includePeers.pinnedPeers))
             additionalPeerIds.formUnion(expand(data.excludePeers))
-            if !data.excludeArchived {
-                additionalGroupIds.insert(Namespaces.PeerGroup.archive)
-            }
         }
         additionalPeerIds.formUnion(userIdBySecretChatId.values)
         if !additionalPeerIds.isEmpty {
@@ -64,10 +59,6 @@ func chatListFilterBadgeCounts(engine: TelegramEngine, filters: [ChatListFilter]
                 unreadCountItems.append(.peer(id: peerId, handleThreads: true))
             }
         }
-        for groupId in additionalGroupIds {
-            unreadCountItems.append(.totalInGroup(groupId))
-        }
-
         let globalNotificationsKey: EngineRawPostboxViewKey = .preferences(keys: Set([PreferencesKeys.globalNotifications]))
         let unreadKey: EngineRawPostboxViewKey = .unreadCounts(items: unreadCountItems)
         let associatedPeerIdsKey: EngineRawPostboxViewKey = .associatedPeerIds(peerIds: secretChats.userIds)
@@ -101,13 +92,13 @@ func chatListFilterBadgeCounts(engine: TelegramEngine, filters: [ChatListFilter]
 
             var unreadChats: [EnginePeer.Id: ChatListFilterBadgeChat] = [:]
 
-            var totalStates: [EnginePeerGroupId: EngineChatListTotalUnreadState] = [:]
+            var rootState: EngineChatListTotalUnreadState?
             for entry in unreadCounts.entries {
                 switch entry {
-                case let .total(_, state):
-                    totalStates[.root] = state
-                case let .totalInGroup(groupId, state):
-                    totalStates[groupId] = state
+                case let .total(_, state), let .totalInGroup(.root, state):
+                    rootState = state
+                case .totalInGroup:
+                    break
                 case let .peer(peerId, state):
                     if let state = state, state.isUnread {
                         if let peerView = view.views[.basicPeer(peerId)] as? EngineRawBasicPeerView, let peer = peerView.peer {
@@ -143,7 +134,7 @@ func chatListFilterBadgeCounts(engine: TelegramEngine, filters: [ChatListFilter]
                 if case let .filter(_, _, _, data) = filter {
                     let tags = chatListFilterBadgeCategoryTags(data.categories)
 
-                    if let totalState = totalStates[.root] {
+                    if let totalState = rootState {
                         for tag in tags {
                             if data.excludeMuted {
                                 if let value = totalState.filteredCounters[tag] {
@@ -159,29 +150,6 @@ func chatListFilterBadgeCounts(engine: TelegramEngine, filters: [ChatListFilter]
                                 if let value = totalState.filteredCounters[tag] {
                                     if value.chatCount != 0 {
                                         unmutedUnreadCount += Int(value.chatCount)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if !data.excludeArchived {
-                        if let totalState = totalStates[Namespaces.PeerGroup.archive] {
-                            for tag in tags {
-                                if data.excludeMuted {
-                                    if let value = totalState.filteredCounters[tag] {
-                                        if value.chatCount != 0 {
-                                            count += Int(value.chatCount)
-                                            unmutedUnreadCount += Int(value.chatCount)
-                                        }
-                                    }
-                                } else {
-                                    if let value = totalState.absoluteCounters[tag] {
-                                        count += Int(value.chatCount)
-                                    }
-                                    if let value = totalState.filteredCounters[tag] {
-                                        if value.chatCount != 0 {
-                                            unmutedUnreadCount += Int(value.chatCount)
-                                        }
                                     }
                                 }
                             }
@@ -276,17 +244,10 @@ func chatListFilterBadgeCorrection(data: ChatListFilterData, unreadChats: [Engin
     var count = 0
     var unmuted = 0
     for peerId in chatListFilterBadgePeerIds(data.includePeers.peers + data.includePeers.pinnedPeers + data.excludePeers, secretChatsByUserId: secretChatsByUserId) {
-        guard let chat = unreadChats[peerId] else {
+        guard let chat = unreadChats[peerId], chat.groupId != Namespaces.PeerGroup.archive else {
             continue
         }
-        let isGroupListed: Bool
-        switch chat.groupId {
-        case .root:
-            isGroupListed = true
-        case .group:
-            isGroupListed = chat.groupId == Namespaces.PeerGroup.archive && !data.excludeArchived
-        }
-        let isInCategories = isGroupListed && tags.contains(chat.tag)
+        let isInCategories = chat.groupId == .root && tags.contains(chat.tag)
         let isCountedByTotals = isInCategories && !(chat.isMuted && data.excludeMuted)
         let isCountedByUnmutedTotals = isInCategories && !chat.isMuted
 
@@ -294,7 +255,7 @@ func chatListFilterBadgeCorrection(data: ChatListFilterData, unreadChats: [Engin
         let isShown: Bool
         if pinnedPeerIds.contains(peerId) {
             isShown = true
-        } else if !isGroupListed || excludePeerIds.contains(identity) {
+        } else if chat.groupId != .root || excludePeerIds.contains(identity) {
             isShown = false
         } else if includePeerIds.contains(identity) {
             isShown = true

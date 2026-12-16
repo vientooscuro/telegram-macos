@@ -427,7 +427,7 @@ component TabItem(tab) {
 
 component Tabs() {
     ZStack(alignment: .topLeading) {
-        ScrollView(.horizontal, reveal: "tab." + activeTab(), justify: .center) {
+        ScrollView(.horizontal, wheel: "horizontal", reveal: "tab." + activeTab(), justify: .center) {
             for tab in fixedTabs() key tab.id {
                 TabItem(tab: tab)
             }

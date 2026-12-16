@@ -47,9 +47,13 @@ final class NativeChatListFilterBadgeTests: XCTestCase {
         XCTAssertEqual(self.correction(data, [self.userId(1): self.unread(.nonContact)]), [1, 1])
     }
 
-    func testAPinnedArchivedChatCountsInAFolderThatExcludesArchived() {
-        let data = self.folder(excludeArchived: true, pinned: [self.userId(1)])
-        XCTAssertEqual(self.correction(data, [self.userId(1): self.unread(.nonContact, groupId: Namespaces.PeerGroup.archive)]), [1, 1])
+    func testArchivedChatsNeverContributeToFolderBadges() {
+        let archived = self.unread(.nonContact, groupId: Namespaces.PeerGroup.archive)
+        for excludeArchived in [false, true] {
+            let data = self.folder(excludeArchived: excludeArchived, include: [self.userId(2)], pinned: [self.userId(1)])
+            XCTAssertEqual(self.correction(data, [self.userId(1): archived, self.userId(2): archived]), [0, 0])
+            XCTAssertEqual(self.correction(data, [self.userId(1): archived, self.userId(2): self.unread(.nonContact)]), [1, 1])
+        }
     }
 
     func testAPinnedSecretChatOfAnExcludedUserIsNotSubtracted() {
