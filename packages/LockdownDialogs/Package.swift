@@ -11,7 +11,7 @@ let package = Package(
     dependencies: [
         .package(path: "../AlertsUI"),
         .package(path: "../BasicAlerts"),
-        .package(path: "../ModalAlerts"),
+        .package(name: "ModalAlerts", path: "../ModalAlerts"),
         .package(path: "../InputDataUI"),
         .package(path: "../LockdownChatAuth"),
         .package(path: "../LockdownMode"),
@@ -25,7 +25,7 @@ let package = Package(
     targets: [
         .target(name: "LockdownDialogs", dependencies: [
             "BasicAlerts",
-            "ModalAlerts",
+            .product(name: "ModalAlerts", package: "ModalAlerts"),
             "InputDataUI",
             "LockdownChatAuth",
             "LockdownMode",
