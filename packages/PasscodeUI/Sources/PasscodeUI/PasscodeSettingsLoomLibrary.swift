@@ -6,27 +6,24 @@ import LoomCore
 import LoomTelegram
 import Postbox
 import SwiftSignalKit
-import SystemPermissions
 import TelegramContext
 import TelegramCore
 import TGUIKit
 
 enum PasscodeSettingsLoomLibrary {
-    static func record(hasPasscode: Bool, timeout: Int32?, biometric: Bool, useTouchId: Bool, instantPasscodeLock: Bool, walletAvailable: Bool, walletProtection: PasscodeWalletProtection?, walletBiometricsAvailable: Bool) -> Value {
-        let protectionEnabled = walletProtection?.enabled == true
-        let biometricsEnabled = walletProtection?.biometricsEnabled == true
+    static func record(hasPasscode: Bool, timeout: Int32?, biometric: Bool, useTouchId: Bool, instantPasscodeLock: Bool = false, walletAvailable: Bool, walletProtection: PasscodeWalletProtection?, walletBiometricsAvailable: Bool) -> Value {
         return .record([
             "ready": .bool(true),
             "hasPasscode": .bool(hasPasscode),
-            "timeout": .int(timeout.map { Int($0) } ?? -1),
+            "timeout": timeout.map { .int(Int($0)) } ?? .null,
             "biometric": .bool(biometric),
             "useTouchId": .bool(useTouchId),
             "instantPasscodeLock": .bool(instantPasscodeLock),
             "walletAvailable": .bool(walletAvailable),
-            "walletEditable": .bool(walletProtection != nil),
-            "walletProtection": .bool(protectionEnabled),
-            "walletBiometrics": .bool(biometricsEnabled),
-            "showWalletBiometrics": .bool(protectionEnabled && (walletBiometricsAvailable || biometricsEnabled)),
+            "walletProtection": walletProtection.map {
+                .record(["enabled": .bool($0.enabled), "biometricsEnabled": .bool($0.biometricsEnabled)])
+            } ?? .null,
+            "walletBiometricsAvailable": .bool(walletBiometricsAvailable),
         ])
     }
 
@@ -53,7 +50,7 @@ enum PasscodeSettingsLoomLibrary {
                 default: hasPasscode = true
                 }
                 let laContext = LAContext()
-                update(record(hasPasscode: hasPasscode, timeout: settings.timeout, biometric: laContext.canUseBiometric, useTouchId: additional.useTouchId, instantPasscodeLock: instant, walletAvailable: walletAvailable, walletProtection: walletProtection, walletBiometricsAvailable: laContext.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)))
+                update(record(hasPasscode: hasPasscode, timeout: settings.timeout, biometric: true, useTouchId: additional.useTouchId, instantPasscodeLock: instant, walletAvailable: walletAvailable, walletProtection: walletProtection, walletBiometricsAvailable: laContext.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)))
             })
             return { disposable.dispose() }
         }

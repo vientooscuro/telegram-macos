@@ -71,18 +71,18 @@ component TextBubble(b, hovered = false, x = null, ins = 0, upd = null, tk = nil
             }
         }
         if !b.hb && !b.tf.block {
-            HostTextBlock(s: b.text, x: b.tx, y: b.ty, f: b.tf, m: upd, fade: !b.tf, ins: ins, raise: b.glass != nil)
+            HostTextBlock(s: b.text, x: b.tx, y: b.ty, f: b.tf, m: upd, fade: !b.tf, ins: ins, above: b.glass != nil)
         }
         for m, i in (b.chrome ? b.chrome.um : nil) ?? [] key i {
             Image(m.n).frame(width: m.w, height: m.h).offset(x: m.x, y: m.y).animation(upd)
         }
         if b.blocks {
             for p in b.blocks key p.f.block {
-                HostTextBlock(s: p.s, x: p.x, y: p.y, f: p.f, m: upd, ins: ins, raise: b.glass != nil)
+                HostTextBlock(s: p.s, x: p.x, y: p.y, f: p.f, m: upd, ins: ins, above: b.glass != nil)
             }
         }
         for p, i in b.parts key (p.f.mf ?? i) {
-            HostTextBlock(s: p.s, x: p.x, y: p.y, f: p.f, m: upd, raise: b.glass != nil)
+            HostTextBlock(s: p.s, x: p.x, y: p.y, f: p.f, m: upd, above: b.glass != nil)
         }
         if b.x6 || b.marks {
             for e in b.x6 ?? [] key e.i {

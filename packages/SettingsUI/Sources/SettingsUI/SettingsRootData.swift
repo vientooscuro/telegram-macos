@@ -14,14 +14,13 @@ import TelegramContext
 import TelegramUtils
 import TelegramMediaUtils
 import ShortPeerRow
+import HiddenChatHooks
 import InputDataUI
 import LoomCore
 import AlertsUI
 import LocalAnimations
-import ProxyUtils
 import ChatModeTypes
 import CurrencyFormat
-import HiddenChats
 import LoomUI
 
 struct SetupPasswordConfiguration {
@@ -73,29 +72,48 @@ struct SettingsRootSource {
     var showsWallet: Bool
     var walletBalance: Int64?
     var bots: [AccountAttachBot]
-    var proxyStatus: String?
+    var proxyStatus: (enabled: Bool, online: Bool)?
     var notificationsDenied: Bool
     var privacy: AccountPrivacySettings?
     var lockdown: Bool
     var sessions: Int
     var language: String
-    var updateText: String?
+    var update: Value?
     var passport: TelegramUser?
     var showsPremium: Bool
+    var showsGiftMarket: Bool {
+        #if DEBUG
+        return showsPremium
+        #else
+        return false
+        #endif
+    }
     var stars: StarsAmount?
     var ton: StarsAmount?
-    var dictatorStatus: String?
+    var dictator: Value?
+    var currentAccount: AccountWithInfo? = nil
 
     var showsStatus: Bool {
         isPremium && peer != nil
     }
 
     func account(id: Int64) -> AccountWithInfo? {
-        accounts.first(where: { $0.account.id.int64 == id })
+        if let currentAccount, currentAccount.account.id.int64 == id {
+            return currentAccount
+        }
+        return accounts.first(where: { $0.account.id.int64 == id })
     }
 }
 
-private func settingsRootSource<Context: AccountContextProtocol>(peerView:PeerView, context: Context, accounts: [AccountWithInfo], accountRecordCount: Int, language: TelegramLocalization, privacySettings: AccountPrivacySettings?, proxySettings: (ProxySettings, ConnectionStatus), passportVisible: Bool, appUpdateState: Any?, sessionsCount: Int, unAuthStatus: NotificationAuthorizationStatus, has2fa: Bool, twoStepConfiguration: TwoStepVeriticationAccessConfiguration?, storyStats: EngineStorySubscriptions?, attachMenuBots: [AccountAttachBot], stars: StarsContext.State?, ton: StarsContext.State?, walletBalance: Int64?, dictatorStatus: String?, hiddenChatsPrivate: Bool = false) -> SettingsRootSource {
+private func settingsRootProxyStatus(_ proxySettings: (ProxySettings, ConnectionStatus)) -> (enabled: Bool, online: Bool)? {
+    guard !proxySettings.0.servers.isEmpty else { return nil }
+    if case .online = proxySettings.1 {
+        return (proxySettings.0.enabled, true)
+    }
+    return (proxySettings.0.enabled, false)
+}
+
+private func settingsRootSource<Context: AccountContextProtocol>(peerView:PeerView, context: Context, accounts: [AccountWithInfo], accountRecordCount: Int, language: TelegramLocalization, privacySettings: AccountPrivacySettings?, proxySettings: (ProxySettings, ConnectionStatus), passportVisible: Bool, appUpdateState: Value?, sessionsCount: Int, unAuthStatus: NotificationAuthorizationStatus, has2fa: Bool, twoStepConfiguration: TwoStepVeriticationAccessConfiguration?, storyStats: EngineStorySubscriptions?, attachMenuBots: [AccountAttachBot], stars: StarsContext.State?, ton: StarsContext.State?, walletBalance: Int64?, dictator: Value?, hiddenChatsPrivate: Bool = false) -> SettingsRootSource {
     let mainPeer = peerViewMainPeer(peerView)
     let user = mainPeer as? TelegramUser
 
@@ -114,17 +132,8 @@ private func settingsRootSource<Context: AccountContextProtocol>(peerView:PeerVi
         has2fa = true
     }
 
-    var accountRecords: [AccountWithInfo] = []
-    if !context.isSupport {
-        if hiddenChatsPrivate, let current = accounts.first(where: { $0.account.id == context.account.id }) {
-            accountRecords.append(current)
-        }
-        for account in accounts {
-            if account.account.id != context.account.id {
-                accountRecords.append(account)
-            }
-        }
-    }
+    let currentAccount = hiddenChatsPrivate && !context.isSupport ? accounts.first(where: { $0.account.id == context.account.id }) : nil
+    let otherAccounts = context.isSupport ? [] : accounts.filter { $0.account.id != context.account.id }
 
     let addAccountTargets: [AccountWithInfo]? = canAddAccount(recordCount: accountRecordCount) && !context.isSupport ? accounts : nil
 
@@ -142,21 +151,6 @@ private func settingsRootSource<Context: AccountContextProtocol>(peerView:PeerVi
         if bot.flags.contains(.showInSettings) {
             bots.append(attach)
         }
-    }
-
-    var proxyStatus: String?
-    if !proxySettings.0.servers.isEmpty {
-        switch proxySettings.1 {
-        case .online:
-            proxyStatus = proxySettings.0.enabled ? L.accountSettings.proxyConnected : L.accountSettings.proxyDisabled
-        default:
-            proxyStatus = proxySettings.0.enabled ? L.accountSettings.proxyConnecting : L.accountSettings.proxyDisabled
-        }
-    }
-
-    var updateText: String?
-    if let state = appUpdateState, !context.isSupport {
-        updateText = SettingsHooks.shared.appUpdateStateText(state)
     }
 
     let showsPremium = !context.premiumIsBlocked
@@ -179,23 +173,24 @@ private func settingsRootSource<Context: AccountContextProtocol>(peerView:PeerVi
         isPremium: context.isPremium,
         twoStep: twoStepConfiguration,
         protectsAccount: !has2fa,
-        accounts: accountRecords,
+        accounts: otherAccounts,
         addAccountTargets: addAccountTargets,
         showsWallet: showsWallet,
         walletBalance: walletBalance,
         bots: bots,
-        proxyStatus: proxyStatus,
+        proxyStatus: settingsRootProxyStatus(proxySettings),
         notificationsDenied: unAuthStatus == .denied,
         privacy: privacySettings,
         lockdown: LockdownMode.isEnabled,
         sessions: sessionsCount,
         language: language.localizedName,
-        updateText: updateText,
+        update: context.isSupport ? nil : appUpdateState,
         passport: passportVisible ? user : nil,
         showsPremium: showsPremium,
         stars: starsBalance,
         ton: tonBalance,
-        dictatorStatus: dictatorStatus
+        dictator: dictator,
+        currentAccount: currentAccount
     )
 }
 
@@ -303,7 +298,7 @@ final class SettingsRootData<Context: AccountContextProtocol> {
 
     var source: Signal<SettingsRootSource, NoError> {
         let context = self.context
-        let appUpdateState: Signal<Any?, NoError> = SettingsHooks.shared.appUpdateState()
+        let appUpdateState: Signal<Value?, NoError> = SettingsHooks.shared.appUpdateState()
         let sessionsCount = context.activeSessionsContext.state |> map {
             $0.sessions.count
         }
@@ -320,7 +315,7 @@ final class SettingsRootData<Context: AccountContextProtocol> {
         let apply = combineLatest(queue: prepareQueue, context.account.viewTracker.peerView(context.account.peerId), accountInfo, appearanceSignal, settings.get(), appUpdateState, sessionsCount, AppActions.perform(.notificationAuthorizationStatus, context) ?? .single(.authorized), twoStepConfiguration.get(), storyStats, attachBots.get(), starsState, tonState, combineLatest(walletBalance, AppActions.perform(.settingsDictatorStatus, context) ?? .single(nil), lockdownState.get(), AppActions.perform(.hiddenChatsIsPrivate, context) ?? .single(false))) |> map { peerView, accountsAndRecords, appearance, settings, appUpdateState, sessionsCount, unAuthStatus, twoStepConfiguration, storyStats, attachMenuBots, stars, ton, walletAndAssistant -> SettingsRootSource in
             let (accounts, records) = accountsAndRecords
             let (walletBalance, dictatorStatus, _, hiddenChatsPrivate) = walletAndAssistant
-            return settingsRootSource(peerView: peerView, context: context, accounts: accounts.accounts, accountRecordCount: activeAccountRecordCount(records.records), language: appearance.language, privacySettings: settings.0, proxySettings: settings.1, passportVisible: settings.2.0, appUpdateState: appUpdateState, sessionsCount: sessionsCount, unAuthStatus: unAuthStatus, has2fa: settings.2.1, twoStepConfiguration: twoStepConfiguration, storyStats: storyStats, attachMenuBots: attachMenuBots, stars: stars, ton: ton, walletBalance: walletBalance, dictatorStatus: dictatorStatus, hiddenChatsPrivate: hiddenChatsPrivate)
+            return settingsRootSource(peerView: peerView, context: context, accounts: accounts.accounts, accountRecordCount: activeAccountRecordCount(records.records), language: appearance.language, privacySettings: settings.0, proxySettings: settings.1, passportVisible: settings.2.0, appUpdateState: appUpdateState, sessionsCount: sessionsCount, unAuthStatus: unAuthStatus, has2fa: settings.2.1, twoStepConfiguration: twoStepConfiguration, storyStats: storyStats, attachMenuBots: attachMenuBots, stars: stars, ton: ton, walletBalance: walletBalance, dictator: dictatorStatus, hiddenChatsPrivate: hiddenChatsPrivate)
         } |> deliverOnMainQueue
         return apply
     }
@@ -332,14 +327,17 @@ final class SettingsRootData<Context: AccountContextProtocol> {
     private func requestSettings() {
         let context = self.context
         let privacySettings = context.engine.privacy.requestAccountPrivacySettings() |> map(Optional.init)
-        settings.set(combineLatest(Signal<AccountPrivacySettings?, NoError>.single(nil) |> then(privacySettings), proxySettings(accountManager: context.sharedContext.accountManager) |> mapToSignal { settings in
+        let proxySignal = context.sharedContext.accountManager.sharedData(keys: [SharedDataKeys.proxySettings]) |> map { view in
+            view.entries[SharedDataKeys.proxySettings]?.get(ProxySettings.self) ?? ProxySettings.defaultSettings
+        }
+        settings.set(combineLatest(Signal<AccountPrivacySettings?, NoError>.single(nil) |> then(privacySettings), proxySignal |> mapToSignal { settings in
             return context.account.network.connectionStatus |> map {(settings, $0)}
         }, passportPromise.get()))
     }
 
     private func startBots() {
         let context = self.context
-        let bots = combineLatest(context.engine.messages.attachMenuBotsUpdates(), HiddenChatsContext.context(for: context.account).visibility) |> map { bots, visibility -> [AttachMenuBot] in
+        let bots = combineLatest(context.engine.messages.attachMenuBotsUpdates(), FeatureHiddenChatsHooks.context(for: context.account).visibility) |> map { bots, visibility -> [AttachMenuBot] in
             return bots.filter { visibility.allowsActivity(from: $0.peer.id) }
         } |> deliverOn(prepareQueue)
 

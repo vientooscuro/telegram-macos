@@ -1,6 +1,7 @@
 import DocumentXPC
 import Foundation
 import InAppSettings
+import VideoPreload
 import TelegramCore
 import TelegramMediaUtils
 import Translate

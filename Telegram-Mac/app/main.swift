@@ -75,6 +75,11 @@ if let profile = ApiEnvironment.releaseDirectProfile {
     let standard: @convention(block) (AnyObject) -> UserDefaults = { _ in defaults }
     method_setImplementation(method, imp_implementationWithBlock(standard))
 }
+#if !APP_STORE
+import SettingsUI
+
+LoomDeveloperMCPLaunch.runIfRequested()
+#endif
 
 #if DEBUG || LOOM_BENCH
 LaunchTimeline.start()
@@ -151,6 +156,7 @@ installLoomUpdates()
 installAppActions()
 installLocalAgentHooks()
 installPasscodeUIHooks()
+installNotificationListenerHooks()
 installFilePanelsHooks()
 installTelegramLinksHooks()
 installInputTextViewHooks()
@@ -169,6 +175,7 @@ installCallsCoreUIHooks()
 installPaymentsUIHooks()
 installStarsUIHooks()
 installMediaRecorderUIHooks()
+installVideoRecorderPresentationHooks()
 installProxyUIHooks()
 installGalleryUIHooks()
 installPollResultsUIHooks()
@@ -193,6 +200,7 @@ installChatUIHooks()
 installEntertainmentUIHooks()
 installPeerMediaUIHooks()
 installAuthUIHooks()
+installPassportPhoneInputHooks()
 installGroupCallScreenUIHooks()
 installChatListUIHooks()
 installShareUIHooks()
@@ -200,7 +208,9 @@ installChannelAdminUIHooks()
 installAudioPlayerUIHooks()
 installPeerInfoUIHooks()
 installAIAssistantHooks()
+installAIAssistantActivityHooks()
 installLoomEngines()
+installLoomTelegramReadHooks()
 installLoomAgentScreens()
 installLoomStoreHooks()
 LoomEditorTools.install()
@@ -209,9 +219,7 @@ LaunchTimeline.mark("main.hooksInstalled")
 #endif
 
 #if DEBUG
-if MediaEncryptionLab.runIfRequested() || ExportPasswordLab.runIfRequested() || OptimizeDatabaseLab.runIfRequested() || PasscodeStrengthWindowLab.runIfRequested() || MonochromeLab.runIfRequested() || LoomParityLab.runIfRequested() {
-    exit(0)
-}
+installAppLabs()
 DispatchQueue.main.async { LoomDebugEditor.install(); DevInspector.install(); Mockups.install() }
 #if !APP_STORE
 if UpdateArchitectureLab.runIfRequested() {

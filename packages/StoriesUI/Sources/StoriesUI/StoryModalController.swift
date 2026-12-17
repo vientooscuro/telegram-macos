@@ -1,4 +1,4 @@
-import AlertsUI
+import BasicAlerts
 import AppAnalytics
 import InAppSettings
 import InputDataUI

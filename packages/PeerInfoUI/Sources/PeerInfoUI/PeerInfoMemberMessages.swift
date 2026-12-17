@@ -1,8 +1,8 @@
 import AppAnalytics
 import ChatModeTypes
-import ChatUI
+import ChatHistoryModel
 import Foundation
-import HiddenChats
+import HiddenChatHooks
 import InputDataUI
 import LoomCore
 import LoomTelegram
@@ -14,6 +14,10 @@ import TGUIKit
 import TelegramContext
 import TelegramCore
 import TelegramUtils
+
+public extension AppAction where Input == (Int64, MessageId), Output == Signal<Bool, NoError> {
+    static var peerInfoOpenMemberTopic: Self { .init("peerInfo.openMemberTopic") }
+}
 
 private final class PeerInfoMemberMessagesSearch {
     private let context: any AccountContextProtocol
@@ -36,7 +40,7 @@ private final class PeerInfoMemberMessagesSearch {
                 self.groups.loadMore()
                 return
             }
-            let visibility = HiddenChatsContext.context(for: context.account).current
+            let visibility = FeatureHiddenChatsHooks.context(for: context.account).current
             let peers = value.peers.compactMap { $0.peer }.filter { visibility.isVisible($0.id) }
             self.groupPeers = peers
             self.state.setGroups(peers.count)
@@ -99,7 +103,7 @@ enum PeerInfoMemberMessages {
         let search = PeerInfoMemberMessagesSearch(context: context, userId: userId)
         let libraries = LoomLibraries([LoomTelegramLibraries.memberMessages])
         libraries.implementSource("memberMessages.state") { _, _, update in
-            let visibility = HiddenChatsContext.context(for: context.account).visibility
+            let visibility = FeatureHiddenChatsHooks.context(for: context.account).visibility
             let disposable = (combineLatest(search.updates, visibility) |> deliverOnMainQueue).start(next: { state, visibility in
                 let visibleRows = state.messages.filter { row in
                     guard let target = search.message(id: row.key) else { return false }
@@ -130,9 +134,9 @@ enum PeerInfoMemberMessages {
         }
         libraries.implementAction("memberMessages.open") { args, _ in
             guard let id = args.first?.asString, let target = search.message(id: id),
-                  HiddenChatsContext.context(for: context.account).current.isVisible(target.id.peerId) else { return }
+                  FeatureHiddenChatsHooks.context(for: context.account).current.isVisible(target.id.peerId) else { return }
             if target.flags.contains(.isForum), let threadId = target.threadId {
-                _ = ChatHistoryUIHooks.shared.openTopic(threadId, target.id.peerId, context, target.id).startStandalone()
+                _ = AppActions.perform(.peerInfoOpenMemberTopic, context, (threadId, target.id))?.startStandalone()
             } else {
                 let location: ChatLocation
                 if target.flags.contains(.isMonoforum), let threadId = target.threadId {

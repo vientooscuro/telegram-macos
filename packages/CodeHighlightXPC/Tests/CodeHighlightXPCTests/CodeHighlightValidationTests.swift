@@ -2,6 +2,21 @@ import XCTest
 @testable import CodeHighlightXPC
 
 final class CodeHighlightValidationTests: XCTestCase {
+    func testThemeKeysMatchGrammarTokenNames() throws {
+        let names = [
+            "comment", "block-comment", "prolog", "doctype", "cdata", "punctuation",
+            "property", "tag", "boolean", "number", "constant", "symbol", "deleted",
+            "selector", "attr-name", "string", "char", "builtin", "inserted", "operator",
+            "entity", "url", "atrule", "attr-value", "keyword", "function-definition", "class-name",
+            "function", "regex", "important", "variable"
+        ]
+        XCTAssertEqual(CodeHighlightTokenKind.allCases.count, names.count)
+        for (index, name) in names.enumerated() {
+            let kind = try XCTUnwrap(CodeHighlightTokenKind(rawValue: UInt32(index + 1)))
+            XCTAssertEqual(kind.themeKey, name)
+        }
+    }
+
     private func packet(_ values: [UInt32]) -> Data {
         var result = Data()
         for var value in values.map({ $0.littleEndian }) {
@@ -13,6 +28,19 @@ final class CodeHighlightValidationTests: XCTestCase {
     func testValidSpansPreserveUTF16OffsetsAndGaps() {
         let spans = CodeHighlightLimits.decode(packet([0, 3, 25, 4, 2, 16]), code: "let 🐻 = 1")
         XCTAssertEqual(spans?.count, 2)
+    }
+
+    func testMaximumLengthASCIIRangesAndSurrogateBoundaries() {
+        let ascii = String(repeating: "x", count: CodeHighlightLimits.maximumCodeBytes)
+        let last = UInt32(ascii.utf16.count - 1)
+        XCTAssertEqual(CodeHighlightLimits.decode(packet([last, 1, 1]), code: ascii)?.first?.range,
+                       NSRange(location: Int(last), length: 1))
+        XCTAssertNil(CodeHighlightLimits.decode(packet([last, 2, 1]), code: ascii))
+        let mixed = "aЖ🐻b"
+        XCTAssertEqual(CodeHighlightLimits.decode(packet([1, 3, 1]), code: mixed)?.first?.range,
+                       NSRange(location: 1, length: 3))
+        XCTAssertNil(CodeHighlightLimits.decode(packet([1, 2, 1]), code: mixed))
+        XCTAssertNil(CodeHighlightLimits.decode(packet([3, 1, 1]), code: mixed))
     }
 
     func testEmptyReplyIsValidPlainText() {

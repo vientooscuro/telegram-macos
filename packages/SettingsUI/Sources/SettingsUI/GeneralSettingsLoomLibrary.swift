@@ -3,7 +3,6 @@ import AVFoundation
 import AppAnalytics
 import InAppSettings
 import InputDataUI
-import LocalAgent
 import LoomCore
 import LoomTelegram
 import Postbox
@@ -18,16 +17,6 @@ enum GeneralSettingsLoomLibrary {
         "spellGrammar": "GrammarCheckingEnabled" + "TGGrowingTextView",
         "spellAuto": "AutomaticSpellingCorrectionEnabled" + "TGGrowingTextView",
     ]
-
-    static func forceTouchId(_ action: ForceTouchAction) -> String {
-        switch action {
-        case .reply: return "reply"
-        case .edit: return "edit"
-        case .forward: return "forward"
-        case .react: return "react"
-        case .previewMedia: return "previewMedia"
-        }
-    }
 
     static func smartStickerRecord(_ smartStatus: SmartStickerIndexStatus) -> Value {
         let smartState: String
@@ -76,8 +65,8 @@ enum GeneralSettingsLoomLibrary {
             "rtf": .bool(FastSettings.enableRTF),
             "largePhotos": .bool(FastSettings.sendLargePhotos),
             "outgoingPhotoQuality": .string(String(FastSettings.outgoingPhotoQuality)),
-            "forceTouch": .string(forceTouchId(FastSettings.forceTouchAction)),
-            "sending": .string(FastSettings.sendingType == .cmdEnter ? "cmdEnter" : "enter"),
+            "forceTouch": .int(Int(FastSettings.forceTouchAction.rawValue)),
+            "sending": .string(FastSettings.sendingType.rawValue),
             "profileId": .bool(FastSettings.canViewPeerId),
             "showOriginalForwardDate": .bool(FastSettings.showOriginalForwardDate),
             "previewRecordingBeforeSend": .bool(FastSettings.previewRecordingBeforeSend),
@@ -146,6 +135,7 @@ enum GeneralSettingsLoomLibrary {
             "pinBeyondLimit": .bool(FastSettings.pinBeyondLimit),
             "jumpToStartInChatMenu": .bool(FastSettings.jumpToStartInChatMenu),
             "plugins": .bool(SettingsPluginHooks.showsInSettings),
+            "loomDeveloper": .bool(DeveloperLoomTools.showsInGeneralSettings),
         ]
         for option in ForkMediaPreference.allCases where ![.roundVideoFocusOnTap, .roundVideoRemembersCamera, .roundVideoStartsWithRear, .staticRoundVideoZoom, .roundVideoAlwaysResetZoom].contains(option) {
             fields[option.rawValue] = .bool(option.isEnabled)
@@ -177,7 +167,7 @@ enum GeneralSettingsLoomLibrary {
 
         libraries.implementSource("generalSettings.state") { _, _, update in
             let base: Signal<BaseApplicationSettings, NoError> = .single(context.sharedContext.baseSettings) |> then(baseAppSettings(accountManager: accountManager))
-            let signal = combineLatest(base, additionalSettings(accountManager: accountManager), AIAssistantService.shared.assistantTabVisibility, revision.get())
+            let signal = combineLatest(base, additionalSettings(accountManager: accountManager), SettingsHooks.shared.assistantTabVisibility(), revision.get())
             let disposable = (signal |> deliverOnMainQueue).start(next: { base, additional, showAssistant, _ in
                 update(record(base: base, additional: additional, showAssistant: showAssistant))
             })
@@ -459,6 +449,9 @@ enum GeneralSettingsLoomLibrary {
                 return
             case "plugins":
                 SettingsPluginHooks.open?(context)
+                return
+            case "loomDeveloper":
+                LoomDeveloperWindow.open(context: context)
                 return
             default: controller = nil
             }

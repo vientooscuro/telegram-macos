@@ -1,4 +1,6 @@
 import Cocoa
+import ChatPermissions
+import FeatureNavigation
 import InAppSettings
 import TGUIKit
 import Postbox
@@ -11,7 +13,7 @@ import TelegramTheme
 import TelegramUtils
 import TelegramMediaUtils
 import FoundationUtils
-import FilePanels
+import FilePanelHooks
 import ObjcUtils
 import MessageTextUtils
 import InlineStickerLayer
@@ -1150,7 +1152,7 @@ enum StickersPanelLoomLibrary {
 
         func importSemanticIndex() {
             let window = context.window
-            selectFolder(for: window) { [weak self] path in
+            FeatureFilePanelsHooks.selectFolder(for: window) { [weak self] path in
                 guard let self else { return }
                 guard let semanticSearch = self.semanticSearchOwner() else {
                     showModalText(for: window, text: L.stickers.semanticImportFailed)
@@ -1167,7 +1169,7 @@ enum StickersPanelLoomLibrary {
             let account = context.account
             let context = self.context
             let scope = Self.manualImportScope(account)
-            filePanel(with: ["jsonl"], allowMultiple: false, for: window) { [weak self] paths in
+            FeatureFilePanelsHooks.filePanel(with: ["jsonl"], allowMultiple: false, for: window) { [weak self] paths in
                 guard let self, let path = paths?.first else { return }
                 guard PanelStickerManualImportStore.shouldPresent(isCurrentAccount: context.isCurrent, operationCurrent: true) else { return }
                 let store = PanelStickerManualImportStore()
@@ -1286,7 +1288,7 @@ enum StickersPanelLoomLibrary {
 
         func exportSemanticFrames() {
             let window = context.window
-            selectFolder(for: window) { [weak self] path in
+            FeatureFilePanelsHooks.selectFolder(for: window) { [weak self] path in
                 guard let self, let owner = self.semanticSearchOwner() else {
                     showModalText(for: window, text: L.stickers.semanticExportFailed)
                     return

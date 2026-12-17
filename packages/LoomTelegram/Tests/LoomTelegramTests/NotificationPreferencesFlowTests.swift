@@ -4,10 +4,10 @@ import LoomCompiler
 import LoomTelegram
 
 final class NotificationPreferencesFlowTests: XCTestCase {
-    private func source() throws -> String {
+    private func sourceURL() -> URL {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<4 { root.deleteLastPathComponent() }
-        return try String(contentsOf: root.appendingPathComponent("SettingsUI/Sources/SettingsUI/Loom/settings.notifications.loom"), encoding: .utf8)
+        return root.appendingPathComponent("SettingsUI/Sources/SettingsUI/Loom/settings.notifications.loom")
     }
 
     private func find(_ runtime: LoomRuntime, _ match: (Element) -> Bool) -> [Element] {
@@ -80,9 +80,11 @@ final class NotificationPreferencesFlowTests: XCTestCase {
             calls("confirm:" + args[1].text + "|" + args[2].text)
             call.send(args[0].text, [])
         }
-        let source = try source()
-        XCTAssertThrowsError(try LoomCompiler.compile(source, prelude: LoomPrelude.telegram, libraries: libraries, trust: .user), "notifications.preferences needs app trust")
-        let doc = try Document(data: LoomCompiler.compile(source, prelude: LoomPrelude.telegram, libraries: libraries, trust: .app).encoded())
+        let url = sourceURL()
+        let source = try String(contentsOf: url, encoding: .utf8)
+        let modules = LoomScreenBuild.moduleFiles(root: url.deletingLastPathComponent())
+        XCTAssertThrowsError(try LoomCompiler.compile(source, prelude: LoomPrelude.telegram, libraries: libraries, trust: .user, modules: modules), "notifications.preferences needs app trust")
+        let doc = try Document(data: LoomCompiler.compile(source, prelude: LoomPrelude.telegram, libraries: libraries, trust: .app, modules: modules).encoded())
         XCTAssertEqual(doc.meta["analytics"]?.asString, "settings.notifications")
         XCTAssertEqual(doc.meta["ready"]?.asString, "prefs")
         XCTAssertTrue(doc.meta["readyWithoutTimeout"]?.isTruthy == true)
@@ -98,6 +100,7 @@ final class NotificationPreferencesFlowTests: XCTestCase {
             "NotificationSettings.Accounts.NotifyFooter": "notify footer",
             "NotificationSettings.Accounts.BadgeFooter": "badge footer",
             "NotificationSettings.Confirm.Reset": "Reset notifications",
+            "NotificationsSound.Note": "Note",
             "Chat.Confirm.ActionUndonable": "This action can't be undone",
         ])
         let runtime = LoomRuntime(document: doc, environment: environment, libraries: libraries, trust: .app)

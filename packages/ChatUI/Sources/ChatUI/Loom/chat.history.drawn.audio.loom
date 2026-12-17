@@ -2,6 +2,8 @@ import "./chat.history.drawn.glass.loom"
 import "./chat.history.drawn.interaction.loom"
 import "./chat.history.drawn.chrome.loom"
 import "./chat.history.drawn.dots.loom"
+import "./chat.history.drawn.markup.loom"
+import "./chat.history.drawn.hosttext.loom"
 component AudioBackdrop(b) {
     if b.glass {
         GlassBubbleBackdrop(b: b)
@@ -33,7 +35,7 @@ component AudioTranscribeGlyph(t) {
     if t.s != "" {
         Media(t.s).frame(width: t.w, height: t.h)
     } else {
-        Image(t.img).tint(t.pc).frame(width: t.w, height: t.h)
+        Image(t.img).frame(width: t.w, height: t.h)
     }
 }
 
@@ -256,7 +258,9 @@ component AudioRow(b, s, all = nil, x = nil, hovered = false, ins = 0) {
             }
         }
         for p in b.texts key p.k {
-            if p.sh {
+            if p.f.h {
+                HostTextBlock(s: p.s, x: p.x, y: p.y, f: p.f)
+            } else if p.sh {
                 Text(spans: p.s).mask("shimmer").offset(x: p.x, y: p.y).aboveNatives(b.bubble && b.bubble.glass)
             } else {
                 Text(spans: p.s).contentTransition("textMorph").offset(x: p.x, y: p.y).aboveNatives(b.bubble && b.bubble.glass)
@@ -272,5 +276,6 @@ component AudioRow(b, s, all = nil, x = nil, hovered = false, ins = 0) {
         if b.chrome {
             DrawnRowChrome(c: b.chrome, hovered: hovered, ins: ins)
         }
+        RichMarkupKeyboard(buttons: b.audio.mk, titles: b.audio.mkt)
     }
 }

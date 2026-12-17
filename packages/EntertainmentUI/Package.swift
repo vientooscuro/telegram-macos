@@ -6,24 +6,21 @@ import Foundation
 let benchSettings: [SwiftSetting] = ProcessInfo.processInfo.environment["LOOM_BENCH"] == "1" ? [.define("LOOM_BENCH")] : []
 
 let deps: [(String, String)] = [
+    ("MessageTextUtils", "../MessageTextUtils"),
     ("AppAnalytics", "../AppAnalytics"),
     ("SharedCore", "../SharedCore"),
-    ("EmojiData", "../EmojiData"),
     ("TelegramTheme", "../TelegramTheme"),
     ("TelegramContext", "../TelegramContext"),
-    ("DiceCache", "../DiceCache"),
-    ("Reactions", "../Reactions"),
     ("TelegramUtils", "../TelegramUtils"),
-    ("TelegramMedia", "../TelegramMedia"),
+    ("LottiePlayer", "../LottiePlayer"),
+    ("SoftwareVideoPlayer", "../SoftwareVideoPlayer"),
     ("TelegramMediaUtils", "../TelegramMediaUtils"),
     ("InlineStickers", "../InlineStickers"),
     ("InlineMediaGrid", "../InlineMediaGrid"),
-    ("LocalAnimations", "../LocalAnimations"),
     ("InputDataUI", "../InputDataUI"),
+    ("FeatureNavigation", "../FeatureNavigation"),
+    ("FilePanelHooks", "../FilePanelHooks"),
     ("ShortPeerRow", "../ShortPeerRow"),
-    ("FilePanels", "../FilePanels"),
-    ("MessageTextUtils", "../MessageTextUtils"),
-    ("PremiumStatusUI", "../PremiumStatusUI"),
     ("ChatModeTypes", "../ChatModeTypes"),
     ("DocumentXPC", "../DocumentXPC"),
     ("StickerSemanticIndex", "../../submodules/telegram-ios/submodules/StickerSemanticIndex"),
@@ -45,6 +42,7 @@ let package = Package(
         .target(
             name: "EntertainmentUI",
             dependencies: [
+                .product(name: "ChatPermissions", package: "ChatModeTypes"),
                 .product(name: "LoomCore", package: "Loom"),
                 .product(name: "LoomTelegram", package: "LoomTelegram"),
                 .product(name: "LoomUI", package: "Loom"),

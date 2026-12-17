@@ -1,4 +1,4 @@
-import AlertsUI
+import BasicAlerts
 import HiddenChats
 import LocalAnimations
 

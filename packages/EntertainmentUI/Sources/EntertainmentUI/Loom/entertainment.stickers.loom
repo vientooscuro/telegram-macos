@@ -442,7 +442,7 @@ component Tabs() {
 }
 
 component Categories() {
-    ScrollView(.horizontal, reveal: category != nil ? "category." + category.id : "") {
+    ScrollView(.horizontal, wheel: "horizontal", reveal: category != nil ? "category." + category.id : "") {
         for item in categories key item.id {
             let active = category != nil && category.id == item.id
             ZStack {

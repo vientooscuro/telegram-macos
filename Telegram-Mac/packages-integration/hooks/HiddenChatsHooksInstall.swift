@@ -10,7 +10,6 @@ import SwiftSignalKit
 import Postbox
 import TelegramCore
 import HiddenChats
-import HiddenSpace
 import HiddenSpaceUI
 import SelectPeersUI
 import WidgetUI
@@ -187,6 +186,7 @@ final class HiddenChatsCoordinator {
         }
         self.installed = true
         HiddenChatsStorage.accountManager = accountManager
+        installHiddenSpaceBackend()
         HiddenChatsEntry.shared.configure(directory: URL(fileURLWithPath: rootPath).appendingPathComponent("hidden-space", isDirectory: true))
         HiddenChatsEntry.shared.enter = { [weak self] account, slot, origin in
             self?.enter(account: account, slot: slot, origin: origin)
@@ -267,9 +267,9 @@ final class HiddenChatsCoordinator {
         }))
     }
 
-    private func authorizeAccounts(account: Account, slot: HiddenSpaceSlot, context: AccountContext) {
+    private func authorizeAccounts(account: Account, slot: any HiddenChatsSpaceSlot, context: AccountContext) {
         let owner = HiddenAccountOwner(accountId: account.id.int64,
-                                     authorizationID: slot.derivedKey(label: "hidden-accounts-owner", length: 32))
+                                     authorizationID: slot.accountAuthorizationID)
         _ = accountOwner.swap(owner)
         accountOwnerValue.set(owner)
         context.sharedContext.unlockHiddenAccounts(owner: owner)
@@ -281,7 +281,7 @@ final class HiddenChatsCoordinator {
         appDelegate?.sharedApplicationContextValue?.sharedContext.relockHiddenAccounts(preserveArchiveBiometricPrompt: preserveArchiveBiometricPrompt)
     }
 
-    private func enter(account: Account, slot: HiddenSpaceSlot, origin: NSView) {
+    private func enter(account: Account, slot: any HiddenChatsSpaceSlot, origin: NSView) {
         guard let appContext = appDelegate?.currentApplicationContext, appContext.context.account === account, let window = origin.window else {
             return
         }

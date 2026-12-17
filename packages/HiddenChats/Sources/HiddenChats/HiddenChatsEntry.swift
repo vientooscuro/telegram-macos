@@ -3,7 +3,6 @@ import FoundationUtils
 import Postbox
 import TelegramCore
 import SwiftSignalKit
-import HiddenSpace
 
 public struct HiddenAccountManagementRow {
     public let id: Int64
@@ -20,7 +19,8 @@ public struct HiddenAccountManagementRow {
 public final class HiddenChatsEntry {
     public static let shared = HiddenChatsEntry()
 
-    public var enter: ((Account, HiddenSpaceSlot, NSView) -> Void)?
+    public var backend: HiddenChatsSpaceBackend?
+    public var enter: ((Account, any HiddenChatsSpaceSlot, NSView) -> Void)?
     public var addChats: ((Account) -> Void)?
     public var deleteCurrentSpace: ((Account) -> Void)?
     public var hiddenAccounts: ((Account) -> Signal<[HiddenAccountManagementRow], NoError>)?
@@ -32,8 +32,8 @@ public final class HiddenChatsEntry {
         weak var origin: NSView?
     }
 
-    private var store: HiddenSpaceStore?
-    private var gate: HiddenSpaceGate?
+    private var store: (any HiddenChatsSpaceStore)?
+    private var gate: (any HiddenChatsSpaceGate)?
     private let prepareQueue = DispatchQueue(label: "HiddenChatsEntry.prepare", qos: .utility)
     private let clearedQuery = ValuePromise<String?>(nil, ignoreRepeated: true)
     private var submittedQuery: String?
@@ -46,10 +46,17 @@ public final class HiddenChatsEntry {
     private init() {
     }
 
+    func slotChangedError() -> Error {
+        return self.backend?.slotChangedError() ?? HiddenChatsSpaceError.slotChanged
+    }
+
     public func configure(directory: URL) {
-        let store = HiddenSpaceStore(directory: directory)
+        guard let backend = self.backend else {
+            return
+        }
+        let store = backend.makeStore(directory)
         self.store = store
-        self.gate = HiddenSpaceGate(store: store)
+        self.gate = backend.makeGate(store)
         let queue = self.prepareQueue
         self.prepareQueue.async {
             try? store.prepare()
@@ -78,7 +85,7 @@ public final class HiddenChatsEntry {
         }
     }
 
-    private func markSlotsReady(store: HiddenSpaceStore) {
+    private func markSlotsReady(store: any HiddenChatsSpaceStore) {
         self.slotsReady = true
         try? store.ensureSlotFiles(names: Array(self.slotFileNames).sorted())
         try? store.refreshSlotFiles()
@@ -139,13 +146,13 @@ public final class HiddenChatsEntry {
         }
     }
 
-    public var spaceStore: HiddenSpaceStore? {
+    public var spaceStore: (any HiddenChatsSpaceStore)? {
         return self.store
     }
 
     public func evaluate(query: String, account: Account, origin: NSView) {
         assert(Thread.isMainThread)
-        guard self.gate != nil, let normalized = HiddenSpacePhrase.normalize(query) else {
+        guard self.gate != nil, let normalized = self.backend?.normalizePhrase(query) else {
             self.cancel()
             return
         }
@@ -154,7 +161,7 @@ public final class HiddenChatsEntry {
     }
 
     public func cleared(for query: String) -> Signal<Void, NoError> {
-        guard self.gate != nil, let normalized = HiddenSpacePhrase.normalize(query) else {
+        guard self.gate != nil, let normalized = self.backend?.normalizePhrase(query) else {
             return .single(Void())
         }
         return Signal { [weak self] subscriber in

@@ -16,27 +16,9 @@ private struct AccountTasks {
     let backgroundAudio: Bool
     let activeCalls: Bool
     let userInterfaceInUse: Bool
-    
+
     var isEmpty: Bool {
-        if self.stateSynchronization {
-            return false
-        }
-        if !self.importantTasks.isEmpty {
-            return false
-        }
-        if self.backgroundDownloads {
-            return false
-        }
-        if self.backgroundAudio {
-            return false
-        }
-        if self.activeCalls {
-            return false
-        }
-        if self.userInterfaceInUse {
-            return false
-        }
-        return true
+        !stateSynchronization && importantTasks.isEmpty && !backgroundDownloads && !backgroundAudio && !activeCalls && !userInterfaceInUse
     }
 }
 
@@ -142,13 +124,14 @@ class SharedWakeupManager {
             if self.ringingStatesDisposables[account.id] == nil {
                 let hiddenChats = HiddenChatsContext.context(for: account)
                 let protectedPeers = archiveProtectedPeerIds(account: account, session: archiveLock)
-                let combine = combineLatest(account.stateManager.isUpdating, account.callSessionManager.ringingStates(), protectedPeers) |> mapToSignal { loading, states, protectedPeers -> Signal<(Bool, CallSessionRingingState, PCallSession.InitialData?, Bool, Bool)?, NoError> in
+                let combine = combineLatest(account.stateManager.isUpdating, account.callSessionManager.ringingStates(), protectedPeers) |> mapToSignal { loading, states, protectedPeers -> Signal<(Bool, CallSessionRingingState, PCallSession.InitialData?, Bool, Bool, Bool)?, NoError> in
                     if let state = states.first {
                         if protectedPeers.contains(state.peerId) {
-                            return .single((loading, state, nil, false, true))
+                            return .single((loading, state, nil, false, true, true))
                         }
-                        return combineLatest(getPrivateCallSessionData(account, accountManager: accountManager, peerId: state.peerId), hiddenChats.currentWhenLoaded) |> map { data, visibility in
-                            (loading, state, data, visibility.allowsActivity(from: state.peerId), false)
+                        let acceptedOnThisDevice: Signal<Bool, NoError> = state.conferenceSource != nil ? currentSessionAcceptsIncomingCalls(TelegramEngine(account: account)) : .single(true)
+                        return combineLatest(getPrivateCallSessionData(account, accountManager: accountManager, peerId: state.peerId), hiddenChats.currentWhenLoaded, acceptedOnThisDevice) |> map { data, visibility, accepted in
+                            (loading, state, data, visibility.allowsActivity(from: state.peerId), false, accepted)
                         }
                     } else {
                         return .single(nil)
@@ -162,9 +145,10 @@ class SharedWakeupManager {
                     let initialData = data.2
                     let allowedByHiddenChats = data.3
                     let protectedByArchive = data.4
+                    let acceptedOnThisDevice = data.5
                     
                     let conferenceSourceId = (self.sharedContext.getCrossAccountGroupCall()?.call as? PresentationGroupCallImpl)?.conferenceSource
-                    switch incomingRingingAction(state.id, hasActiveCall: self.sharedContext.hasActiveCall, activeCallId: self.sharedContext.p2pCall?.internalId, activeConferenceSourceId: conferenceSourceId, presentingId: self.presentingIncomingCallId, protectedByArchive: protectedByArchive) {
+                    switch incomingRingingAction(state.id, hasActiveCall: self.sharedContext.hasActiveCall, activeCallId: self.sharedContext.p2pCall?.internalId, activeConferenceSourceId: conferenceSourceId, presentingId: self.presentingIncomingCallId, protectedByArchive: protectedByArchive, acceptedOnThisDevice: acceptedOnThisDevice) {
                     case .dropAsMissed:
                         account.callSessionManager.drop(internalId: state.id, reason: .missed, debugLog: .single(nil))
                     case .dropForPrivacy:

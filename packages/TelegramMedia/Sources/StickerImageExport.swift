@@ -118,7 +118,7 @@ public final class StickerImageExport {
         let frameRate = min(30, stream.info.frameRate.rounded(.towardZero))
         return writeGIF(output: output, frameCount: count, frameRate: frameRate, isCancelled: isCancelled) { _ in
             guard case let .success(.video(frame))? = readVideo(stream, isCancelled: isCancelled),
-                  let pixels = isolatedWebmPixels(frame.pixelBuffer, width: size.width, height: size.height,
+                  let pixels = MediaDecodePixels.webm(frame.pixelBuffer, width: size.width, height: size.height,
                                                   bytesPerRow: bytesPerRow, unpremultiply: false) else { return nil }
             return image(pixels: pixels, size: size, bytesPerRow: bytesPerRow)
         }

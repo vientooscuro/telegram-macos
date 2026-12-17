@@ -3,6 +3,7 @@ import UserNotifications
 import SwiftSignalKit
 import TelegramCore
 import Postbox
+import NotificationsCore
 import TGUIKit
 import ApiCredentials
 import AppKit
@@ -192,7 +193,7 @@ class UNUserNotifications : NSObject {
         }
         return nil
     }
-    
+
     func authorize(completion:@escaping(UNUserNotifications)->Void) {
         
     }
@@ -287,9 +288,7 @@ final class UNUserNotificationsOld : UNUserNotifications, NSUserNotificationCent
         }
         queue.async {
             for notification in NSUserNotificationCenter.default.deliveredNotifications {
-                let data = notification.userInfo ?? [:]
-                if accountId.map({ Self.notificationAccountId(data) == $0.int64 }) ?? true,
-                   let peerId = UNUserNotifications.notificationPeerId(data), peerIds.contains(peerId) {
+                if let peerId = Self.notificationPeerId(notification.userInfo ?? [:]), peerIds.contains(peerId) {
                     NSUserNotificationCenter.default.removeDeliveredNotification(notification)
                 }
             }
@@ -470,9 +469,7 @@ final class UNUserNotificationsNew : UNUserNotifications, UNUserNotificationCent
             let manager = UNUserNotificationCenter.current()
             manager.getDeliveredNotifications(completionHandler: { notifications in
                 let identifiers = notifications.filter { notification in
-                    let data = notification.request.content.userInfo
-                    let matches = accountId.map { Self.notificationAccountId(data) == $0.int64 } ?? true
-                    return matches && (UNUserNotifications.notificationPeerId(data).map { peerIds.contains($0) } ?? false)
+                    return Self.notificationPeerId(notification.request.content.userInfo).map { peerIds.contains($0) } ?? false
                 }.map { $0.request.identifier }
                 if !identifiers.isEmpty {
                     manager.removeDeliveredNotifications(withIdentifiers: identifiers)
@@ -480,9 +477,7 @@ final class UNUserNotificationsNew : UNUserNotifications, UNUserNotificationCent
             })
             manager.getPendingNotificationRequests(completionHandler: { requests in
                 let identifiers = requests.filter { request in
-                    let data = request.content.userInfo
-                    let matches = accountId.map { Self.notificationAccountId(data) == $0.int64 } ?? true
-                    return matches && (UNUserNotifications.notificationPeerId(data).map { peerIds.contains($0) } ?? false)
+                    return Self.notificationPeerId(request.content.userInfo).map { peerIds.contains($0) } ?? false
                 }.map { $0.identifier }
                 if !identifiers.isEmpty {
                     manager.removePendingNotificationRequests(withIdentifiers: identifiers)

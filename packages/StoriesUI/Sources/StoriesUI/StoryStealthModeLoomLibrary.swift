@@ -1,13 +1,12 @@
 import InAppSettings
+import FeatureNavigation
 import InputDataUI
 import LoomCore
 import LoomTelegram
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
 import TelegramTheme
-import TelegramUtils
 
 enum StoryStealthModeLoomLibrary {
     static func make(context: any AccountContextProtocol) -> LoomLibraries {
@@ -15,12 +14,12 @@ enum StoryStealthModeLoomLibrary {
         libraries.implementSource("storyStealthMode.status") { [weak context] _, _, update in
             guard let context else { return {} }
             let configuration = context.engine.data.subscribe(TelegramEngine.EngineData.Item.Configuration.StoryConfigurationState())
-            let accountPeer = getPeerView(peerId: context.peerId, postbox: context.account.postbox)
-            let disposable = combineLatest(queue: .mainQueue(), configuration, accountPeer, ForkLocalPremiumPreference.changed).start(next: { [weak context] configuration, peer, _ in
+            let accountPeer = context.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.Peer(id: context.peerId))
+            let disposable = combineLatest(queue: .mainQueue(), configuration, accountPeer).start(next: { [weak context] configuration, peer in
                 guard let context else { return }
-                let isPremium = forkEffectiveIsPremium(accountIsPremium: peer?.isPremium ?? context.isPremium)
+                let peerPremium = peer.map { Value.bool($0.isPremium) } ?? .null
                 let cooldownUntil: Value = configuration.stealthModeState.cooldownUntilTimestamp.map { .int(Int($0)) } ?? .null
-                update(.record(["isPremium": .bool(isPremium), "cooldownUntil": cooldownUntil, "timeDifference": .double(context.timeDifference)]))
+                update(.record(["peerPremium": peerPremium, "accountPremium": .bool(context.isPremium), "cooldownUntil": cooldownUntil, "timeDifference": .double(context.timeDifference)]))
             })
             return { disposable.dispose() }
         }

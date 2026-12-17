@@ -15,12 +15,37 @@ public enum CodeHighlightTokenKind: UInt32, CaseIterable {
 
     public var themeKey: String {
         switch self {
+        case .comment: return "comment"
         case .blockComment: return "block-comment"
+        case .prolog: return "prolog"
+        case .doctype: return "doctype"
+        case .cdata: return "cdata"
+        case .punctuation: return "punctuation"
+        case .property: return "property"
+        case .tag: return "tag"
+        case .boolean: return "boolean"
+        case .number: return "number"
+        case .constant: return "constant"
+        case .symbol: return "symbol"
+        case .deleted: return "deleted"
+        case .selector: return "selector"
         case .attributeName: return "attr-name"
+        case .string: return "string"
+        case .char: return "char"
+        case .builtin: return "builtin"
+        case .inserted: return "inserted"
+        case .operator: return "operator"
+        case .entity: return "entity"
+        case .url: return "url"
+        case .atrule: return "atrule"
         case .attributeValue: return "attr-value"
+        case .keyword: return "keyword"
         case .functionDefinition: return "function-definition"
         case .className: return "class-name"
-        default: return String(describing: self)
+        case .function: return "function"
+        case .regex: return "regex"
+        case .important: return "important"
+        case .variable: return "variable"
         }
     }
 }
@@ -80,9 +105,10 @@ public enum CodeHighlightLimits {
     public static func decode(_ data: Data, code: String) -> [CodeHighlightSpan]? {
         guard data.count <= maximumSpans * 12, data.count % 12 == 0,
               code.utf8.prefix(maximumCodeBytes + 1).count <= maximumCodeBytes else { return nil }
-        let units = Array(code.utf16)
+        let unitCount = code.utf16.count
+        let units = unitCount == code.utf8.count ? [] : Array(code.utf16)
         func boundary(_ index: Int) -> Bool {
-            return index == 0 || index == units.count || !(0xdc00 ... 0xdfff).contains(units[index]) || !(0xd800 ... 0xdbff).contains(units[index - 1])
+            return units.isEmpty || index == 0 || index == unitCount || !(0xdc00 ... 0xdfff).contains(units[index]) || !(0xd800 ... 0xdbff).contains(units[index - 1])
         }
         var spans: [CodeHighlightSpan] = []
         spans.reserveCapacity(data.count / 12)
@@ -98,8 +124,8 @@ public enum CodeHighlightLimits {
             for offset in stride(from: 0, to: data.count, by: 12) {
                 let location = Int(value(offset)), length = Int(value(offset + 4))
                 guard let kind = CodeHighlightTokenKind(rawValue: value(offset + 8)),
-                      length > 0, location >= previousEnd, location <= units.count,
-                      length <= units.count - location, boundary(location), boundary(location + length) else { return nil }
+                      length > 0, location >= previousEnd, location <= unitCount,
+                      length <= unitCount - location, boundary(location), boundary(location + length) else { return nil }
                 spans.append(CodeHighlightSpan(range: NSRange(location: location, length: length), kind: kind))
                 previousEnd = location + length
             }

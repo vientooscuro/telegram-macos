@@ -466,6 +466,7 @@ public class ChatSelectText : NSObject {
     private var beginInnerLocation:NSPoint = NSMakePoint(-1, -1)
     private var endInnerLocation:NSPoint = NSMakePoint(-1, -1)
     private let table: ChatSelectTextSource
+    private let historyScrollerGesture = ChatHistoryScrollerGesture()
     private var scrollListeners: [AnyObject] = []
     private var deselect:Bool = false
     private var started:Bool = false
@@ -475,6 +476,7 @@ public class ChatSelectText : NSObject {
     private var locationInWindow: NSPoint? = nil
     private var reversible: Bool = false
     private var isDragConfirmed: Bool = false
+    private var granularity: ChatTextSelectionGranularity = .character
 
     private func confirmDragIfNeeded(_ location: NSPoint) -> Bool {
         if isDragConfirmed {
@@ -543,12 +545,23 @@ public class ChatSelectText : NSObject {
 
         for type in [NSEvent.EventType.leftMouseDown, .rightMouseDown, .mouseMoved, .leftMouseDragged, .leftMouseUp, .pressure] {
             window.set(mouseHandler: { [weak self, weak window] event -> KeyHandlerResult in
-                if let self, let window, !hasModals(window) {
-                    if let drawn = self.table as? ChatSelectTextDrawnSource, drawn.selectionHandle(event) {
-                        return .invoked
-                    }
-                    self.table.selectionPrepare(for: event)
+                guard let self, let window else { return .rejected }
+                let canSelect = !hasModals(window)
+                if self.historyScrollerGesture.handle(event, scroller: canSelect ? (self.table as? ChatLoomHistoryListHost)?.selectionScroller(for: event) : nil, willBegin: {
+                    self.started = false
+                    self.beginInnerLocation = .zero
+                    self.locationInWindow = nil
+                    self.startMessageId = nil
+                    self.isDragConfirmed = false
+                    self.inPressedState = false
+                }) {
+                    return .invoked
                 }
+                guard canSelect else { return .rejected }
+                if let drawn = self.table as? ChatSelectTextDrawnSource, drawn.selectionHandle(event) {
+                    return .invoked
+                }
+                self.table.selectionPrepare(for: event)
                 return .rejected
             }, with: self, for: type, priority: .supreme)
         }
@@ -570,6 +583,7 @@ public class ChatSelectText : NSObject {
             self?.inPressedState = false
             self?.isDragConfirmed = false
             self?.locationInWindow = event.locationInWindow
+            self?.granularity = ChatTextSelectionGranularity(clickCount: event.clickCount)
 
             if let table = self?.table, let documentView = table.selectionDocumentView {
                 let documentPoint = documentView.convert(event.locationInWindow, from: nil)
@@ -670,7 +684,7 @@ public class ChatSelectText : NSObject {
             if self.started {
                 self.started = !hasPopover(window) && self.beginInnerLocation != NSZeroPoint
             }
-            if event.clickCount > 1 {
+            if event.clickCount > 1, chatInteraction.presentation.isSelecting {
                 self.started = false
             }
 
@@ -734,6 +748,9 @@ public class ChatSelectText : NSObject {
         let beginRow = table.selectionRow(at: beginInnerLocation)
         if let view = chatRow(at: beginRow), let document = table.selectionDocumentView, let inBubble = view.selectTextBubbleContains(windowPoint: document.convert(beginInnerLocation, to: nil)), selectingText, table.selectionMouseInside() {
             if (!inBubble && theme.bubbled) {
+                if granularity != .character {
+                    return
+                }
                 if startIndex != endIndex || abs(beginInnerLocation.y - endInnerLocation.y) > 10 {
                     for i in max(0,startIndex) ... min(endIndex,table.selectionRowCount - 1)  {
                         if let view = chatRow(at: i) {
@@ -885,7 +902,8 @@ public class ChatSelectText : NSObject {
                             }
                             
                             
-                            selectableView.select(layout: layout, start: startPoint, end: endPoint, manager: selectManager, header: j == 0 ? header : nil, stableId: table.selectionStableId(at: i), index: j)
+                            let anchor = selectableView.selectionFrame(in: table.selectionDocumentView).contains(beginInnerLocation) ? beginViewLocation : nil
+                            selectableView.select(layout: layout, start: startPoint, end: endPoint, granularity: granularity, anchor: anchor, manager: selectManager, header: j == 0 ? header : nil, stableId: table.selectionStableId(at: i), index: j)
 
                         }
                     }

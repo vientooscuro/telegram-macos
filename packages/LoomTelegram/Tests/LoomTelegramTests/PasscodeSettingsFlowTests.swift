@@ -117,4 +117,20 @@ final class PasscodeSettingsFlowTests: XCTestCase {
         pump(runtime)
         XCTAssertEqual(h.calls, ["open walletProtection false", "open walletBiometrics true"])
     }
+
+    func testWalletProtectionTapReadsTheCurrentSettingBeforeRedraw() throws {
+        let h = Harness()
+        let runtime = try runtime(h)
+        h.push?(Self.state(has: true, wallet: true, protection: true))
+        let row = try XCTUnwrap(elements(runtime, { $0.style.id == "walletProtection" }).first)
+        let action = try XCTUnwrap(row.style.onTap)
+
+        runtime.set("data", Self.state(has: true, wallet: true))
+        runtime.perform(action: action, on: row)
+        XCTAssertEqual(h.calls, ["open walletProtection true"])
+
+        runtime.set("data", .record(["ready": .bool(true), "hasPasscode": .bool(true), "walletAvailable": .bool(true)]))
+        runtime.perform(action: action, on: row)
+        XCTAssertEqual(h.calls, ["open walletProtection true"])
+    }
 }
