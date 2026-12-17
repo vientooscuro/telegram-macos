@@ -1648,6 +1648,8 @@ private final class PreviewSenderSession: NSObject {
                     return self.stateValue.modify { $0.apply(transition: transition, urls: urls, state: state) }
                 }
             }
+            guard let applied else { return }
+            self.statePromise.set(applied)
             let cacheState = state.withUpdatedIsCollage(state.isCollage && urls.count > 1)
             _ = savedStateMedias.modify { current in
                 var current = current
