@@ -482,7 +482,9 @@ final class ChatCompactAttachmentItem: HostedRowItem, ChatCompactMediaChromeRow,
         let header = mediaChrome?.header?.measured(blockWidth: available)
         var insets = mediaChrome?.insets(forward: forward) ?? .none
         insets.nameWidth = header?.nameWidth ?? 0
-        let block = kind == .voice && isBubbled ? min(max(64, available), 200) : max(64, available)
+        let expandedVoice = if case .state(.revealed(true))? = parameters.voice?.transcription?.state { true } else { false }
+        let compactVoice = kind == .voice && !expandedVoice
+        let block = max(64, compactVoice && isBubbled ? min(available, 200) : available)
         let rightHeight = Geometry.rightHeight
         let right = listChrome?.right ?? Geometry.rightFrames(.init(date: date.layoutSize, state: state?.backingSize, read: read?.backingSize, sending: sending,
                                                                     failed: isFailed ? presentation.icons.sentFailed.backingSize : nil), isIncoming: isIncoming, leading: insets.rightLead)
@@ -498,7 +500,7 @@ final class ChatCompactAttachmentItem: HostedRowItem, ChatCompactMediaChromeRow,
         if let voiceDuration {
             let label = Self.text(voiceDuration, width: block - 50)
             let reserve: CGFloat = parameters.voice?.transcription == nil ? 0 : 35
-            contentWidth = isBubbled ? max(reserve + 51, block) : min(250 + reserve + 50, block)
+            contentWidth = compactVoice && !isBubbled ? min(250 + reserve + 50, block) : max(reserve + 51, block)
             dateBelow = (label?.layoutSize.width ?? 0) + 50 + right.width + Geometry.dateGap > contentWidth
             if let height = parameters.voice?.transcription?.makeSize(contentWidth)?.height {
                 voiceExtra = height + 5 + (captionString == nil ? rightHeight : 0)
