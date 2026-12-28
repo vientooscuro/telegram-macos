@@ -1048,3 +1048,35 @@ test "The chosen command stays while the next letter leaves the same commands" {
     handle("update", args: [[["id": "start", "kind": "command", "command": "start", "detail": ""], ["id": "stop", "kind": "command", "command": "stop", "detail": ""]], "commands", -1, false, "/st"])
     expectCall("ui.chooseSuggestion", args: ["stop", false, "/stop "], count: 1)
 }
+
+test "Mention popup enters once, reverses a dismissal and stays mounted through exit" {
+    set(width: 400)
+    handle("place", args: [[0, 0, 400, 520], [0, 410, 400, 40], nil, nil, true, "popup"])
+    handle("update", args: [[["id": "anna", "kind": "peer", "title": "Anna"], ["id": "paul", "kind": "peer", "title": "Paul"]], "mentions", -1, false])
+    expect(element("suggestions-surface").exists && popupHidden() && surfaceDuration() > 0)
+    handle("placed")
+    expect(!popupHidden() && element("suggestions-surface").visible)
+    handle("update", args: [[["id": "paul", "kind": "peer", "title": "Paul"]], "mentions", -1, false])
+    expect(!popupHidden() && selected == "paul")
+    handle("leave")
+    advance(70)
+    expect(popupHidden() && element("suggestions-surface").disabled)
+    handle("update", args: [[["id": "anna", "kind": "peer", "title": "Anna"]], "mentions", -1, false])
+    expect(!popupHidden() && !element("suggestions-surface").disabled)
+    advance(500)
+    expectEvent("left", count: 0)
+    handle("leave")
+    advance(100)
+    handle("leave")
+    expect(element("suggestions-surface").exists)
+    advance(70)
+    expectEvent("left", count: 1)
+    expect(!element("suggestions-surface").exists)
+}
+
+test "Mention popup without animation is ready on its first layout" {
+    set(width: 400)
+    handle("place", args: [[0, 0, 400, 520], [0, 410, 400, 40], nil, nil, true, nil])
+    handle("update", args: [[["id": "anna", "kind": "peer", "title": "Anna"]], "mentions", -1, false])
+    expect(!popupHidden() && surfaceDuration() == 0 && element("suggestions-surface").visible)
+}

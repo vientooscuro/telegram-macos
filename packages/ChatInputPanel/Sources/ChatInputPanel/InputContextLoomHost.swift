@@ -77,7 +77,8 @@ final class InputContextLoomHost {
     }
 
     func placed() {
-        if view.runtime.value(of: "pendingTop")?.isTruthy == true || view.runtime.value(of: "pendingCenter")?.asString?.isEmpty == false {
+        if view.runtime.value(of: "entering")?.isTruthy == true || view.runtime.value(of: "pendingTop")?.isTruthy == true
+            || view.runtime.value(of: "pendingCenter")?.asString?.isEmpty == false {
             screen.handle("placed")
         }
         session.finishPlacement()

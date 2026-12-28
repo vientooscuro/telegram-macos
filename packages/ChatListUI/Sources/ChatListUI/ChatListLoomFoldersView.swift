@@ -32,11 +32,6 @@ final class ChatListLoomFolders {
             guard let screen = LoomScreens.controller("chatlist.folders", context: context, state: state, native: ["images": ChatListRowLoomMenu.emojiImages(context: context)]) as? LoomScreenController else { return }
             screen.isEmbeddedPage = true
             self.screen = screen
-            preferences.set((ForkChatDiagnosticPreference.changed
-                |> map { $0.intersection([.hideFolderUnreadCount, .compactFolderNames]) }
-                |> distinctUntilChanged |> deliverOnMainQueue).start(next: { [weak self] _ in
-                    if let item = self?.item { self?.set(item: item, refresh: true) }
-                }))
             screen.onEvent = { [weak self] event, args in
                 guard let self, let value = args.first, let item = self.item else { return }
                 if event == "pickFolderAction" {
@@ -59,6 +54,11 @@ final class ChatListLoomFolders {
             if let view = screen.loomView {
                 attach(view, context: context)
             }
+            preferences.set((ForkChatDiagnosticPreference.changed
+                |> map { $0.intersection([.hideFolderUnreadCount, .compactFolderNames]) }
+                |> distinctUntilChanged |> deliverOnMainQueue).start(next: { [weak self] _ in
+                    if let item = self?.item { self?.set(item: item, refresh: true) }
+                }))
         }
         if let view = screen?.loomView, view.window != nil, view.bounds.width > 0 { didLayout = true }
         let colors = item.presentation.colors
@@ -74,8 +74,9 @@ final class ChatListLoomFolders {
         folderText.retain(titles: Set(item.tabs.map { String($0.folderSharingId) }))
         let facts: [Value] = [.list(tabs), .bool(context.isPremium), .int(appearance)]
         guard facts != lastFolders else { return }
-        lastFolders = facts
-        screen?.handle("folders", [facts[0], facts[1], .bool(didLayout), facts[2]])
+        if screen?.handle("folders", [facts[0], facts[1], .bool(didLayout), facts[2]]) == true {
+            lastFolders = facts
+        }
     }
 
     private func attach(_ view: LoomView, context: any AccountContextProtocol) {

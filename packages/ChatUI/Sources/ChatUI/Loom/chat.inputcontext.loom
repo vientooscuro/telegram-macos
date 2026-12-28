@@ -32,6 +32,7 @@ state placing = ["height": nil, "inset": nil, "above": true]
 state motion = ["d": 0, "c": "spring"]
 state stage = [0, 0, 0, 0]
 state dismissed = false
+state entering = false
 state leaving = nil
 state outdated = false
 state returned = ""
@@ -61,7 +62,10 @@ func roomForPopup() = placing.inset != nil ? min(placing.height ?? floor(region[
     : placing.height ?? min(floor(region[3] / 2), max(0, region[3] - 50 - field[3]))
 func popupHeight() = region == nil ? nil : min(sum(rows, row => row.height), kind == "emoji" ? min(roomForPopup(), 120) : roomForPopup())
 func popupTop() = region == nil ? 0 : placing.above ? fieldTop() - popupHeight() - popupGap : fieldBottom() + popupGap
-func shown() = count(rows) > 0 && !dismissed
+func mentionPopup() = kind == "mentions" && region != nil && placing.above
+func shown() = count(rows) > 0 && (!dismissed || (mentionPopup() && leaving != nil))
+func popupHidden() = mentionPopup() && (entering || dismissed)
+func surfaceDuration() = !mentionPopup() ? motion.d : env.reduceMotion || motion.d == 0 ? 0 : dismissed ? 0.15 : 0.2
 func popupTravel() = region == nil ? "" : (placing.above ? "slideBottomFade@" + str(popupHeight() + popupGap) : "slideTopFade@" + str(field[3] + popupGap)) + "/" + str(popupDuration) + "/spring"
 
 on place(viewport, anchor, height, inset, above, move) {
@@ -84,13 +88,15 @@ on typed() {
 }
 
 on leave() {
-    dismissed = true
-    outdated = false
-    forgetKey()
-    leaving.cancel()
-    leaving = after(motion.d) {
-        leaving = nil
-        emit("left")
+    if !dismissed {
+        dismissed = true
+        entering = false
+        outdated = false
+        forgetKey()
+        leaving = after(surfaceDuration()) {
+            leaving = nil
+            emit("left")
+        }
     }
 }
 
@@ -228,11 +234,13 @@ on update(newRows, newKind, selectIndex, resetToTop, inputText, schedulable) {
     let key = returned
     outdated = false
     forgetKey()
+    let mounting = count(rows) == 0
     rows = displayed
     kind = newKind
     leaving.cancel()
     leaving = nil
     dismissed = false
+    entering = mounting && mentionPopup() && surfaceDuration() > 0
     updateAudioRows()
     let size = count(displayed)
     if size > 0 {
@@ -275,6 +283,7 @@ on update(newRows, newKind, selectIndex, resetToTop, inputText, schedulable) {
 }
 
 on placed() {
+    entering = false
     if pendingTop { ui.scrollTop(false) }
     if pendingCenter != "" { ui.reveal(pendingCenter, false, false) }
     pendingTop = false
@@ -295,6 +304,7 @@ on clear() {
     leaving.cancel()
     leaving = nil
     dismissed = false
+    entering = false
     rows = []
     paginationHeights = []
     inlineAudioRows = []
@@ -758,8 +768,11 @@ ZStack(alignment: .topLeading) {
                     .id("suggestions-scroll").clip()
             }.frame(width: region == nil ? nil : width, height: popupHeight(), maxWidth: region == nil ? "infinity" : nil, maxHeight: region == nil ? "infinity" : nil)
                 .margin(leading: popupSide(), top: popupTop())
-                .transition(popupTravel() + "|" + popupTravel())
-                .animation(duration: motion.d, curve: motion.c)
+                .transition(mentionPopup() ? "none|none" : popupTravel() + "|" + popupTravel())
+                .offset(y: popupHidden() && !env.reduceMotion ? 10 : 0)
+                .opacity(popupHidden() ? 0 : 1)
+                .disabled(dismissed)
+                .animation(duration: surfaceDuration(), curve: mentionPopup() ? "easeOut" : motion.c)
                 .id("suggestions-surface")
         }
     }
