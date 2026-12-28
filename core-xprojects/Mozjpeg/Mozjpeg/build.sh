@@ -44,12 +44,12 @@ cd build
 ARCH_COUNT=( $ARCHS )
 ARCH_COUNT=${#ARCH_COUNT[@]}
 if [[ $ARCH_COUNT -gt 1 ]] ; then
-  LIBRARIES=""
+  LIBRARIES=()
   for ARCH in $ARCHS
   do
-    LIBRARIES="$LIBRARIES ${BUILD_DIR}build/$ARCH/$OUTPUTNAME"
+    LIBRARIES+=("$ARCH/$OUTPUTNAME")
   done
-  lipo -create -output "$OUTPUTNAME" $LIBRARIES
+  lipo -create -output "$OUTPUTNAME" "${LIBRARIES[@]}"
 else
   mv "${BUILD_DIR}build/$ARCHS/$OUTPUTNAME" "${BUILD_DIR}build/$OUTPUTNAME"
 fi

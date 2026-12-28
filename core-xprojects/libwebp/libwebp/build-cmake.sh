@@ -56,23 +56,23 @@ do
 
   cd ..
 
-  LIBLIST+=" ${ROOTDIR}/libwebp.a"
-  DECLIBLIST+=" ${ROOTDIR}/libwebpdecoder.a"
-  SHARPLIBLIST+=" ${ROOTDIR}/libsharpyuv.a"
-  DEMUXLIBLIST+=" ${ROOTDIR}/libwebpdemux.a"
+  LIBLIST+=("${ROOTDIR}/libwebp.a")
+  DECLIBLIST+=("${ROOTDIR}/libwebpdecoder.a")
+  SHARPLIBLIST+=("${ROOTDIR}/libsharpyuv.a")
+  DEMUXLIBLIST+=("${ROOTDIR}/libwebpdemux.a")
 done
 
 mkdir -p "${OUT_DIR}/libwebp/lib"
 mkdir -p "${OUT_DIR}/libwebp/include"
 
 cp -a "${SOURCE_DIR}/src/webp/decode.h" "${SOURCE_DIR}/src/webp/encode.h" "${SOURCE_DIR}/src/webp/types.h" "${OUT_DIR}/libwebp/include/"
-lipo -create ${LIBLIST} -output "${OUT_DIR}/libwebp/lib/libwebp.a"
+lipo -create "${LIBLIST[@]}" -output "${OUT_DIR}/libwebp/lib/libwebp.a"
 
 cp -a "${SOURCE_DIR}/src/webp/decode.h" "${SOURCE_DIR}/src/webp/types.h" "${OUT_DIR}/libwebp/include/"
-lipo -create ${DECLIBLIST} -output "${OUT_DIR}/libwebp/lib/libwebpdecoder.a"
+lipo -create "${DECLIBLIST[@]}" -output "${OUT_DIR}/libwebp/lib/libwebpdecoder.a"
 
 cp -a "${SOURCE_DIR}/src/webp/types.h" "${SOURCE_DIR}/src/webp/mux.h" "${SOURCE_DIR}/src/webp/mux_types.h" "${OUT_DIR}/libwebp/include/"
-lipo -create ${SHARPLIBLIST} -output "${OUT_DIR}/libwebp/lib/libsharpyuv.a"
+lipo -create "${SHARPLIBLIST[@]}" -output "${OUT_DIR}/libwebp/lib/libsharpyuv.a"
 
 cp -a "${SOURCE_DIR}/src/webp/decode.h" "${SOURCE_DIR}/src/webp/types.h" "${SOURCE_DIR}/src/webp/mux_types.h" "${SOURCE_DIR}/src/webp/demux.h" "${OUT_DIR}/libwebp/include/"
-lipo -create ${DEMUXLIBLIST} -output "${OUT_DIR}/libwebp/lib/libwebpdemux.a"
+lipo -create "${DEMUXLIBLIST[@]}" -output "${OUT_DIR}/libwebp/lib/libwebpdemux.a"

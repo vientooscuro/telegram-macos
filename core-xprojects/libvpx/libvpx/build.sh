@@ -38,8 +38,10 @@ build_target() {
   fi
 
   local old_pwd="$(pwd)"
-  mkdir "${ARCH}"
-  cd "${ARCH}"
+  local work
+  work="$(mktemp -d "${TMPDIR:-/tmp}/libvpx.XXXXXXXX")"
+  trap 'rm -rf "$work"' EXIT
+  cd "$work"
   cp -R "${LIBVPX_SOURCE_DIR}"/* ./
   ./configure --target="${target}" \
     --extra-cflags="-mmacosx-version-min=${DEPLOYMENT_TARGET}" \
@@ -48,6 +50,10 @@ build_target() {
   export DIST_DIR
   make -j"$(sysctl -n hw.logicalcpu)" dist
   cd "${old_pwd}"
+  mkdir "${ARCH}"
+  mv "$work/$DIST_DIR" "${ARCH}/"
+  rm -rf "$work"
+  trap - EXIT
 }
 
 build_framework() {

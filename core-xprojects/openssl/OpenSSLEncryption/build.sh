@@ -40,7 +40,7 @@ build_for ()
   mkdir -p "$ARCH_BUILD" "$ARCH_STAGE"
 
   pushd "$ARCH_BUILD"
-  "$SOURCE_DIR/Configure" "$PLATFORM" \
+  "../$NAME/Configure" "$PLATFORM" \
     -isysroot "$SDKROOT" \
     -mmacosx-version-min="$DEPLOYMENT_TARGET" \
     no-shared \
@@ -53,7 +53,7 @@ build_for ()
     --openssldir=/var/empty/openssl || exit 1
 
   make -j"$CORE_COUNT" build_libs || exit 2
-  make DESTDIR="$ARCH_STAGE" install_dev || exit 3
+  make DESTDIR="../stage-$ARCH" install_dev || exit 3
   popd
 }
 

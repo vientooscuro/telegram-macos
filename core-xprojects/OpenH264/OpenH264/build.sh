@@ -3,11 +3,9 @@
 set -e
 set -x
 
-SOURCE_DIR=$1
-
-ROOT_DIR=$(echo "$(cd "$(dirname "$3")"; pwd -P)/$(basename "$3")")
-BUILD_DIR="${ROOT_DIR}build"
-OPENH264_SRC="${ROOT_DIR}source"
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd -P)"
+BUILD_DIR="$ROOT_DIR/build"
+OPENH264_SRC="$ROOT_DIR/source"
 
 mkdir -p "${BUILD_DIR}"
 
@@ -32,7 +30,7 @@ buildOneArch() {
     export CXXFLAGS="-arch ${arch} -mmacosx-version-min=${DEPLOYMENT_TARGET}"
     export LDFLAGS="-arch ${arch} -mmacosx-version-min=${DEPLOYMENT_TARGET}"
 
-    make -C "${BUILD_DIR}/openh264" -j"${CORE_COUNT}" ARCH="${arch}" PREFIX="${folder}" install-static
+    make -C "${BUILD_DIR}/openh264" -j"${CORE_COUNT}" ARCH="${arch}" PREFIX="../${arch}" install-static
 
     mkdir -p "${folder}/include"
     mv "${folder}/lib/libopenh264.a" "${folder}/libopenh264.a"

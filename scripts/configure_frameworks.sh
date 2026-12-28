@@ -74,7 +74,7 @@ do
 
     PROJECT_DIR="$(framework_project_dir "$ROOT_DIR" "$LIB")"
     sh "$ROOT_DIR/scripts/time-step.sh" "framework-$LIB" \
-        xcrun xcodebuild build \
+        xcrun xcodebuild build -skipPackagePluginValidation \
         -project "$PROJECT_DIR/$FWNAME.xcodeproj" \
         -configuration Release BUILD_LIBRARY_FOR_DISTRIBUTION=YES \
         -scheme "$FWNAME" \
