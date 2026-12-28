@@ -1,0 +1,118 @@
+test "a failed offer gives the button back with the unknown error, and leaving stays silent" {
+    scenario("error")
+    expectCall("ui.confirmTable", count: 1)
+    expectCall("gifts.sendOffer", count: 1)
+    expect(state("sending") == false)
+    expect(state("canClose") == true)
+    expect(state("button").loading == false)
+    expectCall("ui.info", args: ["An error occurred, please try again later."], count: 1)
+    expectCall("ui.done", count: 0)
+    handle("primary")
+    advance(25)
+    advance(25)
+    expectCall("gifts.sendOffer", count: 2)
+    expectCall("ui.info", count: 1)
+    expectCall("ui.done", count: 0)
+}
+
+test "a sent offer closes the modal with the spinner kept" {
+    scenario("done")
+    expectCall("gifts.sendOffer", args: ["42", "DeskCalendar-234", ["currency": "XTR", "amount": 250, "duration": 172800, "fee": nil]], count: 1)
+    expect(state("button").loading == true)
+    expectCall("ui.done", count: 1)
+    expectCall("ui.info", count: 0)
+}
+
+test "a TON entry keeps the last text that is an amount" {
+    set(currency: "TON")
+    handle("input", args: ["amount", ",25"])
+    expect(amountText == ",25" && amount(amountText, currency) == 250000000)
+    handle("input", args: ["amount", ",25a"])
+    expect(amountText == ",25")
+    handle("input", args: ["amount", ""])
+    expect(amountText == "")
+}
+
+test "offer amounts read as Stars counts, TON amounts and a dollar estimate" {
+    expect(currencyAmountLabel("TON", 1500000000) == "1.5 TON")
+    expect(currencyAmountLabel("TON", 2000000000) == "2 TON")
+    expect(currencyAmountLabel("XTR", 250) == "250 Stars" || currencyAmountLabel("XTR", 250) == "Star.List.Item.Count_other")
+    expect(currencyAmountLabel("XTR", nil) == "")
+    expect(currencyAmountValue("XTR", 250) == "250")
+    expect(currencyAmountValue("TON", 1234500000) == "1.23")
+    expect(currencyAmountValue("TON", 2000000000) == "2")
+    expect(fiatEstimate(250, 0.013) == "~$" + formatNumber(3.25))
+    expect(fiatEstimate(1.5, 3) == "~$" + formatNumber(4.5))
+    expect(fiatEstimate(100000, 0.013) == "~$" + formatNumber(1300))
+    expect(fiatEstimate(0, 3) == "")
+}
+
+test "TON fallback bounds are in nanotons so 1 TON is valid" {
+    set(details: ["minOfferStars": 125], minTonConfig: nil, maxTonConfig: nil, currency: "TON")
+    expect(minTon() == 10000000)
+    expect(maxTon() == 1000000000000000)
+    expect(validAmount(amount("1", "TON")))
+    expect(!validAmount(amount("0.001", "TON")))
+}
+
+test "switching the currency keeps an empty amount empty" {
+    handle("currencyPicked", args: ["TON"])
+    expect(state("currency") == "TON")
+    expect(state("amountText") == "")
+    handle("currencyPicked", args: ["XTR"])
+    expect(state("currency") == "XTR")
+    expect(state("amountText") == "")
+}
+
+test "a look at the offer in the other currency brings the typed offer back" {
+    handle("input", args: ["amount", "125"])
+    handle("currencyPicked", args: ["TON"])
+    expect(amountText == "0.54")
+    handle("currencyPicked", args: ["XTR"])
+    expect(amountText == "125" && validAmount(amount(amountText, currency)))
+    handle("currencyPicked", args: ["TON"])
+    handle("input", args: ["amount", "1,5"])
+    handle("currencyPicked", args: ["XTR"])
+    expect(amountText == "346")
+    handle("currencyPicked", args: ["TON"])
+    expect(amountText == "1,5")
+}
+
+test "the heading and the explanation name the chosen currency" {
+    scenario("ready")
+    expect(lower(element("amountHeader").text) == "stars to offer")
+    expect(contains(element("amountHelp").text, "number of Stars"))
+    handle("currencyPicked", args: ["TON"])
+    expect(lower(element("amountHeader").text) == "grams to offer")
+    expect(contains(element("amountHelp").text, "number of Grams") && contains(element("amountHelp").text, "Desk Calendar #234"))
+}
+
+test "a tiny TON offer is not estimated at whole dollars" {
+    set(currency: "TON")
+    handle("input", args: ["amount", "0.00001"])
+    expect(element("estimate").text == "~$0")
+    expect(fiatEstimate(0.0000217, 3) == "~$0" && fiatEstimate(0.0034, 3) == "~$" + formatNumber(0.01))
+}
+
+test "an offer takes the digits of another keyboard" {
+    set(currency: "XTR", amountText: "", acceptedText: "")
+    handle("input", args: ["amount", "۶۰۰"])
+    expect(state("amountText") == "600")
+    handle("input", args: ["amount", "600۵x"])
+    expect(state("amountText") == "600")
+    set(currency: "TON")
+    handle("input", args: ["amount", "٢,٥"])
+    expect(state("amountText") == "2,5")
+}
+
+test "an offer before the balance is known does not open a top-up" {
+    scenario("ready")
+    set(currency: "XTR", amountText: "500", stars: ["available": false, "ready": false, "balance": 0, "nanos": 0], ton: nil)
+    handle("primary")
+    expectCall("navigate.buyStars", count: 0)
+    expectCall("ui.confirmTable", count: 0)
+    set(stars: ["available": true, "ready": true, "balance": 5000, "nanos": 0])
+    handle("primary")
+    expectCall("navigate.buyStars", count: 0)
+    expectCall("ui.confirmTable", count: 1)
+}

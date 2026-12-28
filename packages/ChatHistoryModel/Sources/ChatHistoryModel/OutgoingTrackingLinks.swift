@@ -1,4 +1,5 @@
 import Foundation
+import TextDetection
 
 enum OutgoingTrackingLinks {
     struct Result {
@@ -17,7 +18,6 @@ enum OutgoingTrackingLinks {
         }
     }
 
-    private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
     private static let trackingNames: Set<String> = [
         "fbclid", "gclid", "dclid", "gbraid", "wbraid", "msclkid", "yclid", "ysclid",
         "igshid", "mc_cid", "mc_eid", "srsltid"
@@ -37,18 +37,13 @@ enum OutgoingTrackingLinks {
         }
 
         var removedRanges: [Range<Int>] = []
-        if text.contains("?"), let detector {
+        if text.contains("?") {
             let source = text as NSString
-            detector.enumerateMatches(in: text, range: NSRange(location: 0, length: source.length)) { match, _, _ in
-                guard let match, let scheme = match.url?.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
-                    return
-                }
-                let link = match.range.location ..< NSMaxRange(match.range)
+            for match in TextDetector.links(in: text) {
+                let link = match.range
                 guard !codeRanges.contains(where: { $0.overlaps(link) }),
-                      !hiddenLinks.keys.contains(where: { $0.overlaps(link) }) else {
-                    return
-                }
-                let url = source.substring(with: match.range)
+                      !hiddenLinks.keys.contains(where: { $0.overlaps(link) }) else { continue }
+                let url = source.substring(with: NSRange(link))
                 removedRanges.append(contentsOf: trackingRanges(in: url).map { range in
                     (range.lowerBound + link.lowerBound) ..< (range.upperBound + link.lowerBound)
                 })

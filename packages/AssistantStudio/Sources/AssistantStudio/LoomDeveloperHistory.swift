@@ -1,4 +1,5 @@
 import Foundation
+import PlatformServices
 
 public final class LoomDeveloperHistory {
     public enum Change {
@@ -7,13 +8,6 @@ public final class LoomDeveloperHistory {
         case project(key: String, folder: URL, trashed: URL?, existsAfter: Bool)
         case linked(folder: URL, linkedAfter: Bool)
         case screenDraft(key: String, before: String?, after: String?)
-
-        var key: String {
-            switch self {
-            case let .files(key, _, _), let .settings(key, _, _), let .project(key, _, _, _), let .screenDraft(key, _, _): return key
-            case let .linked(folder, _): return folder.standardizedFileURL.path
-            }
-        }
     }
 
     public struct Step {
@@ -39,19 +33,9 @@ public final class LoomDeveloperHistory {
         undoManager.groupsByEvent = false
     }
 
-    public var canUndo: Bool { undoManager.canUndo }
-    public var canRedo: Bool { undoManager.canRedo }
-    public var undoTitle: String { undoManager.undoActionName }
-    public var redoTitle: String { undoManager.redoActionName }
-
     public func undo() {
         guard undoManager.canUndo else { return }
         undoManager.undo()
-    }
-
-    public func redo() {
-        guard undoManager.canRedo else { return }
-        undoManager.redo()
     }
 
     @discardableResult
@@ -77,11 +61,7 @@ public final class LoomDeveloperHistory {
         guard let project = projects.project(key) else { return }
         runner.uninstall(key)
         let trashed = try projects.delete(key)
-        if project.linked {
-            record(title, .linked(folder: project.folder, linkedAfter: false))
-        } else {
-            record(title, .project(key: key, folder: project.folder, trashed: trashed, existsAfter: false))
-        }
+        recordProject(title, key: key, project: project, trashed: trashed, existsAfter: false)
     }
 
     public func recordScreenDraft(_ title: String, key: String, before: String?, after: String?) {
@@ -90,11 +70,12 @@ public final class LoomDeveloperHistory {
     }
 
     public func createdProject(_ title: String, project: LoomDeveloperProject) {
-        if project.linked {
-            record(title, .linked(folder: project.folder, linkedAfter: true))
-        } else {
-            record(title, .project(key: project.key, folder: project.folder, trashed: nil, existsAfter: true))
-        }
+        recordProject(title, key: project.key, project: project, trashed: nil, existsAfter: true)
+    }
+
+    private func recordProject(_ title: String, key: String, project: LoomDeveloperProject, trashed: URL?, existsAfter: Bool) {
+        record(title, project.linked ? .linked(folder: project.folder, linkedAfter: existsAfter)
+            : .project(key: key, folder: project.folder, trashed: trashed, existsAfter: existsAfter))
     }
 
     private func record(_ title: String, _ change: Change) {
@@ -146,7 +127,7 @@ public final class LoomDeveloperHistory {
                 if shouldLink { _ = try projects.link(folder) } else { try projects.delete(folder.standardizedFileURL.path) }
             }
         } catch {
-            onFailure?((error as? StudioError)?.description ?? (error as? LocalizedError)?.errorDescription ?? "\(error)")
+            onFailure?(LoomDeveloperRunner.describe(error))
             return
         }
         register(title, applied, undoing: !toBefore)

@@ -25,8 +25,10 @@ final class BundledDepthTests: XCTestCase {
         var failures: [String] = []
         for (index, folder) in folders.enumerated() {
             let output = scratch.appendingPathComponent("\(index)/Loom")
-            let result = LoomScreenBuild.buildFolder(source: folder, output: output, cache: scratch.appendingPathComponent("\(index)/cache"), identity: "test", prelude: { prelude }, libraries: { libraries }, log: { failures.append($0) })
+            var diagnostics: [String] = []
+            let result = LoomScreenBuild.buildFolder(source: folder, output: output, cache: scratch.appendingPathComponent("\(index)/cache"), identity: "test", prelude: { prelude }, libraries: { libraries }, log: { diagnostics.append($0) })
             XCTAssertTrue(result.ok, folder.path)
+            XCTAssertEqual(diagnostics, [], folder.path)
             for file in try FileManager.default.contentsOfDirectory(at: output, includingPropertiesForKeys: nil) where file.pathExtension == "loomb" {
                 do {
                     _ = try Document(data: Data(contentsOf: file), limits: .bundled)

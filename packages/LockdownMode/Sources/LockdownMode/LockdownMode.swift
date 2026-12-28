@@ -60,7 +60,7 @@ public enum LockdownMode {
     public static let changed = Notification.Name("LockdownModeChanged")
     static let key = "lockdown_mode_enabled"
     static let nonContactKey = "lockdown_mode_confirm_non_contact_chats"
-    static var defaults: UserDefaults = .standard
+    static var defaults: UserDefaults = .settings
 
     public static var isEnabled: Bool {
         get {
@@ -73,19 +73,6 @@ public enum LockdownMode {
             defaults.set(newValue, forKey: key)
             NotificationCenter.default.post(name: changed, object: nil, userInfo: ["enabled": newValue])
         }
-    }
-
-    public static var confirmNonContactChats: Bool {
-        get { rule(for: .nonContactChats) != .allow }
-        set { setRule(newValue ? .ask : .allow, for: .nonContactChats) }
-    }
-
-    public static var requiresNonContactChatConfirmation: Bool {
-        return effectiveRule(for: .nonContactChats) == .ask
-    }
-
-    public static var requiresChatAuthorization: Bool {
-        return requiresChatAuthorization(scope: .baseline)
     }
 
     public static func requiresChatAuthorization(scope: Scope) -> Bool {

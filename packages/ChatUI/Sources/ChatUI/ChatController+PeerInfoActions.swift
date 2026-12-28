@@ -1,5 +1,7 @@
-import Cocoa
-import TGUIKit
+import ChatCore
+import TelegramContext
+import Foundation
+import LoomUI; import TelegramTheme
 import TelegramCore
 import Postbox
 import InAppSettings
@@ -33,6 +35,7 @@ extension ChatController {
                     album = nil
                 }
                 
+                let source = strongSelf.opensLinksInRoot ? nil : strongSelf.page
                 if toChat || action != nil, album == nil {
                     
                     if peerId == strongSelf.chatInteraction.peerId {
@@ -56,31 +59,17 @@ extension ChatController {
                             strongSelf.chatInteraction.update({ $0.updatedInitialAction(action) })
                             strongSelf.chatInteraction.invokeInitialAction()
                         }
-                    } else {
-                        if mode.isSavedMessagesThread {
-                            ChatUIHooks.shared.navigateToChatObserved(strongSelf.linkNavigation?() ?? strongSelf.navigationController, context, .peer(peerId), .init(messageId: postId), action, false, analyticsContext: origin)
-                        } else {
-                            ChatUIHooks.shared.navigateToChatObserved(strongSelf.linkNavigation?() ?? strongSelf.navigationController, context, .peer(peerId), .init(messageId: postId), action, true, analyticsContext: origin)
-                        }
+                    } else if source == nil || source?.navigationController != nil {
+                        context.openChat(.peer(peerId), in: source?.navigationController, focus: .init(messageId: postId), action: action, additional: !mode.isSavedMessagesThread, analyticsContext: origin)
                     }
-                } else {
-                    
-                    let threadInfo: ThreadInfo? = strongSelf.chatInteraction.threadInfo(peerId, holder: strongSelf.chatLocationContextHolder)
-                    
-                    let stories: PeerExpiringStoryListContext?
-                    if peerId == strongSelf.chatInteraction.peerId {
-                        stories = strongSelf.stories
+                } else if source == nil || source?.navigationController != nil {
+                    let threadInfo = strongSelf.chatInteraction.threadInfo(peerId, holder: strongSelf.chatLocationContextHolder)
+                    let stories = peerId == strongSelf.chatInteraction.peerId ? strongSelf.stories : nil
+                    let mediaOnly = peerId == context.peerId || peerId == PeerId(anonymousSavedMessagesId)
+                    if mode.isSavedMessagesThread && (mediaOnly || LoomSkinHost.token("profileMediaList", screen: "peerinfo.root") != 1) {
+                        pushPeerMedia(from: source, context: context, peerId: peerId, thread: threadInfo, inherited: origin)
                     } else {
-                        stories = nil
-                    }
-                    if let navigation = strongSelf.linkNavigation?() ?? strongSelf.navigationController {
-                        if mode.isSavedMessagesThread {
-                            if let controller = ChatUIHooks.shared.makePeerMediaControllerObserved(context, peerId, threadInfo: threadInfo, isBot: false, analyticsContext: origin) {
-                                navigation.push(controller)
-                            }
-                        } else {
-                            ChatUIHooks.shared.pushPeerInfoObserved(navigation, context, peerId, threadInfo, stories, mediaMode, album, analyticsContext: origin)
-                        }
+                        ChatUIHooks.pushPeerInfoObserved(source, context, peerId, threadInfo, stories, mediaMode, album, analyticsContext: origin)
                     }
                 }
             }
@@ -96,15 +85,10 @@ extension ChatController {
             guard let importersContext = self?.tempImportersContext, let navigation = self?.navigationController else {
                 return
             }
-            let openInviteLinks: () -> Void = { [weak self] in
-                guard let navigation = self?.navigationController else { return }
+            LoomScreens.open("invitelinks.joinrequests", context: context, native: ["peerId": peerId, "manager": importersContext], presentation: .push, navigation: navigation, onResult: { [weak self] result in
+                guard result == "inviteLinks", let navigation = self?.navigationController else { return }
                 LoomScreens.open("invite.links", context: context, native: ["peerId": peerId, "isChannel": false], presentation: .push, navigation: navigation)
-            }
-            LoomScreens.open("invitelinks.joinrequests", context: context, native: [
-                "peerId": peerId,
-                "manager": importersContext,
-                "openInviteLinks": openInviteLinks,
-            ], presentation: .push, navigation: navigation)
+            })
         }
 
         self.chatInteraction.dismissPendingRequests = { [weak self] peerIds in
@@ -112,10 +96,7 @@ extension ChatController {
                 return
             }
             FastSettings.dismissPendingRequests(peerIds, for: self.chatInteraction.peerId)
-            self.chatInteraction.update {
-                $0.withUpdatedInviteRequestsPending(nil)
-                    .withUpdatedInviteRequestsPendingPeers(nil)
-            }
+            self.chatInteraction.update { $0.updatingHeader { $0.inviteRequestsPending = nil }.withUpdatedInviteRequestsPendingPeers(nil) }
         }
 
         self.chatInteraction.setupChatThemes = { [weak self] in
@@ -127,39 +108,35 @@ extension ChatController {
         }
 
         chatInteraction.openProxySettings = { [weak self] in
-            let push: (ViewController) -> Void = { [weak self] controller in
-                self?.navigationController?.push(controller)
-            }
-            if let controller = LoomScreens.controller("proxy.list", context: context, native: ["pushController": push]) {
-                self?.navigationController?.push(controller)
-            }
+            guard let navigation = self?.navigationController else { return }
+            LoomScreens.open("proxy.list", context: context, presentation: .push, navigation: navigation)
         }
 
         chatInteraction.toggleSendAs = { updatedPeerId in
-            _ = context.engine.peers.updatePeerSendAsPeer(peerId: peerId, sendAs: updatedPeerId).start()
+            context.sayIfRefused(context.engine.peers.updatePeerSendAsPeer(peerId: peerId, sendAs: updatedPeerId))
         }
 
         chatInteraction.openSetPeerAvatar = {
-            ChatNavigationHooks.shared.setPeerPhoto(context, peerId)
+            ChatNavigationHooks.setPeerPhoto(context, peerId)
         }
 
         chatInteraction.switchInlinePeer = { [weak self] switchId, initialAction in
             if let strongSelf = self {
-                strongSelf.navigationController?.push(ChatSwitchInlineController(context: context, peerId: switchId, fallbackId:strongSelf.chatInteraction.peerId, fallbackMode: strongSelf.mode, initialAction: initialAction))
+                let controller = LoomScreens.controller("chat.screen", context: context, state: ["peerId": .int(Int(switchId.toInt64()))], native: ["action": initialAction as Any]) as! LoomScreenController
+                ChatController.binding(controller)?.switchInlineReturn = ChatSwitchInlineReturn(peerId: strongSelf.chatInteraction.peerId, mode: strongSelf.mode)
+                strongSelf.navigationController?.push(controller)
             }
         }
 
         chatInteraction.showEmojiUseTooltip = { [weak self] in
-            if let view = self?.genericView.inputView.emojiView {
-                tooltip(for: view, text: L.emojiPack.moreEmoji)
-            }
+            self?.genericView.inputView.showEmojiTooltip(L.emojiPack.moreEmoji)
         }
 
         chatInteraction.toggleSidebar = { [weak self] in
             guard let self, self.canShowEntertainmentSidebar else { return }
-            FastSettings.toggleSidebarShown(!ChatInputUIHooks.shared.isEntertainmentSidebarVisible(self.context.window))
+            FastSettings.toggleSidebarShown(self.context.bindings.panes?.showsEmoji != true)
             self.chatInteraction.update({ $0.withToggledSidebarEnabled(true).withToggledSidebarShown(FastSettings.sidebarShown) })
-            ChatInputUIHooks.shared.updateEntertainmentSidebar(true)
+            self.context.bindings.panes?.focusEmoji(FastSettings.sidebarShown, animated: true)
         }
 
         chatInteraction.focusInputField = { [weak self] in
@@ -168,7 +145,7 @@ extension ChatController {
 
         chatInteraction.selectLoadedMessagesFromAuthor = { [weak self] source in
             guard let self, !self.chatInteraction.disableSelectAbility, let authorId = source.author?.id,
-                  self.context.isCurrent, let current = self.locationValue, self.historyView?.locationInput == current,
+                  self.context.isCurrent, let current = self.loader?.machine.request, self.historyView?.locationInput == current,
                   source.id.peerId == self.chatLocation.peerId else { return }
             var ids = Set<MessageId>()
             self.genericView.history.enumerateItems { item in
@@ -192,7 +169,21 @@ extension ChatController {
                 return .zero
             }
             let point = self.genericView.scroll.rect.origin
-            return CGRect(origin: point, size: self.frame.size)
+            return CGRect(origin: point, size: self.genericView.frame.size)
         }
     }
+}
+
+func pushPeerMedia(from source: LoomScreenController?, context: any AccountContextProtocol, peerId: PeerId, thread: ThreadInfo?, inherited: AnalyticsContext) {
+    let origin = Analytics.shared.captureContext(engine: context.engine, peerId: peerId, inherited: inherited)
+    let presentation = origin.beginPresentation()
+    let page = LoomScreens.controller("peerinfo.media", context: context, state: ["peerId": .int(Int(peerId.toInt64()))], native: ["thread": thread as Any, "analytics": origin]) as? LoomScreenHost
+    presentation.end()
+    guard let page else { return }
+    if let current = page.analyticsContext, current.isExcluded || (!origin.isExcluded && current.scope?.isValid != true) {
+        page.analyticsContext = Analytics.shared.captureContext(engine: context.engine, peerId: peerId, inherited: current)
+    } else {
+        page.analyticsContext = origin
+    }
+    (source?.navigationController ?? context.bindings.rootNavigation()).push(page)
 }

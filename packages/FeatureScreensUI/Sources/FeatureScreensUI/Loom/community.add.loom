@@ -1,0 +1,62 @@
+title "CommunityAdd.Title"
+meta presentation = "modal"
+meta button = "CommunityAdd.Confirm"
+meta closeButton = true
+meta width = 360
+meta height = 400
+meta analytics = "community.add_chat"
+meta host = "FeatureScreensUI.CommunityHost"
+
+import "./feature.shared.loom"
+import peers
+import ui
+
+state communityId = ""
+state peerId = ""
+state chats = [] from peers.get([peerId])
+state memberCount = nil from peers.memberCount(peerId)
+state visible = true
+state phase = "idle"
+
+on open(id) {
+    if phase == "idle" && (id == "visible" || id == "hidden") {
+        visible = id == "visible"
+    }
+}
+
+on primary() {
+    if phase == "idle" && count(chats) > 0 {
+        phase = "saving"
+        try {
+            let result = await peers.linkCommunity(communityId, peerId, visible)
+            if result.status == "rejected" {
+                phase = "idle"
+                ui.info(result.text)
+            } else {
+                phase = "finished"
+                ui.done()
+            }
+        } catch error {
+            phase = "idle"
+            let key = ["peersTooMuch": "CommunityAdd.ErrorLimitReached", "adminRequired": "CommunityAdd.ErrorAdminRequired"][error]
+            ui.info(l10n(key ?? "CommunityAdd.ErrorGeneric"))
+        }
+    }
+}
+
+func memberStatus() = (memberCount ?? 0) > 0 ? l10n("CommunityAdd.Members_other", memberCount ?? 0) : ""
+
+FormPage(sections: [
+    ["id": "chat"],
+    ["id": "visibility", "header": l10n("CommunityAdd.ChatVisibility"), "footer": l10n("CommunityAdd.VisibilityFooter")]
+]) {
+    slot section(s) {
+        if s.id == "chat" {
+            if count(chats) > 0 {
+                Card { PeerRow(id: "chat", avatar: first(chats).avatar, title: first(chats).title, status: memberStatus(), height: 62, photo: 50) }
+            }
+        } else {
+            CommunityVisibilityCard(visibleTitle: l10n("CommunityAdd.Visible"), visibleInfo: l10n("CommunityAdd.VisibleInfo"), hiddenTitle: l10n("CommunityAdd.Hidden"), hiddenInfo: l10n("CommunityAdd.HiddenInfo"), selected: visible, enabled: phase == "idle")
+        }
+    }
+}

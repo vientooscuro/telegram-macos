@@ -1,0 +1,106 @@
+test "admins keep the fixed add action during inline directory search only" {
+    set(data: ["ready": true, "channel": true, "loading": false, "canBan": true, "isGroup": true, "isChannel": false, "isCommunity": false, "peers": []])
+    expect(element("add").exists)
+    tap("add")
+    expectCall("ui.pickMember", count: 1)
+    expectCall("peers.setBanned", count: 0)
+    set(searching: true)
+    expect(element("add").exists == element("directorySearch").exists)
+    expect(element("close").exists == element("directorySearch").exists)
+    expect(!element("directorySearch").exists || element("directorySearch").frame.y >= 56)
+}
+
+test "a search among removed users waits for the server and then names what was not found" {
+    set(chat: ["defaults": 0, "isForum": false, "isGroup": true, "isChannel": true, "canBan": true])
+    set(main: ["id": "1", "kind": "group", "title": "Group"])
+    set(searching: true, query: "harbour")
+    set(banned: ["loading": true, "more": false, "members": []])
+    handle("change", args: ["banned"])
+    expect(data.loading && !element("searchEmpty").exists && !element("empty").exists)
+    set(banned: ["loading": false, "more": false, "members": []])
+    handle("change", args: ["banned"])
+    expect(!data.loading && contains(element("searchEmpty").text, "No Results Found") && contains(element("searchEmpty").text, "\"harbour\""))
+    set(query: "")
+    expect(!element("searchEmpty").exists)
+}
+
+test "a chat that isn't a channel shows the empty text" {
+    set(data: ["ready": true, "channel": false, "loading": false, "canBan": false, "isGroup": false, "isChannel": false, "isCommunity": false, "peers": []])
+    expect(element("empty").exists)
+    expect(element("empty").frame.y == 0 && element("empty").frame.height >= 300)
+}
+
+test "blocked peers are listed from the earliest invite, the creator first" {
+    expect(shownPeers([["id": "a", "invitedAt": 30], ["id": "b"], ["id": "c", "invitedAt": 10], ["id": "d", "invitedAt": 30]])[0].id == "b")
+    expect(shownPeers([["id": "a", "invitedAt": 30], ["id": "b"], ["id": "c", "invitedAt": 10], ["id": "d", "invitedAt": 30]])[1].id == "c")
+    expect(shownPeers([["id": "a", "invitedAt": 30], ["id": "b"], ["id": "c", "invitedAt": 10], ["id": "d", "invitedAt": 30]])[2].id == "a")
+    expect(shownPeers([["id": "a", "invitedAt": 30], ["id": "b"], ["id": "c", "invitedAt": 10], ["id": "d", "invitedAt": 30]])[3].id == "d")
+}
+
+test "removed users are ordered by join date and their presence is worded in the document" {
+    set(data: ["ready": true, "channel": true, "loading": false, "canBan": true, "isGroup": true, "isChannel": false, "isCommunity": false, "peers": [["id": "2", "invitedAt": 20, "status": nil], ["id": "1", "status": nil], ["id": "3", "invitedAt": 10, "status": nil]]])
+    expect(shownPeers(data.peers)[0].id == "1" && shownPeers(data.peers)[1].id == "3" && shownPeers(data.peers)[2].id == "2")
+    expect(statusText(["presence": ["status": "lastMonth"]]) == "last seen within a month")
+    expect(statusText(nil) == "last seen recently")
+}
+
+test "the list is assembled from the API records" {
+    set(chat: ["defaults": 0, "isForum": false, "isGroup": true, "isChannel": true, "canBan": true])
+    set(main: ["id": "1", "kind": "group", "title": "Group"])
+    set(banned: ["loading": false, "more": false, "members": [["peer": ["id": "7", "kind": "user", "title": "Bob", "avatar": "peer:7", "deleted": false], "bannedBy": ["id": "5", "title": "Alice", "deleted": false], "blocked": true, "botAccess": nil, "invitedAt": 10]]])
+    handle("change", args: ["banned"])
+    expect(data.channel && data.canBan && data.isGroup && !data.isChannel && !data.isCommunity)
+    expect(data.peers[0].id == "7" && data.peers[0].title == "Bob" && data.peers[0].editable)
+    expect(data.peers[0].status.restrictedBy == "Alice" && data.peers[0].status.blocked)
+}
+
+test "a community shows the community empty text and its analytics screen" {
+    set(main: ["id": "1", "kind": "community", "title": "Community"])
+    set(chat: ["defaults": nil, "isForum": false, "isGroup": false, "isChannel": false, "canBan": false])
+    handle("change", args: ["main"])
+    expect(data.isCommunity && !data.channel)
+    expectCall("app.analyticsScreen", args: ["community.removed_users"])
+    expect(element("empty").exists)
+}
+
+test "picking a member bans them" {
+    set(peerId: "1")
+    handle("picked_member", args: ["9"])
+    expectCall("peers.setBanned", args: ["1", "9", true])
+}
+
+test "Directory unban checks moderation rights and editability" {
+    set(data: ["channel": true, "canBan": false, "peers": [["id": "7", "editable": true]]])
+    handle("button", args: ["7"])
+    set(data: ["channel": true, "canBan": true, "peers": [["id": "7", "editable": false]]])
+    handle("button", args: ["7"])
+    expectCall("peers.setBanned", count: 0)
+    set(data: ["channel": true, "canBan": true, "peers": [["id": "7", "editable": true]]])
+    handle("button", args: ["7"])
+    expectCall("peers.setBanned", count: 1)
+}
+
+test "a short blocklist can request another page without a new search" {
+    set(banned: ["loading": false, "more": true, "members": [["peer": ["id": "7", "title": "Bob"]]]])
+    handle("change", args: ["banned"])
+    expect(limit == 200)
+    set(banned: ["loading": false, "more": true, "members": [["peer": ["id": "7", "title": "Bob"]], ["peer": ["id": "6", "title": "Chris"]], ["peer": ["id": "5", "title": "Dana"]]]])
+    handle("change", args: ["banned"])
+    expect(limit == 300)
+}
+
+test "directory close, bar toggle, deleted titles and presence mapping work through shared helpers" {
+    handle("closeDirectory")
+    expectCall("navigate.back", count: 1)
+    handle("barButton", args: ["edit"])
+    expect(element("directorySearch").exists ? count(bar) == 0 : bar[1].title == "Navigation.Done")
+    set(banned: ["loading": false, "more": false, "members": [["peer": ["id": "11", "kind": "bot", "title": "Old", "avatar": "peer:11", "deleted": true, "presence": ["status": "none"]], "bannedBy": nil, "blocked": false, "botAccess": nil, "invitedAt": 1], ["peer": ["id": "12", "kind": "user", "title": "Eve", "avatar": "peer:12", "deleted": false, "presence": ["status": "recently", "lastActivity": 42]], "bannedBy": nil, "blocked": false, "botAccess": nil, "invitedAt": 2]]])
+    handle("change", args: ["banned"])
+    expect(data.peers[0].title == "Deleted Account" && data.peers[0].status.presence.status == "none" && data.peers[1].status.presence.status == "recently" && data.peers[1].status.presence.lastActivity == 42)
+}
+
+test "a person who can't be added back gets the invite link window" {
+    handle("returnToGroup", args: ["7"])
+    expectCall("peers.addMembers", args: ["1", ["7"]], count: 1)
+    expectCall("peers.addMember", count: 0)
+}

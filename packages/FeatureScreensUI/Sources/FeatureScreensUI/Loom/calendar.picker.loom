@@ -1,0 +1,129 @@
+import dates from "./calendar.month.loom"
+import ui
+import app
+
+requires account
+meta host = "FeatureScreensUI.CalendarPage"
+meta presentation = height == 300 ? "popover" : "modal"
+title ""
+meta analytics = "app.calendar"
+meta width = 300
+meta height = height
+meta header = false
+meta size = "fixed"
+
+state appLocale = ["language": "en"] from app.locale()
+state initialDate = nil
+state month = nil
+state now = nil
+state displayYear = nil
+state displayMonth = nil
+state selectedDay = nil
+state selectedMonth = nil
+state selectedDayNumber = 1
+state lowYear = 2013
+state canBeNoYear = false
+state onlyFuture = false
+state limitDate = nil
+state limit = nil
+state height = 300
+state backingScale = 2
+state autoclose = true
+state finished = false
+state transitionDirection = ""
+
+on appear() {
+    if initialDate != nil {
+        let selected = dates.dayParts(initialDate)
+        month = selected.monthStart
+        displayYear = selected.year
+        displayMonth = selected.month
+        selectedDay = selected.date
+        selectedDayNumber = selected.day
+        selectedMonth = selected.month
+        limit = dates.dayParts(limitDate)
+        initialDate = nil
+    }
+}
+
+func options() = ["lowYear": lowYear, "canBeNoYear": canBeNoYear, "onlyFuture": onlyFuture, "limit": limit]
+func monthPrevious(year, monthNumber, today, opts) = dates.previous(year, monthNumber, today, opts)
+func monthNext(year, monthNumber, today, opts) = dates.next(year, monthNumber, today, opts)
+func monthEnabledFlags(year, monthNumber, daysCount, today, opts, lim) = map(range(1, daysCount + 1), day => dates.dayEnabled(year, monthNumber, day, today, opts, lim))
+func monthTodayNumber(year, monthNumber, daysCount, today) = first(filter(range(1, daysCount + 1), day => dates.isToday(year, monthNumber, day, today)))
+func resolveYearChange(year, targetMonth, dayNumber, targetDays, today, opts, lim) = dates.yearSelection(dates.yearRequest(year, targetMonth, today, opts), dayNumber, targetDays, today, lim)
+func monthGrid(year, monthNumber) = dates.grid(year, monthNumber, now, appLocale.language)
+func pickerMonthTitle(grid, year) = dates.monthTitle(grid, year)
+func pickerWeekdays(symbols) = dates.weekdays(symbols)
+func pickerYears(today, opts) = dates.years(today, opts)
+
+component DayCell(day, side) {
+    let selected = day.date == selectedDay
+    CalendarPickerDay(number: str(day.number), side: side, title: day.title, value: dates.dayValue(day.today, selected), enabled: day.enabled, selected: selected, today: day.today)
+        .disabled(!day.enabled || finished)
+        .id("day." + str(day.number))
+        .onTap { if day.enabled && !finished { emit("pickDay", day.date, day.number) } }
+}
+
+dates.MonthView(year: displayYear, monthNumber: displayMonth, monthStart: month, now: now, language: appLocale.language, options: options(), limit: limit, gridWidth: 276, backingScale: backingScale, transitionDirection: transitionDirection) {
+    slot header(grid, title) {
+        if grid != nil && !onlyFuture {
+            CalendarPickerTitle(title: title).id("year")
+                .onTap { emit("showYears") }.onMenu { emit("showYears") }.onLongPress { emit("showYears") }
+        } else {
+            Label(text: title, role: .heading).lineLimit(1).id("monthTitle")
+        }
+    }
+    slot week(week, index, width) {
+        let row = dates.pixel((height - 84) / 6, backingScale)
+        dates.WeekDays(week: week, width: width, height: row) { slot day(day) { DayCell(day: day, side: min(width, row) - 4) } }.id("week." + str(index))
+    }
+}.frame(height: height).fillWidth().clip()
+
+on showYears() {
+    let grid = monthGrid(displayYear, displayMonth)
+    let items = dates.years(grid?.today, options())
+    if !finished && count(items) > 0 { ui.menu("yearPicked", items) }
+}
+
+on step(forward) {
+    let target = finished ? nil : dates.stepTarget(displayYear, displayMonth, now, appLocale.language, options(), forward)
+    if target != nil {
+        transitionDirection = target.direction
+        displayYear = target.year
+        displayMonth = target.month
+        month = target.monthStart
+    }
+}
+
+//TODOLOOM(S-259)
+on key(name) {
+    if name == "left" { emit("step", false) }
+    else if name == "right" { emit("step", true) }
+    else { ui.pass() }
+}
+
+on yearPicked(year) {
+    let target = finished || year == nil ? nil : dates.yearTarget(year, displayYear, displayMonth, month, selectedDayNumber, now, appLocale.language, options(), limit)
+    if target != nil {
+        transitionDirection = target.direction
+        displayYear = target.year
+        displayMonth = target.month
+        month = target.monthStart
+        selectedDay = target.day
+        selectedMonth = target.month
+        selectedDayNumber = target.dayNumber
+    }
+}
+
+on pickDay(date, number) {
+    if !finished {
+        selectedDay = date
+        selectedMonth = displayMonth
+        selectedDayNumber = number
+        if autoclose {
+            finished = true
+            ui.done(date)
+        }
+    }
+}

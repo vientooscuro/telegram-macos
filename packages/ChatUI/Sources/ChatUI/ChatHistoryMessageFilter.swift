@@ -1,8 +1,9 @@
+import ChatCore
 import Foundation
 import Postbox
 import TelegramCore
 
-struct ChatHistoryMessageFilter {
+struct ChatHistoryMessageFilter: Equatable {
     enum Reason {
         case service
         case regex
@@ -126,14 +127,11 @@ struct ChatHistoryMessageFilter {
     }
 }
 
-struct FilteredChatHistoryWindow {
+extension FilteredChatHistoryWindow {
     enum Direction: Hashable {
         case earlier
         case later
     }
-
-    let hidden: Set<MessageIndex>
-    let hiddenService: Set<MessageIndex>
 
     static func count(from base: Int, hidden: Int) -> Int {
         return min(max(base, 2000), base + 2 * min(hidden, 2000))

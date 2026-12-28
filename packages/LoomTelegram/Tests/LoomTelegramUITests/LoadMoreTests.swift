@@ -1,19 +1,10 @@
-import AppKit
 import XCTest
 @testable import LoomCompiler
 @testable import LoomCore
 @testable import LoomUI
 import LoomTelegram
 
-final class LoadMoreTests: XCTestCase {
-    private var windows: [NSWindow] = []
-
-    override func tearDown() {
-        windows.forEach { $0.close() }
-        windows = []
-        super.tearDown()
-    }
-
+final class LoadMoreTests: WindowTestCase {
     static func source(threshold: Int = 300, sticky: Bool = false, vstack: Bool = false) -> String {
         let row = sticky
             ? "Rect().frame(height: 40).fillWidth().sticky(i % 10 == 0)"
@@ -38,15 +29,7 @@ final class LoadMoreTests: XCTestCase {
     }
 
     private func makeView(_ source: String) throws -> LoomView {
-        let doc = try LoomCompiler.compile(source, prelude: LoomPrelude.telegram)
-        let context = LoomUIContext(theme: .light, localize: { $0 })
-        let view = LoomView(document: try Document(data: doc.encoded()), context: context, frame: NSRect(x: 0, y: 0, width: 400, height: 400))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 400), styleMask: [.borderless], backing: .buffered, defer: true)
-        window.isReleasedWhenClosed = false
-        window.contentView = view
-        windows.append(window)
-        view.updateNow()
-        return view
+        try mountTestView(testView(source, 400, 400, context: plainContext()), windows: &windows)
     }
 
     private func calls(_ view: LoomView) -> Int { Int(view.runtime.value(of: "calls")?.asDouble ?? -1) }
@@ -85,12 +68,13 @@ final class LoadMoreTests: XCTestCase {
 
     func testRealizingOrdinaryRowsKeepsTheListTarget() throws {
         let view = try makeView(Self.source())
-        let target = try XCTUnwrap(view.loadMoreTargets.first)
         let list = try XCTUnwrap(view.runtime.lazyForEaches.first)
         XCTAssertNil(list.lazyRows?[40])
         XCTAssertNotNil(view.runtime.realize(list, row: 40))
         view.updateNow()
-        XCTAssertTrue(view.loadMoreTargets.first === target)
+        XCTAssertEqual(calls(view), 0)
+        try scrollToEnd(view, leaving: 0)
+        XCTAssertEqual(calls(view), 1)
     }
 
     func testCachedTargetsFollowConditionalScrollsAndReusePropertyUpdates() throws {
@@ -101,27 +85,24 @@ final class LoadMoreTests: XCTestCase {
         on loadMore(id) { calls = calls + 1 }
         VStack {
             if shown {
-                ScrollView { Text("short").loadMore(id: "page", hasMore: true, loading: loading, token: 0) }.id("first")
+                ScrollView { Text("short").loadMore(id: "page", hasMore: true, loading: loading, token: 0).id("target") }.id("first")
             }
             ScrollView { Text("other") }.id("second")
         }
         """)
         XCTAssertTrue(view.firstScroll() === view.element(id: "second"))
-        XCTAssertTrue(view.loadMoreTargets.isEmpty)
         view.runtime.set("shown", .bool(true))
         view.updateNow()
         let scroll = try XCTUnwrap(view.firstScroll())
-        let target = try XCTUnwrap(view.loadMoreTargets.first)
         XCTAssertTrue(scroll === view.element(id: "first"))
-        XCTAssertTrue(target.scroll === scroll)
+        XCTAssertEqual(calls(view), 0)
         view.runtime.set("loading", .bool(false))
         view.updateNow()
-        XCTAssertTrue(view.loadMoreTargets.first === target)
         XCTAssertEqual(calls(view), 1)
         view.runtime.set("shown", .bool(false))
         view.updateNow()
         XCTAssertTrue(view.firstScroll() === view.element(id: "second"))
-        XCTAssertTrue(view.loadMoreTargets.isEmpty)
+        XCTAssertEqual(calls(view), 1)
     }
     func testVStack() throws { try checkPaging(Self.source(vstack: true)) }
     func testStickySections() throws { try checkPaging(Self.source(sticky: true)) }

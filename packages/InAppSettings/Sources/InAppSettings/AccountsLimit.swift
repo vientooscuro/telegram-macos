@@ -1,7 +1,5 @@
-import Foundation
+public let maximumAccountsLimit = 500
+public let normalAccountsLimit = maximumAccountsLimit
 
-public let maximumAccountsLimit: Int = 500
-
-public func canAddAccount(recordCount: Int) -> Bool {
-    return recordCount < maximumAccountsLimit
-}
+public func canAddAccount(recordCount: Int) -> Bool { recordCount < maximumAccountsLimit }
+public func canAddAccount(count: Int, premium: Bool) -> Bool { canAddAccount(recordCount: count) }

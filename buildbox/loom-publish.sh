@@ -56,4 +56,12 @@ set -- --repository "$root" --out "$out" update --flavour "$flavour" --compiled 
 if [ -n "$build" ]; then
     set -- "$@" --build "$build"
 fi
+mkdir -p "$work/skins"
+if python3 -I "$root/skins/pack.py" --official --output "$work/skins" > "$work/skins.log" 2>&1 \
+    && python3 -I "$here/loom-publish.py" --repository "$root" sign-skins "$work/skins" >> "$work/skins.log" 2>&1; then
+    set -- "$@" --skins "$work/skins"
+else
+    tail -20 "$work/skins.log"
+    echo "loom-publish: warning: the official skins did not pack or sign, so this update carries none" >&2
+fi
 python3 -I "$here/loom-publish.py" "$@"

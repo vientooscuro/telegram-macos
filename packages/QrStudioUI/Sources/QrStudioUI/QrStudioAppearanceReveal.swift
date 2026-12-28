@@ -1,61 +1,37 @@
-import Cocoa
-import QuartzCore
+import Foundation
+import LoomCore
+import LoomUI
 
 struct QrStudioAppearanceReveal {
     let center: CGPoint
     let size: CGSize
-    let startTime: CFTimeInterval
+    let startTime: Double
+    let ring = LoomEffects.gradientLayer(scale: 1)
 
-    func animation(_ keyPath: String, values: [Any], layer: CALayer) -> CAKeyframeAnimation {
-        let animation = CAKeyframeAnimation(keyPath: keyPath)
-        animation.values = values
-        animation.duration = QrStudioReveal.duration
-        animation.beginTime = layer.convertTime(self.startTime, from: nil)
-        animation.calculationMode = .linear
-        animation.fillMode = .backwards
-        return animation
-    }
-
-    func makeMask(frame: CGRect) -> CALayer {
-        let localCenter = CGPoint(x: self.center.x - frame.minX, y: self.center.y - frame.minY)
-        let steps = 30
+    func install(over content: QrStudioBackgroundContent) {
+        let plan = qrStudioMotion("reveal", [.double(center.x), .double(center.y)], [.double(size.width), .double(size.height)], .double(startTime))
         if #available(macOS 10.14, *) {
-            let unitCenter = CGPoint(x: localCenter.x / frame.width, y: localCenter.y / frame.height)
-            var endPoints: [NSValue] = []
-            var locations: [[NSNumber]] = []
-            for step in 0...steps {
-                let linear = Double(step) / Double(steps)
-                let progress = 1.0 - pow(1.0 - linear, 2.0)
-                let radius = max(QrStudioReveal.radius(progress: progress, center: self.center, size: self.size), 0.01)
-                endPoints.append(NSValue(point: CGPoint(x: unitCenter.x + radius / frame.width, y: unitCenter.y + radius / frame.height)))
-                let soft = radius > 1.0 ? max(0.0, (radius - QrStudioReveal.feather) / radius) : 0.0
-                locations.append([0.0, NSNumber(value: Double(soft)), 1.0])
+            let mask = LoomEffects.gradientLayer(scale: 1)
+            for (layer, key) in [(mask, "mask"), (ring, "ring")] {
+                guard case let .record(spec)? = plan[key], let point = spec["center"]?.asList, point.count == 2 else { continue }
+                layer.type = .radial
+                layer.frame = CGRect(origin: .zero, size: size)
+                layer.colors = spec["colors"]?.asList?.map { LoomColor.loomSRGB(red: 1, green: 1, blue: 1, alpha: $0.asDouble ?? 0) }
+                layer.startPoint = CGPoint(x: point[0].asDouble ?? 0, y: point[1].asDouble ?? 0)
+                LoomHostedKeyframes.run(.record(spec), on: layer, key: "reveal")
             }
-            let mask = CAGradientLayer()
-            mask.type = .radial
-            mask.frame = CGRect(origin: .zero, size: frame.size)
-            mask.colors = [NSColor.white.cgColor, NSColor.white.cgColor, NSColor.white.withAlphaComponent(0.0).cgColor]
-            mask.startPoint = unitCenter
-            mask.endPoint = endPoints[steps].pointValue
-            mask.locations = locations[steps]
-            mask.add(self.animation("endPoint", values: endPoints, layer: mask), forKey: "reveal")
-            mask.add(self.animation("locations", values: locations, layer: mask), forKey: "revealLocations")
-            return mask
-        } else {
-            var bounds: [NSValue] = []
-            for step in 0...steps {
-                let linear = Double(step) / Double(steps)
-                let progress = 1.0 - pow(1.0 - linear, 2.0)
-                let radius = max(QrStudioReveal.radius(progress: progress, center: self.center, size: self.size), 0.01) / 0.72
-                bounds.append(NSValue(rect: CGRect(x: 0, y: 0, width: radius * 2, height: radius * 2)))
-            }
-            let mask = CALayer()
-            mask.contents = qrStudioRevealDiscImage
-            mask.contentsGravity = .resize
-            mask.bounds = bounds[steps].rectValue
-            mask.position = localCenter
-            mask.add(self.animation("bounds", values: bounds, layer: mask), forKey: "reveal")
-            return mask
+            ring.opacity = 0
+            ring.compositingFilter = "plusL"
+            content.layer.superlayer?.insertSublayer(ring, above: content.layer)
+            content.layer.mask = mask
+            return
         }
+        guard case let .record(disc)? = plan["disc"], let side = disc["side"]?.asDouble else { return }
+        let mask = SimpleLayer()
+        mask.contents = qrStudioRevealDiscImage
+        mask.bounds = CGRect(x: 0, y: 0, width: side, height: side)
+        mask.position = center
+        LoomHostedKeyframes.run(.record(disc), on: mask, key: "reveal")
+        content.layer.mask = mask
     }
 }

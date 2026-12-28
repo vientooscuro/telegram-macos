@@ -1,0 +1,168 @@
+test "replacing the destination of a transfer link drops its amount and comment" {
+    handle("input", args: ["address", "ton://transfer/alice.ton?amount=5000000000&text=invoice%2042"])
+    expect(query == "alice.ton" && amount == 5000000000 && comment == "invoice 42")
+    handle("input", args: ["address", "bob.ton"])
+    expectCall("payments.searchRecipients", args: ["bob.ton"])
+    set(data: ["address": "bob.ton", "resolving": false, "recipient": ["address": "EQother", "displayName": "bob.ton"]])
+    handle("primary")
+    expectCall("navigate.walletRecipient", args: [5000000000, "invoice 42"], count: 0)
+    expectCall("navigate.walletRecipient", args: [nil, nil])
+}
+
+test "a new link to the typed destination supplies its own details" {
+    set(address: "alice.ton", query: "alice.ton", amount: 10, comment: "old")
+    handle("input", args: ["address", "ton://transfer/alice.ton?amount=5000000000&text=invoice%2042"])
+    expectCall("payments.searchRecipients", count: 0)
+    set(data: ["address": "alice.ton", "resolving": false, "recipient": ["address": "EQalice", "displayName": "alice.ton"]])
+    tap("recipient")
+    expectCall("navigate.walletRecipient", args: [5000000000, "invoice 42"])
+}
+
+test "a pasted link the wallet cannot pay is refused and drops the details of the previous one" {
+    scenario("refused")
+    set(address: "alice.ton", query: "alice.ton", amount: 10, comment: "old")
+    expect(!element("invalidAddress").exists)
+    handle("input", args: ["address", " ton://transfer/alice.ton?jetton=token&amount=5000000000 "])
+    expect(address == "ton://transfer/alice.ton?jetton=token&amount=5000000000" && amount == nil && comment == nil)
+    expect(element("invalidAddress").visible)
+    expectCall("payments.searchRecipients", args: [""])
+    handle("primary")
+    expectCall("ui.shake", args: ["address"])
+    expectCall("navigate.walletRecipient", count: 0)
+    handle("input", args: ["address", "bob.ton"])
+    expect(!element("invalidAddress").exists)
+    expectCall("payments.searchRecipients", args: ["bob.ton"])
+}
+
+test "an opened link the wallet cannot pay is refused" {
+    scenario("refused")
+    set(initialAddress: "ton://transfer/alice.ton?jetton=token&amount=5000000000")
+    handle("appear")
+    expect(address == "ton://transfer/alice.ton?jetton=token&amount=5000000000" && amount == nil && comment == nil)
+    expect(element("invalidAddress").visible)
+}
+
+test "a refused link cannot be paid to the recipient found before it" {
+    scenario("refused")
+    set(address: "alice.ton", query: "alice.ton", data: ["address": "alice.ton", "resolving": false, "recipient": ["address": "EQalice", "displayName": "alice.ton"]])
+    handle("input", args: ["address", "ton://transfer/alice.ton?jetton=token&amount=5000000000"])
+    handle("primary")
+    handle("open", args: ["recipient"])
+    expectCall("navigate.walletRecipient", count: 0)
+}
+
+test "a link longer than the wallet reads is refused as a whole" {
+    scenario("tooLong")
+    type("address", "ton://transfer/alice.ton?text=" + padStart("", 9000, "a") + "&jetton=token")
+    expect(endsWith(address, "a&jetton=token") && count(address) > 9000)
+    expect(element("invalidAddress").visible)
+    expectCall("payments.searchRecipients", args: [""])
+}
+
+test "an opened link longer than the wallet reads is refused" {
+    scenario("tooLong")
+    set(initialAddress: "ton://transfer/alice.ton?init=token")
+    handle("appear")
+    expect(address == "ton://transfer/alice.ton?init=token" && query == address)
+    expect(element("invalidAddress").visible)
+}
+
+test "a name typed into the recipient field stays short" {
+    type("address", padStart("", 600, "a"))
+    expect(count(address) == 512 && query == address)
+}
+
+test "an opened transfer link supplies its destination, amount and comment" {
+    set(initialAddress: "ton://transfer/alice.ton?amount=5000000000&text=invoice%2042")
+    handle("appear")
+    expect(address == "alice.ton" && query == "alice.ton" && amount == 5000000000 && comment == "invoice 42")
+    expect(!element("invalidAddress").exists)
+}
+
+test "whitespace around the same destination keeps the link details" {
+    set(address: "bob.ton", query: "bob.ton", amount: 50, comment: "receipt")
+    handle("input", args: ["address", "  bob.ton  "])
+    expectCall("payments.searchRecipients", count: 0)
+    expect(amount == 50 && comment == "receipt")
+}
+
+test "the collapsed recipient list expands in the original order and selects the sixth peer" {
+    set(peers: [
+        ["id": "1", "title": "Anna"], ["id": "2", "title": "Brad"],
+        ["id": "3", "title": "Cara"], ["id": "4", "title": "Dan"],
+        ["id": "5", "title": "Erin"], ["id": "6", "title": "Fred"]
+    ])
+    expect(element("peer.5").visible && !element("peer.6").exists)
+    tap("showMore")
+    expect(!element("showMore").exists)
+    expect(element("peer.5").frame.y < element("peer.6").frame.y)
+    tap("peer.6")
+    expectCall("navigate.walletPeer", args: ["6", "withoutAddress"])
+    handle("withoutAddress")
+    expectCall("ui.toast", args: ["An unknown error occurred. Please try again later."])
+}
+
+test "the list shows recent people without a query and search results, each person once, with one" {
+    expect(matchingPeers(["address": " ", "recent": [["id": "4"], ["id": "5"]], "local": [["id": "99"]], "remote": []]) == [["id": "5"], ["id": "4"]])
+    expect(matchingPeers(["address": "ex", "recent": [["id": "9"]], "local": [["id": "2"], ["id": "2"], ["id": "1"]], "remote": [["id": "1"], ["id": "3"]]]) == [["id": "2"], ["id": "1"], ["id": "3"]])
+    expect(matchingPeers(["address": "ex", "recent": [["id": "9"]], "local": [], "remote": []]) == [])
+}
+
+test "query syntax matches Foundation workchain and whitespace rules" {
+    expect(querySyntax("0:abc") == ["workchain": true, "hasWhitespace": false])
+    expect(querySyntax("-9223372036854775808:a") == ["workchain": true, "hasWhitespace": false])
+    expect(querySyntax("9223372036854775808:a") == ["workchain": false, "hasWhitespace": false])
+    expect(querySyntax("+:x") == ["workchain": false, "hasWhitespace": false])
+    expect(querySyntax(jsonParse("\"EQ\\u200Babc\"")) == ["workchain": false, "hasWhitespace": true])
+    expect(querySyntax(jsonParse("\"a\\r\\nb\"")) == ["workchain": false, "hasWhitespace": true])
+    expect(singleLine(jsonParse("\"a\\r\\nb\\u2028c\"")) == "a  b c")
+}
+
+test "a link's address keeps only the characters an address can have" {
+    expect(linkAddress("EQ-a_b=c:d/e?f&g%h.i+j") == "EQ-a_b=c:d/e?f&g%h.i+j")
+    expect(linkAddress(jsonParse("\"a b\\u200Bc\\nd\\uD83D\\uDE00#e\"")) == "abcde")
+}
+
+test "wallet lookup filters each source before merging and keeps candidates when lookup fails" {
+    set(peers: [["id": "1", "address": "EQabc"], ["id": "2"]])
+    expect(matchingPeers(["address": "", "recent": peers]) == reverse(peers))
+    expect(matchingPeers(["address": "", "recent": peers, "recentChecked": true]) == [first(peers)])
+    expect(matchingPeers(["address": "a", "local": reverse(peers), "localChecked": true, "remote": reverse(peers), "remoteChecked": false]) == peers)
+}
+
+test "assignment offers profile, wallet, then managed peers and eligible bots" {
+    set(assignment: ["address": "prior", "choices": usernameChoices(["profile": "10", "chats": [["id": "11", "title": "News"]], "bots": [["id": "12", "title": "Bot"]]]), "current": "10"], itemData: ["address": "new", "kind": "username"])
+    expect(assignment.choices[0].id == "10" && assignment.choices[1].id == "wallet" && assignment.choices[2].id == "11" && assignment.choices[3].id == "12")
+    handle("usernameTarget", args: ["11"])
+    expectCall("payments.assignUsername", count: 0)
+    expectCall("ui.ask", count: 0)
+}
+
+test "searching for a new target requires confirmation before reassignment" {
+    set(usernameMode: true, itemData: ["kind": "username", "address": "item", "name": "sample"], assignment: ["address": "item", "username": "sample", "current": "10", "choices": usernameChoices(["profile": "10", "chats": [["id": "11", "title": "News"]], "bots": []])])
+    expect(element("usernamePicker").exists)
+    set(usernameSearch: " NEWs ")
+    expect(element("usernameTarget_11").exists && !element("usernameTarget_10").exists)
+    tap("usernameTarget_11")
+    expectCall("ui.ask", count: 1)
+    expectCall("payments.assignUsername", count: 0)
+}
+
+test "a person who can receive GRAM has the mark and the spoken word of the account" {
+    expect(recipientMark(["id": "5", "title": "Erin", "scam": true]).badge == "icon.peerScam")
+    expect(recipientMark(["id": "5", "title": "Erin", "scam": true]).trust == "Scam")
+    expect(recipientMark(["id": "6", "title": "Fred", "fake": true, "emojiStatus": true]).badge == "icon.peerFake")
+    expect(recipientMark(["id": "6", "title": "Fred", "fake": true, "emojiStatus": true]).mark == "")
+    expect(recipientMark(["id": "7", "title": "Gwen", "verified": true, "emojiStatus": true]).mark == "peerStatus:7")
+    expect(recipientMark(["id": "7", "title": "Gwen", "verified": true, "emojiStatus": true]).markWidth == 34)
+    expect(recipientMark(["id": "8", "title": "Hugo", "verificationIcon": true]).leftMark == "peerStatus:8:left")
+    expect(recipientMark(["id": "9", "title": "Ivan"]).badge == "" && recipientMark(["id": "9", "title": "Ivan"]).trust == "")
+}
+
+test "a pasted link searches for the person in it, a domain stays a domain" {
+    handle("input", args: ["address", "https://t.me/ada"])
+    expect(address == "https://t.me/ada" && query == "@ada")
+    expectCall("payments.searchRecipients", args: ["@ada"], count: 1)
+    handle("input", args: ["address", "ada.t.me"])
+    expectCall("payments.searchRecipients", args: ["ada.t.me"], count: 1)
+}

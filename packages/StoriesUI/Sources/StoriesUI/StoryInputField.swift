@@ -1,52 +1,35 @@
-import Cocoa
-import TGUIKit
+import Foundation
 import InputTextView
-import InputView
 import LoomCore
 import LoomUI
+import TelegramTheme
 
-final class StoryInputFieldContainer: View {
-    weak var owner: StoryInputField?
-
-    override func layout() {
-        super.layout()
-        owner?.layoutText(transition: .immediate)
-    }
-}
-
-final class StoryInputNativeHolder: LoomNativeControl {
-    let view: NSView
-
-    init(view: NSView) {
-        self.view = view
-    }
-
-    func update(_ element: Element, theme: LoomTheme, animated: Bool) {
-    }
-}
-
-final class StoryInputField: LoomNativeMotionControl {
+final class StoryInputField: LoomNativeMotionControl, LoomHostProvider {
     let textInteractions = TextView_Interactions()
-    let textView: UITextView
-    let container = StoryInputFieldContainer(frame: .zero)
-    var textHeight: CGFloat = 26
+    let textView: InputEditingSession
+    var textHeight: CGFloat = 26 {
+        didSet {
+            guard textHeight != oldValue else { return }
+            textView.view.updateLayout(size: textView.scrollView.frame.size, textHeight: textHeight)
+            textView.scrollToCursor()
+        }
+    }
 
     init() {
-        textView = UITextView(frame: NSMakeRect(0, 0, 100, 34), interactions: textInteractions)
-        container.owner = self
-        container.layer?.masksToBounds = false
-        container.addSubview(textView)
-        textView.inputView.appearance = darkAppearance.appearance
+        textView = InputEditingSession(size: CGSize(width: 100, height: 34), interactions: textInteractions)
+        textView.inputView.appearance = darkAppearance.colors.appearance
         textView.interactions.max_height = 200
         textView.interactions.min_height = 34
     }
 
-    var view: NSView {
-        container
+    var nativeHost: LoomHost {
+        textView.scrollView
     }
 
+    var followsAncestorMotion: Bool { true }
+
     var isSingleLine: Bool {
-        textView.inputView.textContainer?.maximumNumberOfLines == 1
+        textView.layout.lineLimit == 1
     }
 
     func measuredHeight(width: CGFloat) -> CGFloat {
@@ -54,17 +37,13 @@ final class StoryInputField: LoomNativeMotionControl {
     }
 
     func update(_ element: Element, theme: LoomTheme, animated: Bool) {
+        let size = element.frame.size
+        guard textView.scrollView.frame.size != size else { return }
+        textView.view.updateLayout(size: size, textHeight: textHeight)
     }
 
     func move(to frame: CGRect, curve: LoomCurve?) {
-        let transition: ContainedViewLayoutTransition = curve == nil ? .immediate : .animated(duration: 0.2, curve: .easeOut)
-        transition.updateFrame(view: container, frame: frame)
-        layoutText(transition: transition)
-    }
-
-    func layoutText(transition: ContainedViewLayoutTransition) {
-        let size = container.bounds.size
-        transition.updateFrame(view: textView, frame: size.bounds)
-        textView.updateLayout(size: size, textHeight: textHeight, transition: transition)
+        LoomViewSlot(textView.scrollView).move(to: frame, curve: curve)
+        textView.view.updateLayout(size: frame.size, textHeight: textHeight)
     }
 }

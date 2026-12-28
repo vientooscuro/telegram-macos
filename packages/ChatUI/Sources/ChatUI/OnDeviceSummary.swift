@@ -1,8 +1,8 @@
 import Foundation
-import InAppSettings
+import ChatCore
 import InputDataUI
 import SwiftSignalKit
-import TGUIKit
+import LoomUI
 #if canImport(FoundationModels)
 @_weakLinked import FoundationModels
 #endif
@@ -64,7 +64,7 @@ enum OnDeviceSummary {
     static func present(text: String, interaction: ChatInteraction, canPresent: @escaping () -> Bool) {
         let context = interaction.interactionContext
         guard canPresent() else { return }
-        _ = showModalProgress(signal: summarize(text), for: context.window).startStandalone(next: { summary in
+        _ = withLoomSpinner(summarize(text), progress: LoomSpinnerBinding.current, window: context.window).startStandalone(next: { summary in
             DispatchQueue.main.async {
                 guard canPresent() else { return }
                 let payload = MessageInspectorLoomLibrary.Payload(text: summary, canCopy: { false })
@@ -73,7 +73,7 @@ enum OnDeviceSummary {
         }, error: { error in
             DispatchQueue.main.async {
                 guard canPresent() else { return }
-                showModalText(for: context.window, text: error == .busy ? L.onDeviceSummary.busy : L.onDeviceSummary.failed)
+                LoomAppUI.infoAbove(error == .busy ? L.onDeviceSummary.busy : L.onDeviceSummary.failed, for: context.window)
             }
         })
     }

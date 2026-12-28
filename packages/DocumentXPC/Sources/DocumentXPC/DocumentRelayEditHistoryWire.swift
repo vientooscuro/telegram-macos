@@ -1,3 +1,4 @@
+import DocumentMessages
 import Foundation
 
 public struct DocumentRelayEditVersion: Equatable {
@@ -61,8 +62,8 @@ public enum DocumentRelayEditHistoryWire {
 
     static func decode(_ data: Data) -> DocumentRelayEditHistoryPage? {
         guard data.count <= maximumInputBytes, data.starts(with: magic) else { return nil }
-        return try? data.withUnsafeBytes { bytes in
-            var reader = DocumentWireReader(data: data, bytes: bytes)
+        do {
+            var reader = DocumentWireReader(data: data)
             let accountId = try reader.historyInteger()
             let peerId = try reader.historyInteger()
             guard let messageId = Int32(exactly: try reader.integer()) else { throw DocumentWireError.invalid }
@@ -82,7 +83,7 @@ public enum DocumentRelayEditHistoryWire {
                                                     versions: versions, hasMore: hasMore == 1, nextVersion: nextVersion)
             guard reader.offset == data.count, isValid(page) else { throw DocumentWireError.invalid }
             return page
-        }
+        } catch { return nil }
     }
 
     private static func isValid(_ page: DocumentRelayEditHistoryPage) -> Bool {

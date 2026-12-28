@@ -1,6 +1,6 @@
-import Cocoa
+import Foundation
+import LoomUI
 import Postbox
-import TGUIKit
 import TelegramCore
 
 public enum ChatSidebarKind: Equatable {
@@ -13,11 +13,9 @@ public enum ChatSidebarKind: Equatable {
 }
 
 public protocol ForumSidebarRowsContent: AnyObject {
-    var view: NSView { get }
-    var searchView: NSView { get }
+    func control(for slot: String) -> LoomNativeControl?
     func setBackingScale(_ scale: CGFloat)
-    func updateLocalizationAndTheme(theme: PresentationTheme)
     func update(items: [EngineChatList.Item], selectedThreadId: Int64?, kind: ChatSidebarKind, parentPeer: EngineRenderedPeer)
-    func search(query: String?, peerId: PeerId, loadingUpdated: @escaping (Bool) -> Void)
+    func search(query: String?, peerId: PeerId)
     func selectSearchResult()
 }

@@ -1,145 +1,136 @@
-import Cocoa
-import ColorPalette
-import HiddenChats
+import Strings
+import MapKit
+import PlatformServices; import PlatformMac
+import AppAnalytics
+import CallsUI
+import EntertainmentUI
+import DataUsageUI
+import QrStudioUI
+import FeatureScreensUI
+import LocalAgent
+import AIAssistantUI
 import InlineStickerLayer
+import ChatListUI
+import ChatModeTypes
+import ChatUI
 import InputDataUI
-import LocalAnimations
+import InputView
+import ImageDecodeXPC
+import LockdownDialogs
 import LoomCore
-import LoomTelegram
 import LoomTelegramAPI
-import LoomTelegramEngineReads
+import TelegramCallsCore
+import TelegramCoreBackend
+import UniqueGiftBackground
 import LoomUI
+import Foundation
+import OnDeviceSpeech
+import PeerInfoUI
+import Postbox
+import SettingsUI
+import StarsUI
+import StatisticsUI
 import SwiftSignalKit
-import TGUIKit
 import TelegramContext
-import TelegramMediaUtils
+import TelegramCore
+import TelegramMedia
+import TelegramMediaImages
 import TelegramTheme
+import WalletUI
+import WebAppUI
 import TelegramUtils
-
-func installLoomTelegramReadHooks() {
-    LoomTelegramReadHooks.install(.init(peerDisplayTitle: { $0.displayTitle }, peerDisplayLetters: { $0.displayLetters }))
-}
 
 extension AccountContext {
     func telegramReadLibraries(grants: Set<TelegramReadPermission> = []) -> LoomLibraries {
-        let visibility = HiddenChatsContext.context(for: account).visibility
-        let backend = loomTelegramReadBackend(visibility: visibility)
-        return TelegramReadLibrary.make(backend: backend, grants: grants)
-    }
-
-    func loomTelegramReadBackend(visibility: Signal<HiddenChatsVisibility, NoError>) -> LoomTelegramEngineReadBackend {
-        LoomTelegramEngineReadBackend(engine: engine, accountManager: sharedContext.accountManager, visibility: visibility |> map {
-            LoomTelegramReadVisibility(hiddenPeerIds: $0.hiddenPeerIds, isPrivate: $0.isPrivate, isVisible: $0.isVisible)
-        })
+        TelegramReadLibrary.make(backend: LoomTelegramEngineReadBackend(engine: engine, accountManager: sharedContext.accountManager, visibility: LoomAppDataAccountHooks.visibility(account)), grants: grants)
     }
 }
 
-extension AccountContext: LoomUIContextProviding {
+extension AccountContext: LoomUIContextProviding, LoomBackendContext {
     var loomUI: LoomUIEnvironment { telegramLoomUI }
-    var loomMedia: LoomNativeControlFactory? {
-        return { [weak self] element, _ in
-            guard let self else { return nil }
-            return makeLoomMediaControl(element.style.image, context: self)
+    var loomImages: LoomImageSource? { pageImages { $0.register("map:", loader: loomMapSnapshot) } }
+}
+
+private func loomMapSnapshot(_ name: String, size: CGSize, scale _: CGFloat, deliver: @escaping LoomImagePipeline.Deliver) -> (() -> Void)? {
+    let parts = name.dropFirst("map:".count).split(separator: ":")
+    let point = parts.first?.split(separator: ",").compactMap { Double($0) } ?? []
+    guard point.count == 2, size.width > 0, size.height > 0 else { return nil }
+    let options = MKMapSnapshotter.Options()
+    options.region = MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: point[0], longitude: point[1]), span: MKCoordinateSpan(latitudeDelta: 0.005, longitudeDelta: 0.005))
+    options.size = size
+    if parts.last == "thumbnail" {
+        options.showsPointsOfInterest = false
+    } else {
+        options.showsBuildings = false
+        if #available(macOS 10.14, *) { options.appearance = theme.colors.appearance.nsAppearance }
+    }
+    let snapshotter = MKMapSnapshotter(options: options)
+    snapshotter.start(with: .global()) { result, _ in
+        let image = result?.image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        DispatchQueue.main.async { deliver(image, false) }
+    }
+    return { snapshotter.cancel() }
+}
+
+enum LoomAppDataInstall {
+    private static var appBackend: LoomAppDataAppBackend?
+
+    static func install(_ libraries: LoomLibraries) {
+        LoomAppData.installTokenizer(libraries, settingsSearchWordTokens)
+        AppData.install(libraries, transferAddress: normalizedWalletAddress, appendShortcut: LoomAppDataAIAssistant.appendShortcut, sidebarSymbol: AIAssistantLoomScreens.sidebarSymbol, backend: AppData.backend(app))
+    }
+
+    static func account(_ call: LoomCall) -> AccountContext? { AppCall.account(call) as? AccountContext }
+
+    private static var appChannel: String {
+        #if STABLE
+        return "Stable"
+        #elseif APP_STORE
+        return "AppStore"
+        #elseif ALPHA
+        return "Alpha"
+        #else
+        return "Beta"
+        #endif
+    }
+
+    private static func app() -> LoomAppDataAppBackend? {
+        if let appBackend { return appBackend }
+        guard let shared = appDelegate?.sharedApplicationContextValue?.sharedContext else { return nil }
+        LockdownDialogsLoomScreens.applyImageRestriction()
+        let backend = LoomAppDataAppBackend(accountManager: shared.accountManager, hooks: LoomAppDataAppHooks(
+            theme: AppData.theme, locale: AppData.locale,
+            info: { LoomAppInfo(name: appName, channel: appChannel, liquidGlass: System.liquidGlassAvailable) },
+            copy: { AppData.copy($0, toast: $1, call: $2) }, liteModeChanged: AppData.liteModeChanged,
+            update: loomAppUpdates(), updateAction: loomAppUpdateAction, features: AIAssistantService.shared.assistantTabVisibility |> map { assistantTab in
+                #if STABLE || APP_STORE
+                let plugins = false
+                #else
+                let plugins = true
+                #endif
+                return ["assistantTab": assistantTab, "plugins": plugins, "loomDeveloper": DeveloperLoomTools.showsInGeneralSettings]
+            },
+            sendKeyChanged: { Analytics.shared.send(AnalyticsEvents.settingsChange(.chatSendWith($0 == "cmd_enter" ? .cmdEnter : .enter))) },
+            skins: AppData.skins,
+            passlocked: shared.isPasscodeLocked
+        ))
+        appBackend = backend; return backend
+    }
+}
+
+extension AccountContext {
+    func makeLoomAppData() -> LoomAppDataAccountBackend {
+        let account = self.account
+        var wallet: (any LoomBackendFeatures)?
+        if #available(macOS 10.15, *) { wallet = WalletFeatures(context: self) }
+        var hooks = LoomAppDataAccountHooks(wallet: wallet, context: self, visibility: LoomAppDataAccountHooks.visibility(account))
+        hooks.connect(self)
+        hooks.walletProtection = PasscodeCredentialHooks.shared.walletProtection() |> map { $0.map { (enabled: $0.enabled, biometricsEnabled: $0.biometricsEnabled) } }
+        hooks.aiUI = ({ [weak self] c, e in if let self { AIAssistantLoomScreens.openAgentCreator(context: self, call: c, event: e) } }, { [weak self] c, e, n, m in if let self { AIAssistantLoomScreens.createGroup(context: self, call: c, event: e, name: n, members: m) } }, { [weak self] c, d in if let self { AIAssistantLoomScreens.pickChat(context: self, call: c, completion: d) } }, { [weak self] c, a, d in if let self { AIAssistantLoomScreens.pickEmoji(context: self, call: c, anchorId: a, completion: d) } }, { [weak self] l in if let self { DictatorReleaseLink.open?(self, l) } }, { [weak self] in if let self { AIAssistantLoomScreens.clearHistory(context: self) } }, { AIAssistantService.openHarness(connect: $0) }, { [weak self] in self?.diceCache.animatedEmojies(for: $0) ?? .single([:]) }, AIAssistantLoomScreens.saveAgentEditor)
+        hooks.walletBalance = { [weak self] in
+            guard #available(macOS 10.15, *), let wallet = self?.walletContext else { return .single(nil) }
+            return refreshedWalletBalance(wallet)
         }
-    }
-
-    var loomImages: LoomImageSource? {
-        let pipeline = LoomMessageImages.pipeline(account: account, emoji: { [weak self] fileId in
-            self?.inlinePacksContext.load(fileId: fileId) ?? .single(nil)
-        })
-        pipeline.inlineMediaFactory = { [weak self] id, size, tint in
-            guard let self else { return nil }
-            return LoomInlineImage.make(id, tint: tint) ?? LoomInlineLottie.make(id, size: size, tint: tint, context: self)
-        }
-        return pipeline
-    }
-}
-
-private final class LoomInlineImage: LoomInlineMedia {
-    let layer = CALayer()
-
-    static func make(_ id: String, tint: CGColor) -> LoomInlineImage? {
-        guard id.hasPrefix("image:"), let image = NSImage(named: String(id.dropFirst("image:".count))), image.size.width > 0 else { return nil }
-        let content = image.precomposed(NSColor(cgColor: tint) ?? theme.colors.text)
-        let media = LoomInlineImage()
-        media.layer.contents = content
-        media.layer.contentsGravity = .center
-        media.layer.contentsScale = CGFloat(content.width) / image.size.width
-        return media
-    }
-
-    func setPlayable(_ playable: Bool) {}
-}
-
-private final class LoomInlineLottie: LoomInlineMedia {
-    private let sticker: InlineStickerItemLayer
-    private weak var context: AccountContext?
-
-    var layer: CALayer { sticker }
-
-    private init(_ sticker: InlineStickerItemLayer, context: AccountContext) {
-        self.sticker = sticker
-        self.context = context
-    }
-
-    static func make(_ id: String, size: CGSize, tint: CGColor, context: AccountContext) -> LoomInlineLottie? {
-        guard id.hasPrefix("lottie:"), size.width > 10 else { return nil }
-        let parts = id.dropFirst("lottie:".count).split(separator: ":")
-        guard let name = parts.first, let animation = LocalAnimatedSticker(rawValue: String(name)) else { return nil }
-        let color = NSColor(cgColor: tint) ?? theme.colors.text
-        let file = animation.file
-        let sticker = InlineStickerItemLayer(account: context.account, inlinePacksContext: context.inlinePacksContext, emoji: .init(fileId: file.fileId.id, file: file, emoji: clown, color: parts.dropFirst().contains("plain") ? nil : color), size: size, playPolicy: parts.dropFirst().contains("still") ? .framesCount(1) : parts.dropFirst().contains("once") ? .onceEnd : .loop, textColor: color)
-        sticker.isPlayable = false
-        return LoomInlineLottie(sticker, context: context)
-    }
-
-    func setPlayable(_ playable: Bool) {
-        sticker.isPlayable = playable && context?.isLite(.emoji) == false
-    }
-
-    func hosted(in view: NSView?) {
-        sticker.superview = view
-    }
-}
-
-extension LoomUIContext {
-    static func telegram(_ colors: ColorPalette, nextIcon: CGImage?, localize: @escaping (String) -> String, images: @escaping (String) -> CGImage? = { _ in nil }) -> LoomUIContext {
-        LoomUIContext(theme: .telegram(colors, nextIcon: nextIcon, images: images), localize: localize)
-    }
-}
-
-extension LoomTheme {
-    static func telegram(_ colors: ColorPalette, nextIcon: CGImage?, images extra: @escaping (String) -> CGImage? = { _ in nil }) -> LoomTheme {
-        let next = nextIcon
-        let map: [String: NSColor] = [
-            "text": colors.text, "secondary": colors.grayText, "listGray": colors.listGrayText, "muted": colors.listGrayText, "accent": colors.accent,
-            "accentText": colors.underSelectedColor, "premiumAccent": premiumGradient[1], "background": colors.listBackground, "groupedBackground": colors.listBackground, "card": colors.background,
-            "chatBadge": colors.badge, "chatBadgeMuted": colors.badgeMuted, "badgeOnAccent": colors.accent.lightness > 0.8 ? .black : .white,
-            "chatListBannerPress": colors.grayForeground.withAlphaComponent(0.1), "pickerSearch": colors.vibrant.mixedWith(NSColor(0x000000), alpha: 0.1),
-            "surface": colors.grayBackground, "separator": colors.border, "track": colors.grayForeground, "progressTrack": colors.grayUI,
-            "disabledTrack": colors.grayTransparent, "highlight": colors.grayHighlight, "red": colors.redUI, "green": colors.greenUI, "link": colors.link, "selection": colors.selectText, "focus": colors.focusAnimationColor,
-            "grayIcon": colors.grayIcon, "accentIcon": colors.accentIcon, "indicator": colors.indicatorColor, "accentSelect": colors.accentSelect,
-            "listSelection": colors.listSelectionBackground, "listSelectionText": colors.listSelectionText, "listSelectionGray": colors.listSelectionGrayText,
-            "chatBadgeSelected": colors.hasSubtleListSelection ? colors.badge : colors.underSelectedColor, "chatBadgeSelectedText": colors.hasSubtleListSelection ? colors.background : colors.accentSelect,
-            "chatHolderSelected": colors.hasSubtleListSelection ? colors.grayText.withAlphaComponent(0.15) : colors.underSelectedColor, "chatHolderSelectedText": colors.hasSubtleListSelection ? colors.grayText : colors.accentSelect,
-            "chatPillSelected": colors.hasSubtleListSelection ? colors.accent : colors.underSelectedColor, "chatPillSelectedText": colors.hasSubtleListSelection ? colors.underSelectedColor : colors.accentSelect,
-            "premiumViolet": premiumGradient[1], "darkenedGreen": colors.greenUI.darker(), "surfaceDarker": colors.grayBackground.darker(), "cardLighter": colors.background.lighter(),
-            "accentHighlight": colors.accent.highlighted, "avatarOrange": colors.peerAvatarOrangeBottom,
-            "premiumGradientStart": premiumGradient[0], "premiumGradientEnd": premiumGradient[2],
-            "white": .white, "black": .black, "clear": .clear, "gray": colors.grayText, "blue": colors.accent,
-            "orange": NSColor(0xff9500), "purple": NSColor(0xaf52de), "pink": NSColor(0xff2d55),
-            "indigo": NSColor(0x5856d6), "teal": NSColor(0x30b0c7), "yellow": NSColor(0xffcc00),
-            "chartLightBlue": NSColor(0x5ac8fa), "chartBlue": NSColor(0x3478f6), "chartGreen": NSColor(0x34c759),
-        ]
-        var cg: [String: CGColor] = [:]
-        for (k, v) in map { cg[k] = v.cgColor }
-        let fonts: [String: (CGFloat, String)] = [
-            "largeTitle": (18, "semibold"), "title": (15, "medium"), "title2": (14, "medium"), "headline": (13, "medium"),
-            "body": (13, "regular"), "row": (14, "regular"), "callout": (12, "regular"), "subheadline": (12, "regular"),
-            "caption": (11.5, "regular"), "footnote": (11, "regular"),
-        ]
-        return LoomTheme(colors: cg, fontSizes: fonts, isDark: colors.isDark, images: { name in
-            name == "next" ? next : extra(name)
-        })
+        return LoomAppDataAccountBackend(engine: engine, hooks: hooks)
     }
 }

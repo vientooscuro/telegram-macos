@@ -1,10 +1,10 @@
 import ImageDecodeXPC
 import FoundationUtils
-import Cocoa
-import TGUIKit
+import Foundation; import LoomCore
+import LoomUI
+import PhotoEditing
+import PlatformServices
 import SwiftSignalKit
-import ColorPalette
-import Localization
 import TelegramTheme
 import TelegramMediaImages
 
@@ -12,36 +12,37 @@ private let editImageCanvasSourceQueue = DispatchQueue(label: "org.telegram.Edit
 
 public struct EditedImageData : Equatable {
 
+    public typealias Orientation = PhotoCut.Turn
+
     public enum UndoRedoAction : Equatable {
         case images([Image], AnyHashable?)
     }
 
     public struct Image : Equatable {
         public let url: URL
-        public let img: NSImage
+        public let image: LoomPixelImage
         public let stableId: AnyHashable
         public var rect: NSRect
         public var multiplier: CGSize = NSMakeSize(1, 1)
         public var rotation: CGFloat
 
-        public init(url: URL, img: NSImage, stableId: AnyHashable, rect: NSRect, multiplier: CGSize = NSMakeSize(1, 1), rotation: CGFloat) {
+        public init(url: URL, image: LoomPixelImage, stableId: AnyHashable, rect: NSRect, multiplier: CGSize = NSMakeSize(1, 1), rotation: CGFloat) {
             self.url = url
-            self.img = img
+            self.image = image
             self.stableId = stableId
             self.rect = rect
             self.multiplier = multiplier
             self.rotation = rotation
         }
-
-        public func new(_ stableId: AnyHashable) -> Image {
-            return .init(url: self.url, img: self.img, stableId: stableId, rect: self.rect, multiplier: self.multiplier, rotation: self.rotation)
-        }
     }
 
     public var originalUrl: URL
-    public var selectedRect: NSRect = .zero
-    public var orientation: ImageOrientation?
-    public var dimensions: SelectionRectDimensions  = .none
+    public var selectedRect: NSRect = .zero {
+        didSet { selectedPixelRect = nil }
+    }
+    var selectedPixelRect: CGRect?
+    public var orientation: Orientation?
+    public var dimensions: String = "none"
     public var isHorizontalFlipped: Bool = false
     public var paintings: [EditImageDrawTouch] = []
     public var entities: [EditImageCanvasEntity] = []
@@ -51,7 +52,7 @@ public struct EditedImageData : Equatable {
     public var undo: [UndoRedoAction] = []
     public var redo: [UndoRedoAction] = []
 
-    public init(originalUrl: URL, selectedRect: NSRect = .zero, orientation: ImageOrientation? = nil, dimensions: SelectionRectDimensions = .none, isHorizontalFlipped: Bool = false, paintings: [EditImageDrawTouch] = [], entities: [EditImageCanvasEntity] = [], selectedImage: AnyHashable? = nil, images: [Image] = [], undo: [UndoRedoAction] = [], redo: [UndoRedoAction] = []) {
+    public init(originalUrl: URL, selectedRect: NSRect = .zero, orientation: Orientation? = nil, dimensions: String = "none", isHorizontalFlipped: Bool = false, paintings: [EditImageDrawTouch] = [], entities: [EditImageCanvasEntity] = [], images: [Image] = []) {
         self.originalUrl = originalUrl
         self.selectedRect = selectedRect
         self.orientation = orientation
@@ -59,153 +60,138 @@ public struct EditedImageData : Equatable {
         self.isHorizontalFlipped = isHorizontalFlipped
         self.paintings = paintings
         self.entities = entities
-        self.selectedImage = selectedImage
         self.images = images
-        self.undo = undo
-        self.redo = redo
     }
 
     public var hasntData: Bool {
-        return orientation == nil && dimensions == .none && !isHorizontalFlipped && paintings.isEmpty && entities.isEmpty && images.isEmpty
+        return orientation == nil && dimensions == "none" && !isHorizontalFlipped && paintings.isEmpty && entities.isEmpty && images.isEmpty
     }
 
     public var hasAnimatedStickers: Bool {
         return entities.contains(where: { $0.sticker?.animation != nil })
     }
 
-    public func makeImage(_ image: CGImage, interface: Bool, applyPainting: Bool = true) -> CGImage {
-        return EditedImageData.makeImage(image, data: self, interface: interface, applyPainting: applyPainting) ?? image
+    public func makeImage(_ image: LoomPixelImage, interface: Bool, applyPainting: Bool = true) -> LoomPixelImage {
+        composed(image, paint: applyPainting, overlays: !interface) ?? image
     }
 
-    public func isNeedToRegenerate(_ data: EditedImageData?) -> Bool {
-        if let other = data {
-            if other.orientation != self.orientation {
-                return true
-            }
-            if other.isHorizontalFlipped != self.isHorizontalFlipped {
-                return true
-            }
-            if other.paintings != self.paintings {
-                return true
-            }
-            if other.entities != self.entities {
-                return true
-            }
-            return false
-        } else {
-            return true
+    var angle: CGFloat { orientation == .right ? 90 : orientation == .left ? -90 : orientation == .down ? 180 : 0 }
+
+    func composed(_ image: LoomPixelImage, crop: CGRect? = nil, paint: Bool = true, overlays: Bool = true) -> LoomPixelImage? {
+        let paints = paint && (!paintings.isEmpty || !entities.isEmpty), overlays = overlays && !images.isEmpty
+        guard paints || overlays || crop != nil || orientation != nil || isHorizontalFlipped else { return image }
+        guard let cut = PhotoCut(width: image.width, height: image.height, turn: orientation, isMirrored: isHorizontalFlipped, crop: crop) else { return nil }
+        let pictures = Platform.current.pictures, source = PlatformImage(image)
+        var picture = pictures.picture(source)
+        if paints {
+            guard let layers = Self.paintLayers(over: image, size: image.size, paintings: paintings, entities: entities) else { return nil }
+            picture = layers.reduce(picture) { $1.composited(over: $0) }
         }
+        picture = picture.transformed(by: cut.transform)
+        for layer in overlays ? images : [] {
+            let rect = layer.rect.apply(multiplier: layer.multiplier)
+            picture = pictures.picture(PlatformImage(layer.image)).resized(to: rect.size).transformed(by: AffineTransform(translationByX: rect.minX, byY: cut.fullSize.height - rect.maxY)).composited(over: picture)
+        }
+        return pictures.renderer(matching: source, blendsInLinearLight: false).image(picture, in: cut.frame)?.cgImage
     }
-    
-    fileprivate static func makeImage(_ image: CGImage, data: EditedImageData, interface: Bool, applyPainting: Bool = true) -> CGImage? {
-        var image: CGImage = image
-        var orientation = data.orientation
-        
-        if !data.paintings.isEmpty || !data.entities.isEmpty, applyPainting {
-            let blurImage = data.needsBlurImage ? editImageCanvasBlurredImage(image) : nil
-            guard !data.needsBlurImage || blurImage != nil,
-                  let painted = drawPaint(image, paintings: data.paintings, entities: data.entities, blurImage: blurImage) else { return nil }
-            image = painted
+
+    private static func paintLayers(over image: LoomPixelImage?, size: CGSize, paintings: [EditImageDrawTouch], entities: [EditImageCanvasEntity]) -> [PlatformPicture]? {
+        let pictures = Platform.current.pictures, deep = image.map { PlatformImage($0).storage.hasFloatingPointComponents } == true
+        let space = (deep ? nil : image?.rgbSpace) ?? LoomRasterSpace.sRGB
+        let blurs = paintings.contains { $0.action == .blur || $0.action == .blurAll }, plain = pictures.color(PlatformColor(red: 0, green: 0, blue: 0, alpha: 1))
+        let blur = !blurs ? nil : image.map(editImageCanvasBlurredImage) ?? pictures.renderer(managesColor: true).image(plain, in: CGRect(x: 0, y: 0, width: 1, height: 1))?.cgImage
+        guard !blurs || blur != nil else { return nil }
+        func paint(_ part: EditImageCanvasPaint.Part) -> PlatformPicture? {
+            EditImageCanvasPaint.image(paintings, size: size, scale: 1, blur: blur, part: part, space: space).map { pictures.picture(PlatformImage($0)).resized(to: size) }
         }
-        
-        if data.isHorizontalFlipped, let temp = orientation {
-            switch temp {
-            case .left:
-                orientation = .leftMirrored
-            case .right:
-                orientation = .rightMirrored
-            case .down:
-                orientation = .downMirrored
-            default:
-                orientation = nil
-            }
+        var layers: [PlatformPicture] = []
+        if let blur, deep {
+            guard let mask = paint(.blur) else { return nil }
+            layers.append(pictures.picture(PlatformImage(blur)).resized(to: size).applying(.masked(mask, over: pictures.color(PlatformColor(red: 0, green: 0, blue: 0, alpha: 0)), byAlpha: true)))
         }
-        if let orientation = orientation {
-            guard let oriented = image.createMatchingBackingDataWithImage(orienation: orientation, keepColorSpace: true) else { return nil }
-            image = oriented
-        } else if data.isHorizontalFlipped {
-            return editImageCanvasGenerateImage(image.size, colorSpace: image.colorSpace) { size, ctx in
-                ctx.translateBy(x: size.width / 2.0, y: size.height / 2.0)
-                ctx.scaleBy(x: -1.0, y: 1.0)
-                ctx.translateBy(x: -size.width / 2.0, y: -size.height / 2.0)
-                
-                ctx.draw(image, in: NSMakeRect(0, 0, size.width, size.height))
-                
-                ctx.translateBy(x: size.width / 2.0, y: size.height / 2.0)
-                ctx.scaleBy(x: -1.0, y: 1.0)
-                ctx.translateBy(x: -size.width / 2.0, y: -size.height / 2.0)
-            }
+        if !paintings.isEmpty {
+            guard let ink = paint(deep ? .ink : .all) else { return nil }
+            layers.append(ink)
         }
-        
-        if !data.images.isEmpty, !interface {
-            guard let composited = editImageCanvasGenerateImage(image.size, colorSpace: image.colorSpace, draw: { size, context in
-                let rect = NSMakeRect(0, 0, size.width, size.height)
-                context.clear(rect)
-                
-                context.draw(image, in: rect)
-                
-                context.translateBy(x: size.width / 2.0, y: size.height / 2.0)
-                context.scaleBy(x: 1.0, y: -1.0)
-                context.translateBy(x: -size.width / 2.0, y: -size.height / 2.0)
-                
-                for image in data.images {
-                    context.draw(image.img.precomposed(flipVertical: true), in: image.rect.apply(multiplier: image.multiplier))
-                }
-            }) else { return nil }
-            image = composited
+        if !entities.isEmpty {
+            guard let overlay = onDeepStack({ EditImageCanvasMedia().overlay(entities, size: size).flatMap { LoomArtwork.image(of: $0, space: space) } }) else { return nil }
+            layers.append(pictures.picture(PlatformImage(overlay)))
         }
-        
+        return layers
+    }
+
+    private static let exportQueue = Queue(name: "EditedPhotos", qos: .utility)
+
+    private static func onDeepStack(_ render: @escaping () -> LoomPixelImage?) -> LoomPixelImage? {
+        guard !Thread.isMainThread else { return render() }
+        #if os(macOS)
+        var image: LoomPixelImage?
+        let done = DispatchSemaphore(value: 0)
+        let thread = Thread {
+            autoreleasepool { image = render() }
+            done.signal()
+        }
+        thread.stackSize = 8 << 20
+        thread.qualityOfService = .userInitiated
+        thread.start()
+        done.wait()
         return image
+        #else
+        return DispatchQueue.main.sync(execute: render)
+        #endif
     }
-    
-    private static func drawPaint(_ image: CGImage, paintings: [EditImageDrawTouch], entities: [EditImageCanvasEntity], blurImage: CGImage?) -> CGImage? {
-        var painted = false
-        let result = editImageCanvasGenerateImage(image.size, colorSpace: image.colorSpace, flipped: true) { size, context in
-            let rect = NSMakeRect(0, 0, size.width, size.height)
-            context.clear(rect)
 
-            context.saveGState()
-            context.translateBy(x: size.width / 2.0, y: size.height / 2.0)
-            context.scaleBy(x: 1, y: -1.0)
-            context.translateBy(x: -size.width / 2.0, y: -size.height / 2.0)
-            context.draw(image, in: rect)
-            context.restoreGState()
+    private func videoPixels(_ size: CGSize) -> CGSize? {
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return nil }
+        return CGSize(width: max(1, floor(size.width)), height: max(1, floor(size.height)))
+    }
 
-            if let paints = editImageCanvasGenerateImage(size, colorSpace: image.colorSpace, draw: { size, ctx in
-                ctx.clear(rect)
-                applyPaints(paintings, for: ctx, imageSize: size, blurImage: blurImage)
-                applyEntities(entities, for: ctx, size: size)
-            }) {
-                context.draw(paints, in: rect)
-                painted = true
-            }
+    func videoPaintOverlay(size: CGSize) -> LoomPixelImage? {
+        guard let pixels = videoPixels(size) else { return nil }
+        return Self.drawPaint(over: nil, size: pixels, paintings: paintings, entities: entities)
+    }
 
+    private static func drawPaint(over image: LoomPixelImage?, size: CGSize, paintings: [EditImageDrawTouch], entities: [EditImageCanvasEntity]) -> LoomPixelImage? {
+        guard let layers = paintLayers(over: image, size: size, paintings: paintings, entities: entities) else { return nil }
+        let pictures = Platform.current.pictures, empty = pictures.color(PlatformColor(red: 0, green: 0, blue: 0, alpha: 0)).cropped(to: size.bounds)
+        let base = image.map { pictures.picture(PlatformImage($0)) } ?? empty
+        return pictures.renderer(matching: image.map { PlatformImage($0) } ?? .empty, blendsInLinearLight: false).image(layers.reduce(base) { $1.composited(over: $0) }, in: size.bounds)?.cgImage
+    }
+
+    private func animatedStickers(for size: CGSize) -> [(id: Int64, animation: EditImageCanvasStickerAnimation, size: CGSize)] {
+        entities.compactMap { entity in
+            guard let sticker = entity.sticker, let animation = sticker.animation else { return nil }
+            return (entity.id, animation, editImageCanvasStickerRenderSize(sticker, side: entity.stickerSide(sticker, width: size.width)))
         }
-        return painted ? result : nil
     }
 
-    private var needsBlurImage: Bool {
-        return paintings.contains(where: { $0.action == .blur || $0.action == .blurAll })
+    private func prepareAnimatedLayers(_ image: LoomPixelImage?, size: CGSize, firstAnimated: (EditImageCanvasEntity) -> Bool) -> (LoomPixelImage, [EditImageCanvasEntity])? {
+        guard let first = entities.firstIndex(where: firstAnimated),
+              let below = Self.drawPaint(over: image, size: size, paintings: paintings, entities: Array(entities[..<first])) else { return nil }
+        return (below, Array(entities[first...]))
+    }
+
+    private static func replacingStickerFrames(_ entities: [EditImageCanvasEntity], frame: (Int64) -> LoomPixelImage?) -> [EditImageCanvasEntity] {
+        entities.map { entity in
+            guard var sticker = entity.sticker, let image = frame(entity.id) else { return entity }
+            var entity = entity
+            sticker.image = image
+            entity.content = .sticker(sticker)
+            return entity
+        }
     }
 
     private static let videoQueue = Queue(name: "EditImageCanvasVideo")
 
-    private static func makeVideo(_ image: CGImage, data: EditedImageData, selectedRect: NSRect, isCancelled: @escaping () -> Bool) -> URL? {
-        guard data.hasAnimatedStickers, selectedRect.width >= 2, selectedRect.height >= 2 else {
-            return nil
-        }
+    private static func makeVideo(_ image: LoomPixelImage, data: EditedImageData, selectedRect: NSRect, isCancelled: @escaping () -> Bool) -> URL? {
+        guard data.hasAnimatedStickers, selectedRect.width >= 2, selectedRect.height >= 2 else { return nil }
         let scale = min(1, 1920 / max(selectedRect.width, selectedRect.height))
         var data = data
         var source = image
         var cropRect = selectedRect
         if scale < 1 {
             let size = NSMakeSize(max(1, round(image.size.width * scale)), max(1, round(image.size.height * scale)))
-            guard let scaled = editImageCanvasGenerateImage(size, colorSpace: image.colorSpace, draw: { size, context in
-                context.interpolationQuality = .high
-                context.draw(image, in: NSMakeRect(0, 0, size.width, size.height))
-            }) else {
-                return nil
-            }
+            guard let scaled = PlatformImage(image).resized(width: Int(size.width), height: Int(size.height))?.cgImage else { return nil }
             source = scaled
             cropRect = NSMakeRect(selectedRect.minX * scale, selectedRect.minY * scale, selectedRect.width * scale, selectedRect.height * scale)
             data.images = data.images.map { image in
@@ -217,26 +203,14 @@ public struct EditedImageData : Equatable {
         cropRect = NSMakeRect(round(cropRect.minX), round(cropRect.minY), max(2, floor(cropRect.width / 2) * 2), max(2, floor(cropRect.height / 2) * 2))
 
         var sources: [Int64: EditImageCanvasStickerFrameSource] = [:]
-        for entity in data.entities {
-            guard let sticker = entity.sticker, let animation = sticker.animation else {
-                continue
-            }
-            let side = max(sticker.baseSize.width, sticker.baseSize.height) * entity.scale * source.size.width / max(1, entity.referenceSize.width)
-            sources[entity.id] = EditImageCanvasStickerFrameSource(animation: animation, size: editImageCanvasStickerRenderSize(sticker, side: side))
+        for item in data.animatedStickers(for: source.size) {
+            sources[item.id] = EditImageCanvasStickerFrameSource(animation: item.animation, size: item.size)
         }
-        guard let frameCount = sources.values.map({ $0.frameCount }).max() else {
-            return nil
-        }
-        guard let firstAnimated = data.entities.firstIndex(where: { sources[$0.id] != nil }) else {
-            return nil
-        }
-        let blurImage = data.needsBlurImage ? editImageCanvasBlurredImage(source) : nil
-        guard !data.needsBlurImage || blurImage != nil,
-              let base = drawPaint(source, paintings: data.paintings, entities: Array(data.entities[..<firstAnimated]), blurImage: blurImage) else { return nil }
-        let animatedEntities = Array(data.entities[firstAnimated...])
+        guard let frameCount = sources.values.map(\.frameCount).max(),
+              let (base, animatedEntities) = data.prepareAnimatedLayers(source, size: source.size, firstAnimated: { sources[$0.id] != nil }) else { return nil }
         let sourceList = Array(sources)
         return editImageCanvasWriteVideo(size: cropRect.size, frameCount: min(frameCount, editImageCanvasAnimationFps * 10), isCancelled: isCancelled, prepare: { range in
-            var perSource = [[CGImage?]](repeating: [], count: sourceList.count)
+            var perSource = [[LoomPixelImage?]](repeating: [], count: sourceList.count)
             let lock = NSLock()
             DispatchQueue.concurrentPerform(iterations: sourceList.count) { index in
                 let images = range.map { sourceList[index].value.image(at: $0) }
@@ -245,43 +219,47 @@ public struct EditedImageData : Equatable {
                 lock.unlock()
             }
             return range.indices.map { offset in
-                var images: [Int64: CGImage] = [:]
-                for (index, item) in sourceList.enumerated() {
-                    images[item.key] = perSource[index][offset - range.lowerBound]
-                }
+                var images: [Int64: LoomPixelImage] = [:]
+                for (index, item) in sourceList.enumerated() { images[item.key] = perSource[index][offset - range.lowerBound] }
                 return images
             }
         }, render: { images in
             var frameData = data
             frameData.paintings = []
-            frameData.entities = animatedEntities.map { entity in
-                guard var sticker = entity.sticker, let image = images[entity.id] else {
-                    return entity
-                }
-                var entity = entity
-                sticker.image = image
-                entity.content = .sticker(sticker)
-                return entity
-            }
-            return self.makeImage(base, data: frameData, interface: false)?.cropping(to: cropRect)
+            frameData.entities = replacingStickerFrames(animatedEntities) { images[$0] }
+            return frameData.composed(base, crop: cropRect)
         })
     }
 
-    public func videoOverlay(base: CGImage) -> ((Double) -> CGImage?)? {
-        let animated = entities.compactMap { entity -> (id: Int64, animation: EditImageCanvasStickerAnimation, size: CGSize)? in
-            guard let sticker = entity.sticker, let animation = sticker.animation else { return nil }
-            let side = max(sticker.baseSize.width, sticker.baseSize.height) * entity.scale * base.size.width / max(1, entity.referenceSize.width)
-            return (entity.id, animation, editImageCanvasStickerRenderSize(sticker, side: side))
+    public func animatedPhoto(_ image: LoomPixelImage) -> LoomHostedArtwork {
+        let photo = EditImageCanvasAnimatedPhoto()
+        editImageCanvasSourceQueue.async { [weak photo] in
+            let width = min(1080, image.width), height = Int((CGFloat(image.height * width) / CGFloat(image.width)).rounded())
+            let base = width == image.width ? image : PlatformImage(image).resized(width: width, height: max(1, height))?.cgImage ?? image
+            guard let (below, above) = prepareAnimatedLayers(base, size: base.size, firstAnimated: { $0.sticker?.animation != nil }) else { return }
+            DispatchQueue.main.async { photo?.show(below, above) }
         }
-        guard let first = entities.firstIndex(where: { entity in animated.contains(where: { $0.id == entity.id }) }) else { return nil }
-        let blurImage = needsBlurImage ? editImageCanvasBlurredImage(base) : nil
-        guard !needsBlurImage || blurImage != nil,
-              let below = Self.drawPaint(base, paintings: paintings, entities: Array(entities[..<first]), blurImage: blurImage) else { return nil }
-        let above = Array(entities[first...])
+        return photo
+    }
+
+    public func videoOverlay(base: LoomPixelImage) -> ((Double) -> LoomPixelImage?)? {
+        videoOverlay(base: base, size: base.size)
+    }
+
+    public func videoOverlay(size: CGSize) -> ((Double) -> LoomPixelImage?)? {
+        guard let pixels = videoPixels(size) else { return nil }
+        if let animated = videoOverlay(base: nil, size: pixels) { return animated }
+        guard let overlay = Self.drawPaint(over: nil, size: pixels, paintings: paintings, entities: entities) else { return nil }
+        return { _ in overlay }
+    }
+
+    private func videoOverlay(base: LoomPixelImage?, size: CGSize) -> ((Double) -> LoomPixelImage?)? {
+        let animated = animatedStickers(for: size)
+        let animatedIds = Set(animated.map(\.id))
+        guard let (below, above) = prepareAnimatedLayers(base, size: size, firstAnimated: { animatedIds.contains($0.id) }) else { return nil }
         let lock = NSLock()
         var sources: [Int64: EditImageCanvasStickerFrameSource] = [:]
-        var previousIndex = -1
-        var previousFrame: CGImage?
+        var previousIndex = -1, previousFrame: LoomPixelImage?
         let prepareSources = {
             for item in animated {
                 guard let source = EditImageCanvasStickerFrameSource(animation: item.animation, size: item.size) else { continue }
@@ -300,34 +278,17 @@ public struct EditedImageData : Equatable {
             let index = Int(max(0, time.isFinite ? time : 0) * Double(editImageCanvasAnimationFps))
             lock.lock()
             defer { lock.unlock() }
-            if index == previousIndex {
-                return previousFrame
-            }
-            let frameEntities = above.map { entity in
-                guard var sticker = entity.sticker, let frame = sources[entity.id]?.image(at: index) else { return entity }
-                var entity = entity
-                sticker.image = frame
-                entity.content = .sticker(sticker)
-                return entity
-            }
-            let frame = Self.drawPaint(below, paintings: [], entities: frameEntities, blurImage: nil)
+            if index == previousIndex { return previousFrame }
+            let frameEntities = Self.replacingStickerFrames(above) { sources[$0]?.image(at: index) }
+            let frame = Self.drawPaint(over: below, size: below.size, paintings: [], entities: frameEntities)
             previousFrame = frame
             previousIndex = index
             return frame
         }
     }
 
-    private func exportImageSize(_ size: CGSize) -> CGSize {
-        switch orientation {
-        case .left, .right, .leftMirrored, .rightMirrored:
-            return CGSize(width: size.height, height: size.width)
-        default:
-            return size
-        }
-    }
-
     private func exportData(imageSize: CGSize, selectedImageSize: CGSize) -> EditedImageData {
-        let outputSize = exportImageSize(imageSize)
+        let outputSize = PhotoCut.size(imageSize, turned: orientation)
         var data = self
         data.images = images.map { image in
             var image = image
@@ -339,43 +300,33 @@ public struct EditedImageData : Equatable {
     }
 
     public static func generateNewUrl(data: EditedImageData, selectedRect: NSRect, selectedImageSize: CGSize, drawPaintings: Bool = true, allowsAnimation: Bool = false) -> Signal<EditedImageExportResult, NoError> {
-        let still: Signal<EditedImageExportResult, NoError> = Signal { subscriber in
-            guard editImageExportRect(selectedRect, selectedImageSize: selectedImageSize, outputImageSize: selectedImageSize) != nil,
+        let export = { () -> EditedImageExportResult in
+            guard PhotoCut.crop(selectedRect, from: selectedImageSize, to: selectedImageSize) != nil,
                   let image = isolatedEditorImage(contentsOf: data.originalUrl) else {
-                subscriber.putNext(.failure)
-                subscriber.putCompletion()
-                return EmptyDisposable
+                return .failure
             }
             if selectedRect == CGRect(origin: .zero, size: selectedImageSize), data.hasntData {
-                subscriber.putNext(.success(data.originalUrl))
-                subscriber.putCompletion()
-                return EmptyDisposable
+                return .success(data.originalUrl)
             }
             let exportData = data.exportData(imageSize: image.size, selectedImageSize: selectedImageSize)
-            guard let rendered = self.makeImage(image, data: exportData, interface: false, applyPainting: drawPaintings),
-                  let cropRect = editImageExportRect(selectedRect, selectedImageSize: selectedImageSize, outputImageSize: rendered.size),
-                  let cropped = rendered.cropping(to: cropRect) else {
-                subscriber.putNext(.failure)
-                subscriber.putCompletion()
-                return EmptyDisposable
+            guard let crop = PhotoCut.crop(selectedRect, from: selectedImageSize, to: PhotoCut.size(image.size, turned: exportData.orientation)),
+                  let cropped = exportData.composed(image, crop: crop, paint: drawPaintings) else {
+                return .failure
             }
-            if let url = editImageExportToTemp(cropped) {
-                subscriber.putNext(.success(url))
-            } else {
-                subscriber.putNext(.failure)
-            }
+            return editImageExportToTemp(cropped).map { .success($0) } ?? .failure
+        }
+        let still: Signal<EditedImageExportResult, NoError> = Signal { subscriber in
+            subscriber.putNext(export())
             subscriber.putCompletion()
             return EmptyDisposable
-        } |> runOn(resourcesQueue)
+        } |> runOn(exportQueue)
 
-        guard allowsAnimation, drawPaintings, data.hasAnimatedStickers,
-              editImageExportRect(selectedRect, selectedImageSize: selectedImageSize, outputImageSize: selectedImageSize) != nil else {
-            return still
-        }
+        guard allowsAnimation, drawPaintings, data.hasAnimatedStickers, Platform.current.videoMedia != nil,
+              PhotoCut.crop(selectedRect, from: selectedImageSize, to: selectedImageSize) != nil else { return still }
         let video = renderAnimatedPhoto(data: data) {
             isolatedEditorImage(contentsOf: data.originalUrl)
         } selectedRect: { image in
-            editImageExportRect(selectedRect, selectedImageSize: selectedImageSize, outputImageSize: data.exportImageSize(image.size)) ?? .zero
+            PhotoCut.crop(selectedRect, from: selectedImageSize, to: PhotoCut.size(image.size, turned: data.orientation)) ?? .zero
         } exportData: { image in
             data.exportData(imageSize: image.size, selectedImageSize: selectedImageSize)
         }
@@ -388,22 +339,20 @@ public struct EditedImageData : Equatable {
         }
     }
 
-    public func renderAnimatedPhoto(_ image: CGImage) -> Signal<URL?, NoError> {
+    public func renderAnimatedPhoto(_ image: LoomPixelImage) -> Signal<URL?, NoError> {
         return Self.renderAnimatedPhoto(data: self, image: { image }, selectedRect: { CGRect(origin: .zero, size: $0.size) })
     }
 
-    private static func renderAnimatedPhoto(data: EditedImageData, image: @escaping () -> CGImage?,
-                                            selectedRect: @escaping (CGImage) -> CGRect,
-                                            exportData: ((CGImage) -> EditedImageData)? = nil) -> Signal<URL?, NoError> {
+    private static func renderAnimatedPhoto(data: EditedImageData, image: @escaping () -> LoomPixelImage?,
+                                            selectedRect: @escaping (LoomPixelImage) -> CGRect,
+                                            exportData: ((LoomPixelImage) -> EditedImageData)? = nil) -> Signal<URL?, NoError> {
         return Signal { subscriber in
             let cancelled = Atomic(value: false)
             videoQueue.async {
                 let isCancelled = { cancelled.with { $0 } }
                 let url = image().flatMap { self.makeVideo($0, data: exportData?($0) ?? data, selectedRect: selectedRect($0), isCancelled: isCancelled) }
                 if isCancelled() {
-                    if let url {
-                        try? FileManager.default.removeItem(at: url)
-                    }
+                    if let url { try? FileManager.default.removeItem(at: url) }
                     return
                 }
                 subscriber.putNext(url)
@@ -417,24 +366,25 @@ public struct EditedImageData : Equatable {
 
 }
 
-public final class EditImageControlsArguments {
-    public let cancel:()->Void
-    public let success: () -> Void
-    public let flip: () -> Void
-    public let selectionDimensions: (SelectionRectDimensions) -> Void
-    public let rotate: () -> Void
-    public let draw: ()->Void
-    public let getDoneString:()->String?
-    public let cutout: (()->Void)?
-    public init(cancel:@escaping()->Void, success: @escaping()->Void, flip: @escaping()->Void, selectionDimensions: @escaping(SelectionRectDimensions)->Void, rotate: @escaping() -> Void, draw: @escaping()->Void, getDoneString:@escaping()->String?, cutout: (()->Void)? = nil) {
-        self.cancel = cancel
-        self.success = success
-        self.flip = flip
-        self.rotate = rotate
-        self.getDoneString = getDoneString
-        self.selectionDimensions = selectionDimensions
-        self.draw = draw
-        self.cutout = cutout
+func editCanvasImage(_ name: String) -> LoomImage? {
+    TelegramVectorIcons.image(named: name)
+}
+
+extension EditedImageData {
+    func strokeAngle(restoring: Bool) -> CGFloat {
+        restoring ? -angle * (isHorizontalFlipped && abs(angle) == 90 ? 3 : 1) : angle
     }
 }
 
+extension EditImageCanvasEntity {
+    func transform(_ data: EditedImageData, restore: Bool = false) -> Self {
+        transformed(angle: data.strokeAngle(restoring: restore), flipped: data.isHorizontalFlipped)
+    }
+}
+
+extension EditImageDrawTouch {
+    func transform(_ data: EditedImageData, restore: Bool = false) -> EditImageDrawTouch {
+        let mapping = EditImageCanvasTransform(size: canvasSize, angle: data.strokeAngle(restoring: restore), flipped: data.isHorizontalFlipped)
+        return .init(action: action, lines: lines.map(mapping.apply), canvasSize: mapping.size, color: color, width: width)
+    }
+}

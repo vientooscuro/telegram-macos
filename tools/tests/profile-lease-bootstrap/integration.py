@@ -11,7 +11,7 @@ source = root / 'packages/ApiCredentials/Sources/ApiCredentials'
 main_text = (root / 'Telegram-Mac/app/main.swift').read_text()
 share_text = (root / 'TelegramShare/ShareViewController.swift').read_text()
 main_start = main_text.index('private let profileLeaseSession =')
-main_end = main_text.index('#if DEBUG || LOOM_BENCH', main_start)
+main_end = main_text.index('\nif let profile = ApiEnvironment.releaseDirectProfile', main_start)
 main_logic = main_text[main_start:main_end]
 refuse_start = main_logic.index('private func refuseProfileBootstrap(')
 refuse_end = main_logic.index('\nswitch profileLeaseOutcome', refuse_start)

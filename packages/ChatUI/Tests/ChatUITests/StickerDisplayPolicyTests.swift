@@ -12,13 +12,12 @@ final class StickerDisplayPolicyTests: XCTestCase {
     }
 }
 
-import AppKit
+import Foundation
 import ChatHistoryModel
 import ChatModeTypes
 import Postbox
 import TelegramCore
 import TelegramTheme
-import TGUIKit
 
 extension ChatHistoryMediaModeTests {
     func testStickerSizeChangesLayoutAndEntryIdentityWithoutScalingTextEmoji() throws {
@@ -53,11 +52,8 @@ extension ChatHistoryMediaModeTests {
         XCTAssertEqual(smallDice.geometry.content.size, CGSize(width: 64, height: 64))
         XCTAssertEqual(largeDice.geometry.content.size, CGSize(width: 192, height: 192))
 
-        let base = bubbleMessage(id: 73, flags: [.Incoming], peer: peer, author: peer, media: [])
-        let emoji = Message(stableId: base.stableId, stableVersion: 0, id: base.id, globallyUniqueId: nil, groupingKey: nil, groupInfo: nil,
-            threadId: nil, timestamp: base.timestamp, flags: base.flags, tags: [], globalTags: [], localTags: [], customTags: [],
-            forwardInfo: nil, author: peer, text: "😀", attributes: [], media: [], peers: base.peers, associatedMessages: SimpleDictionary(),
-            associatedMessageIds: [], associatedMedia: [:], associatedThreadInfo: nil, associatedStories: [:])
+        let emoji = makeChatTestMessage(stableId: 73, id: MessageId(peerId: peer.id, namespace: Namespaces.Message.Cloud, id: 73),
+                                        timestamp: 1_800_000_000, flags: [.Incoming], author: peer, text: "😀", peers: SimpleDictionary([peer.id: peer]))
         let smallEmoji = try XCTUnwrap(ChatCompactStickerItem.make(CGSize(width: 460, height: 0), entry: entry(emoji, 50), interaction: interaction, presentation: theme))
         let largeEmoji = try XCTUnwrap(ChatCompactStickerItem.make(CGSize(width: 460, height: 0), entry: entry(emoji, 150), interaction: interaction, presentation: theme))
         _ = smallEmoji.makeSize(460, oldWidth: 0)

@@ -1,0 +1,299 @@
+test "a new link counts as unsaved until it is created" {
+    set(chat: ["id": "100", "kind": "channel", "username": ""], name: "")
+    handle("appear")
+    expect(!hasDraft())
+    type("title", "Spring")
+    expect(hasDraft())
+    set(name: "")
+    expect(!hasDraft())
+    handle("select", args: ["period", 1])
+    expect(hasDraft())
+    handle("select", args: ["period", 3])
+    expect(!hasDraft())
+    handle("countPicked", args: [7])
+    expect(hasDraft())
+    handle("primary")
+    expectCall("peers.createInviteLink", count: 1)
+    expectCall("ui.done", count: 1)
+    expect(!hasDraft())
+}
+
+test "an opened link counts as unsaved once it is changed, also when it has expired" {
+    set(clock: 1000000, invite: ["url": "t.me/+a", "title": "Friends", "approval": false, "expires": 900000, "limit": 10, "joined": 3])
+    handle("appear")
+    expect(isEditing && expires == week() && uses == 7)
+    expect(!hasDraft())
+    type("title", "Guests")
+    expect(hasDraft())
+    set(name: "Friends")
+    expect(!hasDraft())
+    tap("approval")
+    expect(hasDraft())
+}
+
+test "custom expiry labels use thirty-day months" {
+    expect(periodTitle(365 * 86400) == "1 year")
+    expect(periodTitle(28 * 86400) == "4 weeks")
+    expect(periodTitle(60 * 86400) == "2 months")
+}
+
+test "a group has no monthly fee section" {
+    set(chat: ["id": "100", "kind": "group", "username": ""])
+    expect(!element("subscription").exists && !element("fee").exists)
+    expect(element("approval").exists)
+}
+
+test "the fee switch shows the fee row and turns approval off" {
+    set(chat: ["id": "100", "kind": "channel", "username": ""])
+    tap("approval")
+    expect(!element("fee").exists)
+    tap("subscription")
+    expect(element("fee").exists)
+    expect(element("approval").disabled)
+    handle("primary")
+    expectCall("peers.createInviteLink", count: 1)
+    expectCall("ui.done", count: 1)
+}
+
+test "the monthly fee survives switching it off and back on" {
+    scenario("retry")
+    handle("appear")
+    tap("subscription")
+    expect(fee == "500")
+    handle("input", args: ["fee", "25"])
+    tap("subscription")
+    expect(!hasDraft() && creation(false, never()).stars == nil)
+    tap("subscription")
+    expect(fee == "25" && feeAmount() == 25 && hasDraft())
+    handle("primary")
+    expectCall("peers.createInviteLink", args: ["100", ["title": "Friends", "expireDate": nil, "usageLimit": nil, "requestNeeded": false, "stars": feeAmount()]], count: 1)
+}
+
+test "approval hides the limits and saves unlimited uses" {
+    set(chat: ["id": "100", "username": ""])
+    expect(element("expiry").exists)
+    expect(element("count").exists)
+    tap("approval")
+    expect(!element("expiry").exists)
+    expect(!element("count").exists)
+    handle("primary")
+    expectCall("ui.done", count: 1)
+}
+
+test "the expiry and count rows open their pickers" {
+    set(chat: ["id": "100", "username": ""])
+    tap("expiry")
+    expectCall("ui.pickDate", count: 1)
+    tap("count")
+    expectCall("ui.pickNumber", count: 1)
+}
+
+test "a public chat has no approval section" {
+    set(chat: ["id": "100", "username": "friends"])
+    expect(!element("approval").exists)
+}
+
+test "the fee in dollars and the counts are formatted in the document" {
+    expect(usdText(500) == "~$" + formatNumber(6.5) + "/month")
+    expect(usdText(1000) == "~$13/month")
+    expect(usdText(1) == "~$" + formatNumber(0.01) + "/month")
+    expect(usdText(100000) == "~$" + formatNumber(1300) + "/month")
+    expect(usdText(77) == "~$1/month")
+    expect(usdText(123) == "~$" + formatNumber(1.59) + "/month")
+    expect(countTitle(2147483647) == "∞")
+    expect(countTitle(1500) == "1.5K")
+    expect(countTitle(10) == "10")
+}
+
+test "an existing link starts from its record and saves only what changed" {
+    set(clock: 1765800000.4)
+    set(invite: ["url": "https://t.me/+AbC", "title": "VIP", "approval": false, "expires": 1765886400, "limit": 10, "joined": 4, "price": nil])
+    handle("prepare")
+    expect(isEditing)
+    expect(expires == 86399)
+    expect(uses == 6)
+    expect(name == "VIP")
+    expect(edits(false, 6) == ["title": nil, "expireDate": nil, "usageLimit": nil, "requestNeeded": nil])
+    expect(!hasEdits(edits(false, 6)))
+    set(name: "Partners")
+    expect(edits(false, 20) == ["title": "Partners", "expireDate": nil, "usageLimit": 24, "requestNeeded": nil])
+    expect(edits(true, 2147483647) == ["title": "Partners", "expireDate": nil, "usageLimit": 0, "requestNeeded": true])
+}
+
+test "a changed count adds the people who already joined to the saved limit" {
+    set(clock: 1765800000, chat: ["id": "100", "username": ""])
+    set(invite: ["url": "https://t.me/+AbC", "title": "VIP", "approval": false, "expires": nil, "limit": 10, "joined": 10, "price": nil])
+    handle("prepare")
+    expect(uses == 0)
+    handle("countPicked", args: [10])
+    expect(edits(false, uses).usageLimit == 20)
+    handle("countPicked", args: [nil])
+    expect(edits(false, uses).usageLimit == 0)
+    set(invite: ["url": "https://t.me/+AbC", "title": "VIP", "approval": false, "expires": nil, "limit": 10, "joined": nil, "price": nil])
+    expect(edits(false, 50).usageLimit == 50)
+}
+
+test "a new link sends absolute expiry and nil for no limits" {
+    set(clock: 1765800000.4, expires: 3600, uses: 2147483647, name: "")
+    expect(creation(false, 2147483647) == ["title": nil, "expireDate": 1765803600, "usageLimit": nil, "requestNeeded": false, "stars": nil])
+}
+
+test "a pending link keeps the name and limits sent on the first press" {
+    scenario("slow")
+    handle("appear")
+    focus("title")
+    key("end")
+    handle("primary")
+    key("delete")
+    handle("submit", args: ["title"])
+    handle("primary")
+    expect(button.loading && name == "Friends")
+    handle("toggle", args: ["approval"])
+    handle("select", args: ["period", 0])
+    handle("select", args: ["uses", 1])
+    expect(!approval && expires == never() && uses == never())
+    handle("open", args: ["expiry"])
+    handle("open", args: ["count"])
+    expectCall("ui.pickDate", count: 0)
+    expectCall("ui.pickNumber", count: 0)
+    handle("datePicked", args: [1765807200])
+    handle("countPicked", args: [7])
+    expect(expires == never() && fixedExpiry == nil && uses == never() && tempCount == nil)
+    expectCall("peers.createInviteLink", args: ["100", ["title": "Friends", "expireDate": nil, "usageLimit": nil, "requestNeeded": false, "stars": nil]], count: 1)
+    advance(500)
+    expectCall("peers.createInviteLink", count: 1)
+    expectCall("ui.done", args: ["test-url"], count: 1)
+}
+
+test "a rename keeps the submitted text until the link is saved" {
+    scenario("rename")
+    handle("appear")
+    type("title", " Fest")
+    handle("submit", args: ["title"])
+    type("title", " Late")
+    handle("primary")
+    expect(isEditing && button.loading && name == "Friends Fest")
+    expectCall("peers.editInviteLink", args: ["100", "test-url", ["title": "Friends Fest", "expireDate": nil, "usageLimit": nil, "requestNeeded": nil]], count: 1)
+    advance(500)
+    expectCall("peers.editInviteLink", count: 1)
+    expectCall("ui.done", args: [true], count: 1)
+}
+
+test "a refused subscription keeps its price and allows a corrected retry" {
+    scenario("retry")
+    handle("appear")
+    tap("subscription")
+    handle("input", args: ["fee", "25"])
+    handle("primary")
+    type("fee", "9")
+    handle("toggle", args: ["subscription"])
+    expect(feeOn && fee == "25" && button.loading)
+    advance(500)
+    expectCall("ui.info", count: 1)
+    expectCall("ui.done", count: 0)
+    expect(!button.loading && hasDraft() && fee == "25")
+    type("title", " Club")
+    type("fee", "0")
+    handle("countPicked", args: [7])
+    handle("datePicked", args: [1765807200])
+    expect(name == "Friends Club" && fee == "250" && feeAmount() == 250 && uses == 7 && expiresAt() == 1765807200)
+    handle("primary")
+    expectCall("peers.createInviteLink", count: 2)
+    expectCall("peers.createInviteLink", args: ["100", ["title": "Friends Club", "expireDate": 1765807200, "usageLimit": 7, "requestNeeded": false, "stars": feeAmount()]], count: 1)
+    expectCall("ui.done", args: ["test-url"], count: 1)
+}
+
+test "a saved link cannot dismiss the next window" {
+    scenario("slow")
+    handle("primary")
+    handle("willDisappear")
+    advance(500)
+    expectCall("peers.createInviteLink", count: 1)
+    expectCall("ui.done", count: 0)
+}
+
+test "a refused link cannot show an alert after closing" {
+    scenario("retry")
+    handle("primary")
+    handle("willDisappear")
+    advance(500)
+    expectCall("peers.createInviteLink", count: 1)
+    expectCall("ui.info", count: 0)
+}
+
+test "the expiry counts from the press and not from the last tick of the clock" {
+    set(chat: ["id": "100", "username": ""], clock: 1765799950, expires: 3600, name: "")
+    handle("primary")
+    expectCall("peers.createInviteLink", args: ["100", ["title": nil, "expireDate": 1765803600, "usageLimit": nil, "requestNeeded": false, "stars": nil]], count: 1)
+    set(clock: 1765799950)
+    handle("datePicked", args: [1765807200])
+    expect(expires == 7200)
+}
+
+test "a custom expiry stays at the chosen time until the link is saved" {
+    set(clock: 1765800000)
+    handle("datePicked", args: [1765807200])
+    set(clock: 1765800300)
+    expect(creation(false, never()).expireDate == 1765807200)
+    handle("select", args: ["period", 2])
+    expect(creation(false, never()).expireDate == 1765886700)
+}
+
+test "the saved expiry stays fixed and reselecting it is not an edit" {
+    set(clock: 1765800000.4)
+    set(invite: ["url": "https://t.me/+AbC", "title": "VIP", "approval": false, "expires": 1765886400, "limit": nil, "joined": 0, "price": nil])
+    handle("prepare")
+    set(clock: 1765800300.4)
+    expect(expiresAt() == 1765886400)
+    handle("datePicked", args: [1765886400])
+    expect(edits(false, never()).expireDate == nil)
+    handle("datePicked", args: [1765886700])
+    expect(edits(false, never()).expireDate == 1765886700)
+}
+
+test "the expiry date follows the Telegram language" {
+    set(clock: 1709952000, expires: 3600)
+    set(appLocale: ["language": "en"])
+    expect(contains(element("expiry").text, formatDate(1709955600, "dateTime", "en")))
+    set(appLocale: ["language": "ru"])
+    expect(contains(element("expiry").text, formatDate(1709955600, "dateTime", "ru")))
+    expect(!contains(element("expiry").text, formatDate(1709955600, "dateTime", "en")))
+    set(appLocale: nil)
+    expect(expiryText() == formatDate(1709955600, "dateTime"))
+}
+
+test "the monthly fee in dollars follows the app language" {
+    scenario("russian")
+    expect(usdText(1000) == "~$13/мес.")
+}
+
+test "a link opened again offers the same four periods with the chosen one on" {
+    set(clock: 1765800010.4)
+    set(invite: ["url": "https://t.me/+AbC", "title": "VIP", "approval": false, "expires": 1766404800, "limit": nil, "joined": 0, "price": nil])
+    handle("prepare")
+    expect(periodSteps() == [3600, 86400, 604789, never()])
+    expect(expires == 604789 && periodTitle(expires) == "1 week")
+    handle("select", args: ["period", 1])
+    expect(expiresAt() == 1765886410)
+    handle("select", args: ["period", 2])
+    expect(edits(false, never()).expireDate == nil)
+}
+
+test "a day that is running out leaves the hour and the week on the slider" {
+    set(clock: 1765800010)
+    set(invite: ["url": "https://t.me/+AbC", "title": "VIP", "approval": false, "expires": 1765886400, "limit": nil, "joined": 0, "price": nil])
+    handle("prepare")
+    expect(periodSteps() == [3600, 86390, 604800, never()] && periodTitle(expires) == "1 day")
+}
+
+test "an own date and an own count get a step and take none away" {
+    set(clock: 1765800000)
+    handle("datePicked", args: [1766664000])
+    expect(periodSteps() == [3600, 86400, 604800, 864000, never()] && periodTitle(864000) == "10 days")
+    handle("select", args: ["period", 0])
+    expect(periodSteps() == [3600, 86400, 604800, 864000, never()])
+    handle("countPicked", args: [97])
+    expect(countSteps() == [1, 10, 50, 97, 100, never()])
+    handle("select", args: ["uses", 2])
+    expect(uses == 50 && countSteps() == [1, 10, 50, 97, 100, never()])
+}

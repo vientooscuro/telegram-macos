@@ -1,0 +1,164 @@
+component AssistantBubbleGlass() {
+    Rect().frame(width: 56, height: 56).cornerRadius(28)
+        .glass(radius: 28, tint: "card@0.82", tintAlpha: 0, customTint: true)
+}
+component AssistantBubbleDisc() {
+    Circle().frame(width: 56, height: 56)
+        .background("card@0.96").border("separator@0.5", 0.5)
+}
+component AssistantSoapBubble(s) {
+    let m = s.membrane
+    ZStack(alignment: .topLeading) {
+        if m != nil {
+            Rect().frame(width: m.w, height: m.h)
+                .gradient(type: "radial", colors: ["#ffffff@0.02", "#d1e7ff@0.1", "#add6ff@0.34"], stops: [0, 0.72, 1], start: [0.5, 0.5], end: [1, 1])
+                .mask(path: m.d)
+                .opacity(m.o * m.o * (1 - 0.65 * m.thin))
+                .offset(x: m.x, y: m.y)
+                .id("soap.film")
+        }
+        if s.core != nil {
+            Media("bubble.core").color("#9eccff").frame(width: 62, height: 62)
+                .opacity(s.core.o)
+                .offset(x: s.core.x - 31, y: s.core.y - 31)
+                .id("soap.core")
+        }
+        ZStack(alignment: .topLeading) {
+            for a in s.avatars key a.id {
+                ZStack(alignment: .center) {
+                    if a.more > 0 {
+                        Rect().frame(width: 26, height: 26).background("#5c85c7")
+                        Text("+\(a.more)").font(size: a.more > 9 ? 10.5625 : 12.1875, weight: "bold").color("#ffffff").lineLimit(1)
+                    } else if a.image != "" {
+                        Image(a.image).contentMode("fill").sampling("trilinear").frame(width: 26, height: 26)
+                    }
+                }.frame(width: 26, height: 26)
+                    .background("#add2ff@0.35")
+                    .cornerRadius(13)
+                    .clip()
+                    .border("#ffffff@0.55", 1)
+                    .opacity(a.o)
+                    .scale(a.k)
+                    .rotation(a.turn)
+                    .offset(x: a.x - 13, y: a.y - 13)
+                    .id("soap.avatar." + a.id)
+            }
+            if m != nil {
+                let shown = m.o * (1 - m.thin)
+                Rect().frame(width: m.w, height: m.h)
+                    .gradient(type: "conic", colors: ["#ffa3e0@0.55", "#fff39d@0.5", "#81fce0@0.45", "#9dccff@0.5", "#ffa3e0@0.55"], center: [0.5, 0.5], startAngle: 0 - m.turn)
+                    .mask(path: m.d, stroke: 3.5 * (1 - 0.7 * m.thin))
+                    .opacity(shown)
+                    .offset(x: m.x, y: m.y)
+                    .id("soap.sheen")
+                Path(m.d).contentMode("original").border("#ffffff@0.62", 1 - 0.7 * m.thin)
+                    .frame(width: m.w, height: m.h)
+                    .shadow(color: "#6ba0eb", radius: 3, x: 0, y: 0, opacity: 0.56, path: false)
+                    .opacity(m.o * (1 - 0.5 * m.thin))
+                    .offset(x: m.x, y: m.y)
+                    .id("soap.rim")
+                AssistantSoapGlint(x: m.cx - m.rx * 0.62, y: m.cy - m.ry * 0.52, w: m.rx * 0.5, h: m.ry * 0.34, o: shown)
+                AssistantSoapGlint(x: m.cx + m.rx * 0.34, y: m.cy + m.ry * 0.5, w: m.rx * 0.18, h: m.ry * 0.12, o: shown)
+            }
+            for d, i in s.drops key i {
+                let side = i % 3 == 0 ? 3 : 2
+                let shown = s.gathered < 0.6 ? s.gathered / 0.6 * 0.8 : 0.8 + (s.gathered - 0.6) / 0.4 * 0.2
+                let fade = clamp((s.gathered - 0.82) / 0.18, 0, 1)
+                Circle().frame(width: side, height: side)
+                    .background(i % 2 == 0 ? "#d1ebff@0.9" : "#ffd8f5@0.85")
+                    .scale(s.popped ? 1 : 0.4 + 0.8 * s.gathered)
+                    .opacity(s.popped ? 0 : shown * (1 - fade * fade * (3 - 2 * fade)))
+                    .offset(x: d[2] - side / 2, y: d[3] - side / 2)
+                    .keyframes(x: s.popped ? [d[0] - side / 2, d[2] - side / 2] : [], y: s.popped ? [d[1] - side / 2, d[3] - side / 2] : [], duration: 0.3, curve: "easeOut", restart: s.popped)
+                    .keyframes(opacity: s.popped ? [1, 0.8, 0] : [], times: [0, 0.4, 1], duration: 0.3, curve: "easeOut", restart: s.popped)
+                    .keyframes(scale: s.popped ? [1.2, 0.4] : [], duration: 0.3, curve: "easeOut", restart: s.popped)
+                    .id("soap.drop.\(i)")
+            }
+        }.opacity(s.o).fillWidth().fillHeight()
+    }.fillWidth().fillHeight().accessibility(role: "none")
+}
+component AssistantSoapGlint(x, y, w, h, o) {
+    Rect().frame(width: w, height: h)
+        .gradient(type: "radial", colors: ["#ffffff@0.9", "#ffffff@0"], start: [0.5, 0.5], end: [1, 1])
+        .opacity(o).offset(x: x, y: y)
+}
+component AssistantHighlightSweep(side) {
+    Rect().frame(width: side, height: side)
+        .gradient(type: "conic", colors: ["#3385FF", "#73B8FF", "#3385FF", "#73B8FF", "#3385FF"], center: [0.5, 0.5], startAngle: -1.5707963267948966)
+}
+component AssistantHighlightGlow(path, width, height, inset) {
+    ZStack(alignment: .center) { content }.frame(width: width + inset * 2, height: height + inset * 2)
+        .mask {
+            ZStack(alignment: .center) {
+                Path(path).border("#000000", 1.5)
+                    .shadow(color: "#000000", radius: 5, x: 0, y: 0, opacity: 1, path: false)
+                    .frame(width: width, height: height)
+            }.frame(width: width + inset * 2, height: height + inset * 2)
+        }
+}
+component AssistantHighlightLine(path, width, height, inset) {
+    ZStack(alignment: .center) { content }.frame(width: width + inset * 2, height: height + inset * 2)
+        .mask {
+            ZStack(alignment: .center) {
+                Path(path).border("#000000", 1).frame(width: width, height: height)
+            }.frame(width: width + inset * 2, height: height + inset * 2)
+        }
+}
+component LeadedLabel(text, role = "primary", tone = "", points = 19) {
+    Label(text: text, role: role, tone: tone).lineHeight(points: points)
+}
+component AgentArtworkGlyph(glyph, side, size, ink, box, baseline) {
+    ZStack(alignment: .topLeading) {
+        Text(glyph).font(size: size).color("#ffffff").lineLimit(1).frame(width: box[0], height: box[1])
+            .offset(x: (side - ink[2]) / 2 - ink[0], y: (side - ink[3]) / 2 - ink[1] - baseline).pixelSnap(false)
+    }.frame(width: side, height: side)
+}
+component AgentArtwork(side, colors, path, rule, emoji) {
+    let spread = [0.205, 0.359, 0.469, 0.561, 0.644, 0.722, 0.795, 0.866, 0.935, 1.004, 1.073, 1.142, 1.213, 1.286, 1.361, 1.441, 1.525, 1.616, 1.717, 1.83, 1.962, 2.127, 2.355, 2.783]
+    ZStack(alignment: .topLeading) {
+        Circle().frame(width: side, height: side).gradient(colors: colors, start: [0.12, 0.06], end: [0.88, 0.94])
+        Rect().frame(width: side, height: side).gradient(colors: ["#ffffff@0.46", "#ffffff@0.28"], start: [0.3, 0], end: [0.7, 1])
+            .mask(["path": path, "fillRule": rule])
+        if emoji {
+            ZStack(alignment: .topLeading) {
+                for i in range(24) key i {
+                    Image("glyph").contentMode("stretch").tint("#000000@0.0136").frame(width: side, height: side)
+                        .offset(x: cos(i * 2.399963) * spread[i] * side * 0.025, y: side * 0.014 + sin(i * 2.399963) * spread[i] * side * 0.025).pixelSnap(false)
+                }
+                Image("glyph").contentMode("stretch").frame(width: side, height: side)
+            }.frame(width: side, height: side).id("emoji")
+        }
+    }.frame(width: side, height: side).cornerRadius(side / 2).clip().id("agent")
+}
+component AssistantMark(kind, side, corner) {
+    ZStack(alignment: .topLeading) {
+        if kind == "logo" { Image("source").contentMode("stretch").frame(width: side, height: side) }
+        if kind == "mark" {
+            ZStack(alignment: .topLeading) {
+                Circle().frame(width: side, height: side).gradient(colors: ["#292929", "#080808"], start: [0, 0], end: [0, 1])
+                Image("source").contentMode("stretch").frame(width: side * 1.04, height: side * 1.04).offset(x: side * -0.02, y: side * -0.02).pixelSnap(false)
+            }.frame(width: side, height: side).cornerRadius(side / 2).clip()
+        }
+        if kind == "badge" {
+            ZStack {
+                Rect().frame(width: side, height: side).gradient(colors: ["#6b5cfa", "#d954db", "#ff8c61"], stops: [0, 0.6, 1], start: [0, 0], end: [1, 1])
+                Image("sparkles").symbol(size: side * 0.5, weight: "semibold").color("#ffffff").contentMode("center").frame(width: side, height: side)
+            }.frame(width: side, height: side).cornerRadius(corner).clip()
+        }
+    }.frame(width: side, height: side)
+}
+component AssistantChatsIcon(auto, symbolWidth, symbolHeight) {
+    let pad = auto ? 4 : 0
+    let width = symbolWidth + pad
+    let height = symbolHeight + pad
+    ZStack(alignment: .topLeading) {
+        Image("source").contentMode("stretch").frame(width: symbolWidth, height: symbolHeight).offset(x: pad / 2, y: pad / 2).pixelSnap(false)
+        if auto {
+            Circle().frame(width: 14, height: 14).color("#000000").blend("destinationOut").offset(x: width - 14, y: height - 14).pixelSnap(false)
+            ZStack {
+                Circle().frame(width: 11, height: 11).color("accent")
+                Text("A").font(size: 8, weight: "heavy").color("accentText")
+            }.frame(width: 11, height: 11).offset(x: width - 12.5, y: height - 12.5).pixelSnap(false).id("automatic")
+        }
+    }.frame(width: width, height: height).id("chats")
+}

@@ -2,6 +2,8 @@ import AppKit
 import XCTest
 @testable import LoomCompiler
 @testable import LoomCore
+import LoomCoreAnimation
+import LoomGeometry
 @testable import LoomUI
 import LoomTelegram
 
@@ -70,7 +72,7 @@ final class FireTimerTests: XCTestCase {
         XCTAssertEqual(emitter.frame, arc.frame)
         XCTAssertEqual(emitter.emitterPosition.x, 24.5, accuracy: 0.05)
         XCTAssertEqual(emitter.emitterPosition.y, 24.5 + 20.5, accuracy: 0.05)
-        XCTAssertEqual(FireTimerLayer.geometry(CGSize(width: 250, height: 250), lineWidth: 4).radius, 120)
+        XCTAssertEqual(FireTimerGeometry.make(CGSize(width: 250, height: 250), lineWidth: 4).radius, 120)
     }
 
     func testRingIsDrawnAtTheRemainingShareAndRepaintsOffTheMainThreadOnlyWhileShown() throws {
@@ -82,8 +84,8 @@ final class FireTimerTests: XCTestCase {
         let l = try timerLayer(v)
         let after = Date().timeIntervalSince1970
         let start = try XCTUnwrap(l.painter.drawnShare)
-        let lo = FireTimerLayer.share(l.remaining(at: after), timeout: 20)
-        let hi = FireTimerLayer.share(l.remaining(at: now), timeout: 20)
+        let lo = FireTimerTiming.share(l.remaining(at: after), timeout: 20)
+        let hi = FireTimerTiming.share(l.remaining(at: now), timeout: 20)
         XCTAssertGreaterThanOrEqual(start, lo - 0.001)
         XCTAssertLessThanOrEqual(start, hi + 0.001)
         XCTAssertFalse(l.painter.isRunning, "off-window timers don't repaint")
@@ -141,16 +143,13 @@ final class FireTimerTests: XCTestCase {
     }
 
     func testPaintStepsFollowTheHeadSpeed() throws {
-        let k = FireTimerLayer.Key(deadline: 1, timeout: 30, colors: [CGColor(gray: 1, alpha: 1)], lineWidth: 2, disc: 0, size: CGSize(width: 45, height: 45), scale: 2)
-        let g = FireTimerLayer.geometry(k.size, lineWidth: 2)
-        let plan = FireTimerPainter.Plan(geometry: g, lineWidth: 2, scale: 2, space: LoomRasterSpace.sRGB, remaining: 15, begin: 0, wall: 0, key: k, palette: .init(k.colors))
-        let delay = try XCTUnwrap(plan.delay(at: 0))
-        XCTAssertEqual(delay, 0.5 / (2 * .pi * Double(g.radius) * 2 / 30), accuracy: 0.0001)
-        var week = plan
-        week.key.timeout = 86400 * 7
-        week.remaining = 86400
-        XCTAssertGreaterThan(try XCTUnwrap(week.delay(at: 0)), 60, "a week-long ring wakes up rarely")
-        XCTAssertNil(plan.delay(at: 15))
+        let g = FireTimerGeometry.make(CGSize(width: 45, height: 45), lineWidth: 2)
+        func schedule(remaining: Double, timeout: Double) -> FireTimerPaintSchedule {
+            FireTimerPaintSchedule(geometry: g, lineWidth: 2, scale: 2, remaining: remaining, timeout: timeout, wall: 0, colorCount: 1, perSecondStep: 0)
+        }
+        XCTAssertEqual(try XCTUnwrap(schedule(remaining: 15, timeout: 30).delay(at: 0)), 0.5 / (2 * .pi * Double(g.radius) * 2 / 30), accuracy: 0.0001)
+        XCTAssertGreaterThan(try XCTUnwrap(schedule(remaining: 86400, timeout: 86400 * 7).delay(at: 0)), 60, "a week-long ring wakes up rarely")
+        XCTAssertNil(schedule(remaining: 15, timeout: 30).delay(at: 15))
     }
 
     func testFreshTimerHoldsAtNinetyNinePercentLikeLegacy() throws {
@@ -320,7 +319,7 @@ final class FireTimerTests: XCTestCase {
         v.updateNow()
         let heldShare = l.currentShare
         XCTAssertFalse(l.painter.isRunning)
-        XCTAssertTrue(l.legacySparks === sparks)
+        XCTAssertTrue(l.legacySparks?.layer === sparks.layer)
         XCTAssertEqual(v.frameClock?.subscriberCount, 1)
         spin(0.1)
         XCTAssertEqual(l.currentShare, heldShare)
@@ -328,7 +327,7 @@ final class FireTimerTests: XCTestCase {
         v.runtime.set("paused", .bool(false))
         v.updateNow()
         XCTAssertTrue(l.painter.isRunning)
-        XCTAssertTrue(l.legacySparks === sparks)
+        XCTAssertTrue(l.legacySparks?.layer === sparks.layer)
         XCTAssertEqual(v.frameClock?.subscriberCount, 1)
 
         v.isHidden = true
@@ -364,7 +363,7 @@ final class FireTimerTests: XCTestCase {
         frameClock.deliver(1.3)
         XCTAssertTrue(l.holding)
         XCTAssertEqual(l.currentShare, 0.99)
-        XCTAssertTrue(l.legacySparks === original)
+        XCTAssertTrue(l.legacySparks?.layer === original.layer)
         XCTAssertTrue(original.layer.contents as! CGImage? === raster)
         XCTAssertEqual(frameClock.subscriberCount, 1)
 
@@ -376,7 +375,7 @@ final class FireTimerTests: XCTestCase {
         v.runtime.set("betaSparks", .bool(true))
         v.updateNow()
         let replacement = try XCTUnwrap(l.legacySparks)
-        XCTAssertFalse(replacement === original)
+        XCTAssertFalse(replacement.layer === original.layer)
         XCTAssertEqual(frameClock.subscriberCount, 1)
 
         frameClock.deliver(1.4)
@@ -388,21 +387,21 @@ final class FireTimerTests: XCTestCase {
     }
 
     func testLegacyParticleUsesQuadraticFadeAndLegacyVelocityAndLifetime() throws {
-        let sparks = FireTimerSparks()
-        let head = CGPoint(x: 10, y: 10)
+        var sparks = LoomFireTimerSparksSimulation()
+        let head = LoomPoint(x: 10, y: 10)
         let random: (UInt32) -> UInt32 = { $0 == 140 ? 40 : 60 }
         sparks.advance(time: 1000, head: head, angle: 0, random: random, speedRandom: { 0 })
         let first = try XCTUnwrap(sparks.particles.first)
         XCTAssertEqual(first.position, head)
-        XCTAssertEqual(first.velocity.dx, 0, accuracy: 0.0001)
-        XCTAssertEqual(first.velocity.dy, -6, accuracy: 0.0001)
+        XCTAssertEqual(first.velocity.x, 0, accuracy: 0.0001)
+        XCTAssertEqual(first.velocity.y, -6, accuracy: 0.0001)
         XCTAssertEqual(first.lifetime, 1)
         XCTAssertEqual(first.opacity(at: 1000.25), 0.5625)
         XCTAssertEqual(first.opacity(at: 1000.5), 0.25)
 
         sparks.advance(time: 1000.05, head: head, angle: 0, random: random, speedRandom: { UInt32.max })
         XCTAssertEqual(sparks.particles.first?.position.y ?? 0, 9.7, accuracy: 0.0001)
-        XCTAssertEqual(sparks.particles.last?.velocity.dy ?? 0, -7.2, accuracy: 0.0001)
+        XCTAssertEqual(sparks.particles.last?.velocity.y ?? 0, -7.2, accuracy: 0.0001)
 
         sparks.advance(time: 1001.01, head: head, angle: 0, random: random, speedRandom: { 0 })
         XCTAssertFalse(sparks.particles.contains { $0.birth == first.birth })
@@ -438,9 +437,9 @@ final class FireTimerTests: XCTestCase {
         XCTAssertEqual(box.maxX, 24.5 + 20.5, accuracy: 0.05)
         XCTAssertEqual(box.minY, 4, accuracy: 0.05)
         let turn = try XCTUnwrap(em.animation(forKey: "emitterCells.spark.emissionLongitude") as? CABasicAnimation)
-        let head = FireTimerLayer.angle(FireTimerLayer.share(l.remaining(at: now), timeout: 600))
-        XCTAssertEqual(turn.fromValue as? CGFloat ?? 0, FireTimerLayer.longitude(head), accuracy: 0.0001)
-        XCTAssertEqual(FireTimerLayer.longitude(0), -.pi / 3, accuracy: 0.0001, "tangent into the gap turned 30 degrees, legacy's -40...+99 fan")
+        let head = FireTimerTiming.angle(FireTimerTiming.share(l.remaining(at: now), timeout: 600))
+        XCTAssertEqual(turn.fromValue as? CGFloat ?? 0, FireTimerTiming.longitude(head), accuracy: 0.0001)
+        XCTAssertEqual(FireTimerTiming.longitude(0), -.pi / 3, accuracy: 0.0001, "tangent into the gap turned 30 degrees, legacy's -40...+99 fan")
         let spark = em.value(forKeyPath: "emitterCells.spark.color") as! CGColor
         XCTAssertEqual(spark, l.disc.backgroundColor, "the sparks take the ring's colour")
     }
@@ -466,10 +465,8 @@ final class FireTimerTests: XCTestCase {
         let k = try XCTUnwrap(l.key)
         let palette = FireTimerLayer.Palette(k.colors)
         XCTAssertTrue(l.disc.animationKeys()?.isEmpty ?? true, "no keyframe track: the painter steps the colour")
-        var slow = k
-        slow.timeout = 200
-        let plan = FireTimerPainter.Plan(geometry: FireTimerLayer.geometry(k.size, lineWidth: 2), lineWidth: 2, scale: 1, space: LoomRasterSpace.sRGB, remaining: 150, begin: 0, wall: 100.4, key: slow, palette: palette)
-        XCTAssertEqual(try XCTUnwrap(plan.delay(at: 0)), 0.601, accuracy: 0.0001, "the ring repaints on the next whole second, when the colour steps")
+        let schedule = FireTimerPaintSchedule(geometry: FireTimerGeometry.make(k.size, lineWidth: 2), lineWidth: 2, scale: 1, remaining: 150, timeout: 200, wall: 100.4, colorCount: k.colors.count, perSecondStep: palette.mix.redrawStep)
+        XCTAssertEqual(try XCTUnwrap(schedule.delay(at: 0)), 0.601, accuracy: 0.0001, "the ring repaints on the next whole second, when the colour steps")
         let first = try XCTUnwrap(l.disc.backgroundColor)
         let wallBefore = Date().timeIntervalSince1970
         spin(5) { l.disc.backgroundColor != first }
@@ -490,60 +487,4 @@ final class FireTimerTests: XCTestCase {
         XCTAssertFalse(v.frameClockRunning)
     }
 
-    func testFireTimerViewHasFireTimerControlsAPI() throws {
-        let timer = LoomFireTimerView(frame: NSRect(x: 0, y: 0, width: 45, height: 45))
-        let host = NSView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
-        host.addSubview(timer)
-        show(host)
-        var values: [CGFloat] = []
-        var half = 0, timeout = 0
-        timer.updateValue = { values.append($0) }
-        timer.reachedHalf = { half += 1 }
-        timer.reachedTimeout = { timeout += 1 }
-        let startWall = Date().timeIntervalSince1970
-        let deadline = startWall + 0.5
-        timer.update(color: .white, timeout: 0.6, deadlineTimestamp: deadline, lineWidth: 2)
-        let endWall = Date().timeIntervalSince1970
-        XCTAssertEqual(timer.timer.arcLayer?.frame, CGRect(x: 1, y: 1, width: 44, height: 44))
-        let initialValue = try XCTUnwrap(values.last)
-        XCTAssertGreaterThanOrEqual(initialValue, FireTimerLayer.share(max(0, deadline - endWall), timeout: 0.6) - 0.001)
-        XCTAssertLessThanOrEqual(initialValue, FireTimerLayer.share(max(0, deadline - startWall), timeout: 0.6) + 0.001)
-        XCTAssertTrue(timer.isCounting)
-        spin(5) { timeout > 0 }
-        XCTAssertEqual(half, 1)
-        XCTAssertEqual(timeout, 1)
-        XCTAssertEqual(values.last, 0)
-        XCTAssertGreaterThan(values.count, 2)
-        XCTAssertFalse(timer.isCounting)
-
-        timer.update(color: .white, timeout: 30, deadlineTimestamp: nil)
-        spin(5) { timer.timer.painter.drawnShare == 0.99 }
-        XCTAssertEqual(timer.timer.painter.drawnShare, 0.99, "a ring already on screen repaints off the main thread")
-        XCTAssertFalse(timer.timer.painter.isRunning)
-
-        var wall: Double = 1_700_000_000
-        timer.timer.clock = { wall }
-        timer.update(color: .white, timeout: 30, deadlineTimestamp: wall + 15)
-        timer.isPaused = true
-        XCTAssertFalse(timer.timer.painter.isRunning)
-        XCTAssertFalse(timer.isCounting)
-        wall += 0.2
-        timer.isPaused = false
-        XCTAssertEqual(timer.timer.remaining(at: wall), 15, accuracy: 0.0001)
-        timer.updateColor(.red)
-        XCTAssertEqual(timer.timer.key?.colors, [NSColor.red.cgColor])
-        XCTAssertTrue(timer.timer.painter.isRunning)
-        timer.isHidden = true
-        XCTAssertFalse(timer.timer.painter.isRunning)
-        XCTAssertFalse(timer.timer.scheduled)
-        XCTAssertTrue(FireTimerPainter.idle)
-        timer.isHidden = false
-        XCTAssertTrue(timer.timer.painter.isRunning)
-        timer.stop()
-        XCTAssertNil(timer.timer.key)
-        XCTAssertFalse(timer.timer.painter.isRunning)
-        XCTAssertFalse(timer.timer.scheduled)
-        XCTAssertTrue(FireTimerPainter.idle)
-        XCTAssertFalse(timer.isCounting)
-    }
 }

@@ -5,11 +5,16 @@ meta analytics = "settings.privacy.two_step"
 meta priority = "medium"
 meta backKeyPassThrough = true
 meta swipeBackUsesDistanceThreshold = true
+meta confirmLayout = "fullHeader"
+meta host = "SettingsUI.TwoStepScreens"
+requires account
 
 import ui
 import text
 import time
-import twoStep
+import account
+import "./settings.twostep.shared.loom"
+import refusals from "telegram:refusals"
 
 state mode = "access"
 state config = ["set": nil, "resetAt": 0]
@@ -25,7 +30,6 @@ state error = ""
 state bar = ["title": "Navigation.Done", "enabled": false, "loading": false, "hidden": true]
 state now = 0 from time.now(1000, config.resetAt > floor(now))
 
-func notSet() = ["ready": true, "set": false, "hint": "", "hasRecoveryEmail": false, "hasSecureValues": false, "resetAt": 0, "pending": false, "pendingPattern": "", "pendingCodeLength": 0]
 func passwordSet(email) = ["ready": true, "set": true, "hint": "", "hasRecoveryEmail": email, "hasSecureValues": false, "resetAt": 0, "pending": false, "pendingPattern": "", "pendingCodeLength": 0]
 func manage(email, isPending, pattern, length, secure) = ["mode": "manage", "emailSet": email, "pending": isPending, "pendingPattern": pattern, "pendingCodeLength": length, "hasSecureValues": secure]
 func entry(m, s) = ["mode": m, "stage": s, "change": emailSet, "codeLength": pendingCodeLength, "pattern": pendingPattern, "hasSecureValues": hasSecureValues]
@@ -43,8 +47,8 @@ func passwordFooter() = config.resetAt > 0
     : (config.hint == "" ? l10n("TwoStepAuth.EnterPasswordHelp") + forgotLink() : l10n("TwoStepAuth.EnterPasswordHint", config.hint) + "\n\n" + l10n("TwoStepAuth.EnterPasswordHelp") + forgotLink())
 
 on appear() {
-    if mode == "manage" { twoStep.forgetNew() }
-    if mode == "access" { twoStep.configuration("configured") }
+    if mode == "manage" { account.twoStepForgetNew() }
+    if mode == "access" { account.twoStepConfiguration("configured") }
     bar = doneBar()
 }
 
@@ -65,10 +69,10 @@ on done() {
         ui.beep()
     } else {
         if codeEntry() {
-            if code == "" { ui.shake("code") } else { checking = true; error = ""; twoStep.confirmEmail("emailConfirmed", code) }
+            if code == "" { ui.shake("code") } else { checking = true; error = ""; account.twoStepConfirmEmail("emailConfirmed", code) }
         }
         if passwordEntry() {
-            if pwdLength == 0 { ui.shake("password") } else { checking = true; error = ""; twoStep.check("checked") }
+            if pwdLength == 0 { ui.shake("password") } else { checking = true; error = ""; account.twoStepCheck("checked") }
         }
         if mode == "access" && config.set == false && config.pendingEmail == nil { emit("setup") }
     }
@@ -80,23 +84,23 @@ on open(id) {
         ui.beep()
     } else {
         if id == "setPassword" { emit("setup") }
-        if id == "change" { twoStep.show("settings.twostep.entry", entry("change", "entry"), false, true, l10n("TwoStepAuth.ChangePassword")) }
+        if id == "change" { ui.publish(["settings.twostep.entry", entry("change", "entry"), false, true, l10n("TwoStepAuth.ChangePassword")]) }
         if id == "remove" { ui.confirm("disableConfirmed", nil, l10n("TwoStepAuth.Confirm.DisablePassword") + (hasSecureValues ? "\n\n" + l10n("SecureId.Warning.DataLost") : "")) }
-        if id == "email" { twoStep.show("settings.twostep.entry", entry("setupEmail", "email"), false, true, l10n("TwoStepAuth.SetupEmailTitle")) }
-        if id == "enterCode" { twoStep.show("settings.twostep.entry", entry("enterCode", "code"), false, true, l10n("TwoStepAuth.SetupEmailTitle")) }
+        if id == "email" { ui.publish(["settings.twostep.entry", entry("setupEmail", "email"), false, true, l10n("TwoStepAuth.SetupEmailTitle")]) }
+        if id == "enterCode" { ui.publish(["settings.twostep.entry", entry("enterCode", "code"), false, true, l10n("TwoStepAuth.SetupEmailTitle")]) }
     }
 }
 
 on setup() {
-    twoStep.show("settings.twostep.entry", ["mode": "setup", "stage": "entry"], false, true, l10n("TwoStepAuth.SetupPasswordTitle"))
+    ui.publish(["settings.twostep.entry", ["mode": "setup", "stage": "entry"], false, true, l10n("TwoStepAuth.SetupPasswordTitle")])
 }
 
 on checked(r) {
     checking = false
     if r.error == "" {
-        twoStep.show("settings.twostep", manage(r.email != "", r.pendingEmail != nil, r.pendingEmail.pattern ?? "", r.pendingEmail.codeLength ?? 0, r.hasSecureValues), true, true)
+        ui.publish(["settings.twostep", manage(r.email != "", r.pendingEmail != nil, r.pendingEmail.pattern ?? "", r.pendingEmail.codeLength ?? 0, r.hasSecureValues), true, true])
     } else {
-        error = r.error == "limitExceeded" ? l10n("TwoStepAuth.Error.LimitExceeded") : r.error == "invalidPassword" ? l10n("TwoStepAuth.InvalidPasswordError") : l10n("TwoStepAuth.Error.Generic")
+        error = refusals.refusal(r.error)
         ui.shake("password")
     }
     bar = doneBar()
@@ -105,37 +109,37 @@ on checked(r) {
 on emailConfirmed(e) {
     checking = false
     if e == "" {
-        twoStep.show("settings.twostep", ["mode": "access", "config": passwordSet(true)], true, true, nil, "settings.privacy.two_step.password")
+        ui.publish(["settings.twostep", ["mode": "access", "config": passwordSet(true)], true, true, nil, "settings.privacy.two_step.password"])
         code = ""
     } else {
-        error = e == "invalidEmail" ? l10n("TwoStepAuth.EmailInvalid") : e == "invalidCode" ? l10n("TwoStepAuth.EmailCodeInvalid") : e == "expired" ? l10n("TwoStepAuth.EmailCodeExpired") : e == "flood" ? l10n("TwoStepAuth.FloodError") : l10n("UnknownError")
+        error = refusals.refusal(e)
         ui.shake("code")
     }
     bar = doneBar()
 }
 
 on link(url) {
-    if url == "forgot" {
+    if url == "forgot" && !checking {
         if config.hasRecoveryEmail { emit("forgotConfirmed") } else { ui.confirm("forgotConfirmed", l10n("TwoStepAuth.Error.HaventEmail.ResetHeader"), l10n("TwoStepAuth.Error.HaventEmailNew"), l10n("TwoStepAuth.Error.HaventEmail.Reset")) }
     }
-    if url == "reset" {
+    if url == "reset" && !checking {
         if config.resetAt > floor(now) { ui.confirm("cancelResetConfirmed", l10n("TwoStepAuth.CancelReset.Confirm"), l10n("TwoStepAuth.CancelReset.Text"), l10n("Alert.Yes"), false, l10n("Alert.NO")) } else { emit("forgotConfirmed") }
     }
     if url == "" && !checking {
         checking = true
         bar = doneBar()
-        twoStep.abort("aborted")
+        account.twoStepAbort("aborted")
     }
 }
 
 on forgotConfirmed() {
-    if passwordEntry() {
-        if config.hasRecoveryEmail {
-            checking = true
-            bar = doneBar()
-            twoStep.recoveryCode("recoverySent")
+    if passwordEntry() && !checking {
+        checking = true
+        bar = doneBar()
+        if config.hasRecoveryEmail && !(config.resetAt > 0) {
+            account.twoStepRecoveryCode("recoverySent")
         } else {
-            twoStep.reset("resetDone", true)
+            account.twoStepReset("resetDone")
         }
     }
 }
@@ -143,10 +147,12 @@ on forgotConfirmed() {
 on recoverySent(e, pattern) {
     checking = false
     bar = doneBar()
-    if e == "" { twoStep.show("settings.twostep.reset", ["pattern": pattern], false, true) } else { ui.info(l10n("TwoStepAuth.AnError")) }
+    if e == "" { ui.publish(["settings.twostep.reset", ["pattern": pattern], false, true]) } else { ui.info(refusals.refusal(e)) }
 }
 
 on resetDone(r) {
+    checking = false
+    bar = doneBar()
     if r.result == "done" {
         config = notSet()
         bar = doneBar()
@@ -156,27 +162,39 @@ on resetDone(r) {
         config["resetAt"] = r.at
         bar = doneBar()
     }
-    if r.result == "limit" { ui.info(r.at > 0 ? l10n("TwoStepAuth.UnableToReset", r.date) : l10n("Error.AnError")) }
-    if r.result == "error" { ui.info(l10n("Error.AnError")) }
+    if r.result == "limit" { ui.info(r.at > 0 ? l10n("TwoStepAuth.UnableToReset", formatDate(r.at, "mediumDateTime")) : refusals.refusal("limitExceeded")) }
+    if r.result == "error" { ui.info(refusals.refusal("generic")) }
 }
 
 on createPassword() {
-    twoStep.show("settings.twostep.entry", ["mode": "setup", "stage": "entry"], true, true, l10n("TwoStepAuth.SetupPasswordTitle"))
+    ui.publish(["settings.twostep.entry", ["mode": "setup", "stage": "entry"], true, true, l10n("TwoStepAuth.SetupPasswordTitle")])
 }
 
-on cancelResetConfirmed() { twoStep.declineReset("configured") }
+on cancelResetConfirmed() {
+    if !checking {
+        checking = true
+        bar = doneBar()
+        account.twoStepDeclineReset("resetDeclined")
+    }
+}
+
+on resetDeclined(c) {
+    checking = false
+    config = c
+    bar = doneBar()
+}
 
 on aborted(e) {
     checking = false
     bar = doneBar()
-    if e == "" { twoStep.show("settings.twostep", ["mode": "access", "config": notSet()], true, true) } else { ui.info(l10n("UnknownError")) }
+    if e == "" { ui.publish(["settings.twostep", ["mode": "access", "config": notSet()], true, true]) } else { ui.info(refusals.refusal(e)) }
 }
 
 on disableConfirmed() {
     if !checking {
         checking = true
         bar = doneBar()
-        twoStep.disable("disabled")
+        account.twoStepDisable("disabled")
     }
 }
 
@@ -184,10 +202,10 @@ on disabled(e) {
     checking = false
     bar = doneBar()
     if e == "" {
-        twoStep.show("settings.twostep", ["mode": "access", "config": notSet()], true, true)
+        ui.publish(["settings.twostep", ["mode": "access", "config": notSet()], true, true])
         ui.success()
     } else {
-        ui.info(l10n("UnknownError"))
+        ui.info(refusals.refusal(e))
     }
 }
 
@@ -199,7 +217,7 @@ if mode == "access" && config.set == nil {
     FillScreen(bottom: 0) { LoadingState().padding(bottom: 14) }
 } else {
     SettingsScreen {
-        SectionGap()
+        Spacer().frame(height: sectionGap)
         if mode == "manage" {
             Card {
                 PlainRow(id: "change", title: l10n("TwoStepAuth.ChangePassword"))

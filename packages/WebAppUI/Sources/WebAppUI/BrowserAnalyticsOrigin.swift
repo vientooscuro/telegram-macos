@@ -1,18 +1,21 @@
 import AppAnalytics
 import Foundation
-import ObjectiveC
 import SwiftSignalKit
 import TelegramContext
-import TGUIKit
+import LoomUI; import TelegramTheme
 
-private var browserAnalyticsOriginKey: UInt8 = 0
+private enum BrowserAnalyticsOriginKey: LoomControllerAttachmentKey { typealias Value = BrowserAnalyticsOrigin }
 
 final class BrowserAnalyticsOrigin {
     private(set) var context: AnalyticsContext
     private var presentation: AnalyticsPresentation?
 
-    init(account: any AccountContextProtocol, data: BrowserTabData.Data, inherited: AnalyticsContext?) {
-        var context = Analytics.shared.captureContext(engine: account.engine, peerId: account.peerId, inherited: inherited ?? Analytics.shared.unresolvedContext())
+    convenience init(account: any AccountContextProtocol, data: BrowserTabData.Data, inherited: AnalyticsContext?) {
+        self.init(Analytics.shared.captureContext(engine: account.engine, peerId: account.peerId, inherited: inherited ?? Analytics.shared.unresolvedContext()), data: data)
+    }
+
+    init(_ context: AnalyticsContext, data: BrowserTabData.Data) {
+        var context = context
         if let peer = data.peer { context = context.restricting(peerId: peer.id) }
         switch data {
         case let .webapp(_, peerId, _, _, _, _, replyTo, _):
@@ -36,15 +39,13 @@ final class BrowserAnalyticsOrigin {
         self.presentation = presentation
     }
 
-    func bind(_ controller: ViewController) {
-        objc_setAssociatedObject(controller, &browserAnalyticsOriginKey, self, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    func bind(_ controller: LoomScreenHost) {
+        controller[attachment: BrowserAnalyticsOriginKey.self] = self
         controller.analyticsContext = context
     }
 
     func perform<T>(_ action: () -> T) -> T {
-        let delivery = context.beginPresentation()
-        defer { delivery.end() }
-        return action()
+        context.withPresentation(action)
     }
 
     func preserving<Value, Failure>(_ signal: Signal<Value, Failure>) -> Signal<Value, Failure> {
@@ -54,31 +55,5 @@ final class BrowserAnalyticsOrigin {
     func end() {
         presentation?.end()
         presentation = nil
-    }
-}
-
-final class BrowserDecision {
-    let origin: BrowserAnalyticsOrigin
-    private var resolved = false
-    private var dismissalScheduled = false
-
-    init(origin: BrowserAnalyticsOrigin) {
-        self.origin = origin
-    }
-
-    func resolve(_ action: () -> Void) {
-        guard !resolved else { return }
-        resolved = true
-        defer { origin.end() }
-        origin.perform(action)
-    }
-
-    func dismissed() {
-        guard !dismissalScheduled else { return }
-        dismissalScheduled = true
-        DispatchQueue.main.async {
-            self.resolved = true
-            self.origin.end()
-        }
     }
 }

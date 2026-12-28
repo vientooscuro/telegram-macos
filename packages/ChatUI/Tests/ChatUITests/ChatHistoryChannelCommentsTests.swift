@@ -1,94 +1,152 @@
+import Foundation
 import XCTest
+import ChatCore
 import ChatHistoryModel
+import HostedRows
+import InputDataUI
+import LoomCore
+import LoomUI
 import Postbox
 import TelegramCore
+import TelegramScreenBackend
 import TelegramTheme
 import TelegramUtils
+import FoundationUtils; import Colors
 @testable import ChatUI
 
-final class ChatHistoryChannelCommentsTests: XCTestCase {
-    private let channelId = PeerId(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(1))
-    private let discussionId = PeerId(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(2))
+let commentedChannelId = PeerId(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(1))
+private let discussionId = PeerId(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(2))
 
-    override func setUp() {
-        super.setUp()
-        UITestBootstrap.install()
-    }
+final class ChatHistoryChannelCommentsTests: ChatUITestCase {
+    func testCommentsLayoutDiscussionTransitionsAndNewsEligibility() throws {
+        applyMacEnglishStrings()
+        let message = try XCTUnwrap(makeChannelPostEntry(id: 1, hasThread: true, commentCount: 5).message)
+        var original = ChatCompactChrome.Layout(chat: .channel, peer: nil, header: nil, avatarInset: 0)
+        original.comments = try XCTUnwrap(ChatCompactChrome.comments(message, isLoading: false, presentation: theme))
+        var copy = original
+        copy.comments = nil
+        XCTAssertEqual(copy.insets.commentsHeight, 0)
+        XCTAssertEqual(original.insets.commentsHeight, ChatCompactChrome.Comments.height)
+        XCTAssertEqual(original.comments?.count, 5)
 
-    func testLinkingAndUnlinkingDiscussionUpdatesOnlyTheAffectedHistoryEntry() {
-        let post = makeEntry(id: 1, hasThread: true)
-        let unrelated = makeEntry(id: 2, hasThread: false)
+        let post = makeChannelPostEntry(id: 1, hasThread: true)
+        let unrelated = makeChannelPostEntry(id: 2, hasThread: false)
         let unlinked = [post, unrelated].map { wrapped($0, discussion: .known(nil)) }
         let linked = [post, unrelated].map { wrapped($0, discussion: .known(discussionId)) }
-
         for (previous, current, visible) in [(unlinked, linked, true), (linked, unlinked, false)] {
-            let (deleted, inserted, updated) = proccessEntries(previous, right: current) { $0 }
-            XCTAssertTrue(deleted.isEmpty)
-            XCTAssertTrue(inserted.isEmpty)
+            let (deleted, inserted, updated) = entryChanges(previous, right: current, id: \.stableId, reversed: true) { $0 }
+            XCTAssertTrue(deleted.isEmpty && inserted.isEmpty)
             XCTAssertEqual(updated.map { $0.1.stableId }, [post.stableId])
             XCTAssertEqual(updated.first?.1.channelCommentButton, visible)
         }
-    }
-
-    func testConfirmingAnAlreadyEligibleDiscussionDoesNotReplaceTheHistoryEntry() {
-        let post = makeEntry(id: 1, hasThread: true)
         let pending = wrapped(post, discussion: .unknown)
-        let confirmed = wrapped(post, discussion: .known(discussionId))
         XCTAssertEqual(pending.channelCommentButton, true)
-        XCTAssertEqual(confirmed, pending)
-    }
+        XCTAssertEqual(wrapped(post, discussion: .known(discussionId)), pending)
 
-    func testExpandedNewsPreviewEligibilityForChannelPost() throws {
-        let text = "https://example.com\nquoted\ncode\npre\nspoiler"
         let entities = TextEntitiesMessageAttribute(entities: [
-            .init(range: 0..<19, type: .Url),
-            .init(range: 20..<26, type: .BlockQuote(isCollapsed: false)),
-            .init(range: 27..<31, type: .Code),
-            .init(range: 32..<35, type: .Pre(language: nil)),
-            .init(range: 36..<43, type: .Spoiler)
+            .init(range: 0..<19, type: .Url), .init(range: 20..<26, type: .BlockQuote(isCollapsed: false)),
+            .init(range: 27..<31, type: .Code), .init(range: 32..<35, type: .Pre(language: nil)), .init(range: 36..<43, type: .Spoiler)
         ])
-        let entry = makeEntry(id: 1, hasThread: true, text: text, additionalAttributes: [
-            EditedMessageAttribute(date: 1_700_000_100, isHidden: false),
-            AuthorSignatureMessageAttribute(signature: "Editor"),
-            ForwardOptionsMessageAttribute(hideNames: true, hideCaptions: false),
-            ConsumableContentMessageAttribute(consumed: false),
+        let newsPost = try XCTUnwrap(makeChannelPostEntry(id: 1, hasThread: true, text: "https://example.com\nquoted\ncode\npre\nspoiler", additionalAttributes: [
+            EditedMessageAttribute(date: 1_700_000_100, isHidden: false), AuthorSignatureMessageAttribute(signature: "Editor"),
+            ForwardOptionsMessageAttribute(hideNames: true, hideCaptions: false), ConsumableContentMessageAttribute(consumed: false),
             ReactionsMessageAttribute(canViewList: true, isTags: false, reactions: [], recentPeers: [], topPeers: []),
-            RestrictedContentMessageAttribute(rules: []),
-            entities
-        ])
-        let post = try XCTUnwrap(entry.message)
-        XCTAssertTrue(ChatCompactTextEntry.newsPreviewEligible(post, contentSettings: .default))
-
-        let embeddedEmoji = TextEntitiesMessageAttribute(entities: [.init(range: 20..<26, type: .CustomEmoji(stickerPack: nil, fileId: 1))])
-        let unsupported = post.withUpdatedAttributes(post.attributes.filter { !($0 is TextEntitiesMessageAttribute) } + [embeddedEmoji])
-        XCTAssertFalse(ChatCompactTextEntry.newsPreviewEligible(unsupported, contentSettings: .default))
-
-        let restriction = RestrictedContentMessageAttribute(rules: [.init(platform: "all", reason: "copyright", text: "Unavailable")])
-        let restricted = post.withUpdatedAttributes(post.attributes + [restriction])
+            RestrictedContentMessageAttribute(rules: []), entities
+        ]).message)
+        XCTAssertTrue(ChatCompactTextEntry.newsPreviewEligible(newsPost, contentSettings: .default))
+        let withEmoji = newsPost.withUpdatedAttributes(newsPost.attributes.filter { !($0 is TextEntitiesMessageAttribute) } + [TextEntitiesMessageAttribute(entities: [.init(range: 20..<26, type: .CustomEmoji(stickerPack: nil, fileId: 1))])])
+        XCTAssertFalse(ChatCompactTextEntry.newsPreviewEligible(withEmoji, contentSettings: .default))
+        let restricted = newsPost.withUpdatedAttributes(newsPost.attributes + [RestrictedContentMessageAttribute(rules: [.init(platform: "all", reason: "copyright", text: "Unavailable")])])
         XCTAssertFalse(ChatCompactTextEntry.newsPreviewEligible(restricted, contentSettings: .default))
-        XCTAssertFalse(ChatCompactTextEntry.newsPreviewEligible(post.withUpdatedText(""), contentSettings: .default))
+        XCTAssertFalse(ChatCompactTextEntry.newsPreviewEligible(newsPost.withUpdatedText(""), contentSettings: .default))
     }
 
-    private func wrapped(_ entry: ChatHistoryEntry, discussion: CachedChannelData.LinkedDiscussionPeerId) -> ChatWrappedEntry {
-        ChatWrappedEntry(appearance: AppearanceWrapperEntry(entry: entry, appearance: appAppearance), tag: nil, commentDiscussionGroupId: discussion)
-    }
-
-    private func makeEntry(id: Int32, hasThread: Bool, text: String = "First paragraph.\n\nLast paragraph.", additionalAttributes: [MessageAttribute] = []) -> ChatHistoryEntry {
-        let channel = TelegramChannel(id: channelId, accessHash: nil, title: "Channel", username: nil, photo: [], creationDate: 0, version: 0,
-                                      participationStatus: .member, info: .broadcast(TelegramChannelBroadcastInfo(flags: [.hasDiscussionGroup])),
-                                      flags: [], restrictionInfo: nil, adminRights: nil, bannedRights: nil, defaultBannedRights: nil, usernames: [],
-                                      storiesHidden: nil, nameColor: nil, backgroundEmojiId: nil, profileColor: nil, profileBackgroundEmojiId: nil,
-                                      emojiStatus: nil, approximateBoostLevel: nil, subscriptionUntilDate: nil, verificationIconFileId: nil,
-                                      sendPaidMessageStars: nil, linkedMonoforumId: nil)
-        var attributes: [MessageAttribute] = [ViewCountMessageAttribute(count: 101)]
-        if hasThread {
-            attributes.append(ReplyThreadMessageAttribute(count: 0, latestUsers: [], commentsPeerId: discussionId, maxMessageId: nil, maxReadMessageId: nil))
+    func testScrollPositionFallsBackToAlbumEntryAndClampsExtremeTimestamps() {
+        let peerId = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(201))
+        let peer = makeChatTestUser(id: peerId, firstName: "Alice")
+        let group = MessageGroupInfo(stableId: 50)
+        func item(_ id: Int32, _ ts: Int32, grouped: Bool = false) -> ChatHistoryEntry {
+            let msg = makeChatTestMessage(stableId: UInt32(id), id: MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: id), groupingKey: grouped ? 50 : nil, groupInfo: grouped ? group : nil, timestamp: ts, flags: [.Incoming], author: peer, text: grouped ? "" : "t", peers: SimpleDictionary([peerId: peer]))
+            return .MessageEntry(msg, MessageIndex(msg), true, .bubble, .Full(rank: nil, rankType: .none, header: .normal), nil, .init(nil, .init(chatTheme: theme)))
         }
-        let message = Message(stableId: UInt32(id), stableVersion: 0, id: MessageId(peerId: channelId, namespace: Namespaces.Message.Cloud, id: id),
-                              globallyUniqueId: nil, groupingKey: nil, groupInfo: nil, threadId: nil, timestamp: 1_700_000_000 + id,
-                              flags: [.Incoming], tags: [], globalTags: [], localTags: [], customTags: [], forwardInfo: nil,
-                              author: channel, text: text, attributes: attributes + additionalAttributes, media: [], peers: SimpleDictionary([channelId: channel]),
-                              associatedMessages: .init(), associatedMessageIds: [], associatedMedia: [:], associatedThreadInfo: nil, associatedStories: [:])
-        return .MessageEntry(message, message.index, true, .bubble, .Full(rank: nil, rankType: .none, header: .normal), nil, .init())
+        let m10 = item(10, 100), p20 = item(20, 200, grouped: true), p22 = item(22, 200, grouped: true), m30 = item(30, 300)
+        let album = ChatHistoryEntry.groupedPhotos([p20, p22], groupInfo: group)
+
+        func anchor(_ id: Int32, _ ts: Int32) -> MessageHistoryAnchorIndex {
+            .message(MessageIndex(id: MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: id), timestamp: ts))
+        }
+        let cases: [(MessageHistoryAnchorIndex, [ChatHistoryEntry], TimeInterval, AnyHashable, AnyHashable?)] = [
+            (anchor(15, 150), [m10, album, m30], 0, AnyHashable(album.stableId), nil),
+            (anchor(21, 200), [m10, album, m30], 0, AnyHashable(album.stableId), nil),
+            (.lowerBound, [album, m30], 0, AnyHashable(album.stableId), nil),
+            (anchor(20, 200), [m10, album, m30], 0, AnyHashable(album.stableId), AnyHashable(p20.stableId)),
+            (anchor(10, Int32.min + 5), [m10, album, m30], 100, AnyHashable(m10.stableId), nil)
+        ]
+        for (idx, entries, diff, expectedId, expectedInner) in cases {
+            let view = ChatHistoryView(originalView: nil, filteredEntries: entries.map { ChatWrappedEntry(appearance: .init(entry: $0, appearance: appAppearance), tag: nil, commentDiscussionGroupId: .unknown) }, theme: theme, locationInput: .init(content: .Initial(count: entries.count, scrollPosition: nil), chatLocation: .peer(peerId), tag: nil, id: 0))
+            let pos = ChatHistoryViewScrollPosition.index(index: idx, position: .center(id: 0, innerId: nil, animated: false, focus: .init(focus: false), inset: 0), directionHint: .Down, animated: false)
+            guard case let .center(id, innerId, _, _, _) = resolveHistoryScrollPosition(from: nil, to: view, timeDifference: diff, scrollPosition: pos).scrollToItem else { return XCTFail() }
+            XCTAssertEqual(id, expectedId)
+            if expectedInner != nil || diff == 0 { XCTAssertEqual(innerId, expectedInner) }
+        }
     }
+}
+
+private func wrapped(_ entry: ChatHistoryEntry, discussion: CachedChannelData.LinkedDiscussionPeerId) -> ChatWrappedEntry {
+    ChatWrappedEntry(appearance: AppearanceWrapperEntry(entry: entry, appearance: appAppearance), tag: nil, commentDiscussionGroupId: discussion)
+}
+
+extension ChatHistoryMediaModeTests {
+    func testCommentsFooterRepliersReachTheChromeAvatarImages() throws {
+        applyMacEnglishStrings()
+        LoomPeerAvatars.makeProvider = { TelegramPeerAvatars(account: $0, fallback: $1, roundsForumAvatars: $2, placeholderFont: $3) }
+        defer { LoomPeerAvatars.makeProvider = nil }
+        let context = try sharedCardAccount()
+        let repliers: [Peer] = (1 ... 3).map { makeChatTestUser(id: PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(Int64(700 + $0))), firstName: "Replier \($0)") }
+        let message = try XCTUnwrap(makeChannelPostEntry(id: 1, hasThread: true, commentCount: 19, repliers: repliers).message)
+        let comments = try XCTUnwrap(ChatCompactChrome.comments(message, isLoading: false, presentation: theme))
+        XCTAssertEqual(Set(comments.peers.map(\.id)), Set(repliers.map(\.id)))
+        var chrome = ChatLoomDrawnRowChrome()
+        chrome.account = context.account
+        XCTAssertTrue(chrome.addComments(comments.drawn(bubbleMode: true), bubble: CGRect(x: 40, y: 10, width: 320, height: 140), leading: true))
+        let scope = ChatLoomDrawnRows(textOffset: 0)
+        let admitted = try XCTUnwrap(chrome.admit(key: 9, prefix: "comments", palette: LoomTheme.light.identity, registry: scope.registry, images: scope.images))
+        guard case let .record(value) = admitted.value, case let .record(footer) = value["cmf"] else { return XCTFail() }
+        let ids = try XCTUnwrap(footer["av"]?.asList).compactMap(\.asString)
+        XCTAssertEqual(ids, comments.peers.reversed().map { String($0.id.toInt64()) })
+        var requests: [LoomImageRequest] = []
+        for name in ids.map({ "peer:\($0)" }) {
+            XCTAssertTrue(scope.images.chrome.handles(name))
+            let delivered = expectation(description: name)
+            delivered.assertForOverFulfill = false
+            if let req = scope.images.chrome.loadImage(name, size: CGSize(width: 22, height: 22), scale: 2, update: { img, _ in if img != nil { delivered.fulfill() } }) { requests.append(req) }
+        }
+        waitForExpectations(timeout: 10)
+        requests.forEach { $0.cancel() }
+    }
+
+    func testSummarizeAnchorFollowsTheChangedEntry() {
+        let baseEntries = (1 ... 6).map { wrapped(makeChannelPostEntry(id: Int32($0), hasThread: false, text: "Msg \($0)"), discussion: .known(nil)) }
+        var editedOnly = baseEntries
+        editedOnly[3] = wrapped(makeChannelPostEntry(id: 4, hasThread: false, text: "Edited 4"), discussion: .known(nil))
+        XCTAssertNil(findSummarizeScrollAnchor(from: baseEntries, to: editedOnly, updatedRows: [baseEntries.count - 1 - 3]))
+        func summarize(_ idx: Int) -> ChatWrappedEntry {
+            let e = baseEntries[idx].entry
+            return wrapped(.MessageEntry(e.message!, e.index, true, .bubble, .Full(rank: nil, rankType: .none, header: .normal), nil, .init(nil, .init(summarize: .loading(toLang: nil)))), discussion: .known(nil))
+        }
+        var multiSum = baseEntries; multiSum[1] = summarize(1); multiSum[4] = summarize(4)
+        XCTAssertEqual(findSummarizeScrollAnchor(from: baseEntries, to: multiSum, updatedRows: [baseEntries.count - 1 - 4, baseEntries.count - 1 - 1]), multiSum[1].stableId)
+        var reordered = baseEntries; reordered.swapAt(1, 4); reordered[4] = summarize(1)
+        XCTAssertEqual(findSummarizeScrollAnchor(from: baseEntries, to: reordered, updatedRows: [baseEntries.count - 1 - 4]), reordered[4].stableId)
+    }
+}
+
+func makeChannelPostEntry(id: Int32, hasThread: Bool, commentCount: Int32 = 0, repliers: [Peer] = [], text: String = "First paragraph.\n\nLast paragraph.", additionalAttributes: [MessageAttribute] = [], media: [Media] = []) -> ChatHistoryEntry {
+    let channel = makeChatTestChannel(id: commentedChannelId, title: "Channel", info: .broadcast(TelegramChannelBroadcastInfo(flags: [.hasDiscussionGroup])))
+    var attributes: [MessageAttribute] = [ViewCountMessageAttribute(count: 101)]
+    if hasThread { attributes.append(ReplyThreadMessageAttribute(count: commentCount, latestUsers: repliers.map(\.id), commentsPeerId: discussionId, maxMessageId: nil, maxReadMessageId: nil)) }
+    var peers = SimpleDictionary<PeerId, Peer>([commentedChannelId: channel])
+    for replier in repliers { peers[replier.id] = replier }
+    let message = makeChatTestMessage(stableId: UInt32(id), id: MessageId(peerId: commentedChannelId, namespace: Namespaces.Message.Cloud, id: id), timestamp: 1_700_000_000 + id, flags: [.Incoming], author: channel, text: text, attributes: attributes + additionalAttributes, media: media, peers: peers)
+    return .MessageEntry(message, message.index, true, .bubble, .Full(rank: nil, rankType: .none, header: .normal), nil, .init())
 }

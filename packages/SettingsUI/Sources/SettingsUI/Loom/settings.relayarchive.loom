@@ -1,4 +1,5 @@
 title "RelayArchiveSettings.Title"
+requires account
 meta presentation = "modal"
 meta button = "RelayArchiveSettings.Connect"
 meta closeButton = true

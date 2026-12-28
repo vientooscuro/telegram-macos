@@ -1,20 +1,22 @@
 import ImageDecodeXPC
+import InAppSettings
 import Cocoa
-import TGUIKit
+import LoomAppKit; import TelegramThemeShare
 import Postbox
 import TelegramCore
+import MTProtoRustEngine
 import ApiCredentials
 import SwiftSignalKit
+import TelegramContextShare
 import ThemeSettings
 import OpenSSLEncryption
 import BuildConfig
 import Localization
 import FoundationUtils
 import PasscodeCore
+import LottiePlayer
 import LottieRenderXPC
 import LoomCompilerXPC
-import InputView
-import LoomUI
 
 private enum ShareProfileLease {
     static let session = ProfileLeaseSession()
@@ -95,19 +97,19 @@ class ShareViewController: NSViewController {
         FastSettings.configurePhotoQuality(groupIdentifier: ApiEnvironment.group, migrate: false)
         setEnglishCatalogCopyDirectory(ApiEnvironment.containerURL)
         MediaBox.encryptsNewMediaByDefault = true
-        installTelegramThemeHooks()
-        ImageDecodeClient.install(bundle: Bundle(for: ShareViewController.self))
+        TelegramThemeHooks.platformImage = PlatformImage.init; LoomImageNames.named = shareNamedImage; Window.installLoomBridge()
+        ImageDecodeClient.shared.prewarm()
         if LottieRenderPool.shared == nil {
-            LottieRenderPool.install(serviceName: LottieRenderPool.embeddedServiceName(bundle: Bundle(for: ShareViewController.self)), log: { text in
+            LottieRenderPool.install(log: { text in
                 Logger.shared.log("LottieRender", text)
-            })?.prewarm()
+            }).prewarm()
+        }
+        makeLottieRenderer = { data, color, fitz in
+            LottieRemoteHooks.makeRenderer(data, color: color, fitzModifier: fitz)
         }
         LoomCompilerClient.install()
-        ChatInputTextLabels.make = { LoomAttributedText(frame: .zero) }
-        
-        System.updateScaleFactor(NSScreen.main?.backingScaleFactor ?? 1)
-        
-
+        LoomImagePipeline.deliverOnMain = ImageDecodeMainDelivery.shared.deliver; LoomImagePipeline.redrawScope = { ImageDecodeRedraw.perform($0) }
+        System.updateScaleFactor(Platform.current.screens.main?.backingScaleFactor ?? 1)
         try! PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: ApiEnvironment.group, processRole: .appExtension, keychainScope: ApiEnvironment.keychainScope))
         configureDatabaseDeviceKey()
         initializeAccountManagement()
@@ -314,18 +316,14 @@ class ShareViewController: NSViewController {
         
         let rootPath = containerUrl.path
 
+        let application = Platform.current.application
         let appData: Signal<Data?, NoError> = Signal { subscriber in
-            subscriber.putNext(ApiEnvironment.appData)
+            subscriber.putNext(ApiEnvironment.appData(certificateDigest: application.signingCertificateDigest))
             subscriber.putCompletion()
             return EmptyDisposable
         } |> runOn(.concurrentBackgroundQueue())
         
-        var useBetaFeatures: Bool = false
-        #if BETA || DEBUG
-        useBetaFeatures = false
-        #endif
-        
-        let networkArguments = NetworkInitializationArguments(apiId: ApiEnvironment.apiId, apiHash: ApiEnvironment.apiHash, languagesCategory: ApiEnvironment.language, appVersion: ApiEnvironment.version, voipMaxLayer: 90, voipVersions: [], appData: appData, externalRequestVerificationStream: .single([:]), externalRecaptchaRequestVerification: { _, _ in return .complete() }, autolockDeadine: .single(nil), encryptionProvider: OpenSSLEncryptionProvider(), deviceModelName: ApiEnvironment.customDeviceModel ?? deviceModelPretty(), useBetaFeatures: useBetaFeatures, isICloudEnabled: false)
+        let networkArguments = NetworkInitializationArguments(apiId: ApiEnvironment.apiId, apiHash: ApiEnvironment.apiHash, languagesCategory: ApiEnvironment.language, appVersion: ApiEnvironment.version, voipMaxLayer: 90, voipVersions: [], appData: appData, externalRequestVerificationStream: .single([:]), externalRecaptchaRequestVerification: { _, _ in return .complete() }, autolockDeadine: .single(nil), encryptionProvider: OpenSSLEncryptionProvider(), deviceModelName: ApiEnvironment.customDeviceModel ?? Platform.current.application.deviceModelName, useBetaFeatures: false, isICloudEnabled: false, networkEngineFactory: RustNetworkEngineFactory())
         
         let sharedContext = SharedAccountContext(accountManager: accountManager, networkArguments: networkArguments, rootPath: rootPath, encryptionParameters: encryptionParameters, appEncryption: appEncryption, displayUpgradeProgress: { _ in })
         
@@ -351,23 +349,22 @@ class ShareViewController: NSViewController {
                 assert(Queue.mainQueue().isCurrent())
                 
                 if let context = context {
-                    context.rootController.view.frame = self.view.bounds
+                    context.rootController.load(frame: self.view.bounds)
                     
                     readyDisposable.set((context.rootController.ready.get() |> take(1)).start(next: { [weak context] _ in
                         guard let context = context else { return }
-                        if let contextValue = self.contextValue {
-                            performSubviewRemoval(contextValue.rootController.view, animated: false)
-                        }
+                        self.contextValue?.rootController.view?.removeFromSuperview()
                         let hasPrevious = self.contextValue != nil
                         self.contextValue = context
-                        if let passlock = self.passlock, passlock.isLoaded() {
-                            performSubviewRemoval(passlock.view, animated: true)
+                        if let passlock = self.passlock {
+                            passlock.screen.leave()
                             self.passlock = nil
                         }
-                        self.view.addSubview(context.rootController.view, positioned: .below, relativeTo: self.view.subviews.first)
-                        if hasPrevious {
-                            context.rootController.view.layer?.animateAlpha(from: 0, to: 1, duration: 0.2)
+                        if let rootView = context.rootController.view {
+                            rootView.frame = self.view.bounds
+                            self.view.addSubview(rootView, positioned: .below, relativeTo: self.view.subviews.first)
                         }
+                        context.rootController.appear(animated: hasPrevious)
                         
                     }))
                 }

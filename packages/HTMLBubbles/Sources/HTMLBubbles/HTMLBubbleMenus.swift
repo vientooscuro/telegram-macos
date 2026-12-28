@@ -1,16 +1,20 @@
-import Cocoa
-import TGUIKit
+import Foundation
+import InputDataUI
+import LoomCore
+import PlatformServices
 import WidgetRenderXPC
 
 enum HTMLBubbleMenus {
     static let installed: Void = {
         RemoteWidgetRenderer.presentMenu = { menu, anchor, view, completion in
-            present(menu.items, anchor: anchor, view: view, event: NSApp.currentEvent, completion: completion)
+            present(menu.items, anchor: anchor, view: view, completion: completion)
         }
     }()
 
-    private static func present(_ items: [WidgetRemoteMenu.Item], anchor: CGRect, view: NSView, event: NSEvent?, completion: @escaping (Int?) -> Void) {
-        guard let window = view.window else {
+    private static func present(_ items: [WidgetRemoteMenu.Item], anchor: CGRect, view: PlatformHost, completion: @escaping (Int?) -> Void) {
+        let point = CGPoint(x: anchor.minX, y: view.isFlipped ? anchor.maxY : anchor.minY)
+        guard let window = view.hostWindow,
+              let event = Platform.current.input.pointerEvent(.mouseDown, at: view.point(point, toHost: nil), in: window) else {
             completion(nil)
             return
         }
@@ -21,33 +25,18 @@ enum HTMLBubbleMenus {
                 completion(choice)
             }
         }
-        let menu = ContextMenu(betterInside: true)
-        for (index, item) in items.enumerated() {
-            switch item.kind {
-            case .separator:
-                menu.addItem(ContextSeparatorItem())
-            case .header:
-                let header = ContextMenuItem(item.title)
-                header.isEnabled = false
-                menu.addItem(header)
-            case .option:
-                let entry = ContextMenuItem(item.title, handler: {
-                    finish(index)
-                }, state: item.selected ? .on : nil)
-                entry.isEnabled = item.enabled
-                menu.addItem(entry)
-            }
+        let facts = items.map { item -> Value in
+            .record(["kind": .string(item.kind.rawValue), "title": .string(item.title), "enabled": .bool(item.enabled), "selected": .bool(item.selected)])
         }
-        menu.onClose = {
+        var options = LoomMenuHost.Options(betterInside: true)
+        options.onClose = {
             DispatchQueue.main.async {
                 finish(nil)
             }
         }
-        let point = view.convert(CGPoint(x: anchor.minX, y: view.isFlipped ? anchor.maxY : anchor.minY), to: nil)
-        guard let anchored = NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [], timestamp: event?.timestamp ?? ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else {
-            finish(nil)
-            return
+        let shown = LoomMenuHost.show("ui.options.menu", bundle: LoomMenuHost.bundle, data: .list(facts), event: event, for: view, options: options) { _, args in
+            if let index = args.first?.asInt, items.indices.contains(index) { finish(index) }
         }
-        AppMenu.show(menu: menu, event: anchored, for: view)
+        if !shown { finish(nil) }
     }
 }

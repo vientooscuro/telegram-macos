@@ -1,0 +1,72 @@
+import playlist from "./audio.playlist.presentation.loom"
+import ui
+
+meta presentation = "popover"
+meta width = 184
+meta height = 265
+meta popoverHeightState = "panelHeight"
+meta popoverHoverState = "panelHover"
+meta background = "card"
+meta acceptsFocus = false
+meta structuralAnimation = 0
+
+state compact = compactPlayer == 1
+state placement = ["x": 21 - 184, "y": -8, "animation": "bottomRight"]
+state panelHover = ["margin": 0, "top": 1, "bottom": 0, "delay": 0.3]
+state panelHeight = 0
+state control = nil
+state order = nil
+state rate = 1
+state slide = nil
+state chosen = nil
+
+on picked(id) {
+    if id != nil {
+        chosen = id
+        emit("control", playlist.menuCommand(id), id)
+    }
+}
+
+func panelRows() {
+    let rowHeight = control == "order" ? 38 : 34
+    return map(playlist.menuItems(control, order, rate, compact), item => item.separator == true ? item : [
+        "title": item.title, "lottie": item.icon, "id": item.id, "height": rowHeight,
+        "checked": item.checked, "sliderPreset": item.sliderPreset, "slider": item.slider,
+        "row": item.slider != nil ? "slider" : "", "pick": 0, "lottieOn": item.icon, "label": item.title
+    ])
+}
+
+on appear() {
+    let rows = count(panelRows())
+    panelHeight = 12 + (control == "order" ? rows * 38 : 34 + 15 + (rows - 2) * 34)
+}
+
+on sync(value) {
+    if value != chosen {
+        slide = nil
+        rate = value
+    }
+    chosen = nil
+}
+
+on menuSlide(pick, value) {
+    let level = round(value * 10) / 10
+    slide = ["pick": pick, "value": level]
+    emit("picked", level)
+}
+
+on menuPick(index) {
+    let choice = panelRows()[index]
+    if choice.id != nil {
+        emit("picked", choice.id)
+        ui.done()
+    }
+}
+
+if control != nil {
+    Surface(role: .card) {
+        Menu(items: panelRows(), slide: slide, padding: 6, ink: "text", iconInk: "text")
+    }.fillWidth()
+} else {
+    Spacer().frame(width: 0, height: 0)
+}

@@ -9,11 +9,57 @@ let deps: [(String, String)] = [
     ("TelegramContext", "../TelegramContext"),
     ("TelegramUtils", "../TelegramUtils"),
     ("InputDataUI", "../InputDataUI"),
-    ("FeatureNavigation", "../FeatureNavigation"),
-    ("FilePanelHooks", "../FilePanelHooks"),
-    ("HiddenChatHooks", "../HiddenChatHooks"),
-    ("BasicAlerts", "../BasicAlerts"),
+    ("HiddenChats", "../HiddenChats"),
+    ("ChatHistoryModel", "../ChatHistoryModel"),
+    ("ChatModeTypes", "../ChatModeTypes"),
+    ("TelegramMedia", "../TelegramMedia"),
 ]
+
+let exportArchive: Target = .target(
+    name: "ExportArchive",
+    dependencies: [.product(name: "TelegramRust", package: "TelegramRust")],
+    path: "Sources/ExportArchive")
+
+let exportArchiveTests: Target = .testTarget(
+    name: "ExportArchiveTests",
+    dependencies: ["ExportArchive"],
+    path: "Tests/ExportArchiveTests")
+
+let chatExport: Target = .target(
+    name: "ChatExport",
+    dependencies: [
+        "ExportArchive",
+        .product(name: "ChatPermissions", package: "ChatModeTypes"),
+        .product(name: "SharedCore", package: "SharedCore"),
+        .product(name: "PlatformServices", package: "PlatformServices"),
+        .product(name: "TelegramRust", package: "TelegramRust"),
+    ],
+    path: "Sources/ChatExport",
+    resources: [.copy("Templates")])
+let chatExportTests: Target = .testTarget(
+    name: "ChatExportTests",
+    dependencies: ["ChatExport", "ExportArchive", .product(name: "AccountTestSupport", package: "TelegramContext"), .product(name: "SharedCore", package: "SharedCore")],
+    path: "Tests/ChatExportTests")
+let chatExportUITests: Target = .testTarget(
+    name: "ChatExportUITests",
+    dependencies: [
+        "ChatExportUI",
+        .product(name: "SharedCore", package: "SharedCore"),
+        .product(name: "LoomCore", package: "Loom"),
+    ],
+    path: "Tests/ChatExportUITests")
+
+let chatExportUI: Target = .target(
+    name: "ChatExportUI",
+    dependencies: [
+        "ChatExport",
+        "ExportArchive",
+        .product(name: "LoomCore", package: "Loom"),
+        .product(name: "LoomUI", package: "Loom")
+    ] + deps.map { .product(name: $0.0, package: $0.0, condition: nil) },
+    path: "Sources/ChatExportUI",
+    exclude: ["Loom"],
+    plugins: [.plugin(name: "LoomScreensPlugin", package: "LoomTelegram")])
 
 let package = Package(
     name: "ChatExportUI",
@@ -24,36 +70,40 @@ let package = Package(
     dependencies: [
         .package(name: "Loom", path: "../Loom"),
         .package(name: "LoomTelegram", path: "../LoomTelegram"),
-        .package(name: "rnoise", path: "../../submodules/telegram-ios/third-party/rnnoise"),
+        .package(name: "PlatformServices", path: "../PlatformServices"),
+        .package(name: "TelegramRust", path: "../TelegramRust"),
     ] + deps.map { .package(name: $0.0, path: $0.1) },
     targets: [
-        .target(
-            name: "ExportArchive",
-            path: "Sources/ExportArchive"),
-        .target(
-            name: "ChatExportUI",
-            dependencies: [
-                "ExportArchive",
-                .product(name: "LoomCore", package: "Loom"),
-                .product(name: "LoomTelegram", package: "LoomTelegram"),
-                .product(name: "LoomUI", package: "Loom")
-            ] + deps.map { .product(name: $0.0, package: $0.0, condition: nil) },
-            path: "Sources/ChatExportUI",
-            exclude: ["Loom"], plugins: [.plugin(name: "LoomScreensPlugin", package: "LoomTelegram")]),
-        .testTarget(
-            name: "ExportArchiveTests",
-            dependencies: ["ExportArchive"],
-            path: "Tests/ExportArchiveTests"),
-        .testTarget(
-            name: "ChatExportUITests",
-            dependencies: [
-                "ChatExportUI",
-                .product(name: "SharedCore", package: "SharedCore"),
-                .product(name: "TelegramContext", package: "TelegramContext"),
-                .product(name: "InputDataUI", package: "InputDataUI"),
-                .product(name: "LoomCore", package: "Loom"),
-                .product(name: "rnoise", package: "rnoise"),
-            ],
-            path: "Tests/ChatExportUITests"),
+        exportArchive,
+        chatExport,
+        chatExportUI,
+        exportArchiveTests,
+        chatExportTests,
+        chatExportUITests,
     ]
 )
+
+#if os(macOS)
+let portableOnly = Context.environment["LOOM_PORTABLE"] == "1"
+#else
+let portableOnly = true
+#endif
+
+if portableOnly {
+package.platforms = nil
+
+if Context.environment["TELEGRAM_ENGINE"]?.isEmpty == false {
+    package.products.append(.library(name: "ChatExport", targets: ["ChatExport"]))
+} else {
+    package.products = []
+    package.dependencies = [.package(name: "TelegramRust", path: "../TelegramRust")]
+    package.targets = [exportArchive, exportArchiveTests, chatExport, chatExportTests]
+    chatExport.dependencies = ["ExportArchive", .product(name: "TelegramRust", package: "TelegramRust")]
+    chatExport.exclude = [
+        "ChatExportHtmlWriter.swift", "ChatExportManager.swift", "ChatExportSelection.swift",
+        "EncryptedExportSupport.swift", "ExportFileSaver.swift", "ExportJsonWriter.swift",
+    ]
+    chatExportTests.dependencies = ["ChatExport"]
+    chatExportTests.path = "Tests/ChatExportTests/Overview"
+}
+}

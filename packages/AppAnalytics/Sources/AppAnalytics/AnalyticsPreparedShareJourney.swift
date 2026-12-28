@@ -1,6 +1,4 @@
-import Foundation
-
-public final class AnalyticsPreparedShareJourney: AnalyticsRevocable {
+public final class AnalyticsPreparedShareJourney: AnalyticsStagedFlowJourney {
     public typealias Spec = AnalyticsFlows.BotPreparedShare
 
     public enum PickerResult {
@@ -12,133 +10,49 @@ public final class AnalyticsPreparedShareJourney: AnalyticsRevocable {
         case notAccepted
     }
 
-    private enum Stage {
+    enum Stage {
         case loading
         case prepared
         case preview
         case picker
     }
 
-    private let scope: AnalyticsScope?
-    private var flow: AnalyticsFlow<Spec>?
-    private var stage: Stage?
+    let scope: AnalyticsScope?
+    var flow: AnalyticsFlow<Spec>?
+    var stage: Stage?
 
     public init(context: AnalyticsContext) {
-        scope = context.isExcluded ? nil : context.scope
-        scope?.perform {
-            guard let analytics = context.analytics else { return }
-            let flow = AnalyticsFlow<Spec>(analytics: analytics, scope: scope, source: .botMiniApp)
-            flow.set(entryPoint: .miniAppRequest)
-            flow.step(.request)
-            guard scope?.isValid == true else { return }
-            self.flow = flow
+        scope = Self.eligibleScope(for: context, source: .botMiniApp)
+        start(context: context, source: .botMiniApp, prepare: {
+            $0.set(entryPoint: .miniAppRequest)
+            $0.step(.request)
+        }, activate: { _ in
             stage = .loading
-            scope?.observe(self)
-        }
+        })
     }
 
-    public func metadataReady() {
-        scope?.perform {
-            guard stage == .loading else { return }
-            stage = .prepared
-            flow?.step(.metadataReady)
-        }
-    }
-
-    public func previewOpened() {
-        scope?.perform {
-            guard stage == .prepared else { return }
-            stage = .preview
-            flow?.step(.openPreview)
-        }
-    }
-
-    public func pickerOpened() {
-        scope?.perform {
-            guard stage == .preview else { return }
-            stage = .picker
-            flow?.step(.openPicker)
-        }
-    }
-
-    public func metadataUnavailable() {
-        scope?.perform {
-            guard stage == .loading else { return }
-            flow?.set(result: .metadataUnavailable)
-            flow?.step(.metadataUnavailable)
-            finish(.fail)
-        }
-    }
-
-    public func pickerFinished(accepted: Bool) {
-        pickerFinished(result: accepted ? .accepted : .notAccepted)
-    }
+    public func metadataReady() { transition(from: .loading, to: .prepared, step: .metadataReady) }
+    public func previewOpened() { transition(from: .prepared, to: .preview, step: .openPreview) }
+    public func pickerOpened() { transition(from: .preview, to: .picker, step: .openPicker) }
+    public func metadataUnavailable() { finishResult(from: .loading, param: .result, result: Spec.Result.metadataUnavailable, outcome: .fail) }
 
     public func pickerFinished(result: PickerResult) {
-        scope?.perform {
-            guard stage == .picker else { return }
-            switch result {
-            case .accepted:
-                flow?.set(result: .accepted)
-                flow?.step(.accepted)
-                finish(.success)
-            case .partiallyAccepted:
-                flow?.set(result: .partiallyAccepted)
-                flow?.step(.partiallyAccepted)
-                finish(.fail)
-            case .rejected:
-                flow?.set(result: .rejected)
-                flow?.step(.rejected)
-                finish(.fail)
-            case .unknown:
-                flow?.set(result: .acceptanceUnknown)
-                flow?.step(.acceptanceUnknown)
-                finish(.fail)
-            case .cancelled:
-                flow?.step(.cancelPicker)
-                finish(.cancelled)
-            case .notAccepted:
-                flow?.set(result: .notAccepted)
-                flow?.step(.notAccepted)
-                finish(.fail)
-            }
+        switch result {
+        case .accepted: finishResult(from: .picker, param: .result, result: Spec.Result.accepted, outcome: .success)
+        case .partiallyAccepted: finishResult(from: .picker, param: .result, result: Spec.Result.partiallyAccepted, outcome: .fail)
+        case .rejected: finishResult(from: .picker, param: .result, result: Spec.Result.rejected, outcome: .fail)
+        case .unknown: finishResult(from: .picker, param: .result, result: Spec.Result.acceptanceUnknown, outcome: .fail)
+        case .notAccepted: finishResult(from: .picker, param: .result, result: Spec.Result.notAccepted, outcome: .fail)
+        case .cancelled: finishStep(from: .picker, step: .cancelPicker, outcome: .cancelled)
         }
     }
 
-    public func cancelPreview() {
-        scope?.perform {
-            guard stage == .preview || stage == .picker else { return }
-            flow?.step(.cancelPreview)
-            finish(.cancelled)
-        }
-    }
+    public func cancelPreview() { finishStep(when: { stage == .preview || stage == .picker }, step: .cancelPreview, outcome: .cancelled) }
+    public func discard() { endObservation() }
 
-    private func finish(_ outcome: AnalyticsFlowOutcome) {
-        let flow = self.flow
-        self.flow = nil
-        revokeAnalytics()
-        scope?.removeObserver(self)
-        flow?.finish(outcome)
-    }
+    func revokeAnalytics() { resetStagedFlow() }
 
-    public func discard() {
-        scope?.policy.sync {
-            revokeAnalytics()
-            scope?.removeObserver(self)
-        }
-    }
+    var retainedStateCount: Int { retained([stage != nil]) }
 
-    func revokeAnalytics() {
-        flow?.discard()
-        flow = nil
-        stage = nil
-    }
-
-    var retainedStateCount: Int {
-        return scope?.policy.sync { (flow?.storedStepCount ?? 0) + (stage == nil ? 0 : 1) } ?? 0
-    }
-
-    deinit {
-        discard()
-    }
+    deinit { discard() }
 }

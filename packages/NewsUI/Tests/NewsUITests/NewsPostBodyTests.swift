@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import Postbox
 import TelegramCore
 import XCTest
@@ -18,6 +18,13 @@ final class NewsPostBodyTests: XCTestCase {
 
     Подать заявку на участие уже можно на странице в Steam, доступ к демоверсии откроется 14 декабря.
     """
+
+    func testSpokenTextLeavesOutOnlyTheCustomEmoji() {
+        for next in ["🏽", "\u{FE0F}", "\u{301}", "\u{200D}👧"] {
+            let text = NewsCompactText(text: "News 👩" + next + "!", entities: [.init(range: 5 ..< 7, type: .CustomEmoji(stickerPack: nil, fileId: 1))], matches: [])
+            XCTAssertEqual(Array(text.spoken.utf16), Array(("News " + next + "!").utf16))
+        }
+    }
 
     private func range(_ part: String) -> Range<Int> {
         let found = (text as NSString).range(of: part)

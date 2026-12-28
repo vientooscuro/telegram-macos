@@ -1,67 +1,90 @@
 // swift-tools-version: 5.9
 import PackageDescription
 
+#if os(macOS)
+let portableOnly = Context.environment["LOOM_PORTABLE"] == "1"
+#else
+let portableOnly = true
+#endif
+
+let toolsGallery: [Target.Dependency] = portableOnly ? [.product(name: "LoomToolsGallery", package: "Loom")] : []
+let windowsStack: LinkerSetting = .unsafeFlags(["-Xlinker", "/STACK:8388608"], .when(platforms: [.windows]))
+
+let studioCore: Target = .target(name: "StudioCore", dependencies: [
+    .product(name: "LoomDeveloperBridge", package: "LoomStore"),
+    .product(name: "LoomAssetWire", package: "Loom"),
+    .product(name: "LoomAudioPayload", package: "Loom"),
+    .product(name: "LoomCompiler", package: "Loom"),
+    .product(name: "LoomCore", package: "Loom"),
+    .product(name: "LoomModelPayload", package: "Loom"),
+    .product(name: "LoomUI", package: "Loom"),
+    .product(name: "LoomTelegramAPI", package: "LoomTelegramAPI"),
+    .product(name: "PlatformServices", package: "PlatformServices")
+], resources: [.copy("StudioResources")])
+
+let studioCoreTests: Target = .testTarget(name: "StudioCoreTests", dependencies: [
+    "StudioCore",
+    .product(name: "LoomCore", package: "Loom"),
+    .product(name: "LoomTelegramAPI", package: "LoomTelegramAPI"),
+    .product(name: "LoomUI", package: "Loom")
+], linkerSettings: [windowsStack])
+
+let studioStack: [Target.Dependency] = [
+    .product(name: "LoomCore", package: "Loom"),
+    .product(name: "LoomCompiler", package: "Loom"),
+    .product(name: "LoomUI", package: "Loom"),
+    .product(name: "LoomTools", package: "Loom"),
+    .product(name: "LoomPlugins", package: "LoomPlugins"),
+    .product(name: "LoomCompilerXPC", package: "LoomCompilerXPC"),
+    .product(name: "LoomWidgets", package: "LoomWidgets"),
+    .product(name: "LoomStore", package: "LoomStore"),
+    .product(name: "LoomTelegramAPI", package: "LoomTelegramAPI"),
+    .product(name: "LoomTelegram", package: "LoomTelegram")
+] + toolsGallery
+
+let assistantStudio: Target = .target(name: "AssistantStudio", dependencies: [
+    "StudioCore",
+    .product(name: "PlatformServices", package: "PlatformServices"),
+    .product(name: "LoomDeveloperBridge", package: "LoomStore"),
+    .product(name: "LoomTelegramAddons", package: "LoomCompilerXPC")
+] + studioStack)
+
+let macOnlyTestDeps: [Target.Dependency] = portableOnly ? [] : [
+    .product(name: "LoomAssetServer", package: "Loom"),
+    .product(name: "PlatformMac", package: "PlatformMac"),
+]
+
+
+let assistantStudioTests: Target = .testTarget(name: "AssistantStudioTests", dependencies: [
+    "AssistantStudio",
+    "StudioCore",
+    .product(name: "LoomAssetCore", package: "Loom")
+] + studioStack + macOnlyTestDeps, linkerSettings: [windowsStack])
+
+let macDeps: [Package.Dependency] = portableOnly ? [] : [.package(name: "PlatformMac", path: "../PlatformMac")]
+
 let package = Package(
     name: "AssistantStudio",
     platforms: [.macOS(.v10_13)],
     products: [
         .library(name: "AssistantStudio", targets: ["AssistantStudio"]),
-        .library(name: "AssistantStudioLab", targets: ["AssistantStudioLab"]),
-        .executable(name: "assistant-guide", targets: ["AssistantStudioGuide"]),
-        .executable(name: "assistant-lab", targets: ["AssistantStudioLabCLI"])
+        .executable(name: "assistant-guide", targets: ["AssistantStudioGuide"])
     ],
     dependencies: [
+        .package(name: "PlatformServices", path: "../PlatformServices"),
         .package(path: "../Loom"),
-        .package(path: "../LoomDeveloperBridge"),
+        .package(path: "../LoomStore"),
         .package(path: "../LoomPlugins"),
         .package(path: "../LoomCompilerXPC"),
         .package(path: "../LoomWidgets"),
-        .package(path: "../LoomStore"),
         .package(path: "../LoomTelegramAPI"),
         .package(name: "LoomTelegram", path: "../LoomTelegram")
-    ],
+    ] + macDeps,
     targets: [
-        .target(name: "AssistantStudio", dependencies: [
-            .product(name: "LoomDeveloperBridge", package: "LoomDeveloperBridge"),
-            .product(name: "LoomCore", package: "Loom"),
-            .product(name: "LoomCompiler", package: "Loom"),
-            .product(name: "LoomUI", package: "Loom"),
-            .product(name: "LoomTools", package: "Loom"),
-            .product(name: "Loom3D", package: "Loom"),
-            .product(name: "LoomPlugins", package: "LoomPlugins"),
-            .product(name: "LoomCompilerXPC", package: "LoomCompilerXPC"),
-            .product(name: "LoomWidgets", package: "LoomWidgets"),
-            .product(name: "LoomStore", package: "LoomStore"),
-            .product(name: "LoomTelegramAPI", package: "LoomTelegramAPI"),
-            .product(name: "LoomTelegram", package: "LoomTelegram"),
-            .product(name: "LoomTelegramAddons", package: "LoomCompilerXPC")
-        ], exclude: ["Loom"], plugins: [.plugin(name: "LoomScreensPlugin", package: "LoomTelegram")]),
+        studioCore,
+        studioCoreTests,
+        assistantStudio,
         .executableTarget(name: "AssistantStudioGuide", dependencies: ["AssistantStudio"]),
-        .target(name: "AssistantStudioLab", dependencies: [
-            "AssistantStudio",
-            .product(name: "LoomCore", package: "Loom"),
-            .product(name: "LoomCompiler", package: "Loom"),
-            .product(name: "LoomUI", package: "Loom"),
-            .product(name: "LoomTools", package: "Loom"),
-            .product(name: "LoomPlugins", package: "LoomPlugins"),
-            .product(name: "LoomCompilerXPC", package: "LoomCompilerXPC"),
-            .product(name: "LoomStore", package: "LoomStore"),
-            .product(name: "LoomTelegramAPI", package: "LoomTelegramAPI")
-        ]),
-        .executableTarget(name: "AssistantStudioLabCLI", dependencies: ["AssistantStudioLab"]),
-        .testTarget(name: "AssistantStudioTests", dependencies: [
-            .product(name: "LoomAssetServer", package: "Loom"),
-            "AssistantStudio",
-            "AssistantStudioLab",
-            .product(name: "LoomCore", package: "Loom"),
-            .product(name: "LoomCompiler", package: "Loom"),
-            .product(name: "LoomUI", package: "Loom"),
-            .product(name: "LoomTools", package: "Loom"),
-            .product(name: "LoomPlugins", package: "LoomPlugins"),
-            .product(name: "LoomCompilerXPC", package: "LoomCompilerXPC"),
-            .product(name: "LoomWidgets", package: "LoomWidgets"),
-            .product(name: "LoomStore", package: "LoomStore"),
-            .product(name: "LoomTelegramAPI", package: "LoomTelegramAPI")
-        ])
+        assistantStudioTests
     ]
 )

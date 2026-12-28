@@ -1,36 +1,37 @@
-import Cocoa
-import AppAnalytics
-import Foundation
-import IdentifiedEquatable
-import TGUIKit
-import TelegramCore
-import Postbox
-import SwiftSignalKit
-import ColorPalette
-import InAppSettings
+import AppAnalytics; import Foundation; import LoomCore; import Strings; import FoundationUtils
+import SwiftSignalKit; import PlatformServices
 import TelegramTheme
+import TelegramCore
 import TelegramContext
 import TelegramUtils
-import AudioRecording
-import MediaSenderTypes
-import ObjcUtils
-import AVFoundation
+import OnDeviceSpeech
+import ChatModeTypes
+import InputDataUI
+import VideoMessageRules
+import VoiceRecording
+import InAppSettings
+public typealias ChatRecordingProblem = VoiceRecordingProblem
+
 public enum ChatRecordingStatus : Equatable {
     case paused(duration: Double)
     case recording(duration: Double)
+    case interrupted(ChatRecordingProblem, duration: Double)
+
+    static let shortestVoice = 0.5
+
+    init(_ voice: AudioRecordingState) {
+        switch voice {
+        case let .paused(duration): self = .paused(duration: duration)
+        case let .recording(duration, _): self = .recording(duration: duration)
+        case let .interrupted(problem, duration): self = .interrupted(problem, duration: duration > Self.shortestVoice ? duration : 0)
+        }
+    }
 }
 
-private func trimmedVideoFile(_ path: String, trimRange: Range<Double>) -> Signal<(String, Double)?, NoError> {
-    return exportTrimmedVideo(path: path, range: trimRange) |> deliverOnMainQueue |> map { output in
-        guard let output, output.path != path else { return nil }
-        let duration = output.duration
-        guard duration.isFinite, duration > 0, Int(exactly: ceil(duration)) != nil,
-            let outputPath = output.takePath() else {
-            output.discard()
-            return nil
-        }
-        removeFile(at: path)
-        return (outputPath, duration)
+private func trimmedVideoFile(_ path: String, trimRange: Range<Double>) -> Signal<VideoMessageMachine.Take?, NoError> {
+    joinedVideo([path], range: trimRange, to: temporaryMediaPath("video_message_part", "mp4")) |> deliverOnMainQueue |> map { output in
+        if output != nil { removeFile(at: path) }
+        return output
     }
 }
 
@@ -44,13 +45,13 @@ public struct ChatRecordingPreviewData : ValueEquatable {
     public let path: String
     public let duration: Double
     public let waveform: AudioWaveform?
-    public let thumb: CGImage?
+    public let thumb: LoomPixelImage?
     
     public func isValueEqual(to rhs: ChatRecordingPreviewData) -> Bool {
         let lhs = self
         return lhs.path == rhs.path && lhs.duration == rhs.duration && lhs.waveform == rhs.waveform && lhs.thumb === rhs.thumb
     }
-    public init(path: String, duration: Double, waveform: AudioWaveform?, thumb: CGImage?) {
+    public init(path: String, duration: Double, waveform: AudioWaveform?, thumb: LoomPixelImage?) {
         self.path = path
         self.duration = duration
         self.waveform = waveform
@@ -78,7 +79,7 @@ open class ChatRecordingState : ValueEquatable {
         return (analyticsContext ?? Analytics.shared.unresolvedContext()).preservingPresentation(data |> deliverOnMainQueue)
     }
   
-    public let autohold: Bool
+    public var autohold: Bool
     public let holdpromise: ValuePromise<Bool> = ValuePromise()
     
     public var isOneTime: Bool = false
@@ -111,6 +112,10 @@ open class ChatRecordingState : ValueEquatable {
     }
     
     public var canPause: Bool {
+        return false
+    }
+
+    public var isRoundVideo: Bool {
         return false
     }
     
@@ -164,7 +169,7 @@ open class ChatRecordingState : ValueEquatable {
             return Signal { [weak self] subscriber in
                 let cancelled = Atomic(value: false)
                 let disposable = result.start(next: { [weak self] success in
-                    let apply = { [weak self] in
+                    Queue.mainQueue().async { [weak self] in
                         guard let self else {
                             subscriber.putNext(false)
                             subscriber.putCompletion()
@@ -186,24 +191,14 @@ open class ChatRecordingState : ValueEquatable {
                         }
                         subscriber.putCompletion()
                     }
-                    if Queue.mainQueue().isCurrent() {
-                        apply()
-                    } else {
-                        Queue.mainQueue().async(apply)
-                    }
                 })
                 return ActionDisposable { [weak self] in
                     _ = cancelled.swap(true)
                     disposable.dispose()
-                    let clear = { [weak self] in
+                    Queue.mainQueue().async { [weak self] in
                         if self?.trimOperationId == operationId {
                             self?.trimOperationId = nil
                         }
-                    }
-                    if Queue.mainQueue().isCurrent() {
-                        clear()
-                    } else {
-                        Queue.mainQueue().async(clear)
                     }
                 }
             }
@@ -224,10 +219,12 @@ open class ChatRecordingState : ValueEquatable {
         dispose()
         closeRecorderModal()
     }
-    public final func send(from chatInteraction: Any, via: AnalyticsRecordingJourney.Spec.SubmitVia, closingOtherModals: Bool = false) {
+    var previewBeforeSending: Bool { FastSettings.previewRecordingBeforeSend }
+
+    public final func send(from chatInteraction: Any, via: AnalyticsRecordingJourney.Spec.SubmitVia) {
         guard !isCancelled, !hasSubmitted, !isPreparingSubmission, !isCheckingPreview, trimOperationId == nil else { return }
-        guard FastSettings.previewRecordingBeforeSend, canPause else {
-            submitRecording(from: chatInteraction, via: via, closingOtherModals: closingOtherModals)
+        guard previewBeforeSending, canPause else {
+            submitRecording(from: chatInteraction, via: via)
             return
         }
 
@@ -242,21 +239,18 @@ open class ChatRecordingState : ValueEquatable {
             switch status {
             case .recording:
                 self.pause()
-            case .paused:
-                self.submitRecording(from: destination, via: via, closingOtherModals: closingOtherModals)
+            case .paused, .interrupted:
+                self.submitRecording(from: destination, via: via)
             }
         }))
     }
 
-    private func submitRecording(from chatInteraction: Any, via: AnalyticsRecordingJourney.Spec.SubmitVia, closingOtherModals: Bool) {
+    private func submitRecording(from chatInteraction: Any, via: AnalyticsRecordingJourney.Spec.SubmitVia) {
         guard !isCancelled, !hasSubmitted, !isPreparingSubmission, trimOperationId == nil else { return }
         isPreparingSubmission = true
         let request = analyticsRecordingJourney?.prepareSubmission(via: via)
         guard !isCancelled else { request?.end(); return }
-        guard let range = pendingTrimRange else {
-            completeSubmission(from: chatInteraction, request: request, closingOtherModals: closingOtherModals)
-            return
-        }
+        guard let range = pendingTrimRange else { return completeSubmission(from: chatInteraction, request: request) }
         let sourceDuration = trimSourceDuration
         let operation = MetaDisposable()
         submissionDisposable.set(operation)
@@ -281,12 +275,12 @@ open class ChatRecordingState : ValueEquatable {
                 self.submissionState.set(.failed)
                 return
             }
-            self.completeSubmission(from: destination, request: request, closingOtherModals: closingOtherModals)
+            self.completeSubmission(from: destination, request: request)
         }))
     }
 
     public final func pauseAtDurationLimitIfNeeded() -> Bool {
-        guard FastSettings.previewRecordingBeforeSend else { return false }
+        guard previewBeforeSending else { return false }
         if !isCancelled && !hasSubmitted && !isPreparingSubmission && trimOperationId == nil {
             pause()
         }
@@ -301,39 +295,22 @@ open class ChatRecordingState : ValueEquatable {
         return recordedData
     }
 
-    private func completeSubmission(from chatInteraction: Any, request: AnalyticsRecordingRequest?, closingOtherModals: Bool) {
+    private func completeSubmission(from chatInteraction: Any, request: AnalyticsRecordingRequest?) {
         guard !isCancelled, !hasSubmitted else { request?.end(); return }
         hasSubmitted = true
         isPreparingSubmission = false
         stop()
         let data = request?.observingPreparation(contextBoundData) ?? contextBoundData
-        if let setPendingRecording = MediaRecorderHooks.shared.setPendingRecording {
-            setPendingRecording(chatInteraction, data, analyticsContext ?? Analytics.shared.unresolvedContext(), request)
-        } else {
-            request?.end()
-            if let setPendingMediaWithContext = MediaRecorderHooks.shared.setPendingMediaWithContext {
-                setPendingMediaWithContext(chatInteraction, data, analyticsContext ?? Analytics.shared.unresolvedContext())
-            } else {
-                MediaRecorderHooks.shared.setPendingMedia(chatInteraction, data)
-            }
-        }
+        MediaRecorderHooks.setPendingRecording(chatInteraction, data, analyticsContext ?? Analytics.shared.unresolvedContext(), request)
         closeRecorderModal()
-        if closingOtherModals {
-            closeAllModals()
-        }
-        MediaRecorderHooks.shared.clearRecordingState(chatInteraction)
+        LoomModals.closeAll()
+        MediaRecorderHooks.clearRecordingState(chatInteraction)
     }
 
-    public final func discard(from chatInteraction: Any, sendingMedia: Bool = false, closingOtherModals: Bool = false) {
-        if sendingMedia {
-            send(from: chatInteraction, via: .unknown, closingOtherModals: closingOtherModals)
-            return
-        }
+    public final func discard(from chatInteraction: Any, closingOtherModals: Bool = false) {
         cancel()
-        if closingOtherModals {
-            closeAllModals()
-        }
-        MediaRecorderHooks.shared.clearRecordingState(chatInteraction)
+        if closingOtherModals { LoomModals.closeAll() }
+        MediaRecorderHooks.clearRecordingState(chatInteraction)
     }
     
     deinit {
@@ -346,12 +323,23 @@ public final class ChatRecordingVideoState : ChatRecordingState {
     public let pipeline: VideoRecorderPipeline
     public let previewCommands: Promise<VideoRecorderPreviewCommand> = Promise()
     public private(set) var didRequestStop = false
-    public init(context: (any AccountContextProtocol), liveUpload:Bool, autohold: Bool) {
+    public convenience init(context: (any AccountContextProtocol), liveUpload:Bool, autohold: Bool) {
         let id:Int64 = arc4random64()
         let path = temporaryMediaPath("video_message", "mp4")
-        self.pipeline = VideoRecorderPipeline(path: path, config: VideoMessageConfig.with(appConfiguration: context.appConfiguration), liveUploading: liveUpload ? PreUploadManager(path, engine: context.engine, id: id) : nil)
+        self.init(pipeline: VideoRecorderPipeline(path: path, config: VideoMessageConfig.with(appConfiguration: context.appConfiguration), liveUploading: liveUpload ? PreUploadManager(path, engine: context.engine, id: id) : nil), autohold: autohold)
+        if context.isPremium { shape = .init(rawValue: Int32(clamping: UserDefaults.settings.integer(forKey: "DVMLastShape"))) ?? .circle }
+        pipeline.notStored = { MediaRecorderHooks.videoNotStored(context, $0, $1) }
+    }
+
+    init(pipeline: VideoRecorderPipeline, autohold: Bool) {
+        self.pipeline = pipeline
         super.init(autohold: autohold)
     }
+
+    public var shape: TelegramMediaVideoDisplayMetadata.Shape = .circle {
+        didSet { UserDefaults.settings.set(Int(shape.rawValue), forKey: "DVMLastShape") }
+    }
+    public override var isRoundVideo: Bool { true }
     
     public override var micLevel: Signal<Float, NoError> {
         return pipeline.powerAndDuration.get() |> map {$0.0}
@@ -367,20 +355,17 @@ public final class ChatRecordingVideoState : ChatRecordingState {
         }
     }
     
-    public override var canPause: Bool {
-        return true
-    }
+    public override var canPause: Bool { true }
     
-    public override var previewData: Signal<ChatRecordingPreviewData?, NoError> {
-        return pipeline.pausedInfo
-    }
+    public override var previewData: Signal<ChatRecordingPreviewData?, NoError> { pipeline.pausedInfo }
     
     public override var data: Signal<[MediaSenderContainer], NoError> {
         let isOneTime = self.isOneTime
         let trimRange = self.pendingTrimRange
-        let outputSide = pipeline.outputSide
+        let shape = self.shape, pipeline = self.pipeline
         func container(path: String, duration: Int, id: Int64?) -> MediaSenderContainer {
-            return VideoMessageSenderContainer(path: path, duration: duration, size: CGSize(width: outputSide, height: outputSide), id: id, isOneTime: isOneTime)
+            let side = CGFloat(pipeline.encodedSide)
+            return VideoMessageSenderContainer(path: path, duration: duration, size: CGSize(width: side > 0 ? side : 200, height: side > 0 ? side : 200), id: id, isOneTime: isOneTime, shape: shape, fileOwner: pipeline.liveUploading)
         }
         return pipeline.statePromise.get() |> filter { state in
             switch state {
@@ -397,8 +382,7 @@ public final class ChatRecordingVideoState : ChatRecordingState {
                 return .single([container(path: path, duration: duration, id: id)])
             }
             return trimmedVideoFile(path, trimRange: trimRange) |> map { output in
-                guard let (trimmedPath, trimmedDuration) = output, let duration = Int(exactly: ceil(trimmedDuration)) else { return [] }
-                return [container(path: trimmedPath, duration: duration, id: nil)]
+                output.map { [container(path: $0.path, duration: Int($0.seconds.rounded(.up)), id: nil)] } ?? []
             }
         }
     }
@@ -408,7 +392,7 @@ public final class ChatRecordingVideoState : ChatRecordingState {
     }
     public override func stop() {
         didRequestStop = true
-        pipeline.stop()
+        if isCancelled { dispose() } else { pipeline.stop() }
     }
     public override func pause() {
         pipeline.pause()
@@ -429,29 +413,23 @@ public final class ChatRecordingVideoState : ChatRecordingState {
         }
     }
     public override func closeRecorderModal() {
-        VideoRecorderPresentationHooks.shared.closeModal()
+        VideoRecorderModal.close()
     }
 }
 
 public final class ChatRecordingAudioState : ChatRecordingState {
     private let recorder:ManagedAudioRecorder
     private let path: String
+    private let upload: PreUploadManager?
+    private let context: any AccountContextProtocol
     public var startsDictation: Bool = false
 
-    
     public override var micLevel: Signal<Float, NoError> {
         return recorder.micLevel
     }
     
     public override var status: Signal<ChatRecordingStatus, NoError> {
-        return recorder.recordingState |> map { state in
-            switch state {
-            case let .paused(duration):
-                return .paused(duration: duration)
-            case let .recording(duration, _):
-                return .recording(duration: duration)
-            }
-        }
+        return recorder.recordingState |> map { ChatRecordingStatus($0) }
     }
     
     public override var canPause: Bool {
@@ -471,14 +449,14 @@ public final class ChatRecordingAudioState : ChatRecordingState {
     public override var data: Signal<[MediaSenderContainer], NoError> {
         let isOneTime = self.isOneTime
         let recorder = self.recorder
-        let path = self.path
+        let path = self.path, upload = self.upload, context = self.context, shortest = ChatRecordingStatus.shortestVoice
         let takeMedia: () -> Signal<[MediaSenderContainer], NoError> = {
-            return recorder.takenRecordedData() |> map { value in
-                guard let value, value.duration > 0.5 else {
+            return recorder.takenRecordedData(notStored: { if $0 > shortest { MediaRecorderHooks.recordingNotStored(context, $1 > shortest ? $1 : nil) } }) |> map { value in
+                guard let value, value.duration > shortest else {
                     removeFile(at: path)
                     return []
                 }
-                return [VoiceSenderContainer(data: value, id: value.id, isOneTime: isOneTime)]
+                return [VoiceSenderContainer(data: value, id: value.id, isOneTime: isOneTime, fileOwner: upload)]
             }
         }
         guard let trimRange = pendingTrimRange else {
@@ -490,24 +468,16 @@ public final class ChatRecordingAudioState : ChatRecordingState {
         }
     }
     
-    public var recordingState: Signal<AudioRecordingState, NoError> {
-        return recorder.recordingState
-    }
-    
-    
-    
     public init(context: (any AccountContextProtocol), liveUpload: Bool, autohold: Bool) {
         let id = arc4random64()
         let path = temporaryMediaPath("voice_message", "ogg")
         self.path = path
-        let uploadManager:PreUploadManager? = liveUpload ? PreUploadManager(path, engine: context.engine, id: id) : nil
-        let dataItem = DataItem(path: path)
-        recorder = ManagedAudioRecorder(liveUploading: uploadManager, dataItem: dataItem, preferBuiltInMicrophone: ForkAudioPreference.forceBuiltInMic.isEnabled)
+        self.context = context
+        upload = liveUpload ? PreUploadManager(path, engine: context.engine, id: id) : nil
+        recorder = ManagedAudioRecorder(liveUploading: upload, path: path)
         super.init(autohold: autohold)
     }
-    
-    
-    
+
     public override func start() {
         recorder.start()
     }
@@ -547,8 +517,7 @@ public final class ChatRecordingAudioState : ChatRecordingState {
     public override func dispose() {
         recorder.discard()
     }
-    
-    
+
     deinit {
         recorder.stop()
     }

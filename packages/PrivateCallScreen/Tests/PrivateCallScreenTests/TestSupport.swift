@@ -1,9 +1,58 @@
 import Foundation
+import InputDataUI
 import XCTest
 import TelegramCore
 import Postbox
 import Localization
+import LoomCore
+import LoomUI
+#if !canImport(AppKit)
+import LoomSignalBridge
+import PlatformServices
+#endif
+@testable import CallVideoLayer
 @testable import PrivateCallScreen
+
+#if canImport(AppKit)
+typealias CallTestWindow = NSWindow
+typealias CallTestView = NSView
+#else
+typealias CallTestWindow = PortableWindow
+typealias CallTestView = LoomHostView
+#endif
+
+func hostCall(_ view: CallTestView?, size: CGSize) -> CallTestWindow {
+    #if canImport(AppKit)
+    let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    window.contentView = view
+    #else
+    let window = PortableWindow(size: size)
+    view.map { window.root.addSubview($0) }
+    #endif
+    return window
+}
+
+func callTextSize(_ text: String) -> CGSize {
+    #if canImport(AppKit)
+    return LoomTextMetrics.hostSize(text, font: .init(size: 13, weight: "medium"))
+    #else
+    return CGSize(width: text.count * 7, height: 16)
+    #endif
+}
+
+class PeerCallTestCase: XCTestCase {
+    let environment = LoomUIEnvironment {
+        var context = LoomUIContext(theme: .light, localize: _NSLocalizedString)
+        context.format = { Value.localized($0, $1) }
+        return context
+    }
+
+    override class func setUp() {
+        super.setUp()
+        UITestBootstrap.install()
+    }
+}
 
 enum TestStrings {
     static let loaded: Bool = {
@@ -51,20 +100,67 @@ func makeState(_ external: ExternalPeerCallState, peer: EnginePeer? = nil, accou
     return state
 }
 
+let legacyCallColorSets = [
+    ["#568FD6", "#626ED5", "#A667D5", "#7664DA"],
+    ["#ACBD65", "#459F8D", "#53A4D1", "#3E917A"],
+    ["#C0508D", "#F09536", "#CE5081", "#FC7C4C"],
+    ["#18222C", "#1D2935", "#22303E", "#263646"],
+]
+
+func legacyCallColors(_ stateIndex: Int) -> [String] {
+    legacyCallColorSets[max(0, min(legacyCallColorSets.count - 1, stateIndex))]
+}
+
 func startedSecondsAgo(_ seconds: Double) -> Double {
     return CFAbsoluteTimeGetCurrent() - seconds
 }
 
 let conferenceMessageId = MessageId(peerId: PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(9)), namespace: Namespaces.Message.Cloud, id: 42)
 
-extension PeerCallSurfaceHost {
-    func update(_ state: PeerCallState, arguments: Arguments, hideOutside: Bool = false, largeVideo: Bool = false, keyAnimationDuration: Double = 0, corner: String = "bottomRight", large: PeerCallVideoLoomLibrary.Video? = nil, small: PeerCallVideoLoomLibrary.Video? = nil, force: Bool = false) {
-        update(PeerCallSurfaceUpdate(state: state, arguments: arguments, size: frame.size, hideOutside: hideOutside, largeVideo: largeVideo, keyAnimationDuration: keyAnimationDuration, corner: corner, large: large, small: small, forceVideo: force))
+extension Arguments {
+    convenience init(openSettings: @escaping () -> Void, addMembers: @escaping () -> Void) {
+        self.init(openSettings: openSettings, addMembers: { _ in addMembers() })
+    }
+}
+
+extension PeerCallSurface {
+    func update(_ state: PeerCallState, arguments: Arguments, faded: Bool = false, duration: Double = 0, videos: [PeerCallVideoFrames.Video] = []) {
+        var state = state
+        var videos = videos
+        if faded {
+            state.mouseInside = false
+            state.externalState.remoteVideoState = .active
+            let view = CallVideoPictures(frames: .never())
+            view.videoMetrics = .init(resolution: CGSize(width: 1280, height: 720), rotationAngle: 0, followsDeviceOrientation: false, sourceId: 0)
+            videos = [.init(view: view, isIncoming: true)]
+        }
+        update(PeerCallSurfaceUpdate(state: state, arguments: arguments, size: frame.size, animated: duration > 0, videos: videos))
     }
 
-    func update(duration: Double, corner: String, large: PeerCallVideoLoomLibrary.Video?, small: PeerCallVideoLoomLibrary.Video?, force: Bool = false) {
-        let external = makeExternal(.active(startTime: startedSecondsAgo(5), reception: 4, emoji: ""))
-        let state = makeState(external, peer: makeUser(firstName: "Alice"), accountPeer: makeUser(id: 2, firstName: "Me"))
-        update(PeerCallSurfaceUpdate(state: state, arguments: Arguments(toggleSecretKey: {}, openSettings: {}, addMembers: {}), size: frame.size, hideOutside: false, largeVideo: large != nil, keyAnimationDuration: duration, corner: corner, large: large, small: small, forceVideo: force))
+    var keyShown: Bool { loomView?.runtime.value(of: "keyShown")?.isTruthy == true }
+}
+
+extension PeerCallPresenter {
+    func callTarget(at point: NSPoint) -> AnyObject? {
+        guard let content = loomSurface?.view else { return nil }
+        let location = content.superview.map { content.convert(point, to: $0) } ?? point
+        guard let hit = content.hitTest(location) else { return nil }
+        if let loomView = loomSurface?.loomView, hit === loomView, loomView.interactiveElement(at: loomView.convert(point, from: content)) == nil {
+            return self
+        }
+        return hit
+    }
+
+    var bounds: NSRect {
+        frame.size.bounds
+    }
+
+    var subviews: [CallTestView] {
+        #if canImport(AppKit)
+        guard let content = loomSurface?.view, content.window?.contentView === content else { return [] }
+        #else
+        guard let content = loomSurface?.view, content.window != nil else { return [] }
+        #endif
+        return [content]
     }
 }

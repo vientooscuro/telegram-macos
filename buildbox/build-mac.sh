@@ -23,8 +23,10 @@ find "$CPPATH" -mindepth 1 -maxdepth 1 ! -name telegrammacos -exec rm -rf {} +
 cd telegrammacos
 
 python3 "$PWDPATH/buildbox/configure-update-feed.py" Telegram-Mac/Info.plist
+python3 -I skins/pack.py --official
 if [ -z "${TELEGRAM_EXTRA_CONDITION:-}" ] && [ -z "${TELEGRAM_FEED_CHANNEL:-}" ]; then
     python3 -I "$PWDPATH/buildbox/loom-publish.py" --repository "$PWDPATH" stamp --flavour "$BUILD_CONFIGURATION" Telegram-Mac/Info.plist
+    python3 -I "$PWDPATH/buildbox/loom-publish.py" --repository "$PWDPATH" sign-skins skins/OfficialSkins
 fi
 
 BUILD_LOG_DIR="${CI_BUILD_LOG_DIR:-$CPPATH}"

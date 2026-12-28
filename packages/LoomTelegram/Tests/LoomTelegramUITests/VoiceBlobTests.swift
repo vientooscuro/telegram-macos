@@ -2,15 +2,13 @@ import AppKit
 import XCTest
 @testable import LoomCompiler
 @testable import LoomCore
+import LoomCoreAnimation
 @testable import LoomUI
 import LoomTelegram
 
 final class VoiceBlobTests: XCTestCase {
     func view(_ source: String) throws -> LoomView {
-        let doc = try Document(data: LoomCompiler.compile(source, prelude: LoomPrelude.telegram).encoded())
-        let view = LoomView(document: doc, frame: NSRect(x: 0, y: 0, width: 200, height: 200))
-        view.updateNow()
-        return view
+        try drawnTestView(source, 200, 200)
     }
 
     func blobLayer(_ v: LoomView) throws -> VoiceBlobLayer {
@@ -37,9 +35,9 @@ final class VoiceBlobTests: XCTestCase {
     }
 
     func testStartMorphsWithOneKeyframeAnimationPerCycleAndStopFreezesTheShape() throws {
-        var seed: UInt32 = 7
-        VoiceBlobGeometry.randomOverride = { n in seed = seed &* 1103515245 &+ 12345; return (seed >> 8) % n }
-        defer { VoiceBlobGeometry.randomOverride = nil }
+        let random = VoiceBlobShape.random
+        VoiceBlobShape.random = LoomVoiceBlobRandom(seed: 7)
+        defer { VoiceBlobShape.random = random }
         let v = try view("""
         state level = 0
         state on = false
@@ -56,11 +54,11 @@ final class VoiceBlobTests: XCTestCase {
         XCTAssertNotNil(l.waves.animation(forKey: "transform") as? CASpringAnimation)
         XCTAssertNil(l.blobs[0].shape.animation(forKey: VoiceBlobShape.morphKey))
         let deadline = Date().addingTimeInterval(5)
-        while l.pending && Date() < deadline {
+        while l.playback.isPending && Date() < deadline {
             RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.005))
         }
-        XCTAssertFalse(l.pending)
-        XCTAssertTrue(l.active)
+        XCTAssertFalse(l.playback.isPending)
+        XCTAssertTrue(l.playback.isActive)
         let morph = try XCTUnwrap(l.blobs[0].shape.animation(forKey: VoiceBlobShape.morphKey) as? CAKeyframeAnimation)
         XCTAssertEqual(morph.duration, 1 / (1.5 + 5.5 * 0.5), accuracy: 0.0001)
         XCTAssertNotNil(l.waves.animation(forKey: "transform") as? CASpringAnimation)
@@ -78,14 +76,14 @@ final class VoiceBlobTests: XCTestCase {
 
     func testBlobPathMatchesTheLegacySmoothCurveShape() {
         let points = [CGPoint(x: 0, y: 20), CGPoint(x: 14, y: 14), CGPoint(x: 20, y: 0), CGPoint(x: 14, y: -14), CGPoint(x: 0, y: -20), CGPoint(x: -14, y: -14), CGPoint(x: -20, y: 0), CGPoint(x: -14, y: 14)]
-        let path = VoiceBlobGeometry.path(points)
-        var elements = 0
-        path.applyWithBlock { _ in elements += 1 }
-        XCTAssertEqual(elements, 10)
+        let outline = LoomVoiceBlobGeometry.outline(points), path = CGMutablePath()
+        XCTAssertEqual(outline.curves.count, 8)
+        path.move(to: outline.start)
+        for curve in outline.curves { path.addCurve(to: curve.end, control1: curve.control1, control2: curve.control2) }
         XCTAssertEqual(path.boundingBoxOfPath.width, 40, accuracy: 1.5)
-        XCTAssertEqual(VoiceBlobGeometry.easeOut(0), 0, accuracy: 1e-6)
-        XCTAssertEqual(VoiceBlobGeometry.easeOut(1), 1, accuracy: 1e-6)
-        XCTAssertEqual(VoiceBlobGeometry.easeOut(0.5), Double(CAMediaTimingFunction(name: .easeOut).value(at: 0.5)), accuracy: 1e-4)
+        XCTAssertEqual(LoomAnimationTiming.bezier(0, 0, 0.58, 1, 0), 0, accuracy: 1e-6)
+        XCTAssertEqual(LoomAnimationTiming.bezier(0, 0, 0.58, 1, 1), 1, accuracy: 1e-6)
+        XCTAssertEqual(LoomAnimationTiming.bezier(0, 0, 0.58, 1, 0.5), Double(CAMediaTimingFunction(name: .easeOut).value(at: 0.5)), accuracy: 1e-4)
     }
 
     func testVoiceBlobIsFreedWithTheView() throws {
@@ -131,16 +129,17 @@ private extension CAMediaTimingFunction {
 
 final class VoiceBlobOffscreenTests: XCTestCase {
     func testOffscreenStartDoesNotSpin() throws {
-        let doc = try Document(data: LoomCompiler.compile("""
+        let v = try drawnTestView("""
         state on = false
         VStack { VoiceBlob(level: 0.2, max: 0.3, animated: on).frame(width: 48, height: 48).id("blob") }
-        """, prelude: LoomPrelude.telegram).encoded())
-        let v = LoomView(document: doc, frame: NSRect(x: 0, y: 0, width: 200, height: 200))
-        v.updateNow()
+        """, 200, 200)
         v.runtime.set("on", .bool(true))
         v.updateNow()
         let l = try XCTUnwrap(v.element(id: "blob")?.renderObject as? VoiceBlobLayer)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
-        XCTAssertLessThanOrEqual(l.blobs[0].generation, 2)
+        let outlines = Set((0 ..< 30).compactMap { _ -> CGPath? in
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+            return l.blobs[0].shape.path
+        })
+        XCTAssertTrue((1 ... 2).contains(outlines.count), "\(outlines.count)")
     }
 }

@@ -1,6 +1,7 @@
-import Accelerate
-import AppKit
-import CoreGraphics
+import Foundation
+import Colors
+import PlatformServices
+import TelegramRust
 
 public struct ContentFilter: Hashable, Codable {
     public let saturation: Double
@@ -11,10 +12,7 @@ public struct ContentFilter: Hashable, Codable {
         self.tint = tint
     }
 
-    private enum CodingKeys: String, CodingKey {
-        case saturation
-        case tint
-    }
+    private enum CodingKeys: String, CodingKey { case saturation, tint }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -33,108 +31,96 @@ public struct ContentFilter: Hashable, Codable {
 
     public static let none = ContentFilter()
     public static let monochrome = ContentFilter(saturation: 0)
-
-    public var isIdentity: Bool {
-        return saturation >= 1 && tint == nil
+    private static let currentLock = NSLock()
+    private static var currentValue = ContentFilter.none
+    public static var current: ContentFilter {
+        get { currentLock.lock(); defer { currentLock.unlock() }; return currentValue }
+        set { currentLock.lock(); currentValue = newValue; currentLock.unlock() }
     }
+    public var isIdentity: Bool { saturation >= 1 && tint == nil }
 
-    public var removesColor: Bool {
-        return saturation <= 0 && tint == nil
+    @inline(__always)
+    private func scalarMatrix() -> (Double, Double, Double, Double, Double, Double, Double, Double, Double) {
+        let s = saturation, inv = 1 - s
+        let c0 = inv * 0.299, c1 = inv * 0.587, c2 = inv * 0.114
+        var r00 = s + c0, r01 = c1, r02 = c2
+        var r10 = c0, r11 = s + c1, r12 = c2
+        var r20 = c0, r21 = c1, r22 = s + c2
+        if let tint {
+            let s0 = Double((tint >> 16) & 0xff) / 255
+            let s1 = Double((tint >> 8) & 0xff) / 255
+            let s2 = Double(tint & 0xff) / 255
+            r00 *= s0; r01 *= s0; r02 *= s0
+            r10 *= s1; r11 *= s1; r12 *= s1
+            r20 *= s2; r21 *= s2; r22 *= s2
+        }
+        return (r00, r01, r02, r10, r11, r12, r20, r21, r22)
     }
-
-    private static let luma: [Double] = [0.299, 0.587, 0.114]
 
     public var matrix: [[Double]] {
-        let s = saturation
-        let w = ContentFilter.luma
-        var rows: [[Double]] = (0 ..< 3).map { output in
-            (0 ..< 3).map { input in
-                (output == input ? s : 0) + (1 - s) * w[input]
-            }
-        }
-        if let tint {
-            let scale = [Double((tint >> 16) & 0xff) / 255, Double((tint >> 8) & 0xff) / 255, Double(tint & 0xff) / 255]
-            rows = rows.enumerated().map { index, row in row.map { $0 * scale[index] } }
-        }
-        return rows
+        let (r00, r01, r02, r10, r11, r12, r20, r21, r22) = scalarMatrix()
+        return [[r00, r01, r02], [r10, r11, r12], [r20, r21, r22]]
     }
 
     public var flatMatrix: [Double]? {
-        return isIdentity ? nil : matrix.flatMap { $0 }
+        guard !isIdentity else { return nil }
+        let (r00, r01, r02, r10, r11, r12, r20, r21, r22) = scalarMatrix()
+        return [r00, r01, r02, r10, r11, r12, r20, r21, r22]
     }
 
-    public func apply(_ color: NSColor) -> NSColor {
-        guard !isIdentity, let rgb = color.usingColorSpace(.sRGB) else {
-            return color
-        }
-        let input = [Double(rgb.redComponent), Double(rgb.greenComponent), Double(rgb.blueComponent)]
-        let output = matrix.map { row in min(1, max(0, zip(row, input).reduce(0) { $0 + $1.0 * $1.1 })) }
-        return NSColor(srgbRed: CGFloat(output[0]), green: CGFloat(output[1]), blue: CGFloat(output[2]), alpha: rgb.alphaComponent)
+    public func apply(_ color: PlatformColor) -> PlatformColor {
+        guard !isIdentity else { return color }
+        let color = color.sRGB
+        let r = Double(color.redComponent), g = Double(color.greenComponent), b = Double(color.blueComponent)
+        let (r00, r01, r02, r10, r11, r12, r20, r21, r22) = scalarMatrix()
+        let outR = min(1, max(0, r00 * r + r01 * g + r02 * b))
+        let outG = min(1, max(0, r10 * r + r11 * g + r12 * b))
+        let outB = min(1, max(0, r20 * r + r21 * g + r22 * b))
+        return PlatformColor(red: CGFloat(outR), green: CGFloat(outG), blue: CGFloat(outB), alpha: color.alpha)
     }
 
     public func apply(rgb: UInt32) -> UInt32 {
-        guard !isIdentity else {
-            return rgb
-        }
-        let input = [Double((rgb >> 16) & 0xff) / 255, Double((rgb >> 8) & 0xff) / 255, Double(rgb & 0xff) / 255]
-        let output = matrix.map { row in UInt32(min(255, max(0, (zip(row, input).reduce(0) { $0 + $1.0 * $1.1 } * 255).rounded()))) }
-        return (output[0] << 16) | (output[1] << 8) | output[2]
+        guard !isIdentity else { return rgb }
+        let r = Double((rgb >> 16) & 0xff) / 255
+        let g = Double((rgb >> 8) & 0xff) / 255
+        let b = Double(rgb & 0xff) / 255
+        let (r00, r01, r02, r10, r11, r12, r20, r21, r22) = scalarMatrix()
+        let outR = UInt32(min(255, max(0, ((r00 * r + r01 * g + r02 * b) * 255).rounded())))
+        let outG = UInt32(min(255, max(0, ((r10 * r + r11 * g + r12 * b) * 255).rounded())))
+        let outB = UInt32(min(255, max(0, ((r20 * r + r21 * g + r22 * b) * 255).rounded())))
+        return (outR << 16) | (outG << 8) | outB
     }
 
-    public func apply(to image: CGImage) -> CGImage {
-        guard !isIdentity, image.width > 0, image.height > 0 else {
-            return image
-        }
-        let colorSpace = image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
-        guard let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0, space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue), let data = context.data else {
-            return image
-        }
-        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-        applyBGRA(data, width: image.width, height: image.height, bytesPerRow: context.bytesPerRow)
-        return context.makeImage() ?? image
-    }
-
-    public func applyBGRA(_ data: UnsafeMutableRawPointer, width: Int, height: Int, bytesPerRow: Int) {
-        apply(data, width: width, height: height, bytesPerRow: bytesPerRow, channels: [2, 1, 0])
-    }
+    private var colorMatrix: PlatformColorMatrix { PlatformColorMatrix(rows: matrix) }
 
     @discardableResult
-    public func apply(_ data: UnsafeMutableRawPointer, width: Int, height: Int, bytesPerRow: Int, bitsPerPixel: Int, bitsPerComponent: Int, bitmapInfo: CGBitmapInfo) -> Bool {
-        guard bitsPerPixel == 32, bitsPerComponent == 8, !bitmapInfo.contains(.floatComponents) else {
-            return false
-        }
-        let alpha = CGImageAlphaInfo(rawValue: bitmapInfo.rawValue & CGBitmapInfo.alphaInfoMask.rawValue) ?? .none
-        let littleEndian = bitmapInfo.rawValue & CGBitmapInfo.byteOrderMask.rawValue == CGBitmapInfo.byteOrder32Little.rawValue
-        let alphaFirst = alpha == .premultipliedFirst || alpha == .first || alpha == .noneSkipFirst
-        let alphaLast = alpha == .premultipliedLast || alpha == .last || alpha == .noneSkipLast
-        if littleEndian && alphaFirst {
-            apply(data, width: width, height: height, bytesPerRow: bytesPerRow, channels: [2, 1, 0])
-            return true
-        }
-        if !littleEndian && alphaLast {
-            apply(data, width: width, height: height, bytesPerRow: bytesPerRow, channels: [0, 1, 2])
-            return true
-        }
-        return false
+    public func apply(toNative bitmap: AnyObject) -> Bool {
+        return isIdentity || Platform.current.multiplyColors(of: bitmap, by: colorMatrix)
     }
 
-    private static let divisor: Int32 = 1024
-
-    private func apply(_ data: UnsafeMutableRawPointer, width: Int, height: Int, bytesPerRow: Int, channels: [Int]) {
-        guard !isIdentity, width > 0, height > 0, bytesPerRow >= width * 4 else {
-            return
+    public func applyBGRA(_ pixels: inout [UInt8], width: Int, height: Int, bytesPerRow: Int) {
+        guard !isIdentity, width > 0, height > 0 else { return }
+        let rowLength = width.multipliedReportingOverflow(by: 4)
+        let lastRowStart = (height - 1).multipliedReportingOverflow(by: bytesPerRow)
+        guard !rowLength.overflow, !lastRowStart.overflow, bytesPerRow >= rowLength.partialValue else { return }
+        let end = lastRowStart.partialValue.addingReportingOverflow(rowLength.partialValue)
+        guard !end.overflow, end.partialValue <= pixels.count else { return }
+        var args = SIMD8<UInt64>(
+            saturation.bitPattern,
+            tint == nil ? 0 : 1,
+            UInt64(tint ?? 0),
+            UInt64(width),
+            UInt64(height),
+            UInt64(bytesPerRow),
+            0,
+            0
+        )
+        guard let req = telegram_theme_filter_open(0, &args, 48).object else { return }
+        defer { _ = loom_bridge_free(req) }
+        var output = [UInt8](repeating: 0, count: pixels.count)
+        if telegram_theme_filter_bgra(req, pixels, pixels.count, &output, output.count) == TELEGRAM_RUST_DONE {
+            pixels = output
         }
-        let rows = matrix
-        var coefficients = [Int16](repeating: 0, count: 16)
-        for source in 0 ..< 3 {
-            for destination in 0 ..< 3 {
-                coefficients[source * 4 + destination] = Int16((rows[channels[destination]][channels[source]] * Double(ContentFilter.divisor)).rounded())
-            }
-        }
-        coefficients[15] = Int16(ContentFilter.divisor)
-        var buffer = vImage_Buffer(data: data, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: bytesPerRow)
-        let flags = width * height > 256 * 256 ? vImage_Flags(kvImageNoFlags) : vImage_Flags(kvImageDoNotTile)
-        vImageMatrixMultiply_ARGB8888(&buffer, &buffer, coefficients, ContentFilter.divisor, nil, nil, flags)
     }
 }
 
@@ -145,6 +131,7 @@ public enum ThemeFontFamily: String, CaseIterable {
     case monospaced
     case helveticaNeue
     case avenirNext
+    case openSans
 }
 
 public extension PeerNameColors.Colors {

@@ -3,6 +3,12 @@
 
 import PackageDescription
 
+#if os(macOS)
+let excluded: [String] = []
+#else
+let excluded = ["ProfileLifetimeLease.swift", "ProfileLeaseBootstrap.swift"]
+#endif
+
 let package = Package(
     name: "ApiCredentials",
     products: [
@@ -20,6 +26,7 @@ let package = Package(
         // Targets can depend on other targets in this package, and on products in packages this package depends on.
         .target(
             name: "ApiCredentials",
-            dependencies: []),
+            dependencies: [], exclude: excluded),
+        .testTarget(name: "ApiCredentialsTests", dependencies: ["ApiCredentials"]),
     ]
 )

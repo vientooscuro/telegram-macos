@@ -54,8 +54,12 @@ class WriteParameter:
 
 def parse_parameters(spec):
     parameters = []
+    seen = set()
     for token in spec.split():
         name, _, rest = token.partition(":")
+        if name in seen:
+            raise ValueError(f"duplicate write parameter {name}")
+        seen.add(name)
         kind, _, default = rest.partition("=")
         nullable = kind.endswith("?")
         kind = kind.rstrip("?")
@@ -164,7 +168,7 @@ def grouped_switch(lines, name, swift_type, bound, expression):
         groups[expression(item)].append("." + item.write.case)
     lines += ["", f"    public var {name}: {swift_type} {{", "        switch self {"]
     for result, cases in groups.items():
-        lines += [f"        case {', '.join(cases)}:", f"            return {result}"]
+        lines += [f"        case {', '.join(cases)}: return {result}"]
     lines += ["        }", "    }"]
 
 
@@ -181,16 +185,13 @@ def write_declarations(bound):
         return "[" + ", ".join(f".init(rawValue: {json.dumps(p)})" for p in permissions) + "]"
 
     def fields(item):
-        slots = [f".init(label: {json.dumps(label)}, parameter: {item.index(name)})" for label, name in item.write.fields]
-        slots += [f".init(label: {json.dumps(label)}, value: {json.dumps(value)})" for label, value in item.write.extra.items()]
+        slots = [f".init(label: {json.dumps(label, ensure_ascii=False)}, parameter: {item.index(name)})" for label, name in item.write.fields]
+        slots += [f".init(label: {json.dumps(label, ensure_ascii=False)}, value: {json.dumps(value, ensure_ascii=False)})" for label, value in item.write.extra.items()]
         return "[" + ", ".join(slots) + "]"
 
     properties = [
         ("permission", "TelegramReadPermission", lambda item: f".init(rawValue: {json.dumps(item.write.permission)})"),
         ("acceptedPermissions", "Set<TelegramReadPermission>", accepted),
-        ("title", "String", lambda item: json.dumps(item.write.title, ensure_ascii=False)),
-        ("summary", "String", lambda item: json.dumps(item.write.full_summary, ensure_ascii=False)),
-        ("example", "String", lambda item: json.dumps(item.write.example, ensure_ascii=False)),
         ("parameters", "[TelegramReadParameter]", lambda item: "[" + ", ".join(p.swift() for p in item.parameters) + "]"),
         ("isUndoable", "Bool", lambda item: "true" if item.write.is_undoable else "false"),
         ("isDestructive", "Bool", lambda item: "true" if item.write.destructive else "false"),
@@ -204,15 +205,31 @@ def write_declarations(bound):
     ]
     for name, swift_type, expression in properties:
         grouped_switch(lines, name, swift_type, bound, expression)
+    lines += ["", "    public var title: String { descriptionFields.title }",
+              "    public var summary: String { descriptionFields.summary }",
+              "    public var example: String { descriptionFields.example }", "",
+              "    private var descriptionFields: (title: String, summary: String, example: String) {", "        switch self {"]
+    for item in bound:
+        fields = (item.write.title, item.write.full_summary, item.write.example)
+        text = ", ".join(json.dumps(field, ensure_ascii=False) for field in fields)
+        lines.append(f"        case .{item.write.case}: return ({text})")
+    lines += ["        }", "    }"]
     return "\n".join([*lines, "}", ""])
 
 
 def referenced(template, name):
-    return re.search(r"(?<![\w.])" + re.escape(name) + r"\b(?!\s*:)", template) is not None
+    pattern = re.compile(r"(?<![\w.])" + re.escape(name) + r"\b")
+    for match in pattern.finditer(template):
+        if re.match(r"\s*:", template[match.end():]):
+            prefix = template[:match.start()].rstrip()
+            if prefix.endswith(("(", ",")):
+                continue
+        return True
+    return False
 
 
-def bindings(item, template, failure):
-    lines = []
+def bindings(item, template):
+    lines, required = [], []
     for index, parameter in enumerate(item.parameters):
         if not referenced(template, parameter.name):
             continue
@@ -222,46 +239,48 @@ def bindings(item, template, failure):
         elif parameter.default:
             lines.append(f"            let {parameter.name} = {getter} ?? {parameter.default}")
         else:
-            lines.append(f"            guard let {parameter.name} = {getter} else {{")
-            lines.append(f"                return completion(.failure(TelegramAPIError(.{failure}, operation: operation.rawValue)))")
-            lines.append("            }")
+            required.append(f"let {parameter.name} = {getter}")
+    if required:
+        lines.insert(0, "            guard " + ", ".join(required) + " else { return fail() }")
     return lines
 
 
 def write_host(bound):
     generated = [item for item in bound if not item.write.hand]
-    lines = ["import LoomCore", "import LoomTelegramAPI", "import LoomTelegramEngineReads", "import Postbox", "import SwiftSignalKit", "import TelegramCore",
+    lines = ["import LoomCore", "import LoomTelegramAPI", "import Postbox", "import SwiftSignalKit", "import TelegramCore",
              "", "extension LoomTelegramEngineWriteBackend {",
              "    func executeGeneratedWrite(_ operation: TelegramWriteOperation, arguments: TelegramReadArguments,",
              "                               completion: @escaping (Result<TelegramWriteExecutionResult, TelegramAPIError>) -> Void) {",
+             "        func fail() { completion(.failure(TelegramAPIError(.invalidArguments, operation: operation.rawValue))) }",
              "        switch operation {"]
     for item in generated:
         write = item.write
         uses = " ".join([write.call, write.capture, write.result, write.undo_value])
         lines.append(f"        case .{write.case}:")
-        lines += bindings(item, uses, "invalidArguments")
-        result = write.result or "[:]"
-        undo_value = write.undo_value or ".null"
+        lines += bindings(item, uses)
+        previous = "previous" if write.capture else "nil"
+        call = f"perform(operation, arguments: arguments, previous: {previous}, {write.call}, completion: completion"
+        if write.result:
+            call += f", result: {{ value in {write.result} }}"
+        if not write.capture and write.undo_value:
+            call += f", undoValue: {{ value in {write.undo_value} }}"
         if write.capture:
-            lines += [f"            capture({write.capture}) {{ [self] previous in",
-                      f"                perform(operation, arguments: arguments, previous: previous, {write.call}, completion: completion,",
-                      f"                        result: {{ value in {result} }}, undoValue: {{ _ in .null }})",
-                      "            }"]
+            lines += [f"            capture({write.capture}) {{ [self] previous in", f"                {call})", "            }"]
         else:
-            lines += [f"            perform(operation, arguments: arguments, previous: nil, {write.call}, completion: completion,",
-                      f"                    result: {{ value in {result} }}, undoValue: {{ value in {undo_value} }})"]
+            lines.append(f"            {call})")
     lines += ["        default:", "            completion(.failure(TelegramAPIError(.featureUnavailable, operation: operation.rawValue)))",
               "        }", "    }", "",
               "    func executeGeneratedUndo(_ operation: TelegramWriteOperation, arguments: TelegramReadArguments, previous: Value,",
               "                              completion: @escaping (Result<Value, TelegramAPIError>) -> Void) {",
+              "        func fail() { completion(.failure(TelegramAPIError(.undoUnavailable, operation: operation.rawValue))) }",
               "        switch operation {"]
     for item in generated:
         if not item.write.undo:
             continue
         lines.append(f"        case .{item.write.case}:")
-        lines += bindings(item, item.write.undo, "undoUnavailable")
+        lines += bindings(item, item.write.undo)
         lines.append(f"            revert(operation, {item.write.undo}, completion: completion)")
-    lines += ["        default:", "            completion(.failure(TelegramAPIError(.undoUnavailable, operation: operation.rawValue)))",
+    lines += ["        default: fail()",
               "        }", "    }", "}", ""]
     return "\n".join(lines)
 
@@ -293,18 +312,6 @@ def write_manifest_functions(bound):
     return functions
 
 
-def classify_write(method, bindings_by_engine, excluded):
-    key = method["owner"].split(".")[-1] + "." + method["name"]
-    if key in bindings_by_engine:
-        writes = bindings_by_engine[key]
-        names = ", ".join(f"`{w.name}`" for w in writes)
-        return "Write", writes[0].permission, f"{names} (confirmed)"
-    if key in excluded:
-        group, reason = excluded[key]
-        return "Excluded", group, reason
-    return None
-
-
 def write_inventory(bound):
     lines = ["", "## Confirmed write operations", "",
              "Generated from `tools/loom-telegram-gen/writes.py`. Every write is proposed by a foreground document and runs only after the user approves the exact preview in Telegram's own sheet.", "",
@@ -312,7 +319,7 @@ def write_inventory(bound):
     for item in bound:
         write = item.write
         params = ", ".join(p.name + ("?" if p.omittable else "") for p in item.parameters)
-        permissions = " or ".join(f"`{p}`" for p in [write.permission, *write.accepted.split()])
+        permissions = write.permission_note or " or ".join(f"`{p}`" for p in [write.permission, *write.accepted.split()])
         checks = []
         if write.admin:
             checks.append(f"admin: {write.admin}")

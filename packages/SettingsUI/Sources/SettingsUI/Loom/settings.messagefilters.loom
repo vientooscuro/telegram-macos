@@ -24,8 +24,7 @@ Screen {
     if data.regex {
         SectionGap()
         Card {
-            TextField(l10n("MessageFilters.Patterns"), text: $patterns)
-                .lineLimit(8).limit(32832).fillWidth().padding(12).id("patterns")
+            InputRow(text: $patterns, id: "patterns", placeholder: l10n("MessageFilters.Patterns"), limit: 32832, multiline: true)
             RowSeparator()
             Row(id: "save") {
                 RowTitle(l10n("Modal.Save"), color: "accent")

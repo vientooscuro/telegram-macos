@@ -15,19 +15,12 @@ final class ContextMenuTests: XCTestCase {
     }
     """
 
-    func makeView() throws -> (LoomView, NSWindow) {
-        let doc = try Document(data: LoomCompiler.compile(source, prelude: LoomPrelude.telegram).encoded())
-        let view = LoomView(document: doc, frame: NSRect(x: 0, y: 0, width: 400, height: 300))
-        let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
-        window.contentView = view
-        view.updateNow()
-        return (view, window)
-    }
+    func makeView() throws -> (LoomView, NSWindow) { try makeWindowedView(source) }
 
     func row(_ view: LoomView, _ title: String) -> Element {
         var found: Element?
         view.runtime.root.forEachDescendant { e in
-            if found == nil, e.style.onTap != nil, e.kind == .hstack {
+            if found == nil, e.style.onTap != nil, e.kind == .hstack || e.kind == .zstack {
                 var hasTitle = false
                 e.forEachDescendant { if $0.kind == .text, $0.style.text == title { hasTitle = true } }
                 if hasTitle { found = e }
@@ -97,6 +90,29 @@ final class ContextMenuTests: XCTestCase {
         let footer = try XCTUnwrap(elements.first { $0.element?.style.text == "Footer" })
         XCTAssertFalse(footer.isAccessibilitySelectorAllowed(#selector(NSAccessibilityElement.accessibilityPerformShowMenu)))
         _ = window
+    }
+
+    func testMenuAlignsIconlessItemsWithImageIconItems() throws {
+        let menuSource = """
+        state items = [
+            ["title": "With Image", "image": "icon.menuSelected"],
+            ["title": "Plain Item"]
+        ]
+        Menu(items: items)
+        """
+        let view = try drawnTestView(menuSource, 240, 100)
+        var withImageX: CGFloat?
+        var plainItemX: CGFloat?
+        view.runtime.root.forEachDescendant { e in
+            if e.kind == .text, e.style.text == "With Image" {
+                withImageX = view.renderer.layerFrameInRoot(e)?.minX
+            } else if e.kind == .text, e.style.text == "Plain Item" {
+                plainItemX = view.renderer.layerFrameInRoot(e)?.minX
+            }
+        }
+        XCTAssertNotNil(withImageX)
+        XCTAssertNotNil(plainItemX)
+        XCTAssertEqual(withImageX ?? -1, plainItemX ?? -2, accuracy: 0.5)
     }
 
     func testFrameInRootMatchesTheLayerFrame() throws {

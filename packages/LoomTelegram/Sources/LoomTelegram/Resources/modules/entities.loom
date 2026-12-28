@@ -1,0 +1,61 @@
+func linkTypes() = ["url", "textUrl", "mention", "textMention", "hashtag", "cashtag", "botCommand", "email", "phone", "bankCard", "tonAddress"]
+
+func isLink(e) = contains(linkTypes(), e.type) || (e.type == "custom" && e.value != nil)
+    || (e.type == "date" && e.date != nil && (e.format != nil || e.replacement != nil))
+
+func linked(e, style) = style.inert != true && (isLink(e) || ((e.type == "code" || (e.type == "pre" && style.pre == nil)) && style.copyCode != false))
+
+func target(e, style) = (style.linkPrefix ?? "") + (e.type == "pre" || e.length == 0 ? e.type + ":" : "") + str(e.offset)
+
+func codeTitle(language) = (language ?? "") == "" ? lower(l10n("Context.Copy"))
+    : count(language) > 15 ? substring(language, 0, 12) + "..." : language
+
+func codeBlock(e, style) {
+    let header = ["id": "pre:" + str(e.offset), "color": style.quoteColor ?? "accent", "code": true, "header": codeTitle(e.language)]
+    let action = linked(e, style) ? ["link": target(e, style), "icon": "theme:Icon_CopyCode"] : [:]
+    return ["mono": true, "color": "monospacedPre", "quote": mergeRecord(header, action)]
+}
+
+func dateLabel(e, style) = e.format == "relative" ? relativeDate(e.date, style.now) : formatDate(e.date, e.format)
+
+func standard(e) = e.type == "bold" ? ["weight": "semibold"]
+    : e.type == "italic" ? ["italic": true]
+    : e.type == "underline" ? ["underline": true]
+    : e.type == "strikethrough" ? ["strike": true]
+    : e.type == "spoiler" ? ["spoiler": true]
+    : e.type == "code" ? ["mono": true, "color": "monospacedCode"]
+    : isLink(e) ? ["color": "link"]
+    : [:]
+
+func styled(e, style) = e.type == nil ? e : style[e.type] ?? (e.type == "customEmoji" ? ["emoji": e.fileId]
+    : e.type == "pre" ? codeBlock(e, style)
+    : e.type == "quote" ? ["quote": ["id": "quote:" + str(e.offset), "color": style.quoteColor ?? "accent"]]
+    : isLink(e) && style.link != nil ? style.link : standard(e))
+
+func fields(e, style) {
+    let appearance = styled(e, style)
+    let run = e.type != "pre" && linked(e, style) ? [...appearance, "link": target(e, style)] : appearance
+    let label = e.type == "date" && e.format != nil ? e.replacement ?? dateLabel(e, style) : e.type == "custom" || e.type == "date" ? e.replacement : nil
+    return label == nil ? run : [...run, "replacement": label]
+}
+
+func mark(e, style) {
+    let run = fields(e, style)
+    return run == [:] ? nil : [...run, "offset": e.offset, "length": e.length]
+}
+
+func kept(e, style) = e.offset != nil && e.length != nil && (style.only == nil || contains(style.only ?? [], e.type))
+
+func marks(list, style) = filter(map(list ?? [], e => kept(e, style) ? mark(e, style) : nil), run => run != nil)
+
+func spans(text, list, style) = textRuns(text ?? "", marks(list, style), style.base) ?? []
+
+func entityAt(list, link, style) = first(list ?? [], e => linked(e, style) && target(e, style) == link)
+
+func linkText(text, e) = (first(textRuns(text ?? "", [["offset": e.offset, "length": e.length, "hit": true]]) ?? [], s => s.hit == true) ?? [:]).text ?? ""
+
+func linkValue(text, e) = e.type == "textUrl" ? e.url
+    : e.type == "textMention" ? e.peer
+    : e.type == "date" ? e.date
+    : e.type == "custom" ? e.value
+    : linkText(text, e)

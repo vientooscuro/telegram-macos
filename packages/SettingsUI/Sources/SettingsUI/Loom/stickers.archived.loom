@@ -1,0 +1,74 @@
+title "Telegram.ArchivedStickerPacksController"
+meta analytics = "settings.stickers_emoji.archived"
+meta commandBackKeyPassThrough = true
+meta swipeBackUsesDistanceThreshold = true
+meta heightState = "viewportHeight"
+
+import stickers
+import ui
+import "./stickers.shared.loom"
+
+state viewportHeight = 0
+state archive = nil from stickers.archived("stickers")
+state data = nil
+state removingIds = [:]
+state removedIds = [:]
+state removing = ""
+
+func visiblePacks(packs) = filter(packs, pack => !(pack.installed ?? false) && !(removedIds[pack.id] ?? false))
+
+on change(name) {
+    if name == "archive" { emit("refresh") }
+}
+on refresh() {
+    if archive != nil {
+        for id in keys(removedIds) {
+            if !any(archive, pack => pack.id == id) { removedIds[id] = false }
+        }
+    }
+    let packs = archive == nil ? [] : visiblePacks(archive)
+    data = archive == nil ? nil : ["empty": count(packs) == 0, "items": packs]
+}
+
+on removePack(id) {
+    removing = id
+    ui.confirm("removeConfirmed", nil, l10n("Chat.Confirm.ActionUndonable"), l10n("Confirm.Delete"), true)
+}
+on removeConfirmed() {
+    let target = removing
+    removing = ""
+    let pack = target == "" ? nil : find(data.items ?? [], item => item.id == target)
+    if pack != nil && !(removingIds[target] ?? false) {
+        removingIds[target] = true
+        try {
+            await stickers.removeArchived("stickers", target)
+            removedIds[target] = true
+        } catch err {
+            removedIds[target] = false
+        }
+        removingIds[target] = false
+        emit("refresh")
+    }
+}
+
+if data == nil {
+    FillScreen(bottom: 0) { LoadingState().padding(bottom: 14) }
+} else {
+    if data.empty {
+        FillScreen(bottom: 0) { EmptyState(text: l10n("ArchivedStickers.Empty")).frame(height: viewportHeight) }
+    } else {
+        SettingsPage(sections: [["id": "packs", "header": l10n("ArchivedStickers.Description"), "tight": true]]) {
+            slot section(s) {
+                StickerPackListCard(items: data.items) {
+                    slot row(pack) {
+                        let inFlight = removingIds[pack.id] ?? false
+                        StickerPackRow(pack: pack, enabled: !inFlight) {
+                            Icon("icon.stickersRemove").id("remove-" + pack.id).onTap { if !inFlight { emit("removePack", pack.id) } }
+                        }
+                    }
+                }
+            }
+            Spacer().frame(height: sectionGap)
+        }
+    }
+}

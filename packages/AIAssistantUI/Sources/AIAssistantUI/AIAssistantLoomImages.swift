@@ -1,15 +1,18 @@
 import Foundation
-import CoreGraphics
+import LoomCore
+import InputDataUI
 import LoomUI
 
-public final class AIAssistantLoomImages: LoomImageSource {
-    public init() {}
+final class AIAssistantLoomImages: LoomImageSource, LoomBoundLibrary {
+    init(_ arguments: LoomScreenArguments) {}
 
-    public func handles(_ name: String) -> Bool {
+    func bind(_ screen: inout LoomScreenConfiguration) { screen.images = self }
+
+    func handles(_ name: String) -> Bool {
         return name == "ai.logo"
     }
 
-    public func loadImage(_ name: String, size: CGSize, scale: CGFloat, update: @escaping (CGImage?, Bool) -> Void) -> LoomImageRequest? {
+    func loadImage(_: String, size _: CGSize, scale _: CGFloat, update: @escaping (LoomPixelImage?, Bool) -> Void) -> LoomImageRequest? {
         update(AIAssistantArtwork.dictatorLogo(size: 84) ?? AIAssistantArtwork.badge(size: 84), false)
         return nil
     }

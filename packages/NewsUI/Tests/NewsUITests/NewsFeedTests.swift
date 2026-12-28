@@ -4,27 +4,11 @@ import XCTest
 #endif
 
 final class NewsFeedTests: XCTestCase {
-    func testAnEmptyFinishedRefreshAsksForOneBatch() {
-        XCTAssertTrue(newsForYouLoadsAfterRefresh(wasRefreshing: true, isRefreshing: false, isLoadingMore: false, hasPosts: false, hasError: false, isExhausted: false))
-    }
-
-    func testOnlyTheEndOfARefreshAsks() {
-        XCTAssertFalse(newsForYouLoadsAfterRefresh(wasRefreshing: false, isRefreshing: false, isLoadingMore: false, hasPosts: false, hasError: false, isExhausted: false))
-        XCTAssertFalse(newsForYouLoadsAfterRefresh(wasRefreshing: false, isRefreshing: true, isLoadingMore: false, hasPosts: false, hasError: false, isExhausted: false))
-        XCTAssertFalse(newsForYouLoadsAfterRefresh(wasRefreshing: true, isRefreshing: true, isLoadingMore: false, hasPosts: false, hasError: false, isExhausted: false))
-    }
-
-    func testARefreshThatSettledTheFeedAsksNothing() {
-        XCTAssertFalse(newsForYouLoadsAfterRefresh(wasRefreshing: true, isRefreshing: false, isLoadingMore: true, hasPosts: false, hasError: false, isExhausted: false))
-        XCTAssertFalse(newsForYouLoadsAfterRefresh(wasRefreshing: true, isRefreshing: false, isLoadingMore: false, hasPosts: true, hasError: false, isExhausted: false))
-        XCTAssertFalse(newsForYouLoadsAfterRefresh(wasRefreshing: true, isRefreshing: false, isLoadingMore: false, hasPosts: false, hasError: true, isExhausted: false))
-        XCTAssertFalse(newsForYouLoadsAfterRefresh(wasRefreshing: true, isRefreshing: false, isLoadingMore: false, hasPosts: false, hasError: false, isExhausted: true))
-    }
-
-    func testTheFollowUpBatchNeverAsksAgain() {
-        XCTAssertTrue(newsForYouLoadsAfterRefresh(wasRefreshing: true, isRefreshing: false, isLoadingMore: false, hasPosts: false, hasError: false, isExhausted: false))
-        XCTAssertFalse(newsForYouLoadsAfterRefresh(wasRefreshing: false, isRefreshing: false, isLoadingMore: true, hasPosts: false, hasError: false, isExhausted: false))
-        XCTAssertFalse(newsForYouLoadsAfterRefresh(wasRefreshing: false, isRefreshing: false, isLoadingMore: false, hasPosts: false, hasError: true, isExhausted: false))
-        XCTAssertFalse(newsForYouLoadsAfterRefresh(wasRefreshing: false, isRefreshing: false, isLoadingMore: false, hasPosts: false, hasError: false, isExhausted: true))
+    func testOnlyAnEmptySuccessfulRefreshAsksForOneMoreBatch() {
+        for mask in 0..<64 {
+            let requestsBatch = newsForYouLoadsAfterRefresh(wasRefreshing: mask & 1 != 0, isRefreshing: mask & 2 != 0,
+                isLoadingMore: mask & 4 != 0, hasPosts: mask & 8 != 0, hasError: mask & 16 != 0, isExhausted: mask & 32 != 0)
+            XCTAssertEqual(requestsBatch, mask == 1, "Refresh state flags \(mask)")
+        }
     }
 }

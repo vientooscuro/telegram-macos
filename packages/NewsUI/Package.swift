@@ -27,10 +27,8 @@ let coreXprojects = URL(fileURLWithPath: #filePath).deletingLastPathComponent().
 let coreLinkerFlags: [String] = coreLibraries.flatMap { ["-L", coreXprojects.appendingPathComponent($0.path).path, "-l\($0.name)"] }
 
 let deps: [(String, String)] = [
-    ("AlertsUI", "../AlertsUI"),
-    ("LockdownDialogs", "../LockdownDialogs"),
-    ("AvatarUI", "../AvatarUI"),
     ("InputDataUI", "../InputDataUI"),
+    ("FeatureNavigation", "../FeatureNavigation"),
     ("SharedCore", "../SharedCore"),
     ("HiddenChats", "../HiddenChats"),
     ("TelegramContext", "../TelegramContext"),
@@ -38,53 +36,70 @@ let deps: [(String, String)] = [
     ("TelegramTheme", "../TelegramTheme"),
     ("LocalAnimations", "../LocalAnimations"),
     ("InlineStickerLayer", "../InlineStickerLayer"),
-    ("InlineStickers", "../InlineStickers"),
-    ("Reactions", "../Reactions"),
+    ("ChatModeTypes", "../ChatModeTypes"),
+    ("ChatMessageContent", "../ChatMessageContent"),
     ("SceneEffects", "../SceneEffects"),
-    ("PremiumStatusViews", "../PremiumStatusViews"),
-    ("TelegramMediaUtils", "../TelegramMediaUtils"),
-    ("MessageTextUtils", "../MessageTextUtils"),
     ("TelegramMedia", "../TelegramMedia"),
-    ("ShortPeerRow", "../ShortPeerRow"),
-    ("Translate", "../Translate"),
+    ("OnDeviceSpeech", "../OnDeviceSpeech"),
+    ("LoomTelegramAPI", "../LoomTelegramAPI"),
 ]
 
-let benchSettings: [SwiftSetting] = ProcessInfo.processInfo.environment["LOOM_BENCH"] == "1" ? [.define("LOOM_BENCH")] : []
+let rules: [Target] = [
+    .target(name: "NewsRules", dependencies: [
+        .product(name: "PlatformServices", package: "PlatformServices"),
+        .product(name: "TelegramRust", package: "TelegramRust"),
+    ]),
+    .testTarget(name: "NewsRulesTests", dependencies: ["NewsRules"]),
+]
 
-let package = Package(
+#if os(macOS)
+let portableOnly = Context.environment["LOOM_PORTABLE"] == "1"
+#else
+let portableOnly = true
+#endif
+
+let hasEngine = Context.environment["TELEGRAM_ENGINE"]?.isEmpty == false
+
+let package = portableOnly && !hasEngine ? Package(name: "NewsUI", platforms: [.macOS(.v10_13)], dependencies: [.package(name: "PlatformServices", path: "../PlatformServices"), .package(name: "TelegramRust", path: "../TelegramRust")], targets: rules) : Package(
     name: "NewsUI",
     platforms: [.macOS(.v10_13)],
     products: [
         .library(name: "NewsUI", targets: ["NewsUI"]),
     ],
     dependencies: [
-        .package(path: "../MessageUtils"),
-        .package(name: "rnoise", path: "../../submodules/telegram-ios/third-party/rnnoise"),
+        .package(name: "LockdownMode", path: "../LockdownMode"),
+        .package(name: "PlatformServices", path: "../PlatformServices"),
+        .package(name: "TelegramRust", path: "../TelegramRust"),
         .package(name: "Loom", path: "../Loom"),
         .package(name: "LoomTelegram", path: "../LoomTelegram"),
     ] + deps.map { .package(name: $0.0, path: $0.1) },
-    targets: [
+    targets: rules + [
         .target(
             name: "NewsUI",
-            dependencies: [
-                .product(name: "MessageDateFormatting", package: "MessageUtils"),
+            dependencies: ["NewsRules", .product(name: "TelegramRust", package: "TelegramRust"), .product(name: "PlatformServices", package: "PlatformServices"),
+                .product(name: "LockdownDialogs", package: "LockdownMode"),
                 .product(name: "LoomCore", package: "Loom"),
-                .product(name: "LoomTelegram", package: "LoomTelegram"),
                 .product(name: "LoomUI", package: "Loom"),
             ] + deps.map { .product(name: $0.0, package: $0.0, condition: nil) },
             path: "Sources/NewsUI",
-            exclude: ["Loom"], swiftSettings: benchSettings, plugins: [.plugin(name: "LoomScreensPlugin", package: "LoomTelegram")]),
+            exclude: ["Loom"], plugins: [.plugin(name: "LoomScreensPlugin", package: "LoomTelegram")]),
         .testTarget(
             name: "NewsUITests",
             dependencies: [
                 "NewsUI",
+                "NewsRules",
+                .product(name: "ChatModeTypes", package: "ChatModeTypes"),
+                .product(name: "PlatformServices", package: "PlatformServices"),
                 .product(name: "InputDataUI", package: "InputDataUI"),
+                .product(name: "LoomCompiler", package: "Loom"),
                 .product(name: "LoomCore", package: "Loom"),
-                .product(name: "rnoise", package: "rnoise"),
+                .product(name: "LoomTelegram", package: "LoomTelegram"),
+                .product(name: "LoomUI", package: "Loom"),
                 .product(name: "SharedCore", package: "SharedCore"),
                 .product(name: "TelegramContext", package: "TelegramContext"),
-                .product(name: "TelegramTheme", package: "TelegramTheme"),
+                .product(name: "TelegramTheme", package: "TelegramTheme"), .product(name: "UITestSupport", package: "TelegramUtils"),
             ],
+            exclude: [portableOnly ? "Mac" : "Portable"],
             linkerSettings: [
                 .unsafeFlags(coreLinkerFlags),
                 .linkedFramework("VideoToolbox"),
@@ -99,3 +114,11 @@ let package = Package(
             ]),
     ]
 )
+
+if portableOnly && hasEngine {
+    package.targets.filter { $0.name.hasPrefix("NewsUI") }.forEach { target in
+        target.dependencies.append(.product(name: "LoomSignalBridge", package: "SharedCore"))
+        target.linkerSettings = nil
+    }
+    package.targets.first { $0.name == "NewsUITests" }?.linkerSettings = [.unsafeFlags(["-Xlinker", "/STACK:8388608"], .when(platforms: [.windows]))]
+}

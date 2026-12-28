@@ -1,5 +1,4 @@
-import FeatureNavigation
-import TGUIKit
+import InputDataUI
 import InAppSettings
 import TelegramContext
 import AppAnalytics
@@ -29,9 +28,9 @@ extension ChatController {
         }
 
         chatInteraction.toggleTranslate = { [weak self] in
-            let enabled = self?.uiState.with { $0.translate?.translate } == true
+            let enabled = self?.uiState.translate?.translate == true
             if !context.isPremium && !enabled {
-                AppActions.perform(.featureShowPremiumBoarding, context, (context.window, .translations, true, nil, nil))
+                context.showPremium(.translations, features: true)
             } else {
                 if !enabled {
                     Analytics.shared.send(AnalyticsEvents.chatMessageTranslate())
@@ -45,18 +44,8 @@ extension ChatController {
             guard let self else { return }
             _ = context.engine.messages.togglePeerMessagesTranslationHidden(peerId: self.chatInteraction.peerId, hidden: true).startStandalone()
 
-            let peer = self.chatInteraction.peer
-            let text: String
-            if peer?.isChannel == true {
-                text = L.chat.translateMenuHideChannelTooltip
-            } else if peer?.isGroup == true || peer?.isSupergroup == true {
-                text = L.chat.translateMenuHideGroupTooltip
-            } else if peer?.isBot == true {
-                text = L.chat.translateMenuHideBotTooltip
-            } else {
-                text = L.chat.translateMenuHideUserTooltip
-            }
-            showModalText(for: context.window, text: text)
+            guard let text = ChatControllerToasts.text(["kind": .string("translationHidden"), "peer": ChatControllerToasts.peer(self.chatInteraction.peer)]) else { return }
+            LoomAppUI.toast(text, for: context.window)
         }
 
         chatInteraction.doNotTranslate = { code in
@@ -65,7 +54,7 @@ extension ChatController {
                 if !current.contains(code) {
                     current.insert(code)
                 }
-                return settings.withUpdatedDoNotTranslate(current)
+                return settings.with(\.doNotTranslate, current)
             }).start()
         }
     }

@@ -1,0 +1,42 @@
+import CoreGraphics
+import CoreMedia
+import CoreVideo
+import Foundation
+import ImageDecodeServer
+import ImageDecodeXPC
+import Postbox
+import SwiftSignalKit
+import TelegramCore
+import XCTest
+@testable import TelegramMedia
+
+final class TestImageDecodeXPC {
+    private let previousClient: ImageDecodeClient?
+    let client: ImageDecodeClient
+    init(installShared: Bool = false, cachesResults: Bool = true) {
+        let service = ImageDecodeService.headless()
+        client = ImageDecodeClient(cachesResults: cachesResults) { service }
+        previousClient = installShared ? ImageDecodeClient.shared : nil
+        if installShared { ImageDecodeClient.install(client) }
+    }
+    func invalidate() {
+        if let previousClient { ImageDecodeClient.install(previousClient) }
+    }
+}
+
+func makeSolidCGImage(width: Int = 16, height: Int = 16, red: CGFloat = 1, green: CGFloat = 0, blue: CGFloat = 0, space: CGColorSpace = CGColorSpaceCreateDeviceRGB(), bitmapInfo: UInt32 = CGImageAlphaInfo.premultipliedLast.rawValue) -> CGImage {
+    let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: space, bitmapInfo: bitmapInfo)!
+    ctx.setFillColor(red: red, green: green, blue: blue, alpha: 1)
+    ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    return ctx.makeImage()!
+}
+
+func makeTestVideoSampleBuffer(width: Int = 32, height: Int = 32, start: CMTime = .zero, duration: CMTime = CMTime(value: 1, timescale: 30)) throws -> CMSampleBuffer {
+    var image: CVPixelBuffer?, format: CMVideoFormatDescription?, sample: CMSampleBuffer?
+    XCTAssertEqual(CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &image), kCVReturnSuccess)
+    let buffer = try XCTUnwrap(image)
+    XCTAssertEqual(CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: buffer, formatDescriptionOut: &format), noErr)
+    var timing = CMSampleTimingInfo(duration: duration, presentationTimeStamp: start, decodeTimeStamp: .invalid)
+    XCTAssertEqual(CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: buffer, formatDescription: try XCTUnwrap(format), sampleTiming: &timing, sampleBufferOut: &sample), noErr)
+    return try XCTUnwrap(sample)
+}

@@ -1,4 +1,5 @@
 import Foundation
+import PlatformServices
 import Postbox
 import SwiftSignalKit
 
@@ -11,8 +12,8 @@ public enum LocalBundleResources {
     private static let source = Atomic<LocalBundleRemoteSource?>(value: nil)
     private static let exported = Atomic<[String: String]>(value: [:])
     private static let directory: String = {
-        let path = (NSTemporaryDirectory() as NSString).appendingPathComponent("remote-animations-\(getpid())-\(UUID().uuidString)")
-        mkdir(path, 0o700)
+        let path = (NSTemporaryDirectory() as NSString).appendingPathComponent("remote-animations-\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)")
+        _ = Platform.current.regularFiles.createPrivateDirectory(path)
         return path
     }()
 
@@ -46,58 +47,46 @@ public enum LocalBundleResources {
         if let path = exported.with({ $0[key] }) {
             return path
         }
-        var info = stat()
-        guard lstat(directory, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR, info.st_uid == getuid() else {
+        guard Platform.current.regularFiles.isOwnedDirectory(directory) else {
             return nil
         }
         let path = (directory as NSString).appendingPathComponent("\(UUID().uuidString).\(ext)")
         guard FileManager.default.createFile(atPath: path, contents: data, attributes: [.posixPermissions: 0o600]) else {
             return nil
         }
-        return exported.modify { current in
+        let winner = exported.modify { current in
             var current = current
-            if current[key] == nil {
-                current[key] = path
-            }
+            current[key] = current[key] ?? path
             return current
         }[key]
+        if let winner, winner != path {
+            Platform.current.regularFiles.removeFile(path)
+        }
+        return winner
     }
 
     public static func data(name: String, ext: String) -> Signal<MediaResourceData, NoError> {
-        return Signal { subscriber in
-            if let path = bundlePath(name: name, ext: ext), let data = resourceData(path) {
-                subscriber.putNext(data)
-                subscriber.putCompletion()
-                return EmptyDisposable
-            }
-            guard let remote = source.with({ $0 }) else {
-                return EmptyDisposable
-            }
-            return remote.availableData(name: name, ext: ext).start(next: { bytes in
-                if let path = export(name: name, ext: ext, data: bytes), let data = resourceData(path) {
-                    subscriber.putNext(data)
-                    subscriber.putCompletion()
-                }
-            })
-        }
+        fetch(name: name, ext: ext, localPath: { bundlePath(name: name, ext: ext) }, transform: resourceData)
     }
 
     public static func url(name: String, ext: String) -> Signal<URL, NoError> {
-        return Signal { subscriber in
-            if let path = path(name: name, ext: ext) {
-                subscriber.putNext(URL(fileURLWithPath: path))
+        fetch(name: name, ext: ext, localPath: { path(name: name, ext: ext) }, transform: { URL(fileURLWithPath: $0) })
+    }
+
+    private static func fetch<T>(name: String, ext: String, localPath: @escaping () -> String?, transform: @escaping (String) -> T?) -> Signal<T, NoError> {
+        Signal { subscriber in
+            func send(_ path: String?) -> Bool {
+                guard let value = path.flatMap(transform) else { return false }
+                subscriber.putNext(value)
                 subscriber.putCompletion()
+                return true
+            }
+            if send(localPath()) {
                 return EmptyDisposable
             }
-            guard let remote = source.with({ $0 }) else {
-                return EmptyDisposable
-            }
-            return remote.availableData(name: name, ext: ext).start(next: { bytes in
-                if let path = export(name: name, ext: ext, data: bytes) {
-                    subscriber.putNext(URL(fileURLWithPath: path))
-                    subscriber.putCompletion()
-                }
-            })
+            return source.with({ $0 })?.availableData(name: name, ext: ext).start(next: { bytes in
+                _ = send(export(name: name, ext: ext, data: bytes))
+            }) ?? EmptyDisposable
         }
     }
 

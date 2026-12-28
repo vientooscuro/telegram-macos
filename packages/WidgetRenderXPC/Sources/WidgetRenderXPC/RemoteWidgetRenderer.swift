@@ -1,60 +1,40 @@
+import Foundation
 import LoomAssetWire
-import AppKit
-import QuartzCore
-import CoreVideo
-import IOSurface
+#if canImport(AppKit) && !LOOM_PORTABLE
+import PlatformMac
+#endif
+import PlatformServices
+@_spi(WidgetRenderXPC) import WidgetRenderContract
 import WidgetSandbox
 import WidgetSandboxProtocol
 
-public final class RemoteWidgetRenderer: NSObject, Renderer, TaskRenderer, SurfaceHostingRenderer, ParsedMessageRenderer, MainTimedRenderer {
-    public static var serviceName: String? = WidgetRenderXPCInterface.embeddedServiceName()
-    public static var endpoint: NSXPCListenerEndpoint?
+public final class RemoteWidgetRenderer: Renderer, TaskRenderer, ParsedMessageRenderer, MainTimedRenderer {
+    public static var channels: IsolatedChannels? = {
+        let service = Bundle.main.bundleURL.appendingPathComponent("Contents/XPCServices/\(WidgetServiceHelper.name).xpc", isDirectory: true)
+        return Bundle(url: service)?.bundleIdentifier.map { _ in WidgetServiceHelper.channels }
+    }()
 
     public static var isAvailable: Bool {
-        return endpoint != nil || serviceName != nil
+        return channels != nil
     }
 
-    private static var warmConnection: NSXPCConnection?
+    private static var warmChannel: IsolatedChannel?
+    static var hasWarmConnection: Bool { warmChannel?.isOpen == true }
 
     public static func dropWarmConnection() {
         precondition(Thread.isMainThread)
-        let connection = warmConnection
-        warmConnection = nil
-        connection?.invalidate()
+        warmChannel?.close()
+        warmChannel = nil
     }
 
     public static func prewarm(width: CGFloat) {
         precondition(Thread.isMainThread)
-        guard warmConnection == nil else {
+        guard !hasWarmConnection, let channels else {
             return
         }
-        let connection: NSXPCConnection
-        if let endpoint = endpoint {
-            connection = NSXPCConnection(listenerEndpoint: endpoint)
-        } else if let serviceName = serviceName {
-            connection = NSXPCConnection(serviceName: serviceName)
-        } else {
-            return
-        }
-        connection.remoteObjectInterface = WidgetRenderXPCInterface.service()
-        connection.exportedInterface = WidgetRenderXPCInterface.client()
-        let receiver = Receiver()
-        receiver.connection = connection
-        connection.exportedObject = receiver
-        connection.interruptionHandler = {
-            DispatchQueue.main.async {
-                warmConnection = nil
-            }
-        }
-        connection.invalidationHandler = {
-            DispatchQueue.main.async {
-                warmConnection = nil
-            }
-        }
-        connection.resume()
-        warmConnection = connection
-        let proxy = connection.remoteObjectProxyWithErrorHandler { _ in } as? WidgetRenderServiceXPC
-        proxy?.prewarm(width: Double(width), scale: Double(NSScreen.main?.backingScaleFactor ?? 2))
+        let channel = channels.open(.renderer)
+        warmChannel = channel
+        WidgetRenderServiceChannel(channel).prewarm(width: Double(width), scale: Double(Platform.current.screens.main?.backingScaleFactor ?? 2))
     }
 
     public var onMessage: ((String) -> Void)?
@@ -64,21 +44,26 @@ public final class RemoteWidgetRenderer: NSObject, Renderer, TaskRenderer, Surfa
     public var onFrame: ((Int) -> Void)?
     public var onDied: ((String) -> Void)?
 
-    private let remoteView: RemoteWidgetView
-    private let connection: NSXPCConnection
+    final class Presentation {
+        var selectionColor = PlatformColor(red: 0, green: 0, blue: 0, alpha: 0)
+        let placed = WidgetHostedSurfaces<PlatformSurface>()
+    }
+
+    let host: PlatformRemoteWidgetHost
+    private var channel: IsolatedChannel!
     let receiver: Receiver
-    private var proxy: WidgetRenderServiceXPC?
+    private var proxy: WidgetRenderServiceChannel!
     private var settings: WidgetRenderSettings
     private var hostVisible = true
     private var sentVisible: Bool?
     private var sentGeometry: (width: Double, height: Double, scale: Double)?
     private var surfaces: [Int: WidgetSurfaceAllocation] = [:]
+    private var clientFrames = WidgetClientFrames()
     private var shownAllocation: WidgetSurfaceAllocation?
-    var shownSurface: IOSurface? { shownAllocation?.surface }
-    private var shownSize = CGSize.zero
-    private(set) var shownScale: CGFloat = 1
-    private(set) var shownTop: CGFloat = 0
-    private var shownHeight: CGFloat = 0
+    var shownSurface: PlatformFrameSurface? { shownAllocation?.surface }
+    private var shownGeometry: WidgetFrameGeometry?
+    var shownScale: CGFloat { shownGeometry?.scale ?? 1 }
+    var shownTop: CGFloat { shownGeometry?.top ?? 0 }
     private var sentViewport: (top: Double, height: Double)?
     static let viewportStep: Double = 32
     private var destroyed = false
@@ -86,73 +71,55 @@ public final class RemoteWidgetRenderer: NSObject, Renderer, TaskRenderer, Surfa
     public private(set) var framesShown = 0
     public private(set) var surfacesReceived = 0
     public private(set) var surfaceResets = 0
-    public var heldSurfaces: Int {
+    var heldSurfaces: Int {
         return surfaces.count
     }
     public private(set) var deathReason: String?
-    private var placedSurfaces: [String: CALayer] = [:]
+    let presentation = Presentation()
     private var reportedSurfaces: [WidgetRemoteSurface] = []
-    public private(set) var hostedSurfaces: [WidgetRemoteSurface] = []
+    private(set) var hostedSurfaces: [WidgetRemoteSurface] = []
 
-    public var surfaceLayer: ((String) -> CALayer?)? {
+    public var surfaceLayer: ((String) -> WidgetSurfaceLayer?)? {
         didSet {
-            guard !destroyed else {
-                return
-            }
+            guard !destroyed else { return }
             updateSettings { $0.hostsSurfaces = surfaceLayer != nil }
-            if surfaceLayer == nil {
-                place([])
-            }
+            if surfaceLayer == nil { place([]) }
         }
     }
 
     public var surfaceLayout: ((String, CGSize, CGFloat, Bool) -> Void)?
 
-    public var view: NSView {
-        return remoteView
-    }
-
     public convenience init?(theme: String, width: CGFloat, selectsTextByDefault: Bool = false) {
-        if let endpoint = RemoteWidgetRenderer.endpoint {
-            self.init(connection: NSXPCConnection(listenerEndpoint: endpoint), theme: theme, width: width, selectsTextByDefault: selectsTextByDefault)
-        } else if let serviceName = RemoteWidgetRenderer.serviceName {
-            self.init(connection: NSXPCConnection(serviceName: serviceName), theme: theme, width: width, selectsTextByDefault: selectsTextByDefault)
-        } else {
-            return nil
-        }
+        guard let channels = RemoteWidgetRenderer.channels, let host = Platform.current.makeRemoteWidgetHost(width: width) else { return nil }
+        self.init(channels: channels, host: host, theme: theme, width: width, selectsTextByDefault: selectsTextByDefault)
     }
 
-    init(connection: NSXPCConnection, theme: String, width: CGFloat, selectsTextByDefault: Bool) {
+    init(channels: IsolatedChannels, host: PlatformRemoteWidgetHost, theme: String, width: CGFloat, selectsTextByDefault: Bool) {
         precondition(Thread.isMainThread)
-        self.connection = connection
         self.settings = WidgetRenderSettings(selectsTextByDefault: selectsTextByDefault)
-        self.remoteView = RemoteWidgetView(frame: NSRect(x: 0, y: 0, width: width, height: 300))
-        self.receiver = Receiver()
+        self.host = host
+        let receiver = Receiver()
+        self.receiver = receiver
         let meter = MainTimeMeter(label: "render")
         self.mainMeter = meter
-        super.init()
         receiver.owner = self
+        channel = channels.open(.renderer, onMessage: receiver.receive, onEnd: { receiver.died("the widget render service stopped") })
+        proxy = WidgetRenderServiceChannel(channel)
+        receiver.channel = channel
         meter.onTrip = { [weak self] in
             self?.overloaded("the widget render service took too much of the main thread")
         }
-        remoteView.owner = self
-        connection.remoteObjectInterface = WidgetRenderXPCInterface.service()
-        connection.exportedInterface = WidgetRenderXPCInterface.client()
-        connection.exportedObject = receiver
-        let receiver = self.receiver
-        connection.interruptionHandler = {
-            receiver.died("the widget render service stopped")
-        }
-        connection.invalidationHandler = {
-            receiver.died("the widget render service connection closed")
-        }
-        connection.resume()
-        proxy = connection.remoteObjectProxyWithErrorHandler { error in
-            receiver.died(error.localizedDescription)
-        } as? WidgetRenderServiceXPC
-        let scale = Double(NSScreen.main?.backingScaleFactor ?? 2)
+        host.owner = self
+        let scale = Double(Platform.current.screens.main?.backingScaleFactor ?? 2)
         let opened = OpenOnce()
-        proxy?.open(theme: theme, width: Double(width), scale: scale, settings: WidgetRenderXPCInterface.encode(settings)) { error in
+        let openTimeoutWork = DispatchWorkItem {
+            if opened.claim() {
+                receiver.died("the widget render service did not answer")
+            }
+        }
+        self.openTimeoutWork = openTimeoutWork
+        proxy.open(theme: theme, width: Double(width), scale: scale, settings: WidgetRenderXPCInterface.encode(settings)) { error in
+            openTimeoutWork.cancel()
             guard opened.claim() else {
                 return
             }
@@ -160,28 +127,28 @@ public final class RemoteWidgetRenderer: NSObject, Renderer, TaskRenderer, Surfa
                 receiver.died(error)
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + WidgetRenderXPCInterface.openTimeout) {
-            if opened.claim() {
-                receiver.died("the widget render service did not answer")
-            }
-        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + WidgetRenderXPCInterface.openTimeout, execute: openTimeoutWork)
         geometryChanged()
     }
 
+    private var openTimeoutWork: DispatchWorkItem?
+
     deinit {
-        connection.invalidate()
+        openTimeoutWork?.cancel()
+        channel.close()
     }
 
     public func load() {
-        proxy?.load()
+        proxy.load()
     }
 
     private let outbound = DispatchQueue(label: "widget.render.outbound", qos: .userInitiated)
 
     public func send(_ json: String) {
-        guard !destroyed, let proxy = proxy else {
+        guard !destroyed else {
             return
         }
+        let proxy = self.proxy!
         outbound.async(execute: SandboxEngine.preservingRemoteCallback {
             proxy.send(json)
         })
@@ -202,39 +169,26 @@ public final class RemoteWidgetRenderer: NSObject, Renderer, TaskRenderer, Surfa
     }
 
     public func setTheme(_ theme: String) {
-        proxy?.setTheme(theme)
+        proxy.setTheme(theme)
     }
 
     public func evaluate(_ script: String, completion: @escaping (String?) -> Void) {
         completion(nil)
     }
 
-    public func snapshot(completion: @escaping (NSImage?) -> Void) {
-        completion(snapshot())
-    }
+    static let maxSnapshotPixels = WidgetSnapshotLayout.maxPixels
 
-    static let maxSnapshotPixels = 4 << 20
-
-    public func snapshot() -> NSImage? {
-        guard let meter = mainMeter, Thread.isMainThread else {
-            return copySnapshot()
-        }
-        var image: NSImage?
-        meter.measure { image = copySnapshot() }
+    func snapshot<Image>(make: (Data, WidgetSnapshotLayout) -> Image?) -> Image? {
+        guard let meter = mainMeter, Thread.isMainThread else { return copySnapshot(make: make) }
+        var image: Image?
+        meter.measure { image = copySnapshot(make: make) }
         return image
     }
 
-    private func copySnapshot() -> NSImage? {
-        guard let allocation = shownAllocation, shownSize.width > 0, shownSize.height > 0, shownTop == 0, shownSize.height + 1 >= shownHeight,
-              let requestedRows = Int(exactly: (shownSize.height * shownScale).rounded(.up)) else { return nil }
-        let rows = min(allocation.height, max(1, requestedRows))
-        guard allocation.width <= RemoteWidgetRenderer.maxSnapshotPixels / rows,
-              allocation.bytesPerRow <= RemoteWidgetRenderer.maxSnapshotPixels * 4 / rows else { return nil }
-        let surface = allocation.surface
-        surface.lock(options: .readOnly, seed: nil)
-        defer { surface.unlock(options: .readOnly, seed: nil) }
-        guard let context = CGContext(data: surface.baseAddress, width: allocation.width, height: rows, bitsPerComponent: 8, bytesPerRow: allocation.bytesPerRow, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue), let image = context.makeImage() else { return nil }
-        return NSImage(cgImage: image, size: shownSize)
+    private func copySnapshot<Image>(make: (Data, WidgetSnapshotLayout) -> Image?) -> Image? {
+        guard let allocation = shownAllocation, let geometry = shownGeometry,
+              let layout = WidgetSnapshotLayout(allocation, geometry: geometry) else { return nil }
+        return allocation.surface.copyBytes(offset: 0, count: layout.byteCount).flatMap { make($0, layout) }
     }
 
     public func destroy() {
@@ -242,7 +196,9 @@ public final class RemoteWidgetRenderer: NSObject, Renderer, TaskRenderer, Surfa
             return
         }
         destroyed = true
-        proxy?.destroy()
+        openTimeoutWork?.cancel()
+        openTimeoutWork = nil
+        proxy.destroy()
         onMessage = nil
         onParsedMessage = nil
         onDiag = nil
@@ -254,18 +210,15 @@ public final class RemoteWidgetRenderer: NSObject, Renderer, TaskRenderer, Surfa
         surfaceLayout = nil
         heldRelease?.cancel()
         heldRelease = nil
-        heldSizes.removeAll()
-        heldHostAnswers.removeAll()
+        held = WidgetHeldSizes()
         surfaces.removeAll()
+        clientFrames.resetSlots()
         shownAllocation = nil
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        remoteView.content.contents = nil
-        CATransaction.commit()
+        host.clearContent()
         receiver.stop()
         contentTimer?.cancel()
         contentTimer = nil
-        connection.invalidate()
+        channel.close()
     }
 
     public var preparesOffscreen: Bool {
@@ -295,7 +248,7 @@ public final class RemoteWidgetRenderer: NSObject, Renderer, TaskRenderer, Surfa
             return
         }
         settings = next
-        proxy?.update(settings: WidgetRenderXPCInterface.encode(next))
+        proxy.update(settings: WidgetRenderXPCInterface.encode(next))
     }
 
     public func setVisible(_ visible: Bool) {
@@ -303,25 +256,27 @@ public final class RemoteWidgetRenderer: NSObject, Renderer, TaskRenderer, Surfa
         visibilityChanged()
     }
 
-    func visibilityChanged() {
-        let visible = hostVisible && remoteView.windowVisible
-        if !placedSurfaces.isEmpty {
+    public func visibilityChanged() {
+        let visible = hostVisible && host.windowVisible
+        if !presentation.placed.isEmpty {
             place(reportedSurfaces)
         }
         guard visible != sentVisible, visible || contentReady else {
             return
         }
         sentVisible = visible
-        proxy?.setVisible(visible)
+        proxy.setVisible(visible)
     }
 
-    func geometryChanged() {
-        let rate = RemoteWidgetRenderer.frameRate(of: remoteView.window?.screen ?? NSScreen.main)
+    private var backingScale: CGFloat { host.hostWindow?.backingScaleFactor ?? Platform.current.screens.main?.backingScaleFactor ?? 2 }
+
+    public func geometryChanged() {
+        let rate = RemoteWidgetRenderer.frameRate(of: host.hostWindow.flatMap { Platform.current.screens.screen(for: $0.frame) } ?? Platform.current.screens.main)
         if rate != settings.frameRate {
             updateSettings { $0.frameRate = rate }
         }
-        let size = remoteView.bounds.size
-        let scale = Double(remoteView.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
+        let size = host.bounds.size
+        let scale = Double(backingScale)
         guard size.width > 0, size.height > 0 else {
             return
         }
@@ -331,58 +286,46 @@ public final class RemoteWidgetRenderer: NSObject, Renderer, TaskRenderer, Surfa
             return
         }
         sentGeometry = geometry
-        proxy?.setSize(width: geometry.width, height: geometry.height, scale: geometry.scale)
+        proxy.setSize(width: geometry.width, height: geometry.height, scale: geometry.scale)
         viewportChanged()
     }
 
-    func viewportChanged() {
-        guard !destroyed, Double(remoteView.bounds.height) > WidgetRenderXPCInterface.windowThreshold, let area = remoteView.viewportArea, area.height > 0, area.intersects(remoteView.bounds) else {
-            return
-        }
-        let viewport = (top: Double(area.minY), height: Double(area.height))
+    public func viewportChanged() {
+        guard !destroyed, let viewport = host.viewport else { return }
         if let sent = sentViewport, abs(sent.top - viewport.top) < RemoteWidgetRenderer.viewportStep, abs(sent.height - viewport.height) < 1 {
             return
         }
         sentViewport = viewport
-        proxy?.setViewport(top: viewport.top, height: viewport.height)
+        proxy.setViewport(top: viewport.top, height: viewport.height)
     }
 
-    static func frameRate(of screen: NSScreen?) -> Int {
+    static func frameRate(of screen: PlatformScreen?) -> Int {
         if #available(macOS 12.0, *), let rate = screen?.maximumFramesPerSecond, rate > 0 {
             return min(240, max(30, rate))
         }
         return 60
     }
 
-    func input(_ input: WidgetRemoteInput) {
+    public func input(_ input: WidgetRemoteInput) {
         guard !destroyed else {
             return
         }
-        let now = CACurrentMediaTime()
-        lastInput = now
-        switch input.kind {
-        case .down:
-            lastPress = now
-            press = Press(time: now)
-        case .drag, .up:
-            lastPress = now
-            press?.time = now
-        case .move, .exit, .scroll:
-            break
+        trust.receive(input.kind, now: ProcessInfo.processInfo.systemUptime)
+        if let encoded = WidgetRenderWire.encodeInput(input) {
+            proxy.input(encoded)
         }
-        proxy?.input(WidgetRenderXPCInterface.encode(input))
     }
 
-    func scrolls(at point: CGPoint) -> Bool {
+    public func scrolls(at point: CGPoint) -> Bool {
         return containsHorizontalScrollRegion(at: point) || containsVerticalScrollRegion(at: point)
     }
 
     public func containsHorizontalScrollRegion(at point: CGPoint) -> Bool {
-        return state.horizontalScrollRegions.contains { $0.contains(point) }
+        return state.horizontalScrollRegions.contains { $0.covers(point) }
     }
 
     public func containsVerticalScrollRegion(at point: CGPoint) -> Bool {
-        return state.verticalScrollRegions.contains { $0.contains(point) }
+        return state.verticalScrollRegions.contains { $0.covers(point) }
     }
 
     public var selectedText: String? {
@@ -393,44 +336,32 @@ public final class RemoteWidgetRenderer: NSObject, Renderer, TaskRenderer, Surfa
         ask(WidgetRemoteAsk(call: .clearSelection)) { _ in }
     }
 
-    public var textSelectionColor: NSColor = NSColor.selectedTextBackgroundColor {
-        didSet {
-            guard let color = textSelectionColor.usingColorSpace(.sRGB) else {
-                return
-            }
-            let rgba = [Double(color.redComponent), Double(color.greenComponent), Double(color.blueComponent), Double(color.alphaComponent)]
-            updateSettings { $0.selectionColor = rgba }
-        }
-    }
-
-    public var prefersBottomResize: Bool {
-        get { settings.prefersBottomResize }
-        set { updateSettings { $0.prefersBottomResize = newValue } }
-    }
-
-    public var lastResizeDiff: WidgetRemoteResizeDiff? {
-        return state.resizeDiff
+    func setSelectionColor(_ rgba: [Double]) {
+        updateSettings { $0.selectionColor = rgba }
     }
 
     public func ask(_ request: WidgetRemoteAsk, timeout: TimeInterval = 5, completion: @escaping (WidgetRemoteAnswer) -> Void) {
-        guard !destroyed, let proxy = proxy else {
+        guard !destroyed else {
             return completion(WidgetRemoteAnswer(ok: false))
         }
         switch request.call {
         case .agentClick:
-            lastInput = CACurrentMediaTime()
-            lastPress = lastInput
-            press = Press(time: lastInput)
+            trust.receive(.down, now: ProcessInfo.processInfo.systemUptime)
         case .agentPress:
-            lastInput = CACurrentMediaTime()
-            lastPress = lastInput
+            trust.receiveKeys(now: ProcessInfo.processInfo.systemUptime)
         case .menuClick:
-            menuGrant = CACurrentMediaTime()
+            trust.grantMenu(now: ProcessInfo.processInfo.systemUptime)
         default:
             break
         }
         let once = OpenOnce()
+        let timeoutWork = DispatchWorkItem {
+            if once.claim() {
+                completion(WidgetRemoteAnswer(ok: false))
+            }
+        }
         proxy.ask(WidgetRenderXPCInterface.encode(request)) { data in
+            timeoutWork.cancel()
             let answer = WidgetRenderXPCInterface.decodeReply(WidgetRemoteAnswer.self, from: data) ?? WidgetRemoteAnswer(ok: false)
             DispatchQueue.main.async {
                 if once.claim() {
@@ -438,11 +369,7 @@ public final class RemoteWidgetRenderer: NSObject, Renderer, TaskRenderer, Surfa
                 }
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + timeout) {
-            if once.claim() {
-                completion(WidgetRemoteAnswer(ok: false))
-            }
-        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout, execute: timeoutWork)
     }
 
     public func agentState(completion: @escaping ([String: Any]?) -> Void) {
@@ -471,31 +398,26 @@ public final class RemoteWidgetRenderer: NSObject, Renderer, TaskRenderer, Surfa
         }
     }
 
-    private var heldSizes: [(index: Int, message: RendererInbound)] = []
-    private var heldHostAnswers: [RendererInbound] = []
+    private var held = WidgetHeldSizes<RendererInbound>()
+    private var trust = WidgetInputTrust()
     private var contentReady = false
     private var contentTimer: DispatchWorkItem?
     static let contentSettle: TimeInterval = 0.25
-    private var sizesReceived = 0
-    private var lastInput: CFTimeInterval = -.infinity
-    private var lastPress: CFTimeInterval = -.infinity
-    private var press: Press?
-    private var menuGrant: CFTimeInterval = -.infinity
     static let maxPlainMessageBytes = 1 << 20
 
-    struct Press {
-        var time: CFTimeInterval
-        var position = -1
-        var gestured = false
+    public var windowThreshold: Double { WidgetRenderXPCInterface.windowThreshold }
+    static let menuClaimTimeout: TimeInterval = 0.15
+
+    func revokeMenuGrant() { trust.revokeMenuGrant() }
+
+    public func menuClick(at point: CGPoint, pass: @escaping () -> Void) {
+        ask(WidgetRemoteAsk(call: .menuClick, x: Double(point.x), y: Double(point.y)), timeout: Self.menuClaimTimeout) { [weak self] answer in
+            guard !answer.ok else { return }
+            self?.revokeMenuGrant()
+            pass()
+        }
     }
 
-    static let activationOrder = ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "dblclick"]
-
-    func revokeMenuGrant() {
-        menuGrant = -.infinity
-    }
-    static let trustWindow: CFTimeInterval = 1
-    static let maxHeldSizes = 64
     private var heldRelease: DispatchWorkItem?
     static let sizeHoldLimit: TimeInterval = 0.1
 
@@ -503,16 +425,12 @@ public final class RemoteWidgetRenderer: NSObject, Renderer, TaskRenderer, Surfa
         guard !destroyed else {
             return
         }
-        guard let message = admit(message, now: CACurrentMediaTime()) else {
+        guard let message = admit(message, now: ProcessInfo.processInfo.systemUptime) else {
             onDiag?("render-service", "dropped an input event no press of the app's asked for")
             return
         }
         if message.type == "size" {
-            sizesReceived += 1
-            heldSizes.append((sizesReceived, message))
-            if heldSizes.count > RemoteWidgetRenderer.maxHeldSizes {
-                heldSizes.removeFirst(heldSizes.count - RemoteWidgetRenderer.maxHeldSizes)
-            }
+            held.hold(size: message)
             if heldRelease == nil {
                 let release = DispatchWorkItem { [weak self] in
                     self?.heldRelease = nil
@@ -523,8 +441,7 @@ public final class RemoteWidgetRenderer: NSObject, Renderer, TaskRenderer, Surfa
             }
             return
         }
-        if !heldSizes.isEmpty, message.isHostQueryAnswer {
-            heldHostAnswers.append(message)
+        if message.isHostQueryAnswer, held.hold(answer: message) {
             return
         }
         deliver(message)
@@ -538,10 +455,6 @@ public final class RemoteWidgetRenderer: NSObject, Renderer, TaskRenderer, Surfa
         }
     }
 
-    static func isHostQueryAnswer(_ json: String) -> Bool {
-        return RendererInbound(json: json)?.isHostQueryAnswer ?? false
-    }
-
     func trusts(_ json: String) -> Bool {
         return admitted(json) == json
     }
@@ -550,70 +463,30 @@ public final class RemoteWidgetRenderer: NSObject, Renderer, TaskRenderer, Surfa
         guard let message = RendererInbound(json: json) else {
             return nil
         }
-        return admit(message, now: CACurrentMediaTime())?.json
+        return admit(message, now: ProcessInfo.processInfo.systemUptime)?.json
     }
 
     func admit(_ message: RendererInbound, now: CFTimeInterval) -> RendererInbound? {
-        let pressed = press.map { now - $0.time <= RemoteWidgetRenderer.trustWindow } ?? false
-        if message.type == "gesture" {
-            guard pressed, var current = press, !current.gestured, current.position < 0 else {
-                return nil
-            }
-            current.gestured = true
-            press = current
+        switch trust.admit(type: message.type, eventType: message.eventType, trusted: message.trusted, now: now) {
+        case .deliver:
             return message
-        }
-        guard message.type == "event" else {
-            return message
-        }
-        if let type = message.eventType, let position = RemoteWidgetRenderer.activationOrder.firstIndex(of: type) {
-            let clickPosition = RemoteWidgetRenderer.activationOrder.firstIndex(of: "click") ?? 4
-            let followsClick = type != "dblclick" || press?.position == clickPosition
-            if pressed, message.trusted, followsClick, var current = press, position > current.position {
-                current.position = position
-                press = current
-                return message
-            }
-            if type == "pointerdown" {
-                return nil
-            }
-            return message.trusted ? message.untrusted : message
-        }
-        if message.eventType == "contextmenu" {
-            guard now - menuGrant <= RemoteWidgetRenderer.trustWindow else {
-                return nil
-            }
-            menuGrant = -.infinity
-            return message
-        }
-        guard message.trusted else {
-            return message
-        }
-        if now - lastPress <= RemoteWidgetRenderer.trustWindow {
-            return message
-        }
-        guard now - lastInput <= RemoteWidgetRenderer.trustWindow else {
+        case .deliverUntrusted:
+            return message.untrusted
+        case .drop:
             return nil
         }
-        return message.untrusted
     }
 
     private func releaseSizes(upTo index: Int = .max) {
-        let ready = heldSizes.filter { $0.index <= index }
-        heldSizes.removeAll { $0.index <= index }
-        if heldSizes.isEmpty {
+        let ready = held.releaseSizes(upTo: index)
+        if held.isEmpty {
             heldRelease?.cancel()
             heldRelease = nil
         }
-        for entry in ready where !destroyed {
-            deliver(entry.message)
+        for message in ready where !destroyed {
+            deliver(message)
         }
-        guard heldSizes.isEmpty, !heldHostAnswers.isEmpty else {
-            return
-        }
-        let answers = heldHostAnswers
-        heldHostAnswers.removeAll()
-        for answer in answers where !destroyed {
+        for answer in held.releaseAnswers() where !destroyed {
             deliver(answer)
         }
     }
@@ -624,31 +497,24 @@ public final class RemoteWidgetRenderer: NSObject, Renderer, TaskRenderer, Surfa
 
     fileprivate func receivedReset() {
         surfaces.removeAll()
+        clientFrames.resetSlots()
         surfaceResets += 1
     }
 
-    static func acceptable(_ surface: IOSurface) -> Bool {
-        return WidgetSurfaceAllocation.acceptable(surface)
-    }
-
     fileprivate func received(allocation: WidgetSurfaceAllocation, slot: Int) {
-        guard !destroyed, slot >= 0, slot < WidgetRenderXPCInterface.slots else { return }
+        guard !destroyed, clientFrames.registerSlot(slot, pixelWidth: allocation.width, pixelHeight: allocation.height, bytesPerRow: allocation.bytesPerRow, allocationBytes: allocation.bytes) else { return }
         surfaces[slot] = allocation
         surfacesReceived += 1
     }
 
     fileprivate func received(frame number: Int, slot: Int, width: Double, height: Double, top: Double, sizes: Int) {
-        guard !destroyed, let allocation = surfaces[slot], width.isFinite, height.isFinite, top.isFinite, width >= 1, height > 0, height <= WidgetRenderXPCInterface.maxHeight, top >= 0, top < height else {
+        guard !destroyed, let allocation = surfaces[slot],
+              let geometry = clientFrames.acceptFrame(number: number, slot: slot, width: width, height: height, top: top, sizes: sizes) else {
             return
         }
-        let surface = allocation.surface
-        let scale = min(4, max(1, CGFloat(allocation.width) / CGFloat(width)))
         shownAllocation = allocation
-        shownTop = CGFloat(top)
-        shownHeight = CGFloat(height)
-        shownSize = CGSize(width: min(CGFloat(width), CGFloat(allocation.width) / scale), height: min(CGFloat(height - top), CGFloat(allocation.height) / scale))
-        shownScale = scale
-        remoteView.show(surface, size: CGSize(width: CGFloat(allocation.width) / scale, height: CGFloat(allocation.height) / scale), top: CGFloat(top), scale: scale)
+        shownGeometry = geometry
+        host.show(allocation.surface, frame: CGRect(origin: CGPoint(x: 0, y: geometry.top), size: geometry.surfaceSize), scale: geometry.scale)
         framesShown += 1
         if sizes > 0, !contentReady, contentTimer == nil {
             let timer = DispatchWorkItem { [weak self] in
@@ -661,7 +527,7 @@ public final class RemoteWidgetRenderer: NSObject, Renderer, TaskRenderer, Surfa
         }
         releaseSizes(upTo: sizes)
         viewportChanged()
-        proxy?.shown(frame: number)
+        proxy.shown(frame: number)
         onFrame?(number)
     }
 
@@ -680,72 +546,44 @@ public final class RemoteWidgetRenderer: NSObject, Renderer, TaskRenderer, Surfa
         guard !destroyed else {
             return
         }
-        reportedSurfaces = WidgetRemoteSurface.bounded(decoded, within: remoteView.bounds.size)
+        reportedSurfaces = WidgetRemoteSurface.bounded(decoded, within: host.bounds.size)
         place(reportedSurfaces)
     }
 
     private func place(_ surfaces: [WidgetRemoteSurface]) {
-        let scale = remoteView.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        let wanted = Set(surfaces.map { $0.token })
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        for (token, layer) in placedSurfaces where !wanted.contains(token) {
-            layer.removeFromSuperlayer()
-            placedSurfaces[token] = nil
-            surfaceLayout?(token, .zero, scale, false)
+        let scale = backingScale, compositor = Platform.current.compositor
+        hostedSurfaces = compositor.batch(animated: false) {
+            presentation.placed.place(surfaces, visible: { hostVisible && host.windowVisible },
+                make: { token in
+                    guard let surface = surfaceLayer?(token) as? PlatformSurface else { return nil }
+                    compositor.attach(surface, to: host.surfaces)
+                    return surface
+                },
+                remove: compositor.detach,
+                position: { compositor.position($0, frame: $1, scale: scale) },
+                layout: { surfaceLayout?($0, $1, scale, $2) })
         }
-        var shown: [WidgetRemoteSurface] = []
-        for surface in surfaces {
-            var layer = placedSurfaces[surface.token]
-            if layer == nil, let made = surfaceLayer?(surface.token) {
-                made.zPosition = 0
-                remoteView.surfaces.addSublayer(made)
-                placedSurfaces[surface.token] = made
-                layer = made
-            }
-            guard let placed = layer else {
-                continue
-            }
-            if placed.frame != surface.rect {
-                placed.frame = surface.rect
-            }
-            placed.contentsScale = scale
-            surfaceLayout?(surface.token, surface.rect.size, scale, surface.active && hostVisible && remoteView.windowVisible)
-            shown.append(surface)
-        }
-        CATransaction.commit()
-        hostedSurfaces = shown
     }
 
-    public typealias MenuPresenter = (_ menu: WidgetRemoteMenu, _ anchor: CGRect, _ view: NSView, _ completion: @escaping (Int?) -> Void) -> Void
-    public static var presentMenu: MenuPresenter?
     private var menuOpen = false
 
     func received(menu: WidgetRemoteMenu, reply: @escaping (Int) -> Void) {
-        guard !destroyed, !menuOpen, remoteView.window != nil, CACurrentMediaTime() - lastPress <= RemoteWidgetRenderer.trustWindow, let menu = menu.bounded(within: remoteView.bounds.size) else {
+        guard !destroyed, !menuOpen, host.hostWindow != nil, trust.allowsMenu(now: ProcessInfo.processInfo.systemUptime),
+              let (menu, anchor) = menu.presentation(within: host.bounds.size, flipped: host.isFlipped) else {
             return reply(-1)
-        }
-        let anchor: CGRect
-        if remoteView.isFlipped {
-            anchor = CGRect(x: menu.x, y: menu.top, width: menu.width, height: menu.height)
-        } else {
-            anchor = CGRect(x: menu.x, y: Double(remoteView.bounds.height) - menu.top - menu.height, width: menu.width, height: menu.height)
         }
         menuOpen = true
         let finish: (Int?) -> Void = { [weak self] choice in
             self?.menuOpen = false
             reply(choice.flatMap { menu.accepts($0) ? $0 : nil } ?? -1)
         }
-        if let present = RemoteWidgetRenderer.presentMenu {
-            present(menu, anchor, remoteView, finish)
-        } else {
-            RemoteWidgetMenu.present(menu, anchor: anchor, view: remoteView, completion: finish)
-        }
+        guard let present = RemoteWidgetRenderer.presentMenu else { return finish(nil) }
+        present(menu, anchor, host, finish)
     }
 
     func overloaded(_ reason: String) {
         received(death: reason)
-        connection.invalidate()
+        channel.close()
     }
 
     fileprivate func received(death reason: String) {
@@ -753,6 +591,7 @@ public final class RemoteWidgetRenderer: NSObject, Renderer, TaskRenderer, Surfa
             return
         }
         deathReason = reason
+        channel.close()
         onDiag?("render-service", reason)
         onDied?(reason)
     }
@@ -840,86 +679,18 @@ struct RendererInbound {
     }
 }
 
-final class InboundRate {
-    static let maxMessagesPerSecond = 2000
-    static let maxBytesPerSecond = 32 << 20
-    private var windowStart: CFTimeInterval = 0
-    private var messages = 0
-    private var bytes = 0
-
-    func allows(_ size: Int, now: CFTimeInterval) -> Bool {
-        if now - windowStart >= 1 {
-            windowStart = now
-            messages = 0
-            bytes = 0
-        }
-        messages += 1
-        bytes += size
-        return messages <= InboundRate.maxMessagesPerSecond && bytes <= InboundRate.maxBytesPerSecond
-    }
-}
-
-final class MainBudget {
-    static let maxBlocks = 1024
-    static let maxBytes = 64 << 20
-    private let lock = NSLock()
-    private var blocks = 0
-    private var bytes = 0
-    private var tripped = false
-
-    func trip() {
-        lock.lock()
-        tripped = true
-        lock.unlock()
-    }
-
-    func take(_ size: Int) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !tripped else {
-            return false
-        }
-        guard blocks + 1 <= MainBudget.maxBlocks, bytes + size <= MainBudget.maxBytes else {
-            tripped = true
-            return false
-        }
-        blocks += 1
-        bytes += size
-        return true
-    }
-
-    func give(_ size: Int) {
-        lock.lock()
-        blocks -= 1
-        bytes -= size
-        lock.unlock()
-    }
-
-    var isTripped: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return tripped
-    }
-
-    var pending: (blocks: Int, bytes: Int) {
-        lock.lock()
-        defer { lock.unlock() }
-        return (blocks, bytes)
-    }
-}
-
-final class Receiver: NSObject, WidgetRenderClientXPC {
+final class Receiver: WidgetRenderClientXPC {
     weak var owner: RemoteWidgetRenderer?
-    weak var connection: NSXPCConnection?
+    weak var channel: IsolatedChannel?
 
     private var orphaned: Bool {
         guard owner == nil else {
             return false
         }
-        connection?.invalidate()
+        channel?.close()
         return true
     }
-    let budget = MainBudget()
+    let budget = WidgetMainBudget()
     private let lock = NSLock()
     private var reportedOverload = false
     private var pendingFrame: (number: Int, slot: Int, width: Double, height: Double, top: Double, sizes: Int, generation: Int)?
@@ -928,8 +699,7 @@ final class Receiver: NSObject, WidgetRenderClientXPC {
     private var pendingDiags = 0
     static let maxPendingDiags = 32
     static let maxDiagsPerSecond = 50
-    private var diagWindowStart: CFTimeInterval = 0
-    private var diagsInWindow = 0
+    private var diagRate = WidgetInboundRate(maxMessages: Receiver.maxDiagsPerSecond)
     static let smallBlock = 256
 
     private func onMain(_ size: Int = Receiver.smallBlock, after delay: TimeInterval = 0, _ body: @escaping (RemoteWidgetRenderer) -> Void) {
@@ -945,7 +715,7 @@ final class Receiver: NSObject, WidgetRenderClientXPC {
             }
             self?.budget.give(size)
             if let meter = owner?.mainMeter {
-                meter.record(MainTimeMeter.threadCPUTime() - started, now: CACurrentMediaTime())
+                meter.record(MainTimeMeter.threadCPUTime() - started, now: ProcessInfo.processInfo.systemUptime)
             }
         }
         if delay > 0 {
@@ -973,7 +743,7 @@ final class Receiver: NSObject, WidgetRenderClientXPC {
         lock.lock()
         let last = lastVisual
         lock.unlock()
-        let delay = max(0, last + 1 / Receiver.maxFrameRate - CACurrentMediaTime())
+        let delay = max(0, last + 1 / Receiver.maxFrameRate - ProcessInfo.processInfo.systemUptime)
         onMain(after: delay) { [weak self] owner in
             guard let self = self else {
                 return
@@ -986,7 +756,7 @@ final class Receiver: NSObject, WidgetRenderClientXPC {
             self.pendingSurfacesBySlot.removeAll()
             self.pendingFrame = nil
             self.visualScheduled = false
-            let now = CACurrentMediaTime()
+            let now = ProcessInfo.processInfo.systemUptime
             let interval = 1 / Receiver.maxFrameRate
             self.lastVisual = max(self.lastVisual + interval, now - interval)
             self.lock.unlock()
@@ -1025,13 +795,13 @@ final class Receiver: NSObject, WidgetRenderClientXPC {
         }
     }
 
-    private let rate = InboundRate()
+    private var rate = WidgetInboundRate()
     private let rateLock = NSLock()
     static let maxEventBytes = 64 << 10
 
     private func admitRate(_ size: Int) -> Bool {
         rateLock.lock()
-        let allowed = rate.allows(size, now: CACurrentMediaTime())
+        let allowed = rate.allows(size, now: ProcessInfo.processInfo.systemUptime)
         rateLock.unlock()
         if !allowed {
             budget.trip()
@@ -1040,16 +810,21 @@ final class Receiver: NSObject, WidgetRenderClientXPC {
         return allowed
     }
 
+    func receive(_ message: IsolatedChannel.Message) {
+        guard !WidgetRenderChannel.receive(message, for: self) else { return }
+        died("the widget render service sent an unreadable message")
+    }
+
     func preparedMessage(_ payload: Data, sourceBytes: Int) {
         let limits = LoomAssetValuePayload.Limits.widgetRenderMessage
         guard !orphaned, !budget.isTripped, (1...limits.inputBytes).contains(sourceBytes),
               payload.count <= limits.replyBytes, admitRate(max(sourceBytes, payload.count)),
-              max(sourceBytes, payload.count) * 4 <= MainBudget.maxBytes,
+              max(sourceBytes, payload.count) * 4 <= WidgetMainBudget.maxBytes,
               let value = try? LoomAssetValuePayload.decode(payload, limits: limits) else { return }
         var nodes = 0
         let minimumSourceBytes = Receiver.minimumSourceBytes(value, nodes: &nodes)
         let cost = max(sourceBytes, payload.count) * 4 + nodes * 64
-        guard sourceBytes >= minimumSourceBytes, cost <= MainBudget.maxBytes,
+        guard sourceBytes >= minimumSourceBytes, cost <= WidgetMainBudget.maxBytes,
               let object = value.foundationObject as? [String: Any] else { return }
         enqueue(RendererInbound(json: nil, object: object), size: sourceBytes, cost: cost)
     }
@@ -1077,7 +852,7 @@ final class Receiver: NSObject, WidgetRenderClientXPC {
             return
         }
         let cost = RendererInbound.cost(of: json)
-        guard cost <= MainBudget.maxBytes, let message = RendererInbound(json: json) else {
+        guard cost <= WidgetMainBudget.maxBytes, let message = RendererInbound(json: json) else {
             return
         }
         enqueue(message, size: size, cost: cost)
@@ -1111,34 +886,20 @@ final class Receiver: NSObject, WidgetRenderClientXPC {
         }
     }
 
-    private static func boundedDiagnostic(_ text: String, bytes: Int) -> String {
-        guard text.utf8.count > bytes else { return text }
-        var end = text.utf8.index(text.utf8.startIndex, offsetBy: bytes)
-        while end.samePosition(in: text.unicodeScalars) == nil {
-            text.utf8.formIndex(before: &end)
-        }
-        return String(text[..<end])
-    }
-
     func diag(_ kind: String, detail: String) {
         guard !orphaned else {
             return
         }
         lock.lock()
-        let now = CACurrentMediaTime()
-        if now - diagWindowStart >= 1 {
-            diagWindowStart = now
-            diagsInWindow = 0
-        }
-        diagsInWindow += 1
-        guard pendingDiags < Receiver.maxPendingDiags, diagsInWindow <= Receiver.maxDiagsPerSecond else {
+        let allowed = diagRate.allows(0, now: ProcessInfo.processInfo.systemUptime)
+        guard allowed, pendingDiags < Receiver.maxPendingDiags else {
             lock.unlock()
             return
         }
         pendingDiags += 1
         lock.unlock()
-        let kind = Receiver.boundedDiagnostic(kind, bytes: 128)
-        let detail = Receiver.boundedDiagnostic(detail, bytes: 4096)
+        let kind = WidgetRenderLimits.boundedText(kind, bytes: 128)
+        let detail = WidgetRenderLimits.boundedText(detail, bytes: 4096)
         onMain(Receiver.smallBlock + kind.utf8.count + detail.utf8.count) { [weak self] owner in
             self?.lock.lock()
             self?.pendingDiags -= 1
@@ -1158,7 +919,7 @@ final class Receiver: NSObject, WidgetRenderClientXPC {
         lock.unlock()
     }
 
-    func reset() {
+    private func enqueueVisual(_ body: () -> Void) {
         guard !orphaned else {
             return
         }
@@ -1167,9 +928,7 @@ final class Receiver: NSObject, WidgetRenderClientXPC {
             lock.unlock()
             return
         }
-        pendingReset = true
-        pendingSurfacesBySlot.removeAll()
-        pendingFrame = nil
+        body()
         let schedule = claimVisual()
         lock.unlock()
         if schedule {
@@ -1177,87 +936,40 @@ final class Receiver: NSObject, WidgetRenderClientXPC {
         }
     }
 
-    func surface(_ slot: Int, surface: IOSurface) {
-        guard slot >= 0, slot < WidgetRenderXPCInterface.slots, !orphaned else {
+    func reset() {
+        enqueueVisual {
+            pendingReset = true
+            pendingSurfacesBySlot.removeAll()
+            pendingFrame = nil
+        }
+    }
+
+    func surface(_ slot: Int, surface: PlatformFrameSurface) {
+        guard WidgetRenderLimits.accepts(slot: slot), !orphaned else {
             return
         }
-        guard let allocation = WidgetSurfaceAllocation(surface) else {
+        guard let allocation = WidgetSurfaceAllocation(surface, received: true) else {
             overload()
             return
         }
-        WidgetSurfaceColor.adopt(surface)
-        guard !orphaned else {
-            return
-        }
-        lock.lock()
-        guard owner != nil else {
-            lock.unlock()
-            return
-        }
-        let generation = (surfaceGeneration[slot] ?? 0) + 1
-        surfaceGeneration[slot] = generation
-        pendingSurfacesBySlot[slot] = (allocation, generation)
-        let schedule = claimVisual()
-        lock.unlock()
-        if schedule {
-            scheduleVisual()
+        enqueueVisual {
+            let generation = (surfaceGeneration[slot] ?? 0) + 1
+            surfaceGeneration[slot] = generation
+            pendingSurfacesBySlot[slot] = (allocation, generation)
         }
     }
 
     func frame(_ number: Int, slot: Int, width: Double, height: Double, top: Double, sizes: Int) {
-        guard !orphaned else {
-            return
-        }
-        lock.lock()
-        guard owner != nil else {
-            lock.unlock()
-            return
-        }
-        pendingFrame = (number, slot, width, height, top, sizes, surfaceGeneration[slot] ?? 0)
-        let schedule = claimVisual()
-        lock.unlock()
-        if schedule {
-            scheduleVisual()
+        enqueueVisual {
+            pendingFrame = (number, slot, width, height, top, sizes, surfaceGeneration[slot] ?? 0)
         }
     }
 
     private let decodeQueue = DispatchQueue(label: "widget.render.decode", qos: .userInitiated)
     private var pendingState: Data?
 
-    func state(_ data: Data) {
-        guard !orphaned, !budget.isTripped, admitRate(data.count) else {
-            return
-        }
-        guard data.count <= WidgetRenderXPCInterface.maxStateBytes else {
-            return
-        }
-        lock.lock()
-        let idle = pendingState == nil
-        pendingState = data
-        lock.unlock()
-        guard idle else {
-            return
-        }
-        decodeQueue.async { [weak self] in
-            guard let self = self else {
-                return
-            }
-            self.lock.lock()
-            let latest = self.pendingState
-            self.pendingState = nil
-            self.lock.unlock()
-            guard let latest = latest, let decoded = WidgetRenderXPCInterface.decodeReply(WidgetRenderState.self, from: latest)?.bounded else {
-                return
-            }
-            self.onMain { $0.received(state: decoded) }
-        }
-    }
-
-    func surfaces(_ data: Data) {
-        guard !orphaned, !budget.isTripped, admitRate(data.count) else {
-            return
-        }
-        guard data.count <= WidgetRenderXPCInterface.maxMessageBytes else {
+    private func enqueueLatest<T>(_ data: Data, maxBytes: Int, into slot: ReferenceWritableKeyPath<Receiver, Data?>, decode: @escaping (Data) -> T?, apply: @escaping (RemoteWidgetRenderer, T) -> Void) {
+        guard !orphaned, !budget.isTripped, admitRate(data.count), data.count <= maxBytes else {
             return
         }
         lock.lock()
@@ -1265,8 +977,8 @@ final class Receiver: NSObject, WidgetRenderClientXPC {
             lock.unlock()
             return
         }
-        let idle = pendingSurfaces == nil
-        pendingSurfaces = data
+        let idle = self[keyPath: slot] == nil
+        self[keyPath: slot] = data
         lock.unlock()
         guard idle else {
             return
@@ -1276,15 +988,26 @@ final class Receiver: NSObject, WidgetRenderClientXPC {
                 return
             }
             self.lock.lock()
-            let latest = self.pendingSurfaces
-            self.pendingSurfaces = nil
+            let latest = self[keyPath: slot]
+            self[keyPath: slot] = nil
             self.lock.unlock()
-            guard let latest = latest, let decoded = WidgetRenderXPCInterface.decodeReply([WidgetRemoteSurface].self, from: latest) else {
+            guard let latest = latest, let decoded = decode(latest) else {
                 return
             }
-            let bounded = Array(decoded.prefix(WidgetRenderXPCInterface.maxSurfaces))
-            self.onMain { $0.received(surfaces: bounded) }
+            self.onMain { apply($0, decoded) }
         }
+    }
+
+    func state(_ data: Data) {
+        enqueueLatest(data, maxBytes: WidgetRenderXPCInterface.maxStateBytes, into: \.pendingState, decode: {
+            WidgetRenderXPCInterface.decodeReply(WidgetRenderState.self, from: $0)?.bounded
+        }, apply: { $0.received(state: $1) })
+    }
+
+    func surfaces(_ data: Data) {
+        enqueueLatest(data, maxBytes: WidgetRenderXPCInterface.maxMessageBytes, into: \.pendingSurfaces, decode: {
+            WidgetRenderXPCInterface.decodeReply([WidgetRemoteSurface].self, from: $0).map { Array($0.prefix(WidgetRenderXPCInterface.maxSurfaces)) }
+        }, apply: { $0.received(surfaces: $1) })
     }
 
     func died(_ reason: String) {
@@ -1322,41 +1045,40 @@ final class Receiver: NSObject, WidgetRenderClientXPC {
     }
 }
 
-private final class RemoteWidgetMenu: NSObject {
-    private var chosen: Int?
+extension RemoteWidgetRenderer: SurfaceHostingRenderer, PlatformRemoteWidgetOwner {}
 
-    static func present(_ remote: WidgetRemoteMenu, anchor: CGRect, view: NSView, completion: @escaping (Int?) -> Void) {
-        let target = RemoteWidgetMenu()
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        var selected: NSMenuItem?
-        for (index, item) in remote.items.enumerated() {
-            switch item.kind {
-            case .separator:
-                menu.addItem(.separator())
-            case .header:
-                let header = NSMenuItem(title: item.title, action: nil, keyEquivalent: "")
-                header.isEnabled = false
-                menu.addItem(header)
-            case .option:
-                let entry = NSMenuItem(title: item.title, action: #selector(RemoteWidgetMenu.choose(_:)), keyEquivalent: "")
-                entry.target = target
-                entry.tag = index
-                entry.isEnabled = item.enabled
-                entry.state = item.selected ? .on : .off
-                menu.addItem(entry)
-                if item.selected {
-                    selected = entry
-                }
-            }
+extension RemoteWidgetRenderer {
+    public var view: WidgetSandbox.PlatformView { host as! WidgetSandbox.PlatformView }
+
+    public typealias MenuPresenter = (_ menu: WidgetRemoteMenu, _ anchor: CGRect, _ view: PlatformHost, _ completion: @escaping (Int?) -> Void) -> Void
+    public static var presentMenu: MenuPresenter?
+
+    public var selectionColor: PlatformColor {
+        get { presentation.selectionColor }
+        set {
+            presentation.selectionColor = newValue
+            if let color = newValue.convertedToSRGB() { setSelectionColor(color.components.map(Double.init)) }
         }
-        menu.minimumWidth = anchor.width
-        let location = view.isFlipped ? CGPoint(x: anchor.minX, y: anchor.minY) : CGPoint(x: anchor.minX, y: anchor.maxY)
-        menu.popUp(positioning: selected, at: location, in: view)
-        completion(target.chosen)
     }
 
-    @objc private func choose(_ sender: NSMenuItem) {
-        chosen = sender.tag
+    public func snapshot(completion: @escaping (WidgetSandbox.PlatformImage?) -> Void) {
+        #if canImport(AppKit) && !LOOM_PORTABLE
+        completion(snapshot()?.nsImage)
+        #elseif canImport(AppKit)
+        completion(nil)
+        #else
+        completion(snapshot { data, layout in
+            var pixels = Data(capacity: layout.width * 4 * layout.rows)
+            for row in 0 ..< layout.rows { pixels.append(data.dropFirst(row * layout.bytesPerRow).prefix(layout.width * 4)) }
+            return WidgetSandbox.PlatformImage(width: layout.width, height: layout.rows, pixels: pixels)
+        })
+        #endif
+    }
+
+    public func snapshot() -> PlatformServices.PlatformImage? {
+        snapshot { data, layout in
+            PlatformServices.PlatformImage(data: data, layout: PlatformPixelLayout(width: layout.width, height: layout.rows, bytesPerRow: layout.bytesPerRow, format: .bgra8),
+                                           scale: CGFloat(layout.width) / layout.size.width)
+        }
     }
 }

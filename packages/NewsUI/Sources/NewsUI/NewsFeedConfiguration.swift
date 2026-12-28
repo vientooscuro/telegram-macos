@@ -2,28 +2,19 @@ import SwiftSignalKit
 import TelegramContext
 import TelegramCore
 
-public let newsFeedAppConfigurationKey = "news_feed"
+let newsFeedAppConfigurationKey = "news_feed"
 
-public enum NewsFeedAccess: Equatable {
+public enum NewsFeedAccess: String {
     case enabled
     case premium
     case disabled
 }
 
-public func newsFeedAccess(appConfiguration: AppConfiguration) -> NewsFeedAccess? {
+func newsFeedAccess(appConfiguration: AppConfiguration) -> NewsFeedAccess? {
     guard let data = appConfiguration.data, let value = data[newsFeedAppConfigurationKey] as? String else {
         return nil
     }
-    switch value {
-    case "enabled":
-        return .enabled
-    case "premium":
-        return .premium
-    case "disabled":
-        return .disabled
-    default:
-        return nil
-    }
+    return NewsFeedAccess(rawValue: value)
 }
 
 public enum NewsFeedAvailability: Equatable {
@@ -46,28 +37,16 @@ public func newsFeedAvailability(appConfiguration: AppConfiguration, isPremium: 
     }
 }
 
-public func isNewsFeedEnabled(appConfiguration: AppConfiguration, isPremium: Bool, apiIsAvailable: Bool = newsFeedApiIsAvailable) -> Bool {
+func isNewsFeedEnabled(appConfiguration: AppConfiguration, isPremium: Bool, apiIsAvailable: Bool = newsFeedApiIsAvailable) -> Bool {
     return newsFeedAvailability(appConfiguration: appConfiguration, isPremium: isPremium, apiIsAvailable: apiIsAvailable) == .available
 }
 
-public func isNewsFeedEnabled(context: any AccountContextProtocol) -> Bool {
-    return isNewsFeedEnabled(appConfiguration: context.appConfiguration, isPremium: context.isPremium)
-}
-
-public func newsFeedEnabled(context: any AccountContextProtocol) -> Signal<Bool, NoError> {
-    let isPremium = context.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.Peer(id: context.peerId))
-    |> map { peer -> Bool in
-        return peer?.isPremium ?? false
-    }
+func newsFeedEnabled(engine: TelegramEngine, peerId: EnginePeer.Id) -> Signal<Bool, NoError> {
+    let premium = engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId))
+    |> map { $0?.isPremium ?? false }
     |> distinctUntilChanged
-    let live = combineLatest(context.engine.data.subscribe(TelegramEngine.EngineData.Item.Configuration.App()), isPremium)
-    |> map { appConfiguration, isPremium -> Bool in
-        return isNewsFeedEnabled(appConfiguration: appConfiguration, isPremium: isPremium)
-    }
-    let current: Signal<Bool, NoError> = deferred {
-        return .single(isNewsFeedEnabled(context: context))
-    }
-    return (current |> then(live))
+    return combineLatest(engine.data.subscribe(TelegramEngine.EngineData.Item.Configuration.App()), premium)
+    |> map { config, isPremium in isNewsFeedEnabled(appConfiguration: config, isPremium: isPremium) }
     |> distinctUntilChanged
 }
 
@@ -150,4 +129,17 @@ final class NewsFeedAccessCoordinator {
             effects.startFeeds()
         }
     }
+}
+
+public func isNewsFeedEnabled(context: any AccountContextProtocol) -> Bool {
+    return isNewsFeedEnabled(appConfiguration: context.appConfiguration, isPremium: context.isPremium)
+}
+
+public func newsFeedEnabled(context: any AccountContextProtocol) -> Signal<Bool, NoError> {
+    let live = newsFeedEnabled(engine: context.engine, peerId: context.peerId)
+    let current: Signal<Bool, NoError> = deferred {
+        return .single(isNewsFeedEnabled(context: context))
+    }
+    return (current |> then(live))
+    |> distinctUntilChanged
 }

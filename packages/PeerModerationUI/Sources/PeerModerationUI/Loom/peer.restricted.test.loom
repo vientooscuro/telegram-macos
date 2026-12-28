@@ -1,0 +1,332 @@
+test "media expansion, dependency toggles, disabled voice toast and normalize match base fixtures" {
+    expect(element("right_4").text == "Send Media 9/10")
+    expect(!element("right_128").exists)
+
+    tap("right_4")
+    expect(element("right_128").exists)
+
+    tap("right_128")
+    expect(state("editedFlags") == 8388736)
+    expect(element("right_4").text == "Send Media 8/10")
+
+    tap("right_8388608")
+    expectCall("ui.toast", count: 1)
+
+    handle("toggleRight", args: [4, false])
+    expect(state("editedFlags") == 167248272)
+
+    handle("primary")
+    expectCall("ui.done", args: [["flags": 167248376, "until": 2147483647]])
+}
+
+test "Tab goes from one right to the next and never stops on the switch of the same row" {
+    focus("right_32768")
+    key("tab")
+    key("space")
+    expect(allowed(32768))
+    expect(!allowed(131072))
+}
+
+test "exception normalizes banReadMessages and gif flags with defaults and checks duration boundaries" {
+    scenario("exception")
+    set(durationChoices: false)
+    expect(element("right_262144").exists)
+    expect(contains(element("timeout").text, "1 hour"))
+    expect(element("delete").exists)
+
+    handle("durationPicked", args: [86400])
+    expect(contains(element("timeout").text, "1 day"))
+    handle("durationPicked", args: [604800])
+    expect(contains(element("timeout").text, "1 week"))
+    handle("durationPicked", args: [2592000])
+    expect(contains(element("timeout").text, "1 month"))
+    handle("durationPicked", args: [2147483647])
+    expect(contains(element("timeout").text, "Forever"))
+
+    handle("primary")
+    expectCall("ui.done", args: [["flags": 131192, "until": 2147483647]])
+}
+
+test "stray stickers flag clears when gifs is not banned" {
+    scenario("stickers")
+    tap("right_32768")
+    tap("right_32768")
+    handle("primary")
+    expectCall("ui.done", args: [["flags": 525312, "until": 2147483647]])
+}
+
+test "links go off alone and text takes the links with it" {
+    set(chat: ["defaults": 0, "isForum": false, "isGroup": true, "isChannel": true])
+    handle("toggleRight", args: [128, false])
+    expect(allowed(33554432) && !allowed(128))
+    handle("toggleRight", args: [128, true])
+    handle("toggleRight", args: [33554432, false])
+    expect(!allowed(33554432) && !allowed(128))
+    expect(element("right_4").text == "Send Media 9/10")
+}
+
+test "allowing the kinds of media one by one leaves no exception" {
+    set(chat: ["defaults": 0, "isForum": false, "isGroup": true, "isChannel": true])
+    handle("toggleRight", args: [4, false])
+    handle("toggleRight", args: [524288, true])
+    handle("toggleRight", args: [1048576, true])
+    handle("toggleRight", args: [2097152, true])
+    handle("toggleRight", args: [4194304, true])
+    handle("toggleRight", args: [8388608, true])
+    handle("toggleRight", args: [16777216, true])
+    handle("toggleRight", args: [134217728, true])
+    handle("toggleRight", args: [16, true])
+    handle("toggleRight", args: [256, true])
+    expect(element("right_4").text == "Send Media 9/10")
+    handle("toggleRight", args: [128, true])
+    expect(element("right_4").text == "Send Media 10/10")
+    handle("primary")
+    expectCall("ui.done", args: [], count: 1)
+}
+
+test "delete exception returns zero flags and zero until" {
+    scenario("exception")
+    tap("delete")
+    expectCall("ui.done", args: [["flags": 0, "until": 0]])
+}
+
+test "submit unedited fixtures 1" {
+    expect(submitsUnedited("", true, nil) == true)
+    expect(submitsUnedited("creator", true, nil) == false)
+    expect(submitsUnedited("creator", true, nil) == false)
+    expect(submitsUnedited("member", true, nil) == true)
+    expect(submitsUnedited("member", true, nil) == true)
+    expect(submitsUnedited("member", true, 4) == false)
+    expect(submitsUnedited("", true, nil) == true)
+    expect(submitsUnedited("creator", true, nil) == false)
+    expect(submitsUnedited("creator", true, nil) == false)
+    expect(submitsUnedited("member", true, nil) == true)
+    expect(submitsUnedited("member", true, nil) == true)
+    expect(submitsUnedited("member", true, 4) == false)
+    expect(submitsUnedited("", false, nil) == false)
+    expect(submitsUnedited("creator", false, nil) == false)
+    expect(submitsUnedited("creator", false, nil) == false)
+    expect(submitsUnedited("member", false, nil) == true)
+    expect(submitsUnedited("member", false, nil) == true)
+    expect(submitsUnedited("member", false, 4) == false)
+}
+
+test "the member's presence is worded in the document" {
+    expect(memberStatus(["kind": "user", "presence": ["status": "lastWeek"]]) == "last seen within a week")
+    expect(memberStatus(["kind": "bot", "presence": ["status": "none"]]) == "bot")
+    expect(memberStatus(["kind": "user", "presence": nil]) == "last seen recently")
+    expect(memberStatus(["kind": "user", "presence": ["status": "none"]]) == "last seen a long time ago")
+    expect(memberStatus(["kind": "user", "presence": ["status": "present", "timestamp": 4102444800]]) == "online")
+    expect(!memberOnline(["kind": "user", "presence": ["status": "lastWeek"]]))
+}
+
+test "the attribution names the admin who added the exception" {
+    scenario("exception")
+    expect(attribution().author == "Admin")
+    set(author: ["id": "5", "kind": "user", "title": "", "deleted": true])
+    expect(attribution().author == "Deleted Account")
+    set(bannedAt: nil)
+    expect(attribution() == nil)
+    expect(!element("delete").exists)
+}
+
+test "a chat without default rights stays unavailable" {
+    scenario("unavailable")
+    expect(!available())
+    handle("primary")
+    expectCall("ui.done", args: [], count: 1)
+}
+
+test "duration choices support a custom expiry and a return to forever" {
+    set(durationChoices: true)
+    tap("duration_604800")
+    expect(until() == 1800604800)
+    tap("duration_custom")
+    expectCall("ui.pickDate", count: 1)
+    handle("customUntil", args: [1799999999])
+    expect(until() == 1800604800)
+    handle("customUntil", args: [1800007200])
+    expect(until() == 1800007200)
+    tap("duration_2147483647")
+    expect(until() == forever)
+}
+
+test "a custom date near a day reopens at the chosen time" {
+    set(durationChoices: true)
+    tap("duration_86400")
+    handle("customUntil", args: [1800108000])
+    expect(element("duration_custom").text == attributionDate(1800108000))
+    tap("duration_custom")
+    expectCall("ui.pickDate", args: ["customUntil", 1800108000, "Duration", "Apply"], count: 1)
+}
+
+test "an exact week picked by date stays custom until a preset is chosen" {
+    set(durationChoices: true)
+    handle("customUntil", args: [1800604800])
+    expect(element("duration_custom").text == attributionDate(1800604800))
+    tap("duration_86400")
+    set(now: 1800003600)
+    expect(selectedInterval() == 86400 && until() == 1800086400)
+}
+
+test "the restriction editor presents exactly one duration control" {
+    expect(element("timeout").exists != state("durationChoices"))
+    expect(element("duration_custom").exists == state("durationChoices"))
+}
+
+test "the media switch follows a saved ban on all media and one tap allows it" {
+    set(chat: ["defaults": 0, "isForum": false, "isGroup": true, "isChannel": true], banFlags: 167248376, banUntil: 2147483647)
+    expect(!allowed(4))
+    expect(element("right_4").text == "Send Media 0/10")
+
+    tap("toggle_right_4")
+    expect(allowed(4))
+    expect(element("right_4").text == "Send Media 10/10")
+
+    tap("toggle_right_4")
+    expect(!allowed(4))
+    expect(element("right_4").text == "Send Media 0/10")
+
+    tap("toggle_right_4")
+    handle("primary")
+    expectCall("ui.done", args: [["flags": 0, "until": 2147483647]])
+}
+
+test "the media switch turns off with one media type and on with the last one" {
+    set(chat: ["defaults": 0, "isForum": false, "isGroup": true, "isChannel": true], banFlags: 0, banUntil: 2147483647)
+    expect(allowed(4))
+    tap("right_4")
+    tap("right_524288")
+    expect(!allowed(4))
+    expect(element("right_4").text == "Send Media 9/10")
+    tap("right_524288")
+    expect(allowed(4))
+    expect(element("right_4").text == "Send Media 10/10")
+
+    set(banFlags: 524292, editedFlags: nil)
+    expect(!allowed(4))
+    tap("right_524288")
+    expect(state("editedFlags") == 4)
+    expect(allowed(4))
+    expect(element("right_4").text == "Send Media 10/10")
+}
+
+test "media banned for the whole group stays locked and does not hold the switch" {
+    expect(allowed(4))
+    expect(element("right_4").text == "Send Media 9/10")
+    tap("toggle_right_4")
+    expect(!allowed(4))
+    expect(element("right_4").text == "Send Media 0/10")
+    tap("toggle_right_4")
+    expect(allowed(4))
+    expect(element("right_4").text == "Send Media 9/10")
+
+    set(chat: ["defaults": 8388612, "isForum": false, "isGroup": true, "isChannel": true], editedFlags: nil)
+    expect(allowed(4))
+    tap("toggle_right_4")
+    expect(!allowed(4))
+
+    set(chat: ["defaults": 167248376, "isForum": false, "isGroup": true, "isChannel": true], editedFlags: nil)
+    expect(!allowed(4))
+    expect(element("right_4").text == "Send Media 0/10")
+    tap("right_4")
+    expectCall("ui.toast", count: 1)
+    expect(state("editedFlags") == nil)
+}
+
+test "a restriction opened again shows the length that was chosen" {
+    scenario("exception")
+    set(durationChoices: false, banUntil: 1800086390)
+    expect(contains(element("timeout").text, "1 day"))
+    set(banUntil: 1800604790)
+    expect(contains(element("timeout").text, "1 week"))
+    set(banUntil: 1802591990)
+    expect(contains(element("timeout").text, "1 month"))
+    set(banUntil: 1800864000)
+    expect(contains(element("timeout").text, "10 days"))
+}
+
+test "the choice of a running restriction is on, an own date is on its own row" {
+    scenario("exception")
+    set(durationChoices: true, banUntil: 1800604790)
+    expect(selectedInterval() == 604800)
+    set(banUntil: 1800086390)
+    expect(selectedInterval() == 86400)
+    set(banUntil: 1800864000)
+    expect(selectedInterval() == 864000)
+    set(banUntil: 2147483647)
+    expect(selectedInterval() == forever)
+}
+
+test "a restriction that has run out says forever and is not applied again by itself" {
+    scenario("exception")
+    set(durationChoices: false, participant: "", banFlags: 120, banUntil: 1799999700)
+    expect(contains(element("timeout").text, "Forever"))
+    handle("primary")
+    expectCall("ui.done", args: [], count: 1)
+}
+
+test "a right changed after the end is sent with the length on the screen" {
+    scenario("exception")
+    set(durationChoices: false, banUntil: 1799999700)
+    handle("toggleRight", args: [32768, false])
+    handle("primary")
+    expect(until() == forever)
+    expectCall("ui.done", args: [["flags": unionFlags(completeRights(flags()), 131072), "until": 2147483647]], count: 1)
+}
+
+test "an end within half a minute counts as run out" {
+    scenario("exception")
+    set(banUntil: 1800000029)
+    expect(until() == forever)
+    set(banUntil: 1800000030)
+    expect(until() == 1800000030)
+    handle("customUntil", args: [1800000010])
+    expect(until() == 1800000030)
+}
+
+test "choosing forever for a restriction that has run out is sent" {
+    scenario("exception")
+    set(banFlags: 120, banUntil: 1799999700)
+    handle("durationPicked", args: [2147483647])
+    handle("primary")
+    expectCall("ui.done", args: [["flags": unionFlags(completeRights(flags()), 131072), "until": 2147483647]], count: 1)
+}
+
+test "bot presence exclusion and grouped sub-rights work" {
+    expect(memberStatus(["kind": "bot", "presence": ["status": "present", "timestamp": 4102444800]]) == "bot" && !memberOnline(["kind": "bot", "presence": ["status": "present", "timestamp": 4102444800]]))
+    set(durationChoices: true)
+    tap("right_4")
+    tap("right_8388608")
+    expectCall("ui.toast", count: 1)
+    tap("right_128")
+    expect(element("right_4").text == "Send Media 8/10")
+}
+
+test "a changed restriction counts as unsaved until it is applied" {
+    scenario("exception")
+    expect(!hasDraft())
+    handle("toggleRight", args: [32768, false])
+    expect(hasDraft())
+    expectCall("ui.unsaved", args: [true])
+    handle("toggleRight", args: [32768, true])
+    expect(editedFlags != nil && !hasDraft())
+    handle("durationPicked", args: [86400])
+    expect(hasDraft())
+    handle("customUntil", args: [1800003600])
+    expect(!hasDraft())
+    handle("durationPicked", args: [2147483647])
+    expect(hasDraft())
+    handle("primary")
+    expect(!hasDraft())
+}
+
+test "a member without an exception starts without anything unsaved" {
+    expect(!hasDraft())
+    handle("durationPicked", args: [2147483647])
+    expect(!hasDraft())
+    handle("toggleRight", args: [4, false])
+    expect(hasDraft())
+    handle("toggleRight", args: [4, true])
+    expect(!hasDraft())
+}

@@ -1,124 +1,7 @@
 import Postbox
 import SwiftSignalKit
 import TelegramCore
-import Postbox
-import Cocoa
-
-
-public extension ChatListFilter {
-   
-
-    var isFullfilled: Bool {
-        switch self {
-        case .allChats:
-            return true
-        case let .filter(_, _, _, data):
-            return data.categories == .all && data.includePeers.peers.isEmpty && data.excludePeers.isEmpty && !data.excludeMuted && !data.excludeRead && data.excludeArchived
-        }
-    }
-    var isEmpty: Bool {
-        switch self {
-        case .allChats:
-            return false
-        case let .filter(_, _, _, data):
-            return data.categories.isEmpty && data.includePeers.peers.isEmpty && data.excludePeers.isEmpty && !data.excludeMuted && !data.excludeRead
-        }
-    }
-   
-    
-    static func new(excludeIds: [Int32]) -> ChatListFilter {
-        var id:Int32! = nil
-        while id == nil {
-            let tempId = abs(Int32(bitPattern: arc4random())) % 255
-            if tempId != 0 && tempId != 1 && !excludeIds.contains(tempId) {
-                id = tempId
-            }
-        }
-        return .filter(id: id, title: .init(text: "", entities: [], enableAnimations: false), emoticon: nil, data: ChatListFilterData(isShared: false, hasSharedLinks: false, categories: [], excludeMuted: false, excludeRead: false, excludeArchived: false, includePeers: ChatListFilterIncludePeers(), excludePeers: [], color: nil))
-    }
-}
-
-
-
-
-public struct ChatListFoldersSettings: Codable {
-    
-    public let sidebar: Bool
-    public let interacted: Bool
-    public static var defaultValue: ChatListFoldersSettings {
-        return ChatListFoldersSettings(sidebar: false, interacted: false)
-    }
-    
-    public init(sidebar: Bool, interacted: Bool) {
-        self.sidebar = sidebar
-        self.interacted = interacted
-    }
-    
-    
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: StringCodingKey.self)
-
-        self.sidebar = try container.decode(Int32.self, forKey: "t") == 1
-        self.interacted = try container.decodeIfPresent(Int32.self, forKey: "i") == 1
-    }
-    
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: StringCodingKey.self)
-
-        try container.encode(Int32(self.sidebar ? 1 : 0), forKey: "t")
-        try container.encode(Int32(self.interacted ? 1 : 0), forKey: "i")
-    }
-    
-    public func withUpdatedSidebar(_ sidebar: Bool) -> ChatListFoldersSettings {
-        return ChatListFoldersSettings(sidebar: sidebar, interacted: self.interacted)
-    }
-    public func withUpdatedSidebarInteracted(_ interacted: Bool) -> ChatListFoldersSettings {
-        return ChatListFoldersSettings(sidebar: self.sidebar, interacted: interacted)
-    }
-}
-
-
-
-public func chatListFolderSettings(_ postbox: Postbox) -> Signal<ChatListFoldersSettings, NoError> {
-    return postbox.preferencesView(keys:  [ApplicationSpecificPreferencesKeys.chatListSettings]) |> map { view in
-        return view.values[ApplicationSpecificPreferencesKeys.chatListSettings]?.get(ChatListFoldersSettings.self) ?? ChatListFoldersSettings.defaultValue
-    }
-}
-
-public func updateChatListFolderSettings(_ postbox: Postbox, _ f: @escaping(ChatListFoldersSettings) -> ChatListFoldersSettings) -> Signal<Never, NoError> {
-    return postbox.transaction { transaction in
-        transaction.updatePreferencesEntry(key: ApplicationSpecificPreferencesKeys.chatListSettings, { entry in
-            let current = entry?.get(ChatListFoldersSettings.self) ?? ChatListFoldersSettings.defaultValue
-            let updated = f(current)
-            return PreferencesEntry(updated)
-        })
-    } |> ignoreValues
-}
-
-
-
-public struct ChatListFolders : Equatable {
-    public let list: [ChatListFilter]
-    public let sidebar: Bool
-    public let showTags: Bool
-    public init(list: [ChatListFilter], sidebar: Bool, showTags: Bool) {
-        self.list = list
-        self.sidebar = sidebar
-        self.showTags = showTags
-    }
-    
-    public var isEmpty: Bool {
-        return list.isEmpty || (list.count == 1 && list[0] == .allChats)
-    }
-}
-
-public func chatListFilterPreferences(engine: TelegramEngine) -> Signal<ChatListFolders, NoError> {
-    let showTags = engine.data.subscribe(TelegramEngine.EngineData.Item.ChatList.FiltersDisplayTags())
-
-    return combineLatest(engine.peers.updatedChatListFilters(), chatListFolderSettings(engine.account.postbox), showTags) |> map {
-        return ChatListFolders(list: $0, sidebar: $1.sidebar, showTags: $2)
-    }
-}
+import Foundation
 
 public struct ChatListFilterBadge : Equatable {
     public let filter: ChatListFilter
@@ -277,7 +160,7 @@ public func excludedUnreadCounts(account: Account, peerIds: Set<PeerId>) -> Sign
                 }
                 let contactPeerId = (peer as? TelegramSecretChat)?.regularPeerId ?? peerId
                 let tags = excludedSummaryTags(peer, isContact: transaction.isPeerContact(peerId: contactPeerId))
-                let isRemoved = resolvedIsRemovedFromTotalUnreadCount(globalSettings: globalSettings, peer: peer, peerSettings: transaction.getPeerNotificationSettings(id: peerId))
+                let isRemoved = PeerMuteRules.isMuted(transaction.getPeerNotificationSettings(id: peerId), peer: peer, global: globalSettings, serverNow: PeerMuteRules.serverNow())
                 return ExcludedUnreadCount(count: count, isRemovedFromTotal: isRemoved, tags: tags)
             }
         }
@@ -310,7 +193,7 @@ public func excludedUnreadValue(_ counts: [ExcludedUnreadCount], inAppSettings: 
     return value
 }
 
-public func excludingPeers(_ filter: ChatListFilter, _ peerIds: Set<PeerId>) -> ChatListFilter {
+func excludingPeers(_ filter: ChatListFilter, _ peerIds: Set<PeerId>) -> ChatListFilter {
     guard !peerIds.isEmpty, case let .filter(id, title, emoticon, data) = filter else {
         return filter
     }

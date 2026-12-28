@@ -1,0 +1,46 @@
+test "nextLastError fixtures 1" {
+    expect(nextLastError(nil, nil) == nil)
+    expect(nextLastError("invalidCode", nil) == "invalidCode")
+    expect(nextLastError("expired", nil) == "expired")
+    expect(nextLastError("limitExceeded", nil) == "limitExceeded")
+    expect(nextLastError("generic", nil) == "generic")
+    expect(nextLastError(nil, "invalidCode") == "invalidCode")
+    expect(nextLastError(nil, "expired") == "expired")
+    expect(nextLastError(nil, "limitExceeded") == "limitExceeded")
+    expect(nextLastError(nil, "generic") == "generic")
+    expect(nextLastError("expired", "invalidCode") == "expired")
+    expect(nextLastError("invalidCode", "invalidCode") == "invalidCode")
+    expect(nextLastError("", "invalidCode") == "")
+    expect(nextLastError(nil, "") == "")
+    expect(nextLastError("خطأ", "invalidCode") == "خطأ")
+    expect(nextLastError("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", nil) == "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
+}
+
+test "a refused recovery code is cleared so that the next one can be typed" {
+    set(data: ["ready": true, "locked": true, "error": nil, "errorRevision": 0, "pattern": "a***@example.com"])
+    handle("change", args: ["data"])
+    expectCall("auth.clearSecret", count: 0)
+    set(data: ["ready": true, "locked": false, "error": "invalidCode", "errorRevision": 1, "pattern": "a***@example.com"])
+    handle("change", args: ["data"])
+    expectCall("auth.clearSecret", args: ["email"], count: 1)
+    expectCall("ui.focus", args: ["code"])
+}
+
+test "error retains last error while fading and shakes on each revision" {
+    set(data: ["ready": true, "locked": false, "error": "invalidCode", "errorRevision": 1, "pattern": "a***@example.com"])
+    handle("change", args: ["data"])
+    expect(state("lastError") == "invalidCode")
+    expect(element("error").text == "Invalid code. Please try again.")
+    expectCall("ui.shake", args: ["code"])
+
+    set(data: ["ready": true, "locked": false, "error": nil, "errorRevision": 1, "pattern": "a***@example.com"])
+    handle("change", args: ["data"])
+    expect(state("lastError") == "invalidCode")
+    expect(element("error").text == "Invalid code. Please try again.")
+
+    set(data: ["ready": true, "locked": false, "error": "expired", "errorRevision": 2, "pattern": "a***@example.com"])
+    handle("change", args: ["data"])
+    expect(state("lastError") == "expired")
+    expect(element("error").text == "Code expired, please start over.")
+    expectCall("ui.shake", count: 2)
+}

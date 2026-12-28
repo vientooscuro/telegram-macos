@@ -127,7 +127,9 @@ Cargo still validates its own incremental dependencies on each invocation.
 Compilation caching stays disabled unless `TELEGRAM_COMPILATION_CACHE=YES` is
 set. `NO` or an unset variable explicitly passes
 `COMPILATION_CACHE_ENABLE_CACHING=NO`. The opt-in passes
-`COMPILATION_CACHE_CAS_PATH` and enables diagnostic remarks. Use a supported
+`COMPILATION_CACHE_CAS_PATH`, enables diagnostic remarks and turns explicitly
+built Swift modules back on (Release builds turn them off, see
+[BUILD_SPEED.md](BUILD_SPEED.md)), because caching needs them. Use a supported
 runner Xcode first; Apple introduced this feature as an opt-in in
 [Xcode 26](https://developer.apple.com/documentation/xcode-release-notes/xcode-26-release-notes).
 The public [build settings reference](https://developer.apple.com/documentation/xcode/build-settings-reference)

@@ -1,3 +1,4 @@
+import DocumentMessages
 import Foundation
 
 public struct DocumentRelayArchiveMessage: Equatable {
@@ -178,8 +179,8 @@ public enum DocumentRelayArchiveWire {
         let keyset = data.starts(with: metadataKeysetMagic) || data.starts(with: keysetMagic) || data.starts(with: revisionKeysetMagic) || data.starts(with: provenanceKeysetMagic) || data.starts(with: unsupportedKeysetMagic)
         let containsMedia = hasRevisions || keyset || data.starts(with: mediaMagic)
         guard data.count <= maximumReplyBytes, containsMedia || data.starts(with: legacyMagic) else { return nil }
-        return try? data.withUnsafeBytes { bytes in
-            var reader = DocumentWireReader(data: data, bytes: bytes)
+        do {
+            var reader = DocumentWireReader(data: data)
             let nextOffset = try reader.integer()
             let hasMore = try reader.integer()
             let count = try reader.integer()
@@ -220,7 +221,7 @@ public enum DocumentRelayArchiveWire {
             }
             guard reader.offset == data.count else { throw DocumentWireError.invalid }
             return DocumentRelayArchivePage(messages: messages, hasMore: hasMore == 1, nextOffset: nextOffset, paginationVersion: keyset ? 1 : nil, nextCursor: cursor, scannedCount: scannedCount)
-        }
+        } catch { return nil }
     }
 
     private static func encodeMetadata(_ metadata: DocumentRelayArchiveMetadata?, into writer: inout DocumentWireWriter) {

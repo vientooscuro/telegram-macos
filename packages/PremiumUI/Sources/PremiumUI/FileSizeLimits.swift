@@ -1,23 +1,19 @@
-import Cocoa
-import TelegramCore
-import TGUIKit
+import InputDataUI
+import Foundation
 import TelegramContext
-import BasicAlerts
-import Localization
-import TelegramUtils
 
-public func fileSizeLimitExceed(context: any AccountContextProtocol, fileSize: Int64) -> Bool {
-    if context.isPremium {
-        return fileSize <= context.premiumLimits.upload_max_fileparts_premium
-    } else {
-        return fileSize <= context.premiumLimits.upload_max_fileparts_default
-    }
+func fileSizeLimitExceed(context: any AccountContextProtocol, fileSize: Int64) -> Bool {
+    fileSize <= context.limit(.uploadBytes)
 }
 
-public func showFileLimit(context: any AccountContextProtocol, fileSize: Int64?) {
-    if context.isPremium {
-        alert(for: context.window, info: L.app.maxFileSizeNew(String.prettySized(with: context.premiumLimits.upload_max_fileparts_premium, afterDot: 0, round: true)))
-    } else {
-        showPremiumLimit(context: context, type: fileSize != nil ? .uploadFile(Int(fileSize!)) : .uploadFile(nil))
+func showFileLimit(context: any AccountContextProtocol, fileSize: Int64?) {
+    let show = {
+        if context.isPremium {
+            LoomAppUI.info(L.app.maxFileSizeNew(String.prettySized(with: context.limit(.uploadBytes), afterDot: 0, round: true)), for: context.hostWindow)
+        } else {
+            showPremiumLimit(context: context, type: .uploadFile(fileSize.map(Int.init)))
+        }
     }
+    guard let top = LoomModals.controllers(in: context.hostWindow).last else { return show() }
+    _ = top.modalWhenReady(show)
 }

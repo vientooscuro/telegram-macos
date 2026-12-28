@@ -1,14 +1,40 @@
-import chatInputSendAs
+import "./chat.input.motion.loom"
+import "./chat.input.sendas.presentation.loom"
+
+func sendAsTransition(old, change, now) {
+    let items = old.items ?? []
+    let last = count(items) - 1
+    let leaving = last >= 0 && change.animated
+    let previous = last < 0 ? [] : removeAt(items, last)
+    let outgoing = leaving ? [sendAsItem([...items[last], "leaving": true, "since": now])] : []
+    let current = sendAsItem(["key": (old.key ?? 0) + 1, "avatar": change.avatar, "side": change.side,
+        "leaving": false, "since": change.animatesIn ? now : 0])
+    return ["key": current.key, "items": previous + outgoing + [current], "expire": leaving ? items[last].key : nil]
+}
+
+func sendAsPanel(old, update, now) {
+    let current = update.current ?? old.current
+    let peers = update.peers ?? old.peers ?? []
+    let selection = sendAsControl(peers, current, old.current)
+    let change = ["avatar": selection.index < 0 ? "" : "peer:" + current, "side": update.side,
+        "animated": update.animated, "animatesIn": update.animated && old.current != nil]
+    let next = selection.changed ? sendAsTransition(old, change, now)
+        : ["items": filter(old.items, item => item.key != update.remove), "key": old.key ?? 0]
+    return [...next, "w": old.w, "h": old.h, "d": 0.3, "current": current, "peers": peers,
+        "label": current == nil ? l10n("Chat.SendAs.Header") : selection.label, "off": update.off ?? old.off,
+        "interactiveStandalone": old.interactiveStandalone, "anim": update.anim ?? old.anim ?? false]
+}
+
 component ChatInputSendAsPartBody(key, st) {
     let idp = key == "" ? "" : key + "."
     let s = st.s
     ZStack(alignment: .topLeading) {
         for it in s.items key it.key {
-            Image(it.avatar)
+            Picture(name: key == "" || it.avatar == "" ? it.avatar : "composer|" + it.avatar)
                 .frame(width: it.side, height: it.side)
                 .scale(it.scale)
                 .keyframes(scale: it.ks, times: it.kt, duration: s.d, curve: "linear", since: it.since)
-                .margin(leading: it.x, top: it.y)
+                .margin(leading: it.x ?? (it.side == 30 ? s.w - it.side : round((s.w - it.side) / 2)), top: it.y ?? round((s.h - it.side) / 2))
                 .id(idp + "avatar." + str(it.key))
         }
     }
@@ -18,15 +44,27 @@ component ChatInputSendAsPartBody(key, st) {
 
 component ChatInputSendAsPart(key, st) {
     if key == "" {
-        ChatInputSendAsPartBody(key: key, st: st)
+        if st.s.interactiveStandalone == true && st.s.off != true {
+            ChatInputSendAsPartBody(key: key, st: st)
+                .pressScale(1.03)
+                .pressOpacity(1)
+                .accessibility(st.s.label, role: "button")
+                .onTap { emit("partTap", key) }
+                .onLongPress { emit("partTap", key) }
+                .onMenu { emit("partTap", key) }
+                .id("button")
+        } else if st.s.interactiveStandalone != true {
+            ChatInputSendAsPartBody(key: key, st: st)
+        }
     } else {
         ZStack(alignment: .topLeading) {
             if st.s.off != true {
                 ChatInputSendAsPartBody(key: key, st: st)
                     .accessibility(st.s.label, role: "button")
-                    .onTap { chatInputSendAs.tap() }
-                    .onLongPress { chatInputSendAs.tap() }
-                    .onMenu { chatInputSendAs.tap() }
+                    .onTap { emit("partTap", key) }
+                    .onLongPress { emit("partTap", key) }
+                    .onMenu { emit("partTap", key) }
+                    .id(key + ".button")
                     .transition("grow@0.01|shrink@0.01")
                     .animation(duration: st.s.anim == true ? 0.2 : 0, curve: "easeOut")
             }

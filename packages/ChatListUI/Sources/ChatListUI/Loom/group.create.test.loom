@@ -1,0 +1,317 @@
+test "a new group counts as unsaved until it is created, a suggested name alone does not" {
+    set(peerIds: ["100"], initialPeers: ["100"], name: "Studio Chat")
+    handle("appear")
+    expect(!hasDraft())
+    set(name: "")
+    set(suggestedMembers: [["user": ["firstName": "Me"]], ["user": ["firstName": "Lin"]]])
+    handle("change", args: ["suggestedMembers"])
+    expect(name == "Me & Lin" && !hasDraft())
+    set(name: "Trip to the lake")
+    expect(hasDraft())
+    set(name: "Me & Lin")
+    expect(!hasDraft())
+    handle("added", args: [["101"]])
+    expect(hasDraft())
+    handle("memberMenu", args: ["101"])
+    expect(!hasDraft())
+    handle("timerPicked", args: [86400])
+    expect(hasDraft())
+    handle("done")
+    expectCall("peers.createGroup", count: 1)
+    expect(!hasDraft())
+}
+
+test "missing owner" {
+    set(suggestedMembers: [nil, ["user": ["firstName": "Lin"]]])
+    handle("change", args: ["suggestedMembers"])
+    expect(state("name") == "")
+}
+
+test "a group's name loses the spaces around it" {
+    set(name: " Friends ", requiresUsername: false)
+    handle("done")
+    expectCall("peers.createGroup", args: ["Friends", peerIds, timeout(), "", requiresForum, supergroup || requiresForum], count: 1)
+}
+
+test "a new group gets the auto-delete time that the page shows" {
+    set(name: "Friends", requiresUsername: false, privacy: ["available": true, "timeout": 86400])
+    handle("done")
+    expectCall("peers.createGroup", args: ["Friends", peerIds, 86400, "", requiresForum, supergroup || requiresForum], count: 1)
+}
+
+test "a new group without auto-delete says so" {
+    set(name: "Friends", requiresUsername: false, privacy: ["available": true, "timeout": 86400])
+    handle("timerPicked", args: [0])
+    handle("done")
+    expectCall("peers.createGroup", args: ["Friends", peerIds, 0, "", requiresForum, supergroup || requiresForum], count: 1)
+}
+
+test "a refused group stays open and says why" {
+    scenario("refused")
+    handle("done")
+    expectCall("ui.info", args: ["Sorry, you can't create a group with these users due to their privacy settings."], count: 1)
+    expect(!creating && !bar.loading)
+}
+
+test "no members" {
+    set(suggestedMembers: [["user": ["firstName": "Me"]]])
+    handle("change", args: ["suggestedMembers"])
+    expect(state("name") == "")
+}
+
+test "one member" {
+    set(suggestedMembers: [["user": ["firstName": "Me"]], ["user": ["firstName": "Lin"]]])
+    handle("change", args: ["suggestedMembers"])
+    expect(state("name") == "Me & Lin")
+}
+
+test "duplicate and Unicode names" {
+    set(suggestedMembers: [["user": ["firstName": "Me 🛰"]], ["user": ["firstName": "Lin"]], ["user": ["firstName": "Lin"]], ["user": ["firstName": "Zoë"]]])
+    handle("change", args: ["suggestedMembers"])
+    expect(state("name") == "Me 🛰 & Lin, Lin, Zoë")
+}
+
+test "empty names" {
+    set(suggestedMembers: [["title": ""], ["title": ""], ["user": ["firstName": "N"]]])
+    handle("change", args: ["suggestedMembers"])
+    expect(state("name") == " & , N")
+}
+
+test "timer nil" {
+    set(options: ["ready": true])
+    set(privacy: ["available": true, "timeout": nil])
+    expect(contains(element("timer").text, "Off"))
+}
+
+test "timer -61" {
+    set(options: ["ready": true])
+    set(privacy: ["available": true, "timeout": -61])
+    expect(contains(element("timer").text, "-61 seconds"))
+}
+
+test "timer -1" {
+    set(options: ["ready": true])
+    set(privacy: ["available": true, "timeout": -1])
+    expect(contains(element("timer").text, "-1 second"))
+}
+
+test "timer 0" {
+    set(options: ["ready": true])
+    set(privacy: ["available": true, "timeout": 0])
+    expect(contains(element("timer").text, "Off"))
+}
+
+test "timer 1" {
+    set(options: ["ready": true])
+    set(privacy: ["available": true, "timeout": 1])
+    expect(contains(element("timer").text, "1 second"))
+}
+
+test "timer 59" {
+    set(options: ["ready": true])
+    set(privacy: ["available": true, "timeout": 59])
+    expect(contains(element("timer").text, "59 seconds"))
+}
+
+test "timer 60" {
+    set(options: ["ready": true])
+    set(privacy: ["available": true, "timeout": 60])
+    expect(contains(element("timer").text, "1 minute"))
+}
+
+test "timer 3599" {
+    set(options: ["ready": true])
+    set(privacy: ["available": true, "timeout": 3599])
+    expect(contains(element("timer").text, "1 hour"))
+}
+
+test "timer 3600" {
+    set(options: ["ready": true])
+    set(privacy: ["available": true, "timeout": 3600])
+    expect(contains(element("timer").text, "1 hour"))
+}
+
+test "timer 86399" {
+    set(options: ["ready": true])
+    set(privacy: ["available": true, "timeout": 86399])
+    expect(contains(element("timer").text, "1 day"))
+}
+
+test "timer 86400" {
+    set(options: ["ready": true])
+    set(privacy: ["available": true, "timeout": 86400])
+    expect(contains(element("timer").text, "1 day"))
+}
+
+test "timer 604799" {
+    set(options: ["ready": true])
+    set(privacy: ["available": true, "timeout": 604799])
+    expect(contains(element("timer").text, "1 week"))
+}
+
+test "timer 604800" {
+    set(options: ["ready": true])
+    set(privacy: ["available": true, "timeout": 604800])
+    expect(contains(element("timer").text, "1 week"))
+}
+
+test "timer 2591999" {
+    set(options: ["ready": true])
+    set(privacy: ["available": true, "timeout": 2591999])
+    expect(contains(element("timer").text, "1 month"))
+}
+
+test "timer 2592000" {
+    set(options: ["ready": true])
+    set(privacy: ["available": true, "timeout": 2592000])
+    expect(contains(element("timer").text, "1 month"))
+}
+
+test "timer 31103999" {
+    set(options: ["ready": true])
+    set(privacy: ["available": true, "timeout": 31103999])
+    expect(contains(element("timer").text, "360 days"))
+}
+
+test "timer 31104000" {
+    set(options: ["ready": true])
+    set(privacy: ["available": true, "timeout": 31104000])
+    expect(contains(element("timer").text, "360 days"))
+}
+
+test "timer 31536000" {
+    set(options: ["ready": true])
+    set(privacy: ["available": true, "timeout": 31536000])
+    expect(contains(element("timer").text, "1 year"))
+}
+
+test "timer 63072000" {
+    set(options: ["ready": true])
+    set(privacy: ["available": true, "timeout": 63072000])
+    expect(contains(element("timer").text, "2 years"))
+}
+
+test "timer 2147483647" {
+    set(options: ["ready": true])
+    set(privacy: ["available": true, "timeout": 2147483647])
+    expect(contains(element("timer").text, "68 years"))
+}
+
+test "the add row asks for members and a member row offers removal" {
+    tap("add")
+    expectCall("ui.pickPeers", args: ["added", ["kind": "users", "title": "Select users", "exclude": ["100", "101", "102"], "limit": 197]], count: 1)
+    tap("101")
+    expectCall("ui.menu", count: 1)
+    handle("memberMenu", args: ["101"])
+    expect(state("peerIds") == ["100", "102"])
+}
+
+test "adding members obeys the group limit in the picker, in the list and on create" {
+    set(options: ["ready": true], limits: ["maxGroupMembers": 2, "maxSupergroupMembers": 200000], peerIds: ["100"], name: "Team")
+    expect(element("add").exists)
+    tap("add")
+    expectCall("ui.pickPeers", args: ["added", ["kind": "users", "title": "Select users", "exclude": ["100"], "limit": 1]], count: 1)
+    handle("added", args: [["101", "102"]])
+    expect(state("peerIds") == ["100", "101"] && !element("add").exists)
+    handle("open", args: ["add"])
+    expectCall("ui.pickPeers", count: 1)
+    handle("done")
+    expectCall("peers.createGroup", args: ["Team", ["100", "101"], 86400, "", false, false], count: 1)
+}
+
+test "the timer row opens the timer menu" {
+    tap("timer")
+    expectCall("ui.menu", count: 1)
+}
+
+test "the forum row is hidden for plain groups" {
+    expect(!element("forum").exists)
+}
+
+test "the forum row shows for forums" {
+    scenario("forum")
+    expect(element("forum").exists)
+}
+
+test "revoking a link reveals the username field and photo menu removes a photo" {
+    scenario("revoke")
+    handle("remove", args: ["500"])
+    handle("revokeConfirmed")
+    expectCall("peers.revokePublicName", args: ["500"], count: 1)
+    handle("revokeFinished", args: [true])
+    expect(element("username").exists)
+    handle("pickedPhoto", args: ["photo.png"])
+    tap("photo")
+    expectCall("ui.menu", count: 1)
+    handle("photoMenu", args: ["remove"])
+    expect(state("photo") == "")
+}
+
+test "a cancelled release of a link is no refusal" {
+    scenario("cancelled")
+    handle("remove", args: ["500"])
+    handle("revokeConfirmed")
+    expectCall("peers.revokePublicName", args: ["500"], count: 1)
+    expect(state("revoking") == "" && !state("revoked"))
+    expectCall("ui.info", count: 0)
+}
+
+test "a link that couldn't be released says so" {
+    scenario("revoke")
+    handle("revokeFinished", args: [false])
+    expect(!element("username").exists)
+    expectCall("ui.info", args: ["An error occurred, please try again later."], count: 1)
+}
+
+test "a month for a new group is the month of the settings and the chat" {
+    set(options: ["ready": true])
+    set(privacy: ["available": true, "timeout": 0])
+    handle("timerPicked", args: [2678400])
+    expect(contains(element("timer").text, "1 month"))
+}
+
+test "a pasted link or name is checked as the name in it" {
+    scenario("usernameEmpty")
+    type("username", "https://t.me/ada_news")
+    expect(username == "ada_news")
+    expectCall("peers.checkPublicName", args: ["ada_news"], count: 1)
+    set(username: "")
+    type("username", "@abcdefghijklmnopqrstuvwxyz_12345")
+    expect(username == "abcdefghijklmnopqrstuvwxyz_12345")
+}
+
+test "the group name clears the photo by the gap of the creation box" {
+    expect((element("photo").frame.x == 34 && element("photo").frame.width == 52) || (element("photo").frame.x == 24 && element("photo").frame.width == 72))
+    expect(element("name").frame.x == element("photo").frame.x + (element("photo").frame.x == 34 ? 62 : 99))
+}
+
+test "a suggested name leaves out the people who don't fit, so the group can be created" {
+    set(name: "", requiresUsername: false, options: ["ready": true, "requiresUsername": false, "prefix": "", "channels": []])
+    set(suggestedMembers: [["user": ["firstName": "Alexandria Konstantinopolskaya of the Northern Mountains"]], ["user": ["firstName": "Maximiliano Fernandez de la Vega y Santiago"]], ["user": ["firstName": "Christopher Montgomery Wellington the Third"]]])
+    handle("change", args: ["suggestedMembers"])
+    expect(name == "Alexandria Konstantinopolskaya of the Northern Mountains & Maximiliano Fernandez de la Vega y Santiago" && opened == name)
+    handle("done")
+    expectCall("peers.createGroup", count: 1)
+}
+
+test "two people whose names don't fit together get no suggested name" {
+    expect(suggestedName(["Alexandria Konstantinopolskaya of the Northern Mountains and Sea", "Alexandria Konstantinopolskaya of the Northern Mountains and Sea"]) == "" && suggestedName(["Alexandria Konstantinopolskaya of the Northern Mountains and Sea", "Lin"]) == "Alexandria Konstantinopolskaya of the Northern Mountains and Sea & Lin")
+}
+
+test "the name cannot be typed into while the group is created" {
+    set(name: "Friends")
+    handle("done")
+    expect(creating)
+    type("name", " NEW")
+    expect(name == "Friends")
+}
+
+test "a refused name is scrolled back into view" {
+    scenario("short")
+    set(name: "")
+    scroll(100000)
+    expect(element("name").frame.y < 0)
+    handle("done")
+    advance(1)
+    expect(element("name").frame.y >= 0)
+}

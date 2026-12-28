@@ -1,0 +1,21 @@
+meta background = "clear"
+meta structuralAnimation = 0
+meta acceptsFocus = false
+
+state output = nil
+state widgetTop = 3
+
+let installRowHeight = 26
+
+func widgetLeading(m) = m.inset + (!m.bubble && m.avatarColumn ? m.avatarInset : 0)
+func widgetAvailable(width, m) = max(200, min(width - widgetLeading(m) - m.inset, 600))
+func widgetRenderWidth(width, preferred, m) = preferred > 0
+    ? min(max(preferred, 200), widgetAvailable(width, m))
+    : widgetAvailable(width, m)
+func widgetRowHeight(height, installable) = height + widgetTop * 2 + (installable ? installRowHeight : 0)
+on measureWidth(width, preferred, placement) { output = widgetRenderWidth(width, preferred, placement) }
+on measureLeading(placement) { output = widgetLeading(placement) }
+on measureHeight(height, installable) { output = widgetRowHeight(height, installable) }
+on menuActions(installable) { output = installable ? ["install", "copy", "separator"] : ["copy", "separator"] }
+
+Spacer()

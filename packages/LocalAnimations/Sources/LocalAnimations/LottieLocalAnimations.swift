@@ -1,11 +1,11 @@
-import Cocoa
+import Foundation
 import TelegramCore
-import LottiePlayer
-import Postbox
-import SwiftSignalKit
+import LoomCore; import LoomUI; import PlatformServices
+import Postbox; import SwiftSignalKit
 import TelegramMediaResources
+import TelegramTheme
 
-public enum LocalAnimatedSticker : String {
+public enum LocalAnimatedSticker : String, CaseIterable {
     case brilliant_static
     case brilliant_loading
     case smart_guy
@@ -30,7 +30,6 @@ public enum LocalAnimatedSticker : String {
     case graph_loading
     case dart_idle
     case discussion
-    case group_call_chatlist_typing
     case invitations
     case destructor
     case global_autoremove
@@ -69,8 +68,6 @@ public enum LocalAnimatedSticker : String {
     case voice_chat_cancel_reminder
     case voice_chat_cancel_reminder_to_mute
     
-    case playlist_play_pause
-    case playlist_pause_play
     
     case screenoff
     case screenon
@@ -207,7 +204,6 @@ public enum LocalAnimatedSticker : String {
     case menu_share
     case menu_reset
     case menu_change_colors
-    case open_profile
     case menu_create_group
     case menu_video_chat
     case menu_show_info
@@ -379,8 +375,13 @@ public enum LocalAnimatedSticker : String {
         return TelegramMediaFile(fileId: MediaId(namespace: 0, id: MediaId.Id(resource.name.hashValue)), partialReference: nil, resource: resource, previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: "application/x-tgsticker", size: nil, attributes: [.Sticker(displayText: "", packReference: nil, maskData: nil), .Animated, .FileName(fileName: "telegram-animoji.tgs"), .CustomEmoji(isPremium: false, isSingleColor: true, alt: "", packReference: nil)], alternativeRepresentations: [])
     }
     
-    public func menuIcon(_ color: NSColor) -> CGImage? {
-        return NSImage(named: self.rawValue)?.precomposed(color)
+    public var skinMenuIcon: LoomImage? {
+        TelegramVectorIcons.skinImage(named: self.rawValue)
+    }
+
+    public func menuIcon(_ color: PlatformColor, scale: Int = System.backingScale.animationScale) -> LoomPixelImage? {
+        if let skinMenuIcon { return skinMenuIcon.precomposed(color.cgColor) }
+        return MenuIconFrames.cached(self, color: color, scale: scale)
     }
     
     

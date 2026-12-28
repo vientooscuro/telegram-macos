@@ -1,22 +1,20 @@
-import Cocoa
-import AVFoundation
-import AppAnalytics
+import Foundation
+import PlatformServices
 import InAppSettings
 import InputDataUI
 import LoomCore
 import LoomTelegram
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
-import TGUIKit
 
-enum GeneralSettingsLoomLibrary {
-    static let spellingKeys = [
-        "spellWhileTyping": "ContinuousSpellCheckingEnabled" + "TGGrowingTextView",
-        "spellGrammar": "GrammarCheckingEnabled" + "TGGrowingTextView",
-        "spellAuto": "AutomaticSpellingCorrectionEnabled" + "TGGrowingTextView",
-    ]
+final class GeneralSettingsLoomLibrary: LoomBoundLibrary {
+    private let libraries: LoomLibraries
+    init?(_ arguments: LoomScreenArguments) {
+        guard let context = arguments.context else { return nil }
+        libraries = Self.make(context: context)
+    }
+    func bind(_ screen: inout LoomScreenConfiguration) { screen.libraries = screen.libraries?.merged(with: libraries) ?? libraries }
 
     static func smartStickerRecord(_ smartStatus: SmartStickerIndexStatus) -> Value {
         let smartState: String
@@ -50,24 +48,10 @@ enum GeneralSettingsLoomLibrary {
         ])
     }
 
-    static func record(base: BaseApplicationSettings, additional: AdditionalSettings, showAssistant: Bool) -> Value {
+    static func record() -> Value {
         var fields: [String: Value] = [
             "ready": .bool(true),
-            "liteMode": .bool(base.liteMode.enabled),
-            "emojiReplacements": .bool(FastSettings.isPossibleReplaceEmojies),
-            "predictEmoji": .bool(base.predictEmoji),
-            "bigEmoji": .bool(base.bigEmoji),
-            "showAssistant": .bool(showAssistant),
-            "contactsTab": .bool(base.showContactsTab),
-            "callsTab": .bool(base.showCallsTab),
-            "statusBar": .bool(base.statusBar),
-            "previewChats": .bool(additional.previewChats),
-            "rtf": .bool(FastSettings.enableRTF),
-            "largePhotos": .bool(FastSettings.sendLargePhotos),
             "outgoingPhotoQuality": .string(String(FastSettings.outgoingPhotoQuality)),
-            "forceTouch": .int(Int(FastSettings.forceTouchAction.rawValue)),
-            "sending": .string(FastSettings.sendingType.rawValue),
-            "profileId": .bool(FastSettings.canViewPeerId),
             "showOriginalForwardDate": .bool(FastSettings.showOriginalForwardDate),
             "previewRecordingBeforeSend": .bool(FastSettings.previewRecordingBeforeSend),
             "saveStickerToPhotos": .bool(FastSettings.saveStickerToPhotos),
@@ -134,8 +118,6 @@ enum GeneralSettingsLoomLibrary {
             "chooseFolderAfterJoin": .bool(FastSettings.chooseFolderAfterJoin),
             "pinBeyondLimit": .bool(FastSettings.pinBeyondLimit),
             "jumpToStartInChatMenu": .bool(FastSettings.jumpToStartInChatMenu),
-            "plugins": .bool(SettingsPluginHooks.showsInSettings),
-            "loomDeveloper": .bool(DeveloperLoomTools.showsInGeneralSettings),
         ]
         for option in ForkMediaPreference.allCases where ![.roundVideoFocusOnTap, .roundVideoRemembersCamera, .roundVideoStartsWithRear, .staticRoundVideoZoom, .roundVideoAlwaysResetZoom].contains(option) {
             fields[option.rawValue] = .bool(option.isEnabled)
@@ -146,42 +128,24 @@ enum GeneralSettingsLoomLibrary {
         for option in ForkChatDiagnosticPreference.allCases where option != .hideBotAutomation && option != .hideBirthdayNotifications && option != .channelBottomDiscuss && option != .expireTtlButton {
             fields[option.rawValue] = .bool(option.isEnabled)
         }
-        for (field, key) in spellingKeys {
-            fields[field] = .bool(UserDefaults.standard.bool(forKey: key))
-        }
         return .record(fields)
     }
 
     static func make(context: any AccountContextProtocol) -> LoomLibraries {
-        let libraries = LoomLibraries([LoomTelegramLibraries.generalSettings])
-        let accountManager = context.sharedContext.accountManager
+        let libraries = LoomLibraries([LoomTelegramLibraries.library("generalSettings")])
         let revision = ValuePromise<Int>(0, ignoreRepeated: true)
         var revisionValue = 0
         let refresh = {
             revisionValue += 1
             revision.set(revisionValue)
         }
-        let updateBase: (@escaping (BaseApplicationSettings) -> BaseApplicationSettings) -> Void = { f in
-            _ = updateBaseAppSettingsInteractively(accountManager: accountManager, f).start()
-        }
-
         libraries.implementSource("generalSettings.state") { _, _, update in
-            let base: Signal<BaseApplicationSettings, NoError> = .single(context.sharedContext.baseSettings) |> then(baseAppSettings(accountManager: accountManager))
-            let signal = combineLatest(base, additionalSettings(accountManager: accountManager), SettingsHooks.shared.assistantTabVisibility(), revision.get())
-            let disposable = (signal |> deliverOnMainQueue).start(next: { base, additional, showAssistant, _ in
-                update(record(base: base, additional: additional, showAssistant: showAssistant))
-            })
-            return { disposable.dispose() }
+            revision.get().start(next: { _ in update(record()) }).dispose
         }
         libraries.implementSource("generalSettings.roundVideoCamera") { _, _, update in
             let publish = {
-                let devices = AVCaptureDevice.devices(for: .video).filter { $0.isConnected && !$0.isSuspended }
-                let canFocus: Bool
-                if #available(macOS 10.15, *) {
-                    canFocus = devices.contains { $0.isFocusPointOfInterestSupported && ($0.isFocusModeSupported(.autoFocus) || $0.isFocusModeSupported(.continuousAutoFocus)) }
-                } else {
-                    canFocus = false
-                }
+                let devices = Platform.current.captureDevices.cameras(includingMuxed: false).filter { $0.isConnected && !$0.isSuspended }
+                let canFocus = devices.contains { $0.supportsFocus }
                 update(.record([
                     "focus": .bool(ForkMediaPreference.roundVideoFocusOnTap.isEnabled),
                     "remember": .bool(ForkMediaPreference.roundVideoRemembersCamera.isEnabled),
@@ -190,15 +154,13 @@ enum GeneralSettingsLoomLibrary {
                     "resetZoom": .bool(ForkMediaPreference.roundVideoAlwaysResetZoom.isEnabled),
                     "canFocus": .bool(canFocus),
                     "canSelect": .bool(devices.count > 1),
-                    "canRear": .bool(devices.contains { $0.position == .back }),
+                    "canRear": .bool(devices.contains { $0.isRear }),
                     "hasCamera": .bool(!devices.isEmpty)
                 ]))
             }
             let disposable = revision.get().start(next: { _ in publish() })
-            let center = NotificationCenter.default
-            let connected = center.addObserver(forName: .AVCaptureDeviceWasConnected, object: nil, queue: .main) { _ in publish() }
-            let disconnected = center.addObserver(forName: .AVCaptureDeviceWasDisconnected, object: nil, queue: .main) { _ in publish() }
-            return { disposable.dispose(); center.removeObserver(connected); center.removeObserver(disconnected) }
+            let observation = Platform.current.captureDevices.observeChanges(on: .main, publish)
+            return { disposable.dispose(); observation.cancel() }
         }
         libraries.implementSource("generalSettings.smartStickerState") { _, _, update in
             let publish = { update(smartStickerRecord(SmartStickerIndexStatuses.status(account: context.account.id.int64))) }
@@ -234,7 +196,7 @@ enum GeneralSettingsLoomLibrary {
                     glassLevels.indices.min(by: { abs(glassLevels[$0] - value) < abs(glassLevels[$1] - value) }) ?? 0
                 }
                 update(.record(LoomRecord([
-                    "enabled": .bool(style.enabled), "available": .bool(System.liquidGlassAvailable),
+                    "enabled": .bool(style.enabled), "available": .bool(Platform.current.glass.available),
                     "tint": .int(style.tint), "top": .int(style.rimTop), "sides": .int(style.rimSides), "bottom": .int(style.rimBottom),
                     "tintIndex": .int(index(style.tint)), "topIndex": .int(index(style.rimTop)),
                     "sidesIndex": .int(index(style.rimSides)), "bottomIndex": .int(index(style.rimBottom))
@@ -287,32 +249,7 @@ enum GeneralSettingsLoomLibrary {
         }
         libraries.implementAction("generalSettings.toggle") { args, _ in
             let field = args.first?.text ?? ""
-            if let key = spellingKeys[field] {
-                UserDefaults.standard.set(!UserDefaults.standard.bool(forKey: key), forKey: key)
-                refresh()
-                return
-            }
             switch field {
-            case "emojiReplacements":
-                FastSettings.toggleAutomaticReplaceEmojies(!FastSettings.isPossibleReplaceEmojies)
-            case "predictEmoji":
-                updateBase { $0.withUpdatedPredictEmoji(!$0.predictEmoji) }
-            case "bigEmoji":
-                updateBase { $0.withUpdatedBigEmoji(!$0.bigEmoji) }
-            case "contactsTab":
-                updateBase { $0.withUpdatedShowContactsTab(!$0.showContactsTab) }
-            case "callsTab":
-                updateBase { $0.withUpdatedShowCallsTab(!$0.showCallsTab) }
-            case "statusBar":
-                updateBase { $0.withUpdatedStatusBar(!$0.statusBar) }
-            case "previewChats":
-                _ = updateAdditionalSettingsInteractively(accountManager: accountManager, { $0.withUpdatedPreviewChats(!$0.previewChats) }).startStandalone()
-            case "rtf":
-                FastSettings.enableRTF = !FastSettings.enableRTF
-            case "largePhotos":
-                FastSettings.sendLargePhotos(!FastSettings.sendLargePhotos)
-            case "profileId":
-                FastSettings.canViewPeerId = !FastSettings.canViewPeerId
             case "showOriginalForwardDate":
                 FastSettings.showOriginalForwardDate = !FastSettings.showOriginalForwardDate
             case "previewRecordingBeforeSend":
@@ -380,19 +317,6 @@ enum GeneralSettingsLoomLibrary {
             }
             refresh()
         }
-        libraries.implementAction("generalSettings.setForceTouch") { args, _ in
-            let action: ForceTouchAction
-            switch args.first?.text {
-            case "reply": action = .reply
-            case "edit": action = .edit
-            case "forward": action = .forward
-            case "react": action = .react
-            case "previewMedia": action = .previewMedia
-            default: return
-            }
-            FastSettings.toggleForceTouchAction(action)
-            refresh()
-        }
         libraries.implementAction("generalSettings.setOutgoingPhotoQuality") { args, _ in
             guard let text = args.first?.text, let value = Int(text), (0...2).contains(value) else { return }
             FastSettings.outgoingPhotoQuality = value
@@ -408,56 +332,6 @@ enum GeneralSettingsLoomLibrary {
                   let formatting = DefaultSendFormatting(rawValue: rawValue) else { return }
             DefaultSendFormatting.current = formatting
             refresh()
-        }
-        libraries.implementAction("generalSettings.setSending") { args, _ in
-            let input: SendingType = args.first?.text == "cmdEnter" ? .cmdEnter : .enter
-            if FastSettings.sendingType != input {
-                Analytics.shared.send(AnalyticsEvents.settingsChange(.chatSendWith(input == .cmdEnter ? .cmdEnter : .enter)))
-            }
-            FastSettings.changeSendingType(input)
-            refresh()
-        }
-        libraries.implementAction("generalSettings.open") { args, _ in
-            let controller: ViewController?
-            switch args.first?.text {
-            case "liteMode": controller = LoomScreens.controller("settings.litemode", context: context)
-            case "shortcuts": controller = ShortcutListController(context: context)
-            case "calls": controller = LoomScreens.controller("calls.settings", context: context)
-            case "forkUpdates":
-                LoomScreens.open("settings.forkupdates", context: context, presentation: .modal)
-                return
-            case "relayArchive":
-                LoomScreens.open("settings.relayarchive", context: context, presentation: .modal)
-                return
-            case "deletedCatalog":
-                LoomScreens.open("chat.deleted_catalog", context: context, presentation: .modal)
-                return
-            case "translation":
-                LoomScreens.open("settings.translation", context: context, presentation: .modal)
-                return
-            case "ghostMode":
-                LoomScreens.open("settings.ghostmode", context: context, presentation: .modal)
-                return
-            case "messageFilters":
-                LoomScreens.open("settings.messagefilters", context: context, presentation: .modal)
-                return
-            case "messageMenu":
-                LoomScreens.open("settings.messagemenu", context: context, presentation: .modal)
-                return
-            case "backup":
-                LoomScreens.open("settings.backup", context: context, presentation: .modal)
-                return
-            case "plugins":
-                SettingsPluginHooks.open?(context)
-                return
-            case "loomDeveloper":
-                LoomDeveloperWindow.open(context: context)
-                return
-            default: controller = nil
-            }
-            if let controller {
-                context.bindings.rootNavigation().push(controller)
-            }
         }
         return libraries
     }

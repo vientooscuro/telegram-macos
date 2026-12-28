@@ -7,7 +7,7 @@ import SwiftSignalKit
 import TelegramContext
 import TelegramCore
 
-enum FolderAfterJoinCoordinator {
+public enum FolderAfterJoinCoordinator {
     private struct Join: Hashable {
         let account: AccountRecordId
         let peer: PeerId
@@ -15,7 +15,7 @@ enum FolderAfterJoinCoordinator {
 
     private static var pending: [Join: MetaDisposable] = [:]
 
-    static func observe(context: any AccountContextProtocol, peerId: PeerId) {
+    public static func observe(context: any AccountContextProtocol, peerId: PeerId) {
         guard canOffer(context: context, peerId: peerId) else { return }
         let join = Join(account: context.account.id, peer: peerId)
         guard pending[join] == nil else { return }

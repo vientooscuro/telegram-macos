@@ -1,6 +1,7 @@
 title "News.Settings.Folders"
 
 import ui
+import "./news.settings.parts.loom"
 
 state folders = []
 state selected = []
@@ -9,30 +10,26 @@ func allChannels() = count(selected) == 0
 
 func folderMatches(id) = filter(folders, f => "folder_\(f.id)" == id)
 
-func toggled(folder) = contains(selected, folder) ? filter(selected, f => f != folder) : selected + [folder]
-
 on open(id) {
     if id == "all" {
         selected = []
     } else if id == "done" {
         ui.done(selected)
     } else if count(folderMatches(id)) > 0 {
-        selected = toggled(folderMatches(id)[0].id)
+        selected = newsSettingsToggle(selected, folderMatches(id)[0].id)
     }
 }
 
-Screen {
-    SectionGap()
-    Card {
-        Row(id: "all") { RowTitle(text: l10n("News.Settings.AllChannels")); Spacer(); RowCheck(on: allChannels()) }
-        for f in slice(folders, 0, 30) key f.id {
-            RowSeparator()
-            Row(id: "folder_\(f.id)") { RowTitle(text: f.title); Spacer(); RowCheck(on: contains(selected, f.id)) }
+FormPage(sections: [
+    ["gap": sectionGap, "footer": l10n("News.Settings.AddedFooter"), "rows": [
+        ["kind": "check", "id": "all", "title": l10n("News.Settings.AllChannels"), "on": allChannels(), "multiple": true],
+        ["kind": "folders", "id": "folders", "hidden": count(folders) == 0]]],
+    ["rows": [["kind": "action", "id": "done", "title": l10n("News.Settings.Done")]]]
+]) {
+    slot row(r) {
+        for f, i in slice(folders, 0, 30) key f.id {
+            if i > 0 { RowSeparator() }
+            ChoiceRow(id: "folder_\(f.id)", title: f.title, on: contains(selected, f.id), multiple: true)
         }
-    }
-    Footer(text: l10n("News.Settings.AddedFooter"))
-    SectionGap()
-    Card {
-        ActionRow(title: l10n("News.Settings.Done"), id: "done")
     }
 }

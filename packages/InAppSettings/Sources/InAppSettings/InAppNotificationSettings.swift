@@ -89,47 +89,31 @@ final class PeerMessageSoundNativeCodable : Codable {
 
 
 
-public struct InAppNotificationSettings: Codable, Equatable {
-    
-    public let enabled: Bool
-    public let playSounds: Bool
-    public let tone: PeerMessageSound
-    public let displayPreviews: Bool
-    public let muteUntil: Int32
-    public let notifyAllAccounts: Bool
-    public let totalUnreadCountDisplayStyle: TotalUnreadCountDisplayStyle
-    public let totalUnreadCountDisplayCategory: TotalUnreadCountDisplayCategory
-    public let totalUnreadCountIncludeTags: PeerSummaryCounterTags
-    public let showNotificationsOutOfFocus: Bool
-    public let badgeEnabled: Bool
-    public let requestUserAttention: Bool
-    
-    public let deprecatedNotice: Int32?
-    public let notificationsExcludedAccounts: Set<Int64>
-    public let badgeExcludedAccounts: Set<Int64>
+public struct InAppNotificationSettings: Codable, SettingsRecord, Equatable {
+
+    public var enabled: Bool
+    public var playSounds: Bool
+    public var tone: PeerMessageSound
+    public var displayPreviews: Bool
+    public var muteUntil: Int32
+    public var totalUnreadCountDisplayStyle: TotalUnreadCountDisplayStyle
+    public var totalUnreadCountDisplayCategory: TotalUnreadCountDisplayCategory
+    public var totalUnreadCountIncludeTags: PeerSummaryCounterTags
+    public var notifyAllAccounts: Bool
+    public var showNotificationsOutOfFocus: Bool
+    public var badgeEnabled: Bool
+    public var requestUserAttention: Bool
+
+    public var deprecatedNotice: Int32?
+    public var notificationsExcludedAccounts: Set<Int64> = []
+    public var badgeExcludedAccounts: Set<Int64> = []
     
     public static var defaultSettings: InAppNotificationSettings {
         return InAppNotificationSettings(enabled: true, playSounds: true, tone: .default, displayPreviews: true, muteUntil: 0, totalUnreadCountDisplayStyle: .filtered, totalUnreadCountDisplayCategory: .chats, totalUnreadCountIncludeTags: .all, notifyAllAccounts: true, showNotificationsOutOfFocus: true, badgeEnabled: true, requestUserAttention: false, deprecatedNotice: nil)
     }
-    
-    init(enabled:Bool, playSounds: Bool, tone: PeerMessageSound, displayPreviews: Bool, muteUntil: Int32, totalUnreadCountDisplayStyle: TotalUnreadCountDisplayStyle, totalUnreadCountDisplayCategory: TotalUnreadCountDisplayCategory, totalUnreadCountIncludeTags: PeerSummaryCounterTags, notifyAllAccounts: Bool, showNotificationsOutOfFocus: Bool, badgeEnabled: Bool, requestUserAttention: Bool, deprecatedNotice: Int32?, notificationsExcludedAccounts: Set<Int64> = [], badgeExcludedAccounts: Set<Int64> = []) {
-        self.enabled = enabled
-        self.playSounds = playSounds
-        self.tone = tone
-        self.displayPreviews = displayPreviews
-        self.muteUntil = muteUntil
-        self.notifyAllAccounts = notifyAllAccounts
-        self.totalUnreadCountDisplayStyle = totalUnreadCountDisplayStyle
-        self.totalUnreadCountDisplayCategory = totalUnreadCountDisplayCategory
-        self.totalUnreadCountIncludeTags = totalUnreadCountIncludeTags
-        self.showNotificationsOutOfFocus = showNotificationsOutOfFocus
-        self.badgeEnabled = badgeEnabled
-        self.requestUserAttention = requestUserAttention
-        self.deprecatedNotice = deprecatedNotice
-        self.notificationsExcludedAccounts = notificationsExcludedAccounts
-        self.badgeExcludedAccounts = badgeExcludedAccounts
-    }
-    
+}
+
+extension InAppNotificationSettings {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: StringCodingKey.self)
         
@@ -175,45 +159,6 @@ public struct InAppNotificationSettings: Codable, Equatable {
         try container.encode(Array(self.notificationsExcludedAccounts), forKey: "nxa")
         try container.encode(Array(self.badgeExcludedAccounts), forKey: "bxa")
     }
-    
-    public func withUpdatedEnables(_ enabled: Bool) -> InAppNotificationSettings {
-        return InAppNotificationSettings(enabled: enabled, playSounds: self.playSounds, tone: self.tone, displayPreviews: self.displayPreviews, muteUntil: self.muteUntil, totalUnreadCountDisplayStyle: self.totalUnreadCountDisplayStyle, totalUnreadCountDisplayCategory: self.totalUnreadCountDisplayCategory, totalUnreadCountIncludeTags: self.totalUnreadCountIncludeTags, notifyAllAccounts: self.notifyAllAccounts, showNotificationsOutOfFocus: self.showNotificationsOutOfFocus, badgeEnabled: self.badgeEnabled, requestUserAttention: self.requestUserAttention, deprecatedNotice: self.deprecatedNotice, notificationsExcludedAccounts: self.notificationsExcludedAccounts, badgeExcludedAccounts: self.badgeExcludedAccounts)
-    }
-    
-    public func withUpdatedTone(_ tone: PeerMessageSound) -> InAppNotificationSettings {
-        return InAppNotificationSettings(enabled: self.enabled, playSounds: self.playSounds, tone: tone, displayPreviews: self.displayPreviews, muteUntil: self.muteUntil, totalUnreadCountDisplayStyle: self.totalUnreadCountDisplayStyle, totalUnreadCountDisplayCategory: self.totalUnreadCountDisplayCategory, totalUnreadCountIncludeTags: self.totalUnreadCountIncludeTags, notifyAllAccounts: self.notifyAllAccounts, showNotificationsOutOfFocus: self.showNotificationsOutOfFocus, badgeEnabled: self.badgeEnabled, requestUserAttention: self.requestUserAttention, deprecatedNotice: self.deprecatedNotice, notificationsExcludedAccounts: self.notificationsExcludedAccounts, badgeExcludedAccounts: self.badgeExcludedAccounts)
-    }
-    
-    public func withUpdatedDisplayPreviews(_ displayPreviews: Bool) -> InAppNotificationSettings {
-        return InAppNotificationSettings(enabled: self.enabled, playSounds: self.playSounds, tone: self.tone, displayPreviews: displayPreviews, muteUntil: self.muteUntil, totalUnreadCountDisplayStyle: self.totalUnreadCountDisplayStyle, totalUnreadCountDisplayCategory: self.totalUnreadCountDisplayCategory, totalUnreadCountIncludeTags: self.totalUnreadCountIncludeTags, notifyAllAccounts: self.notifyAllAccounts, showNotificationsOutOfFocus: self.showNotificationsOutOfFocus, badgeEnabled: self.badgeEnabled, requestUserAttention: self.requestUserAttention, deprecatedNotice: self.deprecatedNotice, notificationsExcludedAccounts: self.notificationsExcludedAccounts, badgeExcludedAccounts: self.badgeExcludedAccounts)
-    }
-    
-    public func withUpdatedMuteUntil(_ muteUntil: Int32) -> InAppNotificationSettings {
-        return InAppNotificationSettings(enabled: self.enabled, playSounds: self.playSounds, tone: self.tone, displayPreviews: self.displayPreviews, muteUntil: muteUntil, totalUnreadCountDisplayStyle: self.totalUnreadCountDisplayStyle, totalUnreadCountDisplayCategory: self.totalUnreadCountDisplayCategory, totalUnreadCountIncludeTags: self.totalUnreadCountIncludeTags, notifyAllAccounts: self.notifyAllAccounts, showNotificationsOutOfFocus: self.showNotificationsOutOfFocus, badgeEnabled: self.badgeEnabled, requestUserAttention: self.requestUserAttention, deprecatedNotice: self.deprecatedNotice, notificationsExcludedAccounts: self.notificationsExcludedAccounts, badgeExcludedAccounts: self.badgeExcludedAccounts)
-    }
-    
-    public func withUpdatedTotalUnreadCountDisplayCategory(_ totalUnreadCountDisplayCategory: TotalUnreadCountDisplayCategory) -> InAppNotificationSettings {
-        return InAppNotificationSettings(enabled: self.enabled, playSounds: self.playSounds, tone: self.tone, displayPreviews: self.displayPreviews, muteUntil: muteUntil, totalUnreadCountDisplayStyle: self.totalUnreadCountDisplayStyle, totalUnreadCountDisplayCategory: totalUnreadCountDisplayCategory, totalUnreadCountIncludeTags: self.totalUnreadCountIncludeTags, notifyAllAccounts: self.notifyAllAccounts, showNotificationsOutOfFocus: self.showNotificationsOutOfFocus, badgeEnabled: self.badgeEnabled, requestUserAttention: self.requestUserAttention, deprecatedNotice: self.deprecatedNotice, notificationsExcludedAccounts: self.notificationsExcludedAccounts, badgeExcludedAccounts: self.badgeExcludedAccounts)
-    }
-    
-    public func withUpdatedTotalUnreadCountIncludeTags(_ totalUnreadCountIncludeTags: PeerSummaryCounterTags) -> InAppNotificationSettings {
-        return InAppNotificationSettings(enabled: self.enabled, playSounds: self.playSounds, tone: self.tone, displayPreviews: self.displayPreviews, muteUntil: muteUntil, totalUnreadCountDisplayStyle: totalUnreadCountDisplayStyle, totalUnreadCountDisplayCategory: self.totalUnreadCountDisplayCategory, totalUnreadCountIncludeTags: totalUnreadCountIncludeTags, notifyAllAccounts: self.notifyAllAccounts, showNotificationsOutOfFocus: self.showNotificationsOutOfFocus, badgeEnabled: self.badgeEnabled, requestUserAttention: self.requestUserAttention, deprecatedNotice: self.deprecatedNotice, notificationsExcludedAccounts: self.notificationsExcludedAccounts, badgeExcludedAccounts: self.badgeExcludedAccounts)
-    }
-    
-    public func withUpdatedSnoof(_ showNotificationsOutOfFocus: Bool) -> InAppNotificationSettings {
-        return InAppNotificationSettings(enabled: self.enabled, playSounds: self.playSounds, tone: self.tone, displayPreviews: self.displayPreviews, muteUntil: muteUntil, totalUnreadCountDisplayStyle: self.totalUnreadCountDisplayStyle, totalUnreadCountDisplayCategory: self.totalUnreadCountDisplayCategory, totalUnreadCountIncludeTags: totalUnreadCountIncludeTags, notifyAllAccounts: self.notifyAllAccounts, showNotificationsOutOfFocus: showNotificationsOutOfFocus, badgeEnabled: self.badgeEnabled, requestUserAttention: self.requestUserAttention, deprecatedNotice: self.deprecatedNotice, notificationsExcludedAccounts: self.notificationsExcludedAccounts, badgeExcludedAccounts: self.badgeExcludedAccounts)
-    }
-    
-    public func withUpdatedBadgeEnabled(_ badgeEnabled: Bool) -> InAppNotificationSettings {
-        return InAppNotificationSettings(enabled: self.enabled, playSounds: self.playSounds, tone: self.tone, displayPreviews: self.displayPreviews, muteUntil: muteUntil, totalUnreadCountDisplayStyle: self.totalUnreadCountDisplayStyle, totalUnreadCountDisplayCategory: self.totalUnreadCountDisplayCategory, totalUnreadCountIncludeTags: totalUnreadCountIncludeTags, notifyAllAccounts: self.notifyAllAccounts, showNotificationsOutOfFocus: self.showNotificationsOutOfFocus, badgeEnabled: badgeEnabled, requestUserAttention: self.requestUserAttention, deprecatedNotice: self.deprecatedNotice, notificationsExcludedAccounts: self.notificationsExcludedAccounts, badgeExcludedAccounts: self.badgeExcludedAccounts)
-    }
-    public func withUpdatedRequestUserAttention(_ requestUserAttention: Bool) -> InAppNotificationSettings {
-        return InAppNotificationSettings(enabled: self.enabled, playSounds: self.playSounds, tone: self.tone, displayPreviews: self.displayPreviews, muteUntil: self.muteUntil, totalUnreadCountDisplayStyle: self.totalUnreadCountDisplayStyle, totalUnreadCountDisplayCategory: self.totalUnreadCountDisplayCategory, totalUnreadCountIncludeTags: totalUnreadCountIncludeTags, notifyAllAccounts: self.notifyAllAccounts, showNotificationsOutOfFocus: self.showNotificationsOutOfFocus, badgeEnabled: self.badgeEnabled, requestUserAttention: requestUserAttention, deprecatedNotice: self.deprecatedNotice, notificationsExcludedAccounts: self.notificationsExcludedAccounts, badgeExcludedAccounts: self.badgeExcludedAccounts)
-    }
-    
-    public func withUpdatedDeprecatedNotice(_ deprecatedNotice: Int32?) -> InAppNotificationSettings {
-        return InAppNotificationSettings(enabled: self.enabled, playSounds: self.playSounds, tone: self.tone, displayPreviews: self.displayPreviews, muteUntil: self.muteUntil, totalUnreadCountDisplayStyle: self.totalUnreadCountDisplayStyle, totalUnreadCountDisplayCategory: self.totalUnreadCountDisplayCategory, totalUnreadCountIncludeTags: totalUnreadCountIncludeTags, notifyAllAccounts: self.notifyAllAccounts, showNotificationsOutOfFocus: self.showNotificationsOutOfFocus, badgeEnabled: self.badgeEnabled, requestUserAttention: self.requestUserAttention, deprecatedNotice: deprecatedNotice, notificationsExcludedAccounts: self.notificationsExcludedAccounts, badgeExcludedAccounts: self.badgeExcludedAccounts)
-    }
 
     public func notifies(accountPeerId: PeerId) -> Bool {
         !self.notificationsExcludedAccounts.contains(accountPeerId.toInt64())
@@ -224,11 +169,11 @@ public struct InAppNotificationSettings: Codable, Equatable {
     }
 
     public func togglingNotifications(accountPeerId: PeerId) -> InAppNotificationSettings {
-        self.with(notificationsExcludedAccounts: Self.toggling(accountPeerId, in: self.notificationsExcludedAccounts), badgeExcludedAccounts: self.badgeExcludedAccounts)
+        with(\.notificationsExcludedAccounts, Self.toggling(accountPeerId, in: notificationsExcludedAccounts))
     }
 
     public func togglingBadge(accountPeerId: PeerId) -> InAppNotificationSettings {
-        self.with(notificationsExcludedAccounts: self.notificationsExcludedAccounts, badgeExcludedAccounts: Self.toggling(accountPeerId, in: self.badgeExcludedAccounts))
+        with(\.badgeExcludedAccounts, Self.toggling(accountPeerId, in: badgeExcludedAccounts))
     }
 
     private static func toggling(_ accountPeerId: PeerId, in set: Set<Int64>) -> Set<Int64> {
@@ -239,31 +184,14 @@ public struct InAppNotificationSettings: Codable, Equatable {
         }
         return set
     }
-
-    private func with(notificationsExcludedAccounts: Set<Int64>, badgeExcludedAccounts: Set<Int64>) -> InAppNotificationSettings {
-        InAppNotificationSettings(enabled: self.enabled, playSounds: self.playSounds, tone: self.tone, displayPreviews: self.displayPreviews, muteUntil: self.muteUntil, totalUnreadCountDisplayStyle: self.totalUnreadCountDisplayStyle, totalUnreadCountDisplayCategory: self.totalUnreadCountDisplayCategory, totalUnreadCountIncludeTags: self.totalUnreadCountIncludeTags, notifyAllAccounts: self.notifyAllAccounts, showNotificationsOutOfFocus: self.showNotificationsOutOfFocus, badgeEnabled: self.badgeEnabled, requestUserAttention: self.requestUserAttention, deprecatedNotice: self.deprecatedNotice, notificationsExcludedAccounts: notificationsExcludedAccounts, badgeExcludedAccounts: badgeExcludedAccounts)
-    }
 }
 
 public func updateInAppNotificationSettingsInteractively(accountManager: AccountManager<TelegramAccountManagerTypes>, _ f: @escaping (InAppNotificationSettings) -> InAppNotificationSettings) -> Signal<Void, NoError> {
-    
-    return accountManager.transaction { transaction in
-        transaction.updateSharedData(ApplicationSharedPreferencesKeys.inAppNotificationSettings, { entry in
-            let currentSettings: InAppNotificationSettings
-            if let entry = entry?.get(InAppNotificationSettings.self) {
-                currentSettings = entry
-            } else {
-                currentSettings = InAppNotificationSettings.defaultSettings
-            }
-            return PreferencesEntry(f(currentSettings))
-        })
-    }
+    return accountManager.updateSetting(ApplicationSharedPreferencesKeys.inAppNotificationSettings, default: .defaultSettings, f)
 }
 
 public func appNotificationSettings(accountManager: AccountManager<TelegramAccountManagerTypes>) -> Signal<InAppNotificationSettings, NoError> {
-    return accountManager.sharedData(keys: [ApplicationSharedPreferencesKeys.inAppNotificationSettings]) |> map { view in
-        return view.entries[ApplicationSharedPreferencesKeys.inAppNotificationSettings]?.get(InAppNotificationSettings.self) ?? InAppNotificationSettings.defaultSettings
-    }
+    return accountManager.observeSetting(ApplicationSharedPreferencesKeys.inAppNotificationSettings, default: InAppNotificationSettings.defaultSettings)
 }
 public func globalNotificationSettings(postbox: Postbox) -> Signal<GlobalNotificationSettingsSet, NoError> {
     return postbox.preferencesView(keys: [PreferencesKeys.globalNotifications]) |> map { view in

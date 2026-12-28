@@ -3,103 +3,293 @@ meta acceptsFocus = false
 meta ready = "data"
 meta analytics = "auth.phone"
 
-import authPhone
+import amounts from "telegram:amounts"
+import app
+import auth
+import text
 import ui
+import refusals from "telegram:refusals"
 
-state data = ["ready": false, "locked": false, "error": "", "qrEnabled": false, "passkeyAvailable": false, "appName": "", "separatorHeight": 0.5, "country": nil, "countryResolved": false, "countries": [], "codeWidth": 16, "typed": false] from authPhone.state()
+state data = ["ready": false, "locked": false, "error": "", "qrEnabled": false, "passkeyAvailable": false, "appName": "", "countries": [], "region": "", "formatRegion": "", "entry": nil, "external": ""] from auth.step("phone")
 state lastError = ""
+state code = "+"
+state number = ""
+state shownNumber = ""
+state country = nil
+state dialing = nil
+state resolved = false
+state edited = false
+state typed = false
+state preferred = [:]
+state dialingEntries = []
+state usedCountries = []
+state usedRegions = []
+state usedEntry = nil
+state usedExternal = ""
+state wasLocked = false
 
-func errorKind(error) = error == "invalidPhoneNumber" ? "invalid" : error == "limitExceeded" ? "flood" : error == "phoneBanned" ? "banned" : error == "phoneLimitExceeded" ? "generic" : error
-func errorText(kind) = kind == "invalid" ? l10n("PHONE_NUMBER_INVALID") : kind == "flood" ? l10n("Login.FloodWait") : kind == "banned" ? l10n("Login.New.PhoneBannedError") : kind == "timeout" ? l10n("Login.Error.Timeout") : kind == "appOutdated" ? l10n("Login.Error.AppOutdated") : kind == "generic" ? l10n("Login.Error.Undefined") : ""
-func showsQr() = data.qrEnabled && !data.typed
-func countryName(country) = country.flag == "" ? country.name : "\(country.flag) \(country.name)"
-func countryTitle() {
-    let name = data.country == nil ? "" : countryName(data.country)
-    return !data.countryResolved ? "-----" : name == "" ? l10n("Login.InvalidCountryCode") : name
+func errorText(error) = error == "invalidPhoneNumber" ? l10n("PHONE_NUMBER_INVALID") : error == "phoneBanned" ? l10n("Login.New.PhoneBannedError") : error == "appOutdated" ? l10n("Login.Error.AppOutdated") : refusals.refusal(error)
+func digits(value) = text.digits(amounts.latinDigits(value))
+
+func testCountry() = ["id": "TG", "name": "Test", "sortName": "test", "hidden": false, "flag": "🛰️", "codes": [["code": "999", "patterns": ["XXXX X XX"], "prefixes": []]]]
+func joined(lists) = reduce(lists, [], (all, list) => all + list)
+func codeEntries(country, item) = map(count(item.prefixes) == 0 ? [""] : item.prefixes, prefix => ["key": item.code + prefix, "code": item, "country": country])
+func entriesOf(countries) = joined(map(countries + [testCountry()], country => joined(map(country.codes, item => codeEntries(country, item)))))
+func codeOf(country, code) = country == nil ? nil : first(country.codes, item => item.code == code)
+func matchFor(country, code) = codeOf(country, code) == nil ? nil : ["country": country, "code": codeOf(country, code)]
+func preferredMatch(code) = preferred[code] == nil ? nil : matchFor(first(data.countries, country => country.id == preferred[code]), code)
+func longestMatch(value, code) = reduce(filter(dialingEntries, entry => startsWith(value, entry.key) && (code == nil || entry.code.code == code)), nil, (best, entry) => best == nil || count(entry.key) >= count(best.key) ? entry : best)
+func match(value, code) {
+    let longest = longestMatch(value, code)
+    let owner = code == nil ? nil : first(sortBy(data.countries, country => country.englishName), country => codeOf(country, code) != nil)
+    return longest != nil && longest.key != longest.code.code ? longest : longest != nil ? preferredMatch(longest.key) ?? longest : code == nil ? nil : preferredMatch(code) ?? matchFor(owner, code)
 }
+func opensCode(value) = count(filter(data.countries + [testCountry()], country => any(country.codes, item => startsWith(item.code, value)))) == 1
+
+func patternFor(number, code) {
+    let lead = substring(number, 0, 1)
+    let matching = number == "" ? first(code.patterns, pattern => digits(substring(pattern, 0, 1) + substring(pattern, count(pattern) - 1)) == "") : first(code.patterns, pattern => substring(pattern, 0, 1) == lead)
+    return matching ?? last(code.patterns)
+}
+func placed(made, character, pattern) {
+    let slot = made.at < count(pattern) ? substring(pattern, made.at, made.at + 1) : ""
+    return ["at": made.at + (slot == "" ? 0 : slot == " " ? 2 : 1), "text": made.text + (slot == "" || slot == "X" ? character : slot == " " ? " " + character : slot)]
+}
+func filled(value, pattern) {
+    let made = reduce(range(count(value)), ["at": 0, "text": ""], (made, i) => placed(made, substring(value, i, i + 1), pattern))
+    return substring(made.at < count(pattern) && substring(pattern, made.at, made.at + 1) == " " ? made.text + " " : made.text, 0, 17)
+}
+func formatted(value, code) = code == nil || patternFor(value, code) == nil ? substring(value, 0, 17) : filled(value, patternFor(value, code))
+
+func numberPattern() = country == nil || dialing == nil ? nil : patternFor(number, dialing)
+func phoneHint() {
+    let hint = numberPattern() == nil ? l10n("Login.phoneFieldPlaceholder") : replace(numberPattern(), "X", "-")
+    return (numberPattern() == nil && number != "") || count(number) >= count(hint) ? "" : padStart(substring(hint, count(number)), count(hint))
+}
+func codeWidth() = text.measure(code, ["size": 14, "weight": "medium", "monospaced": true])[0] + 4
+func showsQr() = data.qrEnabled && !typed
+func countryTitle() = !resolved ? "-----" : country == nil || country.name == "" ? l10n("Login.InvalidCountryCode") : country.flag == "" ? country.name : "\(country.flag) \(country.name)"
 func countryMenuTitle(country) {
-    let code = country.dialingCodes[0]
-    return code == nil ? country.name : "\(country.flag) \(country.name) +\(code)"
+    let code = first(country.codes)
+    return code == nil ? country.name : "\(country.flag) \(country.name) +\(code.code)"
 }
 func countryMenu(countries) = map(sortBy(filter(countries, country => !country.hidden), "sortName"), country => ["id": country.id, "title": countryMenuTitle(country)])
 
-on change(name) {
-    if name == "data" && data.error != "" {
-        lastError = errorKind(data.error)
+func select(next, code) {
+    country = next
+    dialing = code ?? (next == nil ? nil : first(next.codes))
+    resolved = true
+}
+
+func setNumber(value) {
+    number = value
+    shownNumber = value
+}
+
+func changeCountry(next, code) {
+    select(next, code)
+    if number != "" && dialing != nil {
+        let entered = digits(number)
+        let grouped = formatted(entered, dialing)
+        setNumber(digits(grouped) == entered ? grouped : entered)
     }
 }
 
-on showCountries() {
-    let choices = countryMenu(data.countries ?? [])
+func processCode() {
+    let entered = digits(code)
+    if count(entered) > 4 {
+        let found = match(entered, nil)
+        if found == nil {
+            select(nil, nil)
+        } else {
+            code = "+" + found.code.code
+            select(found.country, found.code)
+            setNumber(formatted(substring(entered, count(found.code.code)) + digits(number), found.code))
+            typed = number != ""
+            ui.focus("phoneNumber")
+        }
+    } else {
+        code = "+" + entered
+        let found = entered == "" ? nil : match(entered, entered)
+        changeCountry(found?.country, found?.code)
+        if opensCode(entered) { ui.focus("phoneNumber", true) }
+    }
+}
+
+func startEdit() {
+    edited = true
+    auth.clearError("phone")
+}
+
+func editCode(value) {
+    startEdit()
+    code = amounts.latinDigits(value)
+    processCode()
+}
+
+func editNumber(value) {
+    startEdit()
+    if value + " " == shownNumber {
+        setNumber(value)
+    } else if startsWith(value, "+") || country == nil {
+        setNumber("")
+        ui.focus("phoneCode")
+        code = "+" + digits(value)
+        typed = true
+        processCode()
+    } else {
+        let entered = digits(value)
+        let prefix = substring(digits(code), 0, 4)
+        let found = match(prefix + entered, prefix)
+        if found != nil { select(found.country, found.code) }
+        setNumber(formatted(entered, dialing))
+        typed = number != ""
+    }
+}
+
+func useCountries() {
+    usedCountries = data.countries
+    dialingEntries = entriesOf(data.countries)
+    if edited && country != nil {
+        let refreshed = first(data.countries, item => item.id == country.id)
+        if refreshed != nil {
+            changeCountry(refreshed, dialing == nil ? nil : codeOf(refreshed, dialing.code))
+        }
+    } else if count(data.countries) > 0 && !edited {
+        let suggestion = first(data.countries, item => item.id == data.region)
+        select(suggestion ?? first(data.countries, item => item.id == data.formatRegion), nil)
+        code = dialing == nil ? "+" : "+" + dialing.code
+    } else if count(data.countries) > 0 && digits(code) != "" {
+        processCode()
+    }
+}
+
+func useEntry() {
+    usedEntry = data.entry
+    if data.entry != nil && !edited {
+        let prefix = str(data.entry.code)
+        let entered = digits(data.entry.number)
+        let found = match(prefix + entered, prefix)
+        code = "+" + prefix
+        setNumber(found == nil ? app.formatPhone(data.entry.number) : formatted(entered, found.code))
+        select(found?.country, found?.code)
+    }
+}
+
+func canSubmit() {
+    let withoutCountries = count(data.countries) == 0
+    let enteredCode = digits(code)
+    let hasCode = withoutCountries ? enteredCode != "" : dialing != nil && code == "+" + dialing.code
+    let wholeNumberInCode = withoutCountries && count(enteredCode) > 4
+    return !data.locked && (wholeNumberInCode || (hasCode && digits(number) != ""))
+}
+
+func submit() {
+    if canSubmit() { auth.submitPhone(code + number) }
+}
+
+on willAppear() {
+    ui.focus("phoneNumber", true)
+}
+
+on change(name) {
+    if name == "data" && data.ready {
+        if data.error != "" { lastError = data.error }
+        if wasLocked && !data.locked { ui.focus("phoneNumber") }
+        wasLocked = data.locked
+        let regions = [data.region, data.formatRegion]
+        let countriesChanged = data.countries != usedCountries || (!edited && regions != usedRegions)
+        if countriesChanged {
+            usedRegions = regions
+            useCountries()
+        }
+        if countriesChanged || data.entry != usedEntry { useEntry() }
+        if data.external != usedExternal {
+            usedExternal = data.external
+            if data.external != "" && !edited {
+                setNumber("")
+                editCode(data.external)
+            }
+        }
+    }
+}
+
+on fieldKey(name, id) {
+    if name == "tab" {
+        ui.focus(id == "phoneCode" ? "phoneNumber" : "phoneCode", true)
+    } else {
+        ui.pass()
+    }
+}
+
+on country() {
+    let choices = countryMenu(data.countries)
     if count(choices) > 0 {
         ui.menu("countryPicked", choices)
     }
 }
 
 on countryPicked(id) {
-    authPhone.selectCountry(id)
+    let picked = first(data.countries, item => item.id == id && !item.hidden)
+    if picked != nil {
+        startEdit()
+        changeCountry(picked, nil)
+        code = dialing == nil ? "+" : "+" + dialing.code
+        if dialing != nil { preferred[dialing.code] = picked.id }
+        ui.focus("phoneNumber")
+    }
+}
+
+component SignInOption(title) {
+    TextButtonFrame(title: title) {
+        Label(text: title, role: "authAction").lineLimit(1).textAlign(.center)
+    }.spacing(0).justify(.center).pixelCenter("round").padding(h: 15).frame(height: 36).pressScale(1.03).pressOpacity(1)
 }
 
 VStack(spacing: 0) {
     Spacer()
     if data.ready {
         VStack(spacing: 0) {
-            Media("lottie:login_airplane").frame(width: 140, height: 140).accessibility(role: "none")
-            Text(data.appName).font(size: 22, weight: .medium).color(.text).textAlign(.center).padding(top: 20)
-            Text(l10n("Login.New.PhoneNumber")).font(size: 13.5).color(.secondary).textAlign(.center).padding(top: 10)
-            ZStack(alignment: .top) {
-                VStack(spacing: 0) {
+            AuthHeader(title: data.appName, animation: "lottie:login_airplane", centered: true)
+            Label(text: l10n("Login.New.PhoneNumber"), role: "authInfo").textAlign(.center).padding(top: 10)
+            PhoneInput(country: countryTitle(), separator: 1) {
+                ZStack(alignment: .topLeading) {
+                    TextInput(text: $code, placeholder: l10n("Login.codePlaceholder"), mono: true, fill: "#00000000", weight: "medium").frame(width: codeWidth(), height: 28)
+                        .margin(leading: 10, top: 4).disabled(data.locked).id("phoneCode")
+                        .accessibility(l10n("VoiceOver.Login.PhoneCountryCode"))
+                        .onChange { editCode(newValue) }
+                        .onTap { ui.focus("phoneNumber", true) }
                     ZStack(alignment: .topLeading) {
-                        HStack(spacing: 0) {
-                            Text(countryTitle()).font(size: 15).color(.text).lineLimit(1)
-                            Spacer()
-                        }.padding(leading: 10, top: 12, trailing: 24).fillWidth()
-                        HStack(spacing: 0) {
-                            Spacer()
-                            Image("icon.authPhoneCountryNext").frame(width: 7, height: 12).accessibility(role: "none")
-                        }.padding(top: 14, trailing: 10).fillWidth()
-                    }.frame(height: 40).fillWidth().id("country")
-                        .accessibility(l10n("Login.countryLabel"), role: "button", value: countryTitle())
-                        .pressOpacity(1)
-                        .onTap { emit("showCountries") }
-                        .onMenu { emit("showCountries") }
-                        .onLongPress { emit("showCountries") }
-                    ZStack(alignment: .topLeading) {
-                        TextField(l10n("Login.codePlaceholder")).font(size: 14).background(.clear).frame(width: data.codeWidth, height: 18)
-                            .margin(leading: 10, top: 9).disabled(data.locked).id("phoneCode")
-                            .accessibility(l10n("VoiceOver.Login.PhoneCountryCode"))
-                        TextField(l10n("Login.phoneFieldPlaceholder")).font(size: 14).background(.clear).frame(width: 250 - data.codeWidth, height: 18)
-                            .margin(leading: 20 + data.codeWidth, top: 9).disabled(data.locked).id("phoneNumber")
-                            .accessibility(l10n("VoiceOver.Login.PhoneNumber"))
-                    }.frame(width: 280, height: 40)
-                }
-                Divider().frame(width: 260, height: data.separatorHeight ?? 0.5).margin(top: 40)
-            }.frame(width: 280, height: 80).background(.surface).cornerRadius(10).margin(top: 20).id("phone-card")
+                        CodeLabel(text: phoneHint(), size: 14, ink: "secondary", weight: "medium").lineLimit(1)
+                            .margin(leading: 2, top: 2).accessibility(role: "none").hitThrough().id("phoneHint")
+                    }.frame(width: 250 - codeWidth(), height: 20).clip().layoutDirection(.leftToRight)
+                        .margin(leading: 20 + codeWidth(), top: 9)
+                    TextInput(text: $number, mono: true, fill: "#00000000", weight: "medium").frame(width: 250 - codeWidth(), height: 28)
+                        .margin(leading: 20 + codeWidth(), top: 4).contentType("username").disabled(data.locked).id("phoneNumber")
+                        .accessibility(l10n("VoiceOver.Login.PhoneNumber"))
+                        .onChange { editNumber(newValue) }
+                        .onRemove { ui.focus("phoneCode") }
+                        .onTap { submit() }
+                }.frame(width: 280, height: 40).layoutDirection(.leftToRight)
+            }.margin(top: 20).id("phone-card")
             ZStack(alignment: .top) {
-                for kind in [lastError] key kind {
-                    ErrorLabel(text: errorText(kind), shown: data.error != "").transition(.fade)
+                for error in [lastError] key error {
+                    ErrorLabel(text: errorText(error), shown: data.error != "").id("error").transition(.fade)
                 }
             }.padding(top: 10).frame(height: 40).fillWidth()
             ZStack(alignment: .top) {
                 if showsQr() {
                     VStack(spacing: 0) {
-                        Button {
-                            Text(l10n("Login.QR.Login")).font(size: 13.5, weight: .medium).color(.accent).lineLimit(1).textAlign(.center)
-                        }.spacing(0).justify(.center).pixelCenter("round").padding(h: 15).frame(height: 36).pressScale(1.03).pressOpacity(1).id("qr")
-                            .onTap { authPhone.qr() }
+                        SignInOption(title: l10n("Login.QR.Login")).id("qr")
+                            .onTap { auth.useQr() }
                         if data.passkeyAvailable {
-                            Button {
-                                Text(l10n("Auth.LoginWithPasskey")).font(size: 13.5, weight: .medium).color(.accent).lineLimit(1).textAlign(.center)
-                            }.spacing(0).justify(.center).pixelCenter("round").padding(h: 15).frame(height: 36).pressScale(1.03).pressOpacity(1).margin(top: -10).id("passkey")
-                                .onTap { authPhone.passkey() }
+                            SignInOption(title: l10n("Auth.LoginWithPasskey")).margin(top: -10).id("passkey")
+                                .onTap { auth.passkey() }
                         }
                     }
                 } else {
-                    Button {
-                        Text(l10n("Login.Next")).font(size: 14, weight: .medium).color(.accentText).lineLimit(1).textAlign(.center)
-                    }.spacing(0).justify(.center).pixelCenter("round").padding(h: 15).frame(height: 36).background(data.locked ? .secondary : .accent)
-                        .cornerRadius(18).pressScale(1.03).pressOpacity(1).disabled(data.locked).id("next")
-                        .onTap { if !data.locked { authPhone.submit() } }
+                    AuthButton(title: l10n("Login.Next"), enabled: canSubmit(), loading: data.locked, variant: .next).id("next")
+                        .onTap { submit() }
                 }
             }.frame(height: 82).fillWidth()
         }.pixelCenter("round")

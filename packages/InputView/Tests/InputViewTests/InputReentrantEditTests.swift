@@ -1,44 +1,61 @@
+#if os(macOS)
+import LoomAppKit
+#else
+import struct LoomUI.LoomImage
+#endif
+import Colors
+import Foundation
+import FoundationUtils
+import LoomUI
+import PlatformServices
 import XCTest
-import AppKit
 @testable import InputView
+@testable import ChatInputText
 
-private final class StateEchoingInputHost: ChatInputTextViewDelegate {
+class TestInputHost: ChatInputTextViewDelegate {
     weak var input: ChatInputTextView?
-    var textUpdates = 0
 
-    func chatInputTextViewDidUpdateText() {
-        textUpdates += 1
-        guard let input else { return }
-        let current = NSAttributedString(attributedString: input.textView.attributedString())
-        input.addUndoItem(InputViewUndoItem(was: current, be: current, wasRange: input.textView.selectedRange(), beRange: input.textView.selectedRange()))
-    }
+    func chatInputTextViewDidUpdateText() {}
     func chatInputTextViewDidChangeSelection(dueToEditing: Bool) {}
-    func chatInputTextViewDidBeginEditing() {}
-    func chatInputTextViewDidFinishEditing() {}
     func chatInputTextView(shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool { true }
     func inputTextCanTransform() -> Bool { false }
     func inputTextSimpleTransform() -> Bool { false }
     func inputApplyTransform(_ reason: InputViewTransformReason) {}
-    func inputViewIsEnabled(_ event: NSEvent) -> Bool { true }
-    func inputViewProcessEnter(_ theEvent: NSEvent) -> Bool { false }
+    func inputViewIsEnabled(_ event: PlatformInputEvent) -> Bool { true }
+    func inputViewProcessFormat(_ event: PlatformInputEvent) -> Bool { false }
+    func inputViewProcessEnter(_ theEvent: PlatformInputEvent) -> Bool { false }
     func inputViewMaybeClosed() -> Bool { false }
-    func inputViewProcessPastepoard(_ pboard: NSPasteboard) -> Bool { false }
+    let acceptsPastedImages = true
+    func inputViewProcessPastepoard(_ pboard: PlatformPasteboard) -> Bool { false }
     func inputViewCopyAttributedString(_ attributedString: NSAttributedString) -> Bool { false }
     func inputViewRevealSpoilers() {}
     func inputViewResponderDidUpdate() {}
+    func inputTextCanTranslate() -> Bool { false }
+    func inputTextTranslateLockIcon() -> LoomImage? { nil }
+    func inputTextTranslateSelected() {}
+    func inputTextShowMenu(_ items: [PlatformTextMenuItem], commands: [PlatformTextCommand], event: PlatformInputEvent) -> Bool { false }
 }
 
-final class InputReentrantEditTests: XCTestCase {
+final class StateEchoingInputHost: TestInputHost {
+    var textUpdates = 0
+
+    override func chatInputTextViewDidUpdateText() {
+        textUpdates += 1
+        guard let input else { return }
+        input.replaceContent(NSAttributedString(attributedString: input.textView.attributedString()), selectedRange: input.textView.selectedRange())
+    }
+}
+
+class InputReentrantEditTests: XCTestCase {
     private let typed = "Hello, how are you doing today? I wanted to ask you about the wor"
     private let restored = String(repeating: "Lorem ipsum dolor sit amet, consectetur adipiscing elit.\n", count: 6)
 
-    private func makeInput(_ text: String, host: StateEchoingInputHost?) -> (ChatInputTextView, NSWindow) {
-        let window = NSWindow(contentRect: NSMakeRect(0, 0, 300, 80), styleMask: [.titled], backing: .buffered, defer: false)
-        let input = ChatInputTextView(frame: NSMakeRect(0, 0, 300, 80))
-        window.contentView?.addSubview(input)
-        input.textView.textStorage?.setAttributedString(NSAttributedString(string: text, attributes: input.textView.typingAttributes))
+    private func makeInput(_ text: String, host: StateEchoingInputHost?) -> (ChatInputTextView, AnyObject) {
+        prepareEditors()
+        let input = ChatInputTextView(frame: NSMakeRect(0, 0, 300, 80)), window = hosted(input)
+        input.textView.textStorage.setAttributedString(NSAttributedString(string: text, attributes: input.textView.typingAttributes))
         input.textView.setSelectedRange(NSMakeRange((text as NSString).length, 0))
-        input.textView.updateTextContainerInset()
+        input.updateTextContainerInset()
         host?.input = input
         input.delegate = host
         return (input, window)
@@ -49,16 +66,15 @@ final class InputReentrantEditTests: XCTestCase {
         let textView = input.textView
         let restoredLength = (restored as NSString).length
         var nestedInsertions = 0
-        let observer = NotificationCenter.default.addObserver(forName: NSTextView.didChangeSelectionNotification, object: textView, queue: nil) { _ in
+        let observer = NotificationCenter.default.observe([Platform.textSelectionDidChange], object: textView) {
             guard nestedInsertions == 0 else { return }
             nestedInsertions += 1
             textView.insertText("world", replacementRange: NSMakeRange(0, restoredLength))
         }
-        defer { NotificationCenter.default.removeObserver(observer) }
+        defer { observer.cancel() }
 
         let replacement = NSAttributedString(string: restored, attributes: textView.typingAttributes)
-        input.addUndoItem(InputViewUndoItem(was: NSAttributedString(string: typed), be: replacement, wasRange: NSMakeRange((typed as NSString).length, 0), beRange: NSMakeRange(restoredLength, 0)))
-        textView.updateTextContainerInset()
+        input.replaceContent(replacement, selectedRange: NSMakeRange(restoredLength, 0))
         _ = window
         return (input, nestedInsertions)
     }
@@ -81,8 +97,6 @@ final class InputReentrantEditTests: XCTestCase {
     func testAnEditRangeBeyondTheTextIsRefused() {
         let (input, window) = makeInput("Hello", host: StateEchoingInputHost())
         let textView = input.textView
-        XCTAssertNotNil(textView.undoManager)
-        XCTAssertTrue(textView.allowsUndo)
         XCTAssertFalse(textView.shouldChangeText(in: NSMakeRange(2, 10), replacementString: "x"))
         XCTAssertFalse(textView.shouldChangeText(in: NSMakeRange(8, 0), replacementString: "x"))
         XCTAssertTrue(textView.shouldChangeText(in: NSMakeRange(5, 0), replacementString: "!"))

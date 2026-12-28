@@ -1,4 +1,5 @@
 import Foundation
+import PlatformServices
 
 public enum FolderSelectionPolicy {
     public static func visible<T>(_ items: [T], hideAll: Bool, isAll: (T) -> Bool, isUserFolder: (T) -> Bool) -> [T] {
@@ -29,11 +30,11 @@ public enum FolderSelectionPolicy {
 }
 
 public enum LastChatListFolder {
-    public static func read(accountId: Int64, defaults: UserDefaults = .standard) -> Int32 {
+    public static func read(accountId: Int64, defaults: UserDefaults = .settings) -> Int32 {
         Int32(clamping: defaults.integer(forKey: "ForkExtras.lastChatListFilterId.\(accountId)"))
     }
 
-    public static func write(_ id: Int32, accountId: Int64, defaults: UserDefaults = .standard) {
+    public static func write(_ id: Int32, accountId: Int64, defaults: UserDefaults = .settings) {
         defaults.set(Int(id), forKey: "ForkExtras.lastChatListFilterId.\(accountId)")
     }
 }

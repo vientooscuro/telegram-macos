@@ -1,28 +1,14 @@
-import Cocoa
 import Foundation
 import Postbox
 import SwiftSignalKit
-import TelegramApi
 import TelegramCore
 import TelegramUtils
-import TGUIKit
-import Localization
-import TelegramTheme
 import TelegramContext
 import ChatModeTypes
-import ChatHistoryModel
-import LocalAnimations
-import TelegramMediaImages
-import MediaFetchPolicy
-import MediaFileSaving
-import MessageUtils
-import ColorPalette
-import InAppSettings
 import FoundationUtils
-import ObjcUtils
 
-private func buildPeerPhotoGalleryEntries(
-    photos: [TelegramPeerPhotoHolder],
+func buildPeerPhotoGalleryEntries(
+    photos: [TelegramPeerPhoto],
     peer: Peer,
     cachedData: CachedPeerData?,
     peerId: PeerId,
@@ -32,74 +18,43 @@ private func buildPeerPhotoGalleryEntries(
     var entries: [GalleryEntry] = []
     let publicPhoto = cachedData?.fallbackPhoto
 
-    var representations: [TelegramMediaImageRepresentation] = []
-    if let representation = peer.smallProfileImage {
-        representations.append(representation)
+    var origin: Message?
+    if case let .message(message)? = firstStableId.base as? ChatHistoryEntryId {
+        origin = message
     }
-    if let representation = peer.largeProfileImage {
-        representations.append(representation)
-    }
-
-    let videoRepresentations: [TelegramMediaImage.VideoRepresentation] = []
-
-    var image: TelegramMediaImage? = nil
-    var msg: Message? = nil
-    if let base = firstStableId.base as? ChatHistoryEntryId, case let .message(message) = base {
-        let action = message.extendedMedia as! TelegramMediaAction
-        switch action.action {
-        case let .photoUpdated(updated):
-            image = updated
-            msg = message
-        default:
-            break
-        }
+    var updatedImage: TelegramMediaImage?
+    var updateMessage: Message?
+    if case let .photoUpdated(image)? = (origin?.extendedMedia as? TelegramMediaAction)?.action {
+        updatedImage = image
+        updateMessage = origin
     }
 
-    if image == nil {
-        image = TelegramMediaImage(imageId: MediaId(namespace: Namespaces.Media.CloudImage, id: 0), representations: representations, videoRepresentations: videoRepresentations, immediateThumbnailData: nil, reference: nil, partialReference: nil, flags: [])
+    let representations = updatedImage?.representations ?? [peer.smallProfileImage, peer.largeProfileImage].compactMap { $0 }
+    let match = updatedImage.flatMap { image in photos.lastIndex { $0.image.id == image.id } }
+    let currentIndex = match ?? 0
+    let mergeCurrent = match != nil || origin == nil || peerId.namespace == Namespaces.Peer.CloudUser
+    let isPersonal = representations.contains { $0.isPersonal }
+    var useHistoryImage = false
+    if origin == nil, peerId.namespace == Namespaces.Peer.CloudUser, !isPersonal,
+       let first = photos.first, !first.image.representations.isEmpty,
+       let headerId = representations.lazy.compactMap({ ($0.resource as? CloudPeerPhotoSizeMediaResource)?.photoId }).first,
+       headerId != first.image.imageId.id {
+        useHistoryImage = photos.dropFirst().contains { $0.image.imageId.id == headerId }
     }
-
-    let resolvedImage = image!
-    let isPersonal = resolvedImage.representations.contains(where: { $0.isPersonal })
-    let firstCaption: String? = isPersonal ? L.gallery.contactPhotoByYou : nil
-    let firstEntry: GalleryEntry = .photo(index: 0, stableId: firstStableId, photo: resolvedImage, reference: nil, peer: peer, message: msg, date: 0, caption: firstCaption, publicPhoto: publicPhoto)
-
-    var foundIndex: Bool = peerId.namespace == Namespaces.Peer.CloudUser && !photos.isEmpty
-    var currentIndex: Int = 0
-    var foundMessage: Message? = nil
-    var photosDate: [TimeInterval] = []
-    for i in 0 ..< photos.count {
-        let photo = photos[i].value
-        photosDate.append(TimeInterval(photo.date))
-        if let base = firstStableId.base as? ChatHistoryEntryId, case let .message(message) = base {
-            let action = message.extendedMedia as! TelegramMediaAction
-            switch action.action {
-            case let .photoUpdated(updated):
-                if photo.image.id == updated?.id {
-                    currentIndex = i
-                    foundIndex = true
-                    foundMessage = message
-                }
-            default:
-                break
-            }
-        } else if i == 0 {
-            foundIndex = true
-            currentIndex = i
-        }
-    }
-    for i in 0 ..< photos.count {
-        let photo = photos[i].value
-        if currentIndex == i && foundIndex {
-            let mergedImage = TelegramMediaImage(imageId: photo.image.imageId, representations: resolvedImage.representations, videoRepresentations: photo.image.videoRepresentations, immediateThumbnailData: photo.image.immediateThumbnailData, reference: photo.image.reference, partialReference: photo.image.partialReference, flags: photo.image.flags)
-            entries.append(.photo(index: photo.index, stableId: firstStableId, photo: mergedImage, reference: photo.reference, peer: peer, message: foundMessage, date: photosDate[i], caption: photos[i].caption, publicPhoto: i == 0 ? publicPhoto : nil))
+    entries.reserveCapacity(max(1, photos.count) + (publicPhoto != nil && !isLoading ? 1 : 0))
+    for (index, photo) in photos.enumerated() {
+        if index == currentIndex && mergeCurrent {
+            let mergedImage = useHistoryImage ? photo.image : TelegramMediaImage(imageId: photo.image.imageId, representations: representations, videoRepresentations: photo.image.videoRepresentations, immediateThumbnailData: photo.image.immediateThumbnailData, reference: photo.image.reference, partialReference: photo.image.partialReference, flags: photo.image.flags)
+            entries.append(.photo(index: photo.index, stableId: firstStableId, photo: mergedImage, reference: photo.reference, peer: peer, message: match == nil ? nil : updateMessage, date: TimeInterval(photo.date), caption: nil, publicPhoto: index == 0 ? publicPhoto : nil))
         } else {
-            entries.append(.photo(index: photo.index, stableId: photo.image.imageId, photo: photo.image, reference: photo.reference, peer: peer, message: nil, date: photosDate[i], caption: photos[i].caption, publicPhoto: nil))
+            entries.append(.photo(index: photo.index, stableId: photo.image.imageId, photo: photo.image, reference: photo.reference, peer: peer, message: nil, date: TimeInterval(photo.date), caption: nil, publicPhoto: nil))
         }
     }
 
-    if !foundIndex && entries.isEmpty {
-        entries.append(firstEntry)
+    if entries.isEmpty {
+        let image = updatedImage ?? TelegramMediaImage(imageId: MediaId(namespace: Namespaces.Media.CloudImage, id: 0), representations: representations, videoRepresentations: [], immediateThumbnailData: nil, reference: nil, partialReference: nil, flags: [])
+        let caption = isPersonal ? L.gallery.contactPhotoByYou : nil
+        entries.append(.photo(index: 0, stableId: firstStableId, photo: image, reference: nil, peer: peer, message: updateMessage, date: 0, caption: caption, publicPhoto: publicPhoto))
     }
 
     if let publicPhoto = publicPhoto, !isLoading {
@@ -108,22 +63,14 @@ private func buildPeerPhotoGalleryEntries(
     return (entries: entries, selected: currentIndex, publicPhoto: publicPhoto)
 }
 
-public func peerPhotosGalleryEntries(context: any AccountContextProtocol, peerId: PeerId, firstStableId: AnyHashable) -> Signal<(entries: [GalleryEntry], selected:Int, publicPhoto: TelegramMediaImage?), NoError> {
-    var isLoading: Bool = !hasCachedPeerPhotos(peerId: peerId)
-    let photosSignal: Signal<[TelegramPeerPhotoHolder], NoError> = peerPhotos(context: context, peerId: peerId, force: true)
-    let peerSignal: Signal<Peer, NoError> = context.account.postbox.loadedPeerWithId(peerId)
-    let cachedDataSignal: Signal<CachedPeerData?, NoError> = getCachedDataView(peerId: peerId, postbox: context.account.postbox) |> take(1)
-    let combined = combineLatest(queue: prepareQueue, photosSignal, peerSignal, cachedDataSignal)
-    return combined |> map { photos, peer, cachedData -> (entries: [GalleryEntry], selected: Int, publicPhoto: TelegramMediaImage?) in
-        let result = buildPeerPhotoGalleryEntries(
-            photos: photos,
-            peer: peer,
-            cachedData: cachedData,
-            peerId: peerId,
-            firstStableId: firstStableId,
-            isLoading: isLoading
-        )
-        isLoading = false
-        return result
+func peerPhotosGalleryEntries(context: any AccountContextProtocol, peerId: PeerId, firstStableId: AnyHashable) -> Signal<(entries: [GalleryEntry], selected:Int, publicPhoto: TelegramMediaImage?), NoError> {
+    var isLoading: Bool = cachedPeerPhotos(account: context.account.id, peerId: peerId) == nil
+    let combined = combineLatest(queue: prepareQueue,
+        peerPhotos(context: context, peerId: peerId, force: true),
+        context.account.postbox.loadedPeerWithId(peerId),
+        getCachedDataView(peerId: peerId, postbox: context.account.postbox) |> take(1))
+    return combined |> map { photos, peer, cachedData in
+        defer { isLoading = false }
+        return buildPeerPhotoGalleryEntries(photos: photos, peer: peer, cachedData: cachedData, peerId: peerId, firstStableId: firstStableId, isLoading: isLoading)
     }
 }

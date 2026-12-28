@@ -1,18 +1,26 @@
 meta presentation = "modal"
 meta closeButton = true
+meta titleState = "promptTitle"
 meta width = 350
 meta height = 300
 meta returnKey = "primary"
 meta analytics = "app.value_picker"
 
 import ui
+import names from "telegram:names"
+import searchField from "telegram:searchfield"
 
+state promptTitle = ""
 state values = []
 state query = ""
 state done = false
+state mark = nil
 
 func searchable() = count(values) > 10
-func matches(v) = query == "" || any(v.words, w => substring(w, 0, utf16(query)) == lower(query))
+func found() {
+    let typed = names.typed(query)
+    return filter(map(values, (v, index) => ["index": index, "title": v.title]), v => names.fits(v.title, typed))
+}
 
 on search(id, text) { query = text }
 
@@ -23,6 +31,18 @@ on pick(index) {
     }
 }
 
+on key(name, modifiers, repeated) {
+    let hit = searchField.pressResult(name, modifiers, repeated, map(found(), "index"), mark, query)
+    if hit == nil {
+        ui.pass()
+    } else if hit.open != nil {
+        emit("pick", hit.open)
+    } else if hit.mark != nil {
+        mark = hit.mark
+        ui.revealMinimal("value-" + mark.id, hit.edge)
+    }
+}
+
 on primary() {
     if !done {
         done = true
@@ -30,24 +50,22 @@ on primary() {
     }
 }
 
-VStack(spacing: 0) {
-    if searchable() {
-        SearchRow(text: $query, id: "search")
-        Divider()
-    }
+PageColumn(role: "card") {
+    let shown = found()
     ScrollView {
         VStack(spacing: 0) {
-            for v, index in values key index {
-                if matches(v) {
-                    HStack(spacing: 0) {
-                        Text(v.title).font(.row).color(.text).lineLimit(1)
-                        Spacer()
-                    }.pixelCenter("round").padding(h: pageInset).frame(height: 40).fillWidth().border(.separator, bottom: 1)
-                        .pressColor(.highlight).accessibility(v.title, role: "button").id("value-" + index)
-                        .onTap { emit("pick", index) }
-                }
+            if searchable() {
+                SearchRow(text: $query, id: "search")
+                Separator()
             }
+            for v in shown key v.index {
+                PressRow {
+                    Surface(role: searchField.marksResult(mark, query, v.index) ? "selection" : "plain") { ValuePickerRowFrame(title: v.title) }
+                }.fillWidth().accessibility(v.title, role: "button").id("value-" + v.index)
+                    .onTap { emit("pick", v.index) }
+            }
+            if query != "" && count(shown) == 0 { SearchEmpty(query: query).id("empty") }
             Spacer().frame(height: 20)
         }.fillWidth()
     }.grow()
-}.background(.card).fillHeight()
+}.fillHeight()

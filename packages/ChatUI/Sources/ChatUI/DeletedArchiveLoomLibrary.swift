@@ -3,23 +3,23 @@ import CommonCrypto
 import Foundation
 import HiddenChats
 import InAppSettings
+import InputDataUI
 import LoomCore
 import LoomTelegram
 import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
+import TelegramTheme
 import TelegramUtils
 
-enum DeletedArchiveLoomLibrary {
+final class DeletedArchiveLoomLibrary: LoomBoundLibrary {
     static func sourceIdentity(origin: URL, token: String) -> Data {
-        var bytes = Data(origin.absoluteString.utf8)
+        var bytes = Array(origin.absoluteString.utf8)
         bytes.append(0)
         bytes.append(contentsOf: token.utf8)
         var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
-        bytes.withUnsafeBytes { buffer in
-            _ = CC_SHA256(buffer.baseAddress, CC_LONG(buffer.count), &digest)
-        }
+        _ = CC_SHA256(bytes, CC_LONG(bytes.count), &digest)
         return Data(digest)
     }
 
@@ -197,23 +197,21 @@ enum DeletedArchiveLoomLibrary {
     private static let accountObservation = MetaDisposable()
     private static var observingCacheLifecycle = false
 
-    static func make(context: any AccountContextProtocol, peerId: PeerId) -> LoomLibraries {
-        precondition(Thread.isMainThread)
-        let session = session(context: context, peerId: peerId)
+    private let boundSession: Session
+
+    init?(_ arguments: LoomScreenArguments) {
+        guard Thread.isMainThread, let context = arguments.context, let peerId = arguments.peer() else { return nil }
+        boundSession = Self.session(context: context, peerId: peerId)
+    }
+
+    func bind(_ screen: inout LoomScreenConfiguration) {
+        let session = self.boundSession
         let libraries = LoomLibraries([LoomTelegramLibraries.deletedArchive])
-        libraries.implementSource("deletedArchive.state") { _, _, update in
-            session.observe(update)
-        }
-        libraries.implementAction("deletedArchive.load") { _, _ in
-            session.load()
-        }
-        libraries.implementAction("deletedArchive.cancel") { _, _ in
-            session.cancel()
-        }
-        libraries.implementAction("deletedArchive.retryLocal") { _, _ in
-            session.retryLocal()
-        }
-        return libraries
+        libraries.bindSource("deletedArchive.state") { session.observe($0.update) }
+        libraries.bindAction("deletedArchive.load") { _ in session.load() }
+        libraries.bindAction("deletedArchive.cancel") { _ in session.cancel() }
+        libraries.bindAction("deletedArchive.retryLocal") { _ in session.retryLocal() }
+        screen.libraries = libraries
     }
 
     static func beginAutomatic(context: any AccountContextProtocol, peerId: PeerId) -> Disposable {
@@ -260,7 +258,7 @@ enum DeletedArchiveLoomLibrary {
     private static func observeCacheLifecycle(context: any AccountContextProtocol) {
         guard !observingCacheLifecycle else { return }
         observingCacheLifecycle = true
-        let locked = ChatUIHooks.shared.appIsLocked() ?? .single(true)
+        let locked = context.sharedContext.lockStates |> map(\.isLocked) |> distinctUntilChanged
         lockObservation.set((locked |> deliverOnMainQueue).start(next: { locked in
             if locked { sessions.clearPreviews() }
         }))
@@ -276,7 +274,7 @@ enum DeletedArchiveLoomLibrary {
 
     private static func canUseArchive(context: any AccountContextProtocol, peerId: PeerId, archive: ArchiveLockSession?) -> Bool {
         guard FastSettings.showDeletedMessages, context.isCurrent, !context.isFrozen, !context.isExternal, !context.isSupport,
-              ChatUIHooks.shared.appIsLockedValue() == false,
+              !context.sharedContext.lockState.isLocked,
               let visibility = HiddenChatsContext.context(for: context.account).currentIfLoaded,
               let archive else {
             return false
@@ -369,7 +367,7 @@ enum DeletedArchiveLoomLibrary {
 
         private func observeAccess() {
             let visibility = HiddenChatsContext.context(for: context.account).visibility
-            let locked = ChatUIHooks.shared.appIsLocked() ?? .single(true)
+            let locked = context.sharedContext.lockStates |> map(\.isLocked) |> distinctUntilChanged
             let activeAccount = context.sharedContext.activeAccounts
             |> map { $0.primary?.id }
             |> distinctUntilChanged
@@ -572,7 +570,7 @@ enum DeletedArchiveLoomLibrary {
             let signal = LocalDeletedArchiveHistoryImport.restoreJournal(into: context.account,
                 recordId: context.account.id, accountPeerId: context.peerId, peerId: peerId, after: localResumeCursor, through: localSnapshot, databaseId: localDatabaseId, isAllowed: {
                     guard FastSettings.showDeletedMessages, context.isCurrent, !context.isFrozen, !context.isExternal,
-                          !context.isSupport, ChatUIHooks.shared.appIsLockedValue() == false,
+                          !context.isSupport, !context.sharedContext.lockState.isLocked,
                           let current = visibility.currentIfLoaded else { return false }
                     return current.isVisible(peerId) && archive.map { BookmarkArchiveAccess.allows($0.state, accountId: context.account.id) } == true
                 })

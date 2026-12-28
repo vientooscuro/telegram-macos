@@ -1,4 +1,5 @@
 import Foundation
+import PlatformServices
 import SwiftSignalKit
 
 public enum GlassBubblePreferences {
@@ -11,7 +12,7 @@ public enum GlassBubblePreferences {
     private static let value = ValuePromise<GlassBubbleStyle>(snapshot.with { $0 }, ignoreRepeated: true)
 
     private static func load() -> GlassBubbleStyle {
-        let defaults = UserDefaults.standard
+        let defaults = UserDefaults.settings
         return GlassBubbleStyle(
             enabled: defaults.object(forKey: enabledKey) as? Bool ?? false,
             tint: defaults.object(forKey: tintKey) as? Int ?? 25,
@@ -25,7 +26,7 @@ public enum GlassBubblePreferences {
     public static var changed: Signal<GlassBubbleStyle, NoError> { value.get() }
 
     public static func update(_ style: GlassBubbleStyle) {
-        let defaults = UserDefaults.standard
+        let defaults = UserDefaults.settings
         defaults.set(style.enabled, forKey: enabledKey)
         defaults.set(style.tint, forKey: tintKey)
         defaults.set(style.rimTop, forKey: topKey)

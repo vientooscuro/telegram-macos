@@ -1,0 +1,357 @@
+import argparse
+import hashlib
+import os
+import platform
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+import stamp
+
+REPO = HERE.parent.parent
+PROJECTS = REPO / "core-xprojects"
+IOS = REPO / "submodules/telegram-ios"
+PATCH = HERE / "calls.patch"
+SUBMODULES = ("submodules/tg_owt", "submodules/tgcalls")
+ENGINE = tuple(REPO / "packages" / name for name in ("TelegramCallsCore/Sources/CCallEngine", "TelegramCallsCore/Tests/CCallEngineTests", *(f"CallsMediaIsolation/{part}" for part in ("Sources/CCallMedia", "Sources/CCallParts", "audio", "channel", "include", "remote"))))
+WINDOWS_ONLY = {"calls_windows.py", "opus.py", "windows", "windows.cmake"}
+MACHINES = {"x64": "x86_64", "arm64": "aarch64"}
+PKG_CONFIG_VARIABLES = ("PKG_CONFIG_LIBDIR", "PKG_CONFIG_PATH", "PKG_CONFIG_SYSROOT_DIR")
+LLVM_TOOLS = ("llvm-ar-18", "llvm-nm-18", "llvm-ranlib-18", "llvm-strip-18", "llvm-objcopy-18")
+TOOLS = {
+    "clang-18": "clang-18",
+    "clang++-18": "clang-18",
+    "ld.lld-18": "lld-18",
+    **dict.fromkeys(LLVM_TOOLS, "llvm-18"),
+    "ninja": "ninja-build",
+    **{name: name for name in ("cmake", "git", "gperf", "make", "meson", "nasm", "perl", "pkg-config")},
+}
+
+PINS = {
+    "openssl": PROJECTS / "openssl/OpenSSLEncryption/build.sh",
+    "opus": PROJECTS / "libopus/libopus/build.sh",
+    "ffmpeg": PROJECTS / "ffmpeg/ffmpeg/build.sh",
+}
+FFMPEG = ("opus", "vpx", "openh264", "dav1d", "ffmpeg")
+FFMPEG_TOOLS = {"clang-18", "clang++-18", "ld.lld-18", *LLVM_TOOLS, "make", "meson", "nasm", "ninja", "perl"}
+PORTABLE_CODECS = {"alac_at": "alac", "gsm_ms_at": "gsm_ms", "aac_at": "aac"}
+DOWNLOADS = {"openssl": PROJECTS / "openssl", "opus": IOS / "third-party/opus"}
+TREES = {
+    "vpx": PROJECTS / "libvpx/source",
+    "openh264": PROJECTS / "OpenH264/source",
+    "dav1d": PROJECTS / "dav1d/source",
+    "jpeg": IOS / "third-party/mozjpeg/mozjpeg",
+    "ffmpeg": IOS / "submodules/ffmpeg/Sources/FFMpeg/ffmpeg-{version}",
+    "tde2e": IOS / "third-party/td/td",
+}
+RECIPES = {
+    "openssl": [
+        "perl Configure linux-{machine} no-shared no-module no-tests no-apps no-docs no-autoload-config --prefix=/var/empty/openssl --openssldir=/var/empty/openssl",
+        "make -j{jobs} build_libs",
+    ],
+    "opus": [
+        "./configure --host={target} --disable-shared --enable-static --with-pic --disable-extra-programs --disable-doc --disable-asm --enable-intrinsics --enable-dred 'CFLAGS=-Os -DNDEBUG -DUSE_WEIGHTS_FILE'",
+        "make -j{jobs}",
+    ],
+    "vpx": [
+        "./configure --target={vendor}-linux-gcc --enable-pic --disable-examples --disable-unit-tests --disable-tools --disable-docs --enable-vp8 --enable-vp9 --enable-vp9-highbitdepth --size-limit=8192x8192",
+        "make -j{jobs}",
+    ],
+    "openh264": ["make -j{jobs} OS=linux ARCH={vendor} 'CC={c}' 'CXX={cxx}' AR=llvm-ar-18 libopenh264.a"],
+    "dav1d": [
+        "meson setup build --cross-file=../machine.ini --buildtype=release --default-library=static -Denable_tools=false -Denable_tests=false",
+        "ninja -C build -j{jobs}",
+    ],
+    "jpeg": [
+        "cmake {toolchain} -B build -DENABLE_SHARED=FALSE -DWITH_TURBOJPEG=FALSE -DPNG_SUPPORTED=FALSE -DWITH_JPEG8=1 -DCMAKE_POLICY_VERSION_MINIMUM=3.5",
+        "ninja -C build -j{jobs} jpeg-static",
+    ],
+    "ffmpeg": [
+        "cp '{pkgconfig}' codecs-pkg-config",
+        "./configure --enable-cross-compile --target-os=linux --arch={machine} '--cc={c}' --host-cc=clang-18 --ar=llvm-ar-18 --nm=llvm-nm-18 --ranlib=llvm-ranlib-18 --strip=llvm-strip-18"
+        " --pkg-config=./codecs-pkg-config --enable-pic --enable-pthreads --enable-safe-bitstream-reader {formats}",
+        "make -j{jobs}",
+    ],
+    "tde2e": [
+        "cmake -G Ninja -B generated -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 -DTD_GENERATE_SOURCE_FILES=ON -DTDUTILS_MIME_TYPE=OFF",
+        "ninja -C generated -j{jobs} tl_generate_common",
+        "cmake {toolchain} -B build -DOPENSSL_FOUND=1 -DOPENSSL_INCLUDE_DIR={output}/build/openssl/include -DTDUTILS_MIME_TYPE=OFF -DCMAKE_CXX_FLAGS=-ffile-prefix-map={output}=.",
+        "ninja -C build -j{jobs} tde2e",
+    ],
+}
+TOOLCHAIN = (
+    "-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR={machine} -DCMAKE_AR={ar} -DCMAKE_RANLIB={ranlib} -DCMAKE_OBJCOPY={objcopy}"
+    " -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 -DCMAKE_C_COMPILER_TARGET={target} -DCMAKE_CXX_COMPILER_TARGET={target} -DCMAKE_CROSSCOMPILING_EMULATOR={emulator}"
+)
+MACHINE_FILE = """[binaries]
+c = ['clang-18', '--target={target}']
+ar = 'llvm-ar-18'
+strip = 'llvm-strip-18'
+nasm = 'nasm'
+[host_machine]
+system = 'linux'
+cpu_family = '{machine}'
+cpu = '{machine}'
+endian = 'little'
+"""
+ARCHIVES = {
+    "openssl": ("libssl.a", "libcrypto.a"),
+    "opus": (".libs/libopus.a",),
+    "vpx": ("libvpx.a",),
+    "openh264": ("libopenh264.a",),
+    "dav1d": ("build/src/libdav1d.a",),
+    "jpeg": ("build/libjpeg.a",),
+    "ffmpeg": ("libavformat/libavformat.a", "libavcodec/libavcodec.a", "libswresample/libswresample.a", "libavutil/libavutil.a"),
+    "tde2e": ("build/tde2e/libtde2e.a", "build/tdutils/libtdutils.a"),
+}
+HEADERS = {
+    "openssl": "openssl/include/openssl",
+    "opus": "opus/include",
+    "third_party/opus/src/include": "opus/include",
+    "third_party/libvpx/source/libvpx/vpx": "vpx/vpx",
+    "third_party/openh264/src/codec/api/wels": "openh264/codec/api/wels",
+    "third_party/dav1d/libdav1d/include/dav1d": "dav1d/include/dav1d",
+    "td/e2e": "tde2e/tde2e/td/e2e",
+    "jconfig.h": "jpeg/build/jconfig.h",
+    **{name: f"jpeg/{name}" for name in ("jerror.h", "jmorecfg.h", "jpeglib.h")},
+    **{name: f"ffmpeg/{name}" for name in ("libavcodec", "libavformat", "libavutil", "libswresample")},
+}
+STUB = re.compile(r"(\w[\w ]*?[ *]+)(pw_\w+|X\w+)\((.*)\);")
+
+
+def run(*command, cwd=None, **options):
+    return subprocess.run([str(part) for part in command], cwd=cwd, check=True, **options)
+
+
+def pinned(name):
+    values = dict(re.findall(r'^\s*(\w+)="([\w.]+)"$', PINS[name].read_text(), re.M))
+    return next(value for key, value in values.items() if key.endswith("_VERSION")), values.get("SOURCE_ARCHIVE_SHA256")
+
+
+def ffmpeg_formats():
+    flags = shlex.split(re.search(r'^CONFIGURE_FLAGS="([^"]*)"', PINS["ffmpeg"].read_text(), re.M)[1])
+    shared = [flag for flag in flags if re.match(r"--enable-(av\w+|swresample|lib\w+|bsf=|decoder=|demuxer=|encoder=|muxer=|parser=|protocol=)", flag)]
+    names = re.compile("|".join(PORTABLE_CODECS))
+    chosen = [names.sub(lambda name: PORTABLE_CODECS[name[0]], flag) for flag in shared]
+    return " ".join(["--disable-all", "--disable-everything", "--disable-autodetect", "--disable-doc", "--disable-debug", *chosen, "--enable-libopenh264", "--enable-encoder=libopenh264", "--enable-bsf=hevc_mp4toannexb", "--enable-zlib"])
+
+
+def unpack(archive, checksum, target):
+    if hashlib.sha256(archive.read_bytes()).hexdigest() != checksum:
+        sys.exit(f"{archive} is not the archive that the build for macOS pins")
+    with tarfile.open(archive) as contents:
+        contents.extractall(target.parent, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+    (target.parent / archive.name.removesuffix(".tar.gz")).rename(target)
+
+
+def stubs(template, signatures):
+    pointers, functions, loads, libraries, library = [], [], [], [], "library"
+    for line in signatures.splitlines():
+        if found := re.fullmatch(r"// ((lib\w+)\.so\.\d+)", line):
+            library = found[2]
+            libraries.append(f'    void *{library} = dlopen("{found[1]}", RTLD_LAZY | RTLD_GLOBAL);\n')
+        elif found := STUB.fullmatch(line):
+            result, name, parameters = found.groups()
+            arguments = ", ".join(re.search(r"(\w+)(?:\[\])?$", parameter)[1] for parameter in parameters.split(",") if parameter)
+            pointers.append(f"{result}(*{name}_pointer)({parameters});\n")
+            functions.append(f"{result}{name}({parameters}) {{\n    return {name}_pointer({arguments});\n}}\n")
+            loads.append(f'load({library}, "{name}", {name}_pointer)')
+    text = (HERE / template).read_text()
+    for name, value in {"POINTERS": "".join(pointers), "FUNCTIONS": "".join(functions), "LOADS": " &&\n        ".join(loads), "LIBRARIES": "".join(libraries)}.items():
+        text = text.replace(f"@{name}@", value)
+    return text
+
+
+def native(arch):
+    return platform.machine() == MACHINES[arch]
+
+
+def values(arch, jobs, output):
+    machine = MACHINES[arch]
+    target = f"{machine}-linux-gnu"
+    known = {"machine": machine, "target": target, "vendor": "arm64" if arch == "arm64" else machine, "jobs": jobs, "output": output, "c": f"clang-18 --target={target}", "cxx": f"clang++-18 --target={target}", "pkgconfig": HERE / "pkg-config", "formats": ffmpeg_formats()}
+    tools = {name: shutil.which(f"llvm-{name}-18") for name in ("ar", "ranlib", "objcopy")}
+    is_native = native(arch)
+    emulator = "" if is_native else shutil.which(f"qemu-{machine}-static")
+    return known | {"native": is_native, "toolchain": TOOLCHAIN.format(**known, **tools, emulator=emulator)}
+
+
+def commands(name, known):
+    return [shlex.split(line.format(**known)) for line in RECIPES[name]]
+
+
+def digests(names, own, *options):
+    trees = [Path(str(TREES[name]).format(version=pinned(name)[0] if name in PINS else "")) for name in names if name in TREES]
+    whole = [*(REPO / name for name in SUBMODULES), IOS / "third-party/rnnoise"] if "tde2e" in names else []
+    libraries = stamp.digest([*own, *trees, *whole], names, [pinned(name) for name in names if name in PINS], *options)
+    return (libraries, stamp.digest(ENGINE)) if whole else (libraries,)
+
+
+def own_files(others):
+    return sorted(path for path in HERE.iterdir() if path.name not in others)
+
+
+def clean_environment(output, known):
+    kept = {name: os.environ[name] for name in ("HOME", "PATH", "TMPDIR", *PKG_CONFIG_VARIABLES) if name in os.environ}
+    if not known["native"]:
+        kept.setdefault("PKG_CONFIG_LIBDIR", f"/usr/lib/{known['target']}/pkgconfig:/usr/share/pkgconfig")
+    return kept | {
+        "LC_ALL": "C.UTF-8", "TZ": "UTC", "SOURCE_DATE_EPOCH": "315532800", "GIT_CEILING_DIRECTORIES": str(output),
+        "CC": known["c"], "CXX": known["cxx"], "LDFLAGS": "-fuse-ld=lld-18", "AR": "llvm-ar-18", "NM": "llvm-nm-18", "RANLIB": "llvm-ranlib-18",
+        "CALLS_OUTPUT": str(output), "CALLS_CXX_LIBRARIES": "-lstdc++",
+    }
+
+
+def check(arch: str, names: tuple[str, ...] = tuple(RECIPES)) -> None:
+    missing = {
+        tool: package
+        for tool, package in TOOLS.items()
+        if ("tde2e" in names or tool in FFMPEG_TOOLS) and shutil.which(tool) is None
+    }
+    emulator = f"qemu-{MACHINES[arch]}-static"
+    if not native(arch) and shutil.which(emulator) is None:
+        missing[emulator] = "qemu-user-static"
+    if missing:
+        sys.exit(f"missing programs: {', '.join(missing)}; install {' '.join(sorted(set(missing.values())))}")
+    if not DOWNLOADS["opus"].is_dir():
+        sys.exit(f"check out {IOS.relative_to(REPO).as_posix()} as core-xprojects/calls/README.md says")
+    if "tde2e" not in names:
+        return
+    status = run("git", "submodule", "status", "--", *SUBMODULES, cwd=REPO, capture_output=True, text=True).stdout
+    if any(not line.startswith(" ") for line in status.splitlines()):
+        sys.exit(f"check out the pinned commits: git submodule update --init -- {' '.join(SUBMODULES)}")
+    if not (TREES["tde2e"] / "CMakeLists.txt").is_file():
+        sys.exit("check out submodules/telegram-ios/third-party/td/td: git -C submodules/telegram-ios submodule update --init -- third-party/td/td")
+
+
+def copy(source, target):
+    shutil.copytree(source, target, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+
+
+def prepare(sources, environment):
+    for submodule in SUBMODULES:
+        copy(REPO / submodule, sources / Path(submodule).name)
+    copy(IOS / "third-party/rnnoise", sources / "rnnoise")
+    run("git", "apply", PATCH, cwd=sources, env=environment)
+    portal, experiments = (sources / "generated" / name for name in ("modules/portal", "experiments"))
+    portal.mkdir(parents=True)
+    shutil.copy(HERE / "pipewire_stubs.h", portal)
+    (portal / "pipewire_stubs.cc").write_text(stubs("pipewire_stubs.cc", (sources / "tg_owt/src/modules/portal/pipewire.sigs").read_text()))
+    (sources / "generated/x11_stubs.cc").write_text(stubs("x11_stubs.cc", (HERE / "x11.sigs").read_text()))
+    experiments.mkdir()
+    run(sys.executable, "-I", sources / "tg_owt/src/experiments/field_trials.py", "header", "--output", experiments / "registered_field_trials.h")
+
+
+def build(name, output, known, environment):
+    folder = output / "build" / name
+    version, checksum = pinned(name) if name in PINS else (None, None)
+    if name in DOWNLOADS:
+        unpack(DOWNLOADS[name] / f"{name}-{version}.tar.gz", checksum, folder)
+    else:
+        copy(Path(str(TREES[name]).format(version=version)), folder)
+    with open(folder.with_suffix(".log"), "wb") as log:
+        for command in commands(name, known):
+            try:
+                run(*command, cwd=folder, env=environment, stdout=log, stderr=log)
+            except subprocess.CalledProcessError:
+                sys.exit(f"{name} failed, see {log.name}")
+    for archive in ARCHIVES[name]:
+        run("llvm-objcopy-18", "--strip-unneeded", folder / archive, output / "lib" / Path(archive).name)
+
+
+def link_headers(output):
+    for name, target in HEADERS.items():
+        if not (output / "build" / target).exists():
+            continue
+        path = output / "include" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(os.path.relpath(output / "build" / target, path.parent))
+
+
+def build_calls(output, known, environment):
+    folder = output / "build/calls"
+    run("cmake", *shlex.split(known["toolchain"]), "-S", HERE, "-B", folder, f"-DCALLS_OUTPUT={output}", env=environment)
+    run("ninja", "-C", folder, f"-j{known['jobs']}", env=environment)
+    run("ninja", "-C", folder, "check", env=environment)
+
+
+def libraries_present(output):
+    manifest = output / "SHA256SUMS"
+    if not manifest.is_file():
+        return False
+    try:
+        names = [line.partition("  ")[2] for line in manifest.read_text().splitlines()]
+    except (OSError, UnicodeError):
+        return False
+    return bool(names) and all(name and Path(name).name == name and (output / "lib" / name).is_file() for name in names)
+
+
+def finish(output, arch, started, built):
+    sums = "".join(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n" for path in sorted((output / "lib").iterdir()))
+    (output / "SHA256SUMS").write_text(sums)
+    stamp.finish(output, *built)
+    print(f"{sums}{arch} is ready after {time.monotonic() - started:.0f} s")
+
+
+def add_jobs_argument(parser: argparse.ArgumentParser) -> None:
+    def positive_jobs(value: str) -> int:
+        jobs = int(value)
+        if jobs < 1:
+            raise argparse.ArgumentTypeError("must be a positive integer")
+        return jobs
+
+    parser.add_argument("--jobs", type=positive_jobs, default=os.cpu_count() or 1)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Build WebRTC and tgcalls for Linux")
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--arch", choices=MACHINES, default=next(filter(native, MACHINES), "x64"))
+    add_jobs_argument(parser)
+    parser.add_argument("--ffmpeg", action="store_true", help="build only FFmpeg and the codecs it uses, for packages/MediaDecodeXPC")
+    options = parser.parse_args()
+    if sys.platform != "linux":
+        sys.exit("run this on Linux")
+    names = FFMPEG if options.ffmpeg else tuple(RECIPES)
+    output = options.output.resolve() / options.arch
+    if not options.ffmpeg and " " in str(output):
+        sys.exit("choose a folder without spaces, the compiler flags of the call libraries can't hold them")
+    known = values(options.arch, options.jobs, output)
+    environment = clean_environment(output, known)
+    pkg_config = {name: environment[name] for name in PKG_CONFIG_VARIABLES if name in environment}
+    built = digests(names, [HERE / "calls.py", HERE / "pkg-config"] if options.ffmpeg else own_files(WINDOWS_ONLY), options.arch, known["formats"], pkg_config)
+    complete = libraries_present(output)
+    if complete and stamp.is_current(output, output / "SHA256SUMS", *built):
+        return
+    if options.ffmpeg and " " in str(output):
+        sys.exit("choose an output folder without spaces, the FFmpeg codec builds can't hold them")
+    check(options.arch, names)
+    started = time.monotonic()
+    if complete and not options.ffmpeg and stamp.only_last_changed(output, output / "build/calls", *built):
+        (output / stamp.UNFINISHED).touch()
+        build_calls(output, known, environment)
+        return finish(output, options.arch, started, built)
+    stamp.clear(output)
+    stamp.begin(output)
+    for name in ("build", "lib"):
+        (output / name).mkdir()
+    (output / "build/machine.ini").write_text(MACHINE_FILE.format(**known))
+    for name in names:
+        build(name, output, known, environment)
+        print(f"{name} is ready after {time.monotonic() - started:.0f} s", flush=True)
+    link_headers(output)
+    if not options.ffmpeg:
+        prepare(output / "sources", environment)
+        build_calls(output, known, environment)
+    finish(output, options.arch, started, built)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,233 +1,93 @@
+import CallParts
+import CallVideoCore
 import Foundation
-import LoomNative
+import InputDataUI
+import LoomCore
+import LoomUI
 import SwiftSignalKit
-import MetalEngine
-import AppKit
 
+public final class MetalCallVideo: CallVideo, LoomHostedMotionLayer, LoomLayerProvider {
+    let layers = CallVideoLayers()
+    private let subscription = CallVideoSubscription()
+    private var playback = CallVideoPlayback()
+    private var isShown = false
+    var isCovered = false {
+        didSet { if oldValue != isCovered { updateSubscription(redraw: true) } }
+    }
 
-open class CallVideoView : Control {
-    
-    public struct VideoMetrics: Equatable {
-        public var resolution: CGSize
-        public var rotationAngle: Float
-        public var followsDeviceOrientation: Bool
-        public var sourceId: Int
-        
-        public init(resolution: CGSize, rotationAngle: Float, followsDeviceOrientation: Bool, sourceId: Int) {
-            self.resolution = resolution
-            self.rotationAngle = rotationAngle
-            self.followsDeviceOrientation = followsDeviceOrientation
-            self.sourceId = sourceId
-        }
-        
-        public var displayResolution: CGSize {
-            if self.rotationAngle == Float.pi * 0.5 || self.rotationAngle == Float.pi * 3.0 / 2.0 {
-                return CGSize(width: self.resolution.height, height: self.resolution.width)
-            }
-            return self.resolution
-        }
-    }
-    
-    public var videoMetricsDidUpdate:((VideoMetrics?)->Void)?
-    
-    public internal(set) var videoMetrics: VideoMetrics? {
-        didSet {
-            if oldValue != videoMetrics {
-                updateLayout(size: self.frame.size, transition: .immediate)
-                videoMetricsDidUpdate?(videoMetrics)
-            }
-        }
-    }
-    
-    public var firstFrameRendered: (()->Void)?
-    
-    open var isPaused: Bool = false
-    
-    open func updateLayout(size: NSSize, transition: ContainedViewLayoutTransition) {
-    }
-    
-    open func setGravity(_ gravity: CALayerContentsGravity) {
-    }
-}
-
-public class MetalCallVideoView : CallVideoView {
-    
-    private let videoLayer: PrivateCallVideoLayer = .init()
-    //private let visual = VisualEffect
-    public required init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        self.layer?.addSublayer(videoLayer.blurredLayer)
-        videoLayer.blurredLayer.opacity = 0.2
-        self.layer?.addSublayer(videoLayer)
-        videoLayer.frame = frameRect
-        videoLayer.isDoubleSided = false
-        videoLayer.contentsGravity = .resizeAspect
-        videoLayer.blurredLayer.contentsGravity = .resizeAspectFill
-        self.userInteractionEnabled = false
-        if #available(macOS 10.15, *) {
-            layer?.cornerCurve = .continuous
-        } 
-        
-    }
-    
-    public required convenience init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-    private var videoOnUpdatedListener: Disposable?
-    private var hasReceivedFrame = false
-    private var hasRenderedFrame = false
+    public var nativeContent: LoomHostLayer { layers.root }
 
     public var video: VideoSource? {
         didSet {
-            if oldValue !== self.video {
-                self.videoOnUpdatedListener?.dispose()
-                self.videoOnUpdatedListener = nil
-                self.hasReceivedFrame = false
-                self.hasRenderedFrame = false
+            if oldValue !== video {
+                subscription.stop()
+                playback = CallVideoPlayback()
+                layers.clear()
+                videoMetrics = nil
             }
-            if self.video == nil {
-                self.videoLayer.renderSpec = nil
-                self.videoLayer.blurredRenderSpec = nil
-                self.videoLayer.video = nil
-            }
-            self.updateVideoSubscription()
+            updateSubscription(redraw: false)
         }
     }
-    
-    private var wantsFrames: Bool {
-        if !CallVideoTuning.isOptimized || !self.hasReceivedFrame {
-            return true
-        }
-        return self.window != nil && !self.isPaused
-    }
-    
-    private func updateVideoSubscription() {
-        guard let video = self.video, self.wantsFrames else {
-            self.videoOnUpdatedListener?.dispose()
-            self.videoOnUpdatedListener = nil
-            return
-        }
-        if self.videoOnUpdatedListener != nil {
-            return
-        }
-        self.videoOnUpdatedListener = video.addOnUpdated { [weak self] in
-            self?.applyCurrentOutput()
-        }
-        if video.currentOutput != nil {
-            self.applyCurrentOutput()
-        }
-    }
-    
-    private func applyCurrentOutput() {
-        if let currentOutput = self.video?.currentOutput {
-            self.updateRenderSpecs(output: currentOutput)
-            self.videoLayer.video = currentOutput
-            
-            self.videoMetrics = VideoMetrics(resolution: currentOutput.resolution, rotationAngle: currentOutput.rotationAngle, followsDeviceOrientation: currentOutput.followsDeviceOrientation, sourceId: currentOutput.sourceId)
-            self.hasReceivedFrame = true
-        } else {
-            self.videoLayer.renderSpec = nil
-            self.videoLayer.blurredRenderSpec = nil
-            self.videoLayer.video = nil
-            self.videoMetrics = nil
-        }
-        self.updateBlurVisibility()
-        
-        if self.firstFrameRendered != nil {
-            self.firstFrameRendered?()
-            self.firstFrameRendered = nil
-        }
 
-        self.setNeedsRenderIfVisible()
-        if !self.wantsFrames {
-            self.videoOnUpdatedListener?.dispose()
-            self.videoOnUpdatedListener = nil
-        }
-    }
-    
-    deinit {
-        videoOnUpdatedListener?.dispose()
-    }
-    
     public override var isPaused: Bool {
-        didSet {
-            if oldValue != self.isPaused {
-                self.updateVideoSubscription()
-                self.setNeedsRenderIfVisible()
+        didSet { if oldValue != isPaused { updateSubscription(redraw: true) } }
+    }
+
+    public func resize(to size: CGSize, curve: LoomCurve?) {
+        layers.resize(to: size, curve: curve)
+        renderIfVisible()
+        layers.placeBackdrop()
+    }
+
+    public func setShown(_ shown: Bool) {
+        isShown = shown
+        updateSubscription(redraw: true)
+    }
+
+    public func update(_ element: Element, size: CGSize, scale: CGFloat, space: LoomColorSpace, theme: LoomTheme) {
+        isCovered = element.style.value > 0
+    }
+
+    public func setGravity(fills: Bool) {
+        layers.setGravity(fills: fills)
+        layers.placeBackdrop()
+    }
+
+    private var isPlaying: Bool { !isPaused && !isCovered }
+    private var wantsFrames: Bool { playback.wantsFrames(shown: isShown, playing: isPlaying, optimized: CallVideoTuning.isOptimized) }
+
+    private func updateSubscription(redraw: Bool) {
+        if let video, wantsFrames {
+            let needsInitial = subscription.start({ (update: @escaping (VideoSourceOutput?) -> Void) in
+                let listener = video.addOnUpdated { [weak video] in update(video?.currentOutput) }
+                return { listener.dispose() }
+            }, receive: { [weak self] output in self?.apply(output) })
+            if needsInitial, let output = video.currentOutput {
+                apply(output)
+                return
             }
+        } else {
+            subscription.stop()
         }
+        if redraw { renderIfVisible() }
     }
-    
-    private func updateRenderSpecs(output: VideoSource.Output) {
-        var resolution = output.resolution
-        if output.rotationAngle == Float.pi * 0.5 || output.rotationAngle == Float.pi * 3.0 / 2.0 {
-            resolution = NSMakeSize(resolution.height, resolution.width)
+
+    private func apply(_ output: VideoSourceOutput?) {
+        if let output {
+            guard layers.show(output) else { return }
+            playback.received = true
+        } else {
+            layers.clear()
         }
-        var size = resolution.aspectFitted(self.frame.size) * System.backingScale
-        if size.width > resolution.width {
-            size = resolution
-        }
-        let renderSize = RenderSize(width: max(1, Int(size.width)), height: max(1, Int(size.height)))
-        self.videoLayer.renderSpec = RenderLayerSpec(size: renderSize, edgeInset: 1)
-        
-        var blurredSize = size
-        let blurredMaxSide = max(blurredSize.width, blurredSize.height)
-        if blurredMaxSide > 256.0 {
-            blurredSize = NSMakeSize(blurredSize.width * 256.0 / blurredMaxSide, blurredSize.height * 256.0 / blurredMaxSide)
-        }
-        self.videoLayer.blurredRenderSpec = RenderLayerSpec(size: RenderSize(width: max(1, Int(blurredSize.width)), height: max(1, Int(blurredSize.height))), edgeInset: 1)
+        videoMetrics = output?.frame.metrics
+        guard layers.output === output else { return }
+        layers.placeBackdrop()
+        renderIfVisible()
+        if !wantsFrames { subscription.stop() }
     }
-    
-    private func setNeedsRenderIfVisible() {
-        if !CallVideoTuning.isOptimized || (self.window != nil && (!self.isPaused || (!self.hasRenderedFrame && self.videoLayer.video != nil))) {
-            if self.videoLayer.video != nil {
-                self.hasRenderedFrame = true
-            }
-            self.videoLayer.setNeedsUpdate()
-        }
-    }
-    
-    public override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        self.updateVideoSubscription()
-        self.setNeedsRenderIfVisible()
-    }
-    
-    public override func layout() {
-        super.layout()
-        updateLayout(size: frame.size, transition: .immediate)
-    }
-    
-    public override func updateLayout(size: NSSize, transition: ContainedViewLayoutTransition) {
-                
-        let frame = NSMakeRect(size.width * 0.5, size.height * 0.5, size.width, size.height)
-        
-        transition.updateFrame(layer: self.videoLayer, frame: frame, updatePosition: true)
-        transition.updateFrame(layer: self.videoLayer.blurredLayer, frame: frame, updatePosition: true)
-     
-        self.videoLayer.blurredLayer.frame = size.bounds
-        self.videoLayer.frame = size.bounds
-        self.updateBlurVisibility()
-    }
-    
-    public override func setGravity(_ gravity: CALayerContentsGravity) {
-        self.videoLayer.contentsGravity = gravity
-        self.updateBlurVisibility()
-    }
-    
-    private func updateBlurVisibility() {
-        var isCovered = CallVideoTuning.isOptimized && self.videoLayer.contentsGravity == .resizeAspectFill
-        if CallVideoTuning.isOptimized, !isCovered, let output = self.video?.currentOutput, self.frame.width > 0, self.frame.height > 0 {
-            var resolution = output.resolution
-            if output.rotationAngle == Float.pi * 0.5 || output.rotationAngle == Float.pi * 3.0 / 2.0 {
-                resolution = NSMakeSize(resolution.height, resolution.width)
-            }
-            let fitted = resolution.aspectFitted(self.frame.size)
-            isCovered = self.frame.width - fitted.width < 1.0 && self.frame.height - fitted.height < 1.0
-        }
-        if self.videoLayer.blurredLayer.isHidden != isCovered {
-            self.videoLayer.blurredLayer.isHidden = isCovered
-        }
+
+    private func renderIfVisible() {
+        guard playback.shouldRender(shown: isShown, playing: isPlaying, hasOutput: layers.output != nil, optimized: CallVideoTuning.isOptimized) else { return }
+        layers.render()
     }
 }
-

@@ -1,3 +1,4 @@
+import DocumentMessages
 import Foundation
 
 public struct DocumentRelayArchivePeersCursor: Equatable {
@@ -134,8 +135,8 @@ public enum DocumentRelayArchivePeersWire {
     static func decode(_ data: Data) -> DocumentRelayArchivePeersPage? {
         let version = data.starts(with: magic) ? 1 : (data.starts(with: deferredMagic) ? 2 : 0)
         guard data.count <= maximumReplyBytes, version != 0 else { return nil }
-        return try? data.withUnsafeBytes { bytes in
-            var reader = DocumentWireReader(data: data, bytes: bytes)
+        do {
+            var reader = DocumentWireReader(data: data)
             let hasMore = try reader.integer()
             let count = try reader.integer()
             guard hasMore <= 1, count <= maximumPeers else { throw DocumentWireError.invalid }
@@ -158,7 +159,7 @@ public enum DocumentRelayArchivePeersWire {
                                                      paginationVersion: version, deferredPeerTokens: deferred)
             guard reader.offset == data.count, valid(page) else { throw DocumentWireError.invalid }
             return page
-        }
+        } catch { return nil }
     }
 }
 

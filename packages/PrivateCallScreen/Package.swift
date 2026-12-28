@@ -15,11 +15,23 @@ let coreLibraries: [(path: String, name: String)] = [
     ("OpenH264/build/output/lib", "openh264"),
     ("libvpx/build/libvpx/lib", "vpx"),
     ("dav1d/build/dav1d/lib", "dav1d"),
+    ("tde2e/build/tde2e/lib", "tde2e"),
+    ("tde2e/build/tde2e/lib", "tdutils"),
     ("libopus/build/libopus/lib", "opus"),
     ("Mozjpeg/build", "jpeg"),
 ]
 let coreXprojects = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../core-xprojects").standardized
 let coreLinkerFlags: [String] = coreLibraries.flatMap { ["-L", coreXprojects.appendingPathComponent($0.path).path, "-l\($0.name)"] }
+
+#if os(macOS)
+let portableOnly = Context.environment["LOOM_PORTABLE"] == "1"
+#else
+let portableOnly = true
+#endif
+let macTests = ["CallVideoSourceDemandTests.swift", "CallWindowSourceTests.swift", "MetalCallVideoTests.swift", "PeerCallChromeLazyMacTests.swift",
+                "PeerCallFrameMacTests.swift", "PeerCallLoomAvatarMacTests.swift", "PeerCallScreenAccessibilityTests.swift"]
+let macPackages: [Package.Dependency] = portableOnly ? [] : [.package(name: "TelegramCallsCore", path: "../TelegramCallsCore"), .package(name: "LoomAppKit", path: "../LoomAppKit")]
+let macModules: [Target.Dependency] = portableOnly ? [] : [.product(name: "CallEngine", package: "TelegramCallsCore"), .product(name: "LoomAppKit", package: "LoomAppKit")]
 
 let package = Package(
     name: "PrivateCallScreen",
@@ -33,32 +45,27 @@ let package = Package(
     dependencies: [
         // Dependencies declare other packages that this package depends on.
         // .package(url: /* package url */, from: "1.0.0"),
-        .package(name: "PeerAvatarHooks", path: "../PeerAvatarHooks"),
         .package(name: "SharedCore", path: "../SharedCore"),
         .package(name: "Loom", path: "../Loom"),
         .package(name: "LoomTelegram", path: "../LoomTelegram"),
         .package(name: "InputDataUI", path: "../InputDataUI"),
-        .package(name: "MetalEngine", path: "../../submodules/telegram-ios/submodules/MetalEngine"),
         .package(name: "CallVideoLayer", path: "../CallVideoLayer"),
-        .package(name: "AppAnalytics", path: "../AppAnalytics"),
-        .package(name: "TelegramVoip", path: "../../submodules/telegram-ios/submodules/TelegramVoip"),
-        .package(name: "rnoise", path: "../../submodules/telegram-ios/third-party/rnnoise"),
-    ],
+        .package(name: "AppAnalytics", path: "../AppAnalytics"), .package(name: "TelegramTheme", path: "../TelegramTheme"), .package(name: "TelegramUtils", path: "../TelegramUtils"),
+    ] + macPackages,
     targets: [
         // Targets are the basic building blocks of a package. A target can define a module or a test suite.
         // Targets can depend on other targets in this package, and on products in packages this package depends on.
         .target(
             name: "PrivateCallScreen",
-            dependencies: [.product(name: "PeerAvatarHooks", package: "PeerAvatarHooks"), .product(name: "SharedCore", package: "SharedCore"),
+            dependencies: [.product(name: "SharedCore", package: "SharedCore"),
                            .product(name: "LoomCore", package: "Loom"),
-                           .product(name: "LoomTelegram", package: "LoomTelegram"),
                            .product(name: "LoomUI", package: "Loom"),
                            .product(name: "InputDataUI", package: "InputDataUI"),
-                           .product(name: "MetalEngine", package: "MetalEngine", condition: nil),
+                           .product(name: "LoomTelegram", package: "LoomTelegram"),
                            .product(name: "CallVideoLayer", package: "CallVideoLayer", condition: nil),
                            .product(name: "AppAnalytics", package: "AppAnalytics", condition: nil)],
             path: "Sources/",
-            exclude: ["Loom"], resources: [.process("Resources/Assets.xcassets")], plugins: [.plugin(name: "LoomScreensPlugin", package: "LoomTelegram")]),
+            exclude: ["Loom"], plugins: [.plugin(name: "LoomScreensPlugin", package: "LoomTelegram")]),
         .testTarget(
             name: "PrivateCallScreenTests",
             dependencies: [
@@ -66,13 +73,12 @@ let package = Package(
                 .product(name: "SharedCore", package: "SharedCore"),
                 .product(name: "LoomCore", package: "Loom"),
                 .product(name: "LoomUI", package: "Loom"),
-                .product(name: "InputDataUI", package: "InputDataUI"),
+                .product(name: "InputDataUI", package: "InputDataUI"), .product(name: "ThemeTestSupport", package: "TelegramTheme"), .product(name: "UITestSupport", package: "TelegramUtils"),
                 .product(name: "CallVideoLayer", package: "CallVideoLayer", condition: nil),
-                .product(name: "TelegramVoip", package: "TelegramVoip", condition: nil),
-                .product(name: "rnoise", package: "rnoise"),
-            ],
+            ] + macModules,
             path: "Tests/PrivateCallScreenTests",
-            linkerSettings: [
+            exclude: portableOnly ? macTests : [],
+            linkerSettings: portableOnly ? [] : [
                 .unsafeFlags(coreLinkerFlags),
                 .linkedFramework("VideoToolbox"),
                 .linkedFramework("CoreMedia"),

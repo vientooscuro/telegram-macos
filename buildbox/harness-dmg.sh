@@ -25,10 +25,24 @@ ditto "$app" "$stage/Dictator.app"
 ln -s /Applications "$stage/Applications"
 rm -f "$dmg"
 hdiutil create -volname "$volume" -srcfolder "$stage" -fs HFS+ -format UDZO -imagekey zlib-level=9 -ov "$dmg"
+run_bounded() {
+    local seconds="$1"
+    shift
+    if command -v timeout >/dev/null 2>&1; then
+        timeout "$seconds" "$@"
+    else
+        "$@"
+    fi
+}
+sign_seconds="${HARNESS_DMG_SIGN_TIMEOUT:-300}"
 if [ -n "$keychain" ]; then
-    codesign --force --timestamp --keychain "$keychain" --sign "$identity" "$dmg"
+    sign_arguments=(--keychain "$keychain")
 else
-    codesign --force --timestamp --sign "$identity" "$dmg"
+    sign_arguments=()
+fi
+if ! run_bounded "$sign_seconds" codesign --force --timestamp ${sign_arguments[@]+"${sign_arguments[@]}"} --sign "$identity" "$dmg"; then
+    echo "error: signing $name failed or took over $sign_seconds s (a locked keychain waits for a password nobody types)" >&2
+    exit 1
 fi
 codesign --verify --strict "$dmg"
 hdiutil verify "$dmg"

@@ -1,0 +1,544 @@
+import Foundation
+import PlatformServices
+import SwiftSignalKit
+import TelegramContext
+import TelegramUtils
+import WalletContext
+import WalletRules
+import PasscodeCore
+import AppAnalytics
+import InputDataUI
+import LoomCore
+import LoomTelegram
+import LoomTelegramAPI
+import LoomUI
+
+private let walletWordSeparators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ","))
+
+@available(macOS 10.15, *)
+func walletCanSubmitImport(_ state: WalletImportState, walletState: WalletContext.State, isMnemonicWord: (String) -> Bool) -> Bool {
+    let isSettled: Bool
+    switch walletState.phase {
+    case .empty, .wallet, .failed: isSettled = true
+    case .restoring, .creating: isSettled = false
+    }
+    return walletCanSubmitImport(state, isSettled: isSettled, isBusy: walletState.activeOperation != nil, isMnemonicWord: isMnemonicWord)
+}
+
+@available(macOS 10.15, *)
+public final class WalletPhraseInput: LoomBoundLibrary {
+    let context: any AccountContextProtocol
+    public let walletContext: WalletContext
+    let mode: WalletImportMode
+    let onVerified: ((LoomSpinnerBinding) -> Void)?
+
+    private let isVerification: Bool
+    private let verificationIndices: [Int]
+    private let actionsDisposable = DisposableSet()
+    private let operationDisposable = MetaDisposable()
+    private let authorizationPromptDisposable = MetaDisposable()
+    private let importFlow: WalletFlowAuthorization
+    private let didCompleteVerification = Atomic<Bool>(value: false)
+    private let activePreparedRecoveryImport = Atomic<WalletContext.PreparedRecoveryPhraseImport?>(value: nil)
+    private let preparedImportWords = Atomic<[String]?>(value: nil)
+    private let stateValue: Atomic<WalletImportState>
+    private let publisher = WalletLoomPublisher()
+    private var pasteboardObserver: NSObjectProtocol?
+    private weak var loomView: LoomView?
+    private lazy var submitProgress = LoomSpinnerBinding { [weak self] active in
+        self?.updateState { $0.isPending = active }
+    }
+
+    static let wordFieldCapacity = 24
+
+    static func wordFieldName(_ index: Int) -> String {
+        return "walletImport.word.\(index)"
+    }
+
+    static func suggestionTextName(_ position: Int) -> String {
+        return "walletImport.suggestion.\(position)"
+    }
+
+    public init?(_ arguments: LoomScreenArguments) {
+        guard let context = arguments.context, let walletContext: WalletContext = arguments.native("wallet") else { return nil }
+        let mode: WalletImportMode = arguments.native("mode") ?? .importWallet
+        self.context = context
+        self.walletContext = walletContext
+        self.mode = mode
+        self.onVerified = arguments.native("verify")
+        self.importFlow = WalletFlowAuthorization(walletContext: walletContext, reason: walletConfirmAccessFlowReason)
+
+        let verificationIndices: [Int]
+        let fieldCount: Int
+        switch mode {
+        case .importWallet, .enterRecoveryPhrase, .enableBackup:
+            self.isVerification = false
+            verificationIndices = []
+            fieldCount = 12
+        case let .verify(words, keyRotation, _):
+            self.isVerification = true
+            if keyRotation, words.count == 24 {
+                let anchorIndex = Int.random(in: 0 ..< 12)
+                let signingIndices = Array((12 ..< 24).shuffled().prefix(2))
+                verificationIndices = ([anchorIndex] + signingIndices).sorted()
+            } else {
+                verificationIndices = Array(words.indices.shuffled().prefix(3)).sorted()
+            }
+            fieldCount = verificationIndices.count
+        }
+        self.verificationIndices = verificationIndices
+        let hasPasteboard = !self.isVerification && Platform.current.pasteboard.availableType(from: [.string]) != nil
+        self.stateValue = Atomic(value: WalletImportState(words: Array(repeating: "", count: fieldCount), hasPasteboardText: hasPasteboard))
+        self.actionsDisposable.add(operationDisposable)
+    }
+
+    public func bind(_ screen: inout LoomScreenConfiguration) {
+        let libraries = LoomLibraries([LoomTelegramLibraries.app])
+        libraries.implement("app.clipboardIsPhrase") { _ in .bool(walletRecoveryWords(Platform.current.pasteboard.string(forType: .string) ?? "").count > 1) }
+        screen.libraries = libraries
+        screen.meta["analytics"] = .string(Self.analytics(for: mode).rawValue)
+        if screen.state["backupVerification"]?.isTruthy == true { screen.meta["presentation"] = "page" }
+    }
+
+    deinit {
+        stopObservations()
+        endImportFlow()
+        actionsDisposable.dispose()
+    }
+
+    func bind(_ call: LoomCall) {
+        guard let view = call.origin as? LoomView, loomView !== view else {
+            return
+        }
+        loomView = view
+        for index in 0 ..< Self.wordFieldCapacity {
+            view.secretField(Self.wordFieldName(index)).onAttach = { [weak self] in
+                self?.fillAttachedField(index)
+            }
+        }
+    }
+
+    private func fillAttachedField(_ index: Int) {
+        let words = stateValue.with { $0.words }
+        guard words.indices.contains(index), !words[index].isEmpty else {
+            return
+        }
+        loomView?.secretField(Self.wordFieldName(index)).set(words[index])
+    }
+
+    private func fieldText(_ index: Int) -> String {
+        return loomView?.secretField(Self.wordFieldName(index)).text ?? ""
+    }
+
+    private func syncFields() {
+        guard let view = loomView else {
+            return
+        }
+        let words = stateValue.with { $0.words }
+        for index in words.indices {
+            let field = view.secretField(Self.wordFieldName(index))
+            guard field.isAttached, field.text.lowercased() != words[index] else {
+                continue
+            }
+            field.set(words[index])
+        }
+    }
+
+    private func syncSuggestionTexts() {
+        guard let view = loomView else {
+            return
+        }
+        let words = stateValue.with { $0.suggestions?.words ?? [] }
+        for position in 0 ..< 3 {
+            view.setSecretText(position < words.count ? words[position] : nil, for: Self.suggestionTextName(position))
+        }
+    }
+
+    private func currentRecord() -> Value {
+        Self.record(stateValue.with { $0 }, mode: mode, verificationIndices: verificationIndices,
+                                       didCompleteVerification: didCompleteVerification.with { $0 },
+                                       isMnemonicWord: walletContext.isMnemonicWord).value
+    }
+
+    private func publish() {
+        syncSuggestionTexts()
+        publisher.send(.null)
+    }
+
+    private func updateState(_ mutate: (inout WalletImportState) -> Void) {
+        _ = stateValue.modify { value in
+            var updated = value
+            mutate(&updated)
+            return updated
+        }
+        publish()
+    }
+
+    func subscribe(_ call: LoomCall, _ update: @escaping (Value) -> Void) -> () -> Void {
+        bind(call)
+        if publisher.isEmpty {
+            startObservations()
+        }
+        syncSuggestionTexts()
+        return publisher.subscribe(initial: .null, { [weak self] _ in
+            if let self { update(self.currentRecord()) }
+        }) { [weak self] in
+            self?.stopObservations()
+            self?.cancel()
+        }
+    }
+
+    func perform(_ request: LoomActionRequest, _ call: LoomCall) {
+        switch request.fields {
+        case .wordCount(let index): setWordCount(index, call: call)
+        case .editWord(let index): editWord(at: index, call: call)
+        case .applySuggestion(let index, let position): applySuggestion(at: index, position: position, call: call)
+        case .wordSuggestions(let index): refreshSuggestions(at: index)
+        case .wordClipboard: refreshPasteboard()
+        case .pasteWords: paste(call: call)
+        case .pasteIntoWord(let index): pasteIntoWord(at: index, call: call)
+        case .clearWords(let index): clearWords(count: index)
+        case .submitWords: submit(call: call)
+        case .cancelWords: cancel()
+        default: break
+        }
+    }
+
+    private func startObservations() {
+        authorizationPromptDisposable.set(WalletAuthorizationPresentation.isPresented.get().start(next: { [weak self] shown in
+            guard let self, self.stateValue.with({ $0.authorizationPromptShown }) != shown else { return }
+            self.updateState { $0.authorizationPromptShown = shown }
+        }))
+        if !isVerification {
+            if pasteboardObserver == nil {
+                pasteboardObserver = NotificationCenter.default.addObserver(forName: Platform.current.application.notification(.didBecomeActive), object: nil, queue: .main, using: { [weak self] _ in
+                    self?.refreshPasteboard()
+                })
+            }
+        }
+    }
+
+    private func stopObservations() {
+        authorizationPromptDisposable.set(nil)
+        if let observer = pasteboardObserver {
+            NotificationCenter.default.removeObserver(observer)
+            pasteboardObserver = nil
+        }
+    }
+
+    func refreshPasteboard() {
+        guard !isVerification else {
+            return
+        }
+        let hasText = Platform.current.pasteboard.availableType(from: [.string]) != nil
+        guard stateValue.with({ $0.hasPasteboardText }) != hasText else {
+            return
+        }
+        updateState { $0.hasPasteboardText = hasText }
+    }
+
+    private func suggestions(for word: String, at index: Int) -> WalletWordSuggestions? {
+        walletWordSuggestions(for: word, at: index, matches: { walletContext.mnemonicWordSuggestions(for: $0, limit: 3) }, isMnemonicWord: walletContext.isMnemonicWord)
+    }
+
+    func refreshSuggestions(at index: Int) {
+        let state = stateValue.with { $0 }
+        let suggestions = state.words.indices.contains(index) ? self.suggestions(for: state.words[index], at: index) : nil
+        guard state.suggestions != suggestions else { return }
+        updateState { $0.suggestions = suggestions }
+    }
+
+    func setWordCount(_ count: Int, call: LoomCall) {
+        guard !isVerification, count == 12 || count == 24 else {
+            return
+        }
+        let previousCount = stateValue.with { $0.words.count }
+        guard count != previousCount else {
+            return
+        }
+        updateState { current in
+            current.resize(to: count)
+        }
+        syncFields()
+        call.send("wordsResized", [])
+    }
+
+    func applySuggestion(at index: Int, position: Int, call: LoomCall) {
+        guard let suggested = stateValue.with({ $0.suggestions }), suggested.index == index, position >= 1, position <= suggested.words.count else {
+            return
+        }
+        applySuggestion(at: index, word: suggested.words[position - 1], call: call)
+    }
+
+    private func applySuggestion(at index: Int, word: String, call: LoomCall) {
+        updateState { current in
+            current.fill(word, at: index)
+        }
+        syncFields()
+        call.send("wordFilled", [.int(index)])
+    }
+
+    private func distributeWords(at index: Int, normalized: [String], call: LoomCall) {
+        var result = WalletRecoveryPasteResult.unchanged
+        updateState { current in
+            result = walletDistributeRecoveryWords(&current, index: index, words: normalized, verification: isVerification)
+        }
+        syncFields()
+        switch result {
+        case .unchanged:
+            return
+        case let .inserted(range):
+            call.send("wordsInserted", [.int(range.lowerBound), .int(range.upperBound)])
+        case .invalidCount:
+            updateState { current in
+                if current.words.indices.contains(index) {
+                    current.words[index] = ""
+                }
+            }
+            syncFields()
+            call.send("wordCountInvalid", [.int(normalized.count)])
+        }
+    }
+
+    func editWord(at index: Int, call: LoomCall) {
+        let lowered = fieldText(index).lowercased()
+        let snapshot = stateValue.with { $0 }
+        guard snapshot.words.indices.contains(index) else {
+            return
+        }
+        guard snapshot.words[index] != lowered else {
+            syncFields()
+            return
+        }
+        let previousSuggestions = snapshot.suggestions
+        var pasted: [String]? = nil
+        var pickedDigit: Int? = nil
+        let hadSeparator = lowered.rangeOfCharacter(from: walletWordSeparators) != nil
+
+        updateState { current in
+            guard current.words.indices.contains(index) else {
+                return
+            }
+            current.words[index] = lowered
+            current.mismatchedIndices.remove(index)
+            let pastedWords = walletRecoveryWords(lowered)
+            if pastedWords.count > 1 {
+                pasted = pastedWords
+            } else {
+                if let last = lowered.last, last.isNumber {
+                    pickedDigit = Int(String(last))
+                }
+                if hadSeparator {
+                    current.words[index] = pastedWords.first ?? ""
+                }
+            }
+        }
+
+        if let pasted {
+            distributeWords(at: index, normalized: pasted, call: call)
+        } else if let digit = pickedDigit, let suggested = previousSuggestions, suggested.index == index, digit >= 1, digit <= suggested.words.count {
+            applySuggestion(at: index, word: suggested.words[digit - 1], call: call)
+        } else if hadSeparator, stateValue.with({ $0.words.indices.contains(index) && !$0.words[index].isEmpty }) {
+            updateState { $0.suggestions = nil }
+            call.send("wordFilled", [.int(index)])
+        } else {
+            refreshSuggestions(at: index)
+        }
+        syncFields()
+    }
+
+    func pasteIntoWord(at index: Int, call: LoomCall) {
+        let words = walletRecoveryWords(Platform.current.pasteboard.string(forType: .string) ?? "")
+        guard words.count > 1, stateValue.with({ $0.words.indices.contains(index) }) else {
+            return
+        }
+        distributeWords(at: index, normalized: words, call: call)
+    }
+
+    func paste(call: LoomCall) {
+        guard !isVerification else {
+            return
+        }
+        guard Platform.current.pasteboard.availableType(from: [.string]) != nil else {
+            updateState { $0.hasPasteboardText = false }
+            return
+        }
+        let text = Platform.current.pasteboard.string(forType: .string) ?? ""
+        let words = walletRecoveryWords(text)
+        if words.count > 1 {
+            distributeWords(at: 0, normalized: words, call: call)
+            return
+        }
+        if let single = words.first {
+            updateState { current in
+                if !current.words.isEmpty {
+                    current.words[0] = single
+                    current.mismatchedIndices.remove(0)
+                    current.suggestions = suggestions(for: single, at: 0)
+                }
+            }
+            syncFields()
+        }
+        call.send("wordPasted", [])
+    }
+
+    private func discardPreparedRecoveryImport() {
+        _ = preparedImportWords.swap(nil)
+        if let prepared = activePreparedRecoveryImport.swap(nil) {
+            _ = walletContext.discardRecoveryPhraseImport(prepared).startStandalone()
+        }
+    }
+
+    private func endImportFlow() {
+        importFlow.end()
+        discardPreparedRecoveryImport()
+    }
+
+    func cancel() {
+        operationDisposable.set(nil)
+        endImportFlow()
+    }
+
+    func clearWords(count: Int) {
+        updateState { current in
+            current.words = Array(repeating: "", count: count > 0 ? count : current.words.count)
+            current.suggestions = nil
+            current.mismatchedIndices = []
+        }
+        syncFields()
+    }
+
+    private func fail(_ fields: LoomRecord, call: LoomCall) {
+        call.send("importFailed", [.record(fields)])
+    }
+
+    private func presentImportError(_ error: WalletContext.WalletError, call: LoomCall) {
+        guard error != .authorizationCancelled else { return }
+        if error == .recoveryPhraseOutdated {
+            endImportFlow()
+        }
+        fail(LoomRecord(walletErrorFields(error)), call: call)
+    }
+
+    private func setImporting(_ value: Bool) {
+        updateState { $0.isImporting = value }
+    }
+
+    func submit(call: LoomCall) {
+        let state = stateValue.with { $0 }
+        let targetWindow = walletUIWindow(context, call.walletScreen)
+        if !isVerification {
+            guard walletCanSubmitImport(state, walletState: walletContext.stateValue, isMnemonicWord: walletContext.isMnemonicWord) else { return }
+        }
+        let words = isVerification ? [] : state.words.map(walletNormalizeWord)
+        let failed: (WalletContext.WalletError) -> Void = { [weak self] error in
+            guard let self else { return }
+            if error == .authorizationCancelled { self.endImportFlow() }
+            self.setImporting(false)
+            self.presentImportError(error, call: call)
+        }
+        let completed: (WalletContext.WalletInfo) -> Void = { [weak self] _ in
+            guard let self else { return }
+            _ = self.activePreparedRecoveryImport.swap(nil)
+            _ = self.preparedImportWords.swap(nil)
+            self.importFlow.end()
+            call.send("completed", [.bool(true)])
+        }
+        let wallet = walletContext
+        switch mode {
+        case .enterRecoveryPhrase:
+            guard walletContext.isMnemonicValid(words: words) else { return fail(LoomRecord(walletErrorFields(.invalidMnemonic)), call: call) }
+            setImporting(true)
+            let proceed: (WalletContext.PreparedRecoveryPhraseImport) -> Void = { [weak self] prepared in
+                guard let self else { return }
+                switch prepared.disposition {
+                case .currentWallet:
+                    let operation = self.importFlow.authorize() |> mapToSignal { wallet.completeRecoveryPhraseImport(prepared, session: $0) }
+                    self.operationDisposable.set((walletSpinner(operation, progress: self.submitProgress, window: targetWindow)
+                        |> deliverOnMainQueue).start(next: completed, error: failed))
+                case .replacement:
+                    self.setImporting(false)
+                    self.fail(["code": "wrongPhrase", "address": .string(wallet.stateValue.phase.walletInfo?.address ?? "")], call: call)
+                    self.endImportFlow()
+                }
+            }
+            if let prepared = activePreparedRecoveryImport.with({ $0 }), preparedImportWords.with({ $0 }) == words { return proceed(prepared) }
+            discardPreparedRecoveryImport()
+            let operation = importFlow.authorize() |> mapToSignal { wallet.prepareRecoveryPhraseImport(words: words, session: $0) }
+            operationDisposable.set((walletSpinner(operation, progress: submitProgress, window: targetWindow)
+                |> deliverOnMainQueue).start(next: { [weak self] prepared in
+                    guard let self else { return }
+                    _ = self.activePreparedRecoveryImport.swap(prepared)
+                    _ = self.preparedImportWords.swap(words)
+                    proceed(prepared)
+                }, error: failed))
+        case let .enableBackup(expectedAddress):
+            setImporting(true)
+            let operation = importFlow.authorize() |> mapToSignal { wallet.enableBackup(expectedAddress: expectedAddress, words: words, session: $0) }
+            operationDisposable.set((walletSpinner(operation, progress: submitProgress, window: targetWindow)
+                |> deliverOnMainQueue).start(next: completed, error: { [weak self] error in
+                    guard let self else { return }
+                    self.importFlow.end()
+                    self.setImporting(false)
+                    if error != .authorizationCancelled { call.send("backupFailed", [.record(LoomRecord(walletErrorFields(error)))]) }
+                }))
+        case .importWallet:
+            guard walletContext.isMnemonicValid(words: words) else { return fail(LoomRecord(walletErrorFields(.invalidMnemonic)), call: call) }
+            setImporting(true)
+            operationDisposable.set(performWalletAuthorizedOperation(context: context, window: targetWindow, progress: submitProgress, operation: { [importFlow] password in
+                importFlow.authorize() |> mapToSignal { wallet.importWallet(words: words, password: password, session: $0) }
+            }, next: { [weak self] _ in
+                guard let self else { return }
+                self.importFlow.end()
+                call.send("imported", [])
+            }, failed: failed))
+        case let .verify(phraseWords, _, allowsRepeatedCompletion):
+            guard walletIsPhraseValid(state, verification: true, isMnemonicWord: walletContext.isMnemonicWord), !didCompleteVerification.with({ $0 }) else {
+                return
+            }
+            let mismatchedIndices = walletMismatchedWords(state.words, phrase: phraseWords, asked: verificationIndices)
+            updateState { $0.mismatchedIndices = mismatchedIndices }
+            if !mismatchedIndices.isEmpty {
+                call.send("verificationFailed", [])
+            } else {
+                _ = didCompleteVerification.swap(true)
+                publish()
+                onVerified?(submitProgress)
+                if allowsRepeatedCompletion {
+                    _ = didCompleteVerification.swap(false)
+                    publish()
+                }
+            }
+        }
+    }
+    static func analytics(for mode: WalletImportMode) -> AnalyticsScreen {
+        switch mode {
+        case .importWallet, .enterRecoveryPhrase:
+            return .walletRecoveryPhraseEntry
+        case .enableBackup:
+            return .walletBackup
+        case .verify:
+            return .walletRecoveryPhraseVerify
+        }
+    }
+
+    static func record(_ state: WalletImportState, mode: WalletImportMode, verificationIndices: [Int],
+                       didCompleteVerification: Bool, isMnemonicWord: (String) -> Bool) -> LoomProtectedWordState {
+        let purpose: LoomProtectedWordState.Mode
+        switch mode {
+        case .importWallet: purpose = .importWallet
+        case .enterRecoveryPhrase: purpose = .enterRecoveryPhrase
+        case .enableBackup: purpose = .enableBackup
+        case .verify: purpose = .verify
+        }
+        let fields: [LoomProtectedWordState.Field] = state.words.map { word in
+            if word.isEmpty { return .empty }
+            let normalized = walletNormalizeWord(word)
+            if normalized.isEmpty { return .whitespace }
+            return isMnemonicWord(normalized) ? .mnemonic : .unknown
+        }
+        return LoomProtectedWordState(mode: purpose, fields: fields, importing: state.isImporting, pending: state.isPending,
+            authorizing: state.authorizationPromptShown, verified: didCompleteVerification, pasteable: state.hasPasteboardText,
+            indices: verificationIndices, mismatches: Array(state.mismatchedIndices), suggestions: state.suggestions.map { ($0.index, $0.words.count) })
+    }
+}

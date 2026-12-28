@@ -1,11 +1,11 @@
 import XCTest
 import AppKit
-import InputTextView
+@testable import InputTextView
+import InputView
 import LoomCore
 import LoomUI
 import TelegramTheme
-import TGModernGrowingTextView
-import TGUIKit
+import LoomAppKit; import Colors
 
 final class LoomInputControlPlaceholderTests: XCTestCase {
     func testEditingColorOverridesRefreshAndClear() throws {
@@ -15,19 +15,57 @@ final class LoomInputControlPlaceholderTests: XCTestCase {
         let control = LoomInputControl(element, changed: { _ in })
         var fieldTheme = LoomTheme.light
         control.update(element, theme: fieldTheme, animated: false)
-        let growing = try XCTUnwrap(control.view.subviews.compactMap { $0 as? TGModernGrowingTextView }.first)
-        XCTAssertEqual(growing.inputView.insertionPointColor, theme.colors.indicatorColor)
-        XCTAssertEqual(growing.linkColor, theme.colors.accent)
+        let growing = try XCTUnwrap(control.native as? LoomPlainInputField)
+        XCTAssertEqual(growing.editor.caretColor, theme.colors.indicatorColor)
 
-        fieldTheme.colors["fieldCaret"] = NSColor.white.cgColor
-        fieldTheme.colors["fieldLink"] = NSColor.red.cgColor
+        fieldTheme.colors["fieldCaret"] = PlatformColor.white.cgColor
         control.update(element, theme: fieldTheme, animated: false)
-        XCTAssertEqual(growing.inputView.insertionPointColor.cgColor, NSColor.white.cgColor)
-        XCTAssertEqual(growing.linkColor.cgColor, NSColor.red.cgColor)
+        XCTAssertEqual(growing.editor.caretColor.cgColor, PlatformColor.white.cgColor)
 
         control.update(element, theme: .light, animated: false)
-        XCTAssertEqual(growing.inputView.insertionPointColor, theme.colors.indicatorColor)
-        XCTAssertEqual(growing.linkColor, theme.colors.accent)
+        XCTAssertEqual(growing.editor.caretColor, theme.colors.indicatorColor)
+    }
+
+    func testSecureFieldConfiguresItsCaretBeforeTypingAndWhenFocusReturns() throws {
+        UITestBootstrap.install()
+        let runtime = LoomRuntime(document: Document(nodes: [Node(kind: .textField, props: [
+            Prop(.secure, .constant(.bool(true))),
+            Prop(.secretField, .constant(.string("test.secure"))),
+        ])]))
+        let fieldControl = LoomInputControl(runtime.root, changed: { _ in })
+        let frame = NSRect(x: 0, y: 0, width: 320, height: 130)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        fieldControl.view.frame = NSRect(x: 20, y: 70, width: 260, height: 36)
+        window.contentView?.addSubview(fieldControl.view)
+        let other = NSTextField(frame: NSRect(x: 20, y: 20, width: 260, height: 34))
+        window.contentView?.addSubview(other)
+        var fieldTheme = LoomTheme.light
+        fieldTheme.colors["fieldCaret"] = PlatformColor(.systemRed).cgColor
+        fieldControl.update(runtime.root, theme: fieldTheme, animated: false)
+        let secure = try XCTUnwrap(fieldControl.responder as? NSSecureTextField)
+        XCTAssertTrue(type(of: secure) == NSSecureTextField.self)
+        secure.selectText(nil)
+        let editor = try XCTUnwrap(secure.currentEditor() as? NSTextView)
+        XCTAssertTrue(editor.isFieldEditor)
+        XCTAssertIdentical(window.firstResponder, editor)
+        XCTAssertEqual(editor.insertionPointColor.cgColor, PlatformColor(.systemRed).cgColor)
+        XCTAssertTrue(editor.string.isEmpty)
+
+        fieldTheme.colors["fieldCaret"] = PlatformColor(.systemGreen).cgColor
+        fieldControl.update(runtime.root, theme: fieldTheme, animated: false)
+        XCTAssertIdentical(secure.currentEditor(), editor)
+        XCTAssertEqual(editor.insertionPointColor.cgColor, PlatformColor(.systemGreen).cgColor)
+
+        other.selectText(nil)
+        XCTAssertNotIdentical(window.firstResponder, editor)
+        secure.selectText(nil)
+        let resumed = try XCTUnwrap(secure.currentEditor() as? NSTextView)
+        XCTAssertIdentical(window.firstResponder, resumed)
+        XCTAssertTrue(resumed.isFieldEditor)
+        XCTAssertEqual(resumed.insertionPointColor.cgColor, PlatformColor(.systemGreen).cgColor)
+        XCTAssertTrue(resumed.string.isEmpty)
     }
 
     func testPlaceholderColorOptInPreservesTintDefaults() throws {
@@ -46,11 +84,10 @@ final class LoomInputControlPlaceholderTests: XCTestCase {
         let control = LoomInputControl(untinted, changed: { _ in })
         control.view.frame.size = size
 
-        func placeholderColor() throws -> NSColor? {
-            let text = control.view.subviews.compactMap { $0 as? TGModernGrowingTextView }.first?.placeholderAttributedString
-            let attributed = try XCTUnwrap(text)
+        func placeholderColor() throws -> PlatformColor? {
+            let attributed = try XCTUnwrap(control.placeholderLabel?.bridged)
             XCTAssertEqual(attributed.string, "Placeholder")
-            return attributed.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+            return (attributed.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor).map { PlatformColor($0) }
         }
 
         control.update(untinted, theme: loomTheme, animated: false)
@@ -63,7 +100,7 @@ final class LoomInputControlPlaceholderTests: XCTestCase {
         XCTAssertEqual(tintOnlyImage.dataProvider?.data, defaultImage.dataProvider?.data)
 
         var customTheme = loomTheme
-        for color in [NSColor.red, NSColor.green] {
+        for color in [PlatformColor(0xff0000), PlatformColor(0x00ff00)] {
             customTheme.colors["fieldPlaceholder"] = color.cgColor
             control.update(tinted, theme: customTheme, animated: false)
             XCTAssertEqual(try placeholderColor()?.cgColor, color.cgColor)

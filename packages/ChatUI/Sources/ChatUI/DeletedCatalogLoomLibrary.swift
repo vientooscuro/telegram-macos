@@ -1,5 +1,5 @@
-import Cocoa
-import AlertsUI
+import Foundation
+import PlatformServices
 import HiddenChats
 import InAppSettings
 import InputDataUI
@@ -9,27 +9,35 @@ import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
+import TelegramTheme
 import TelegramUtils
 
-enum DeletedCatalogLoomLibrary {
-    static func make(context: any AccountContextProtocol) -> LoomLibraries {
-        let session = Session(context: context)
+final class DeletedCatalogLoomLibrary: LoomBoundLibrary {
+    private let session: Session
+
+    init?(_ arguments: LoomScreenArguments) {
+        guard let context = arguments.context else { return nil }
+        session = Session(context: context)
+    }
+
+    func bind(_ screen: inout LoomScreenConfiguration) {
+        let session = self.session
         let libraries = LoomLibraries([LoomTelegramLibraries.deletedCatalog])
-        libraries.implementSource("deletedCatalog.state") { _, _, update in session.observe(update) }
-        libraries.implementSource("deletedCatalog.result") { _, _, update in
-            let disposable = session.resultState.get().start(next: update)
+        libraries.bindSource("deletedCatalog.state") { session.observe($0.update) }
+        libraries.bindSource("deletedCatalog.result") { emit in
+            let disposable = session.resultState.get().start(next: emit.update)
             return { disposable.dispose() }
         }
-        libraries.implementSource("deletedCatalog.exportState") { _, _, update in
-            let disposable = session.exportState.get().start(next: update)
+        libraries.bindSource("deletedCatalog.exportState") { emit in
+            let disposable = session.exportState.get().start(next: emit.update)
             return { disposable.dispose() }
         }
-        libraries.implementSource("deletedCatalog.restoreState") { _, _, update in
-            let disposable = session.restore.state.get().start(next: update)
+        libraries.bindSource("deletedCatalog.restoreState") { emit in
+            let disposable = session.restore.state.get().start(next: emit.update)
             return { disposable.dispose() }
         }
-        libraries.implementAction("deletedCatalog.restore") { args, _ in
-            switch args.first?.asString {
+        libraries.bindAction("deletedCatalog.restore") { (action: String, _: LoomCall) in
+            switch action {
             case "choose": session.restore.choose()
             case "apply": session.restore.apply(recordsOnly: false)
             case "recordsOnly": session.restore.apply(recordsOnly: true)
@@ -38,22 +46,13 @@ enum DeletedCatalogLoomLibrary {
             default: break
             }
         }
-        libraries.implementAction("deletedCatalog.search") { args, _ in
-            session.search(args.first?.asString ?? "")
-        }
-        libraries.implementAction("deletedCatalog.open") { args, _ in
-            guard let value = args.first?.asString else { return }
-            session.open(value)
-        }
-        libraries.implementAction("deletedCatalog.closeResult") { _, _ in session.closeResult() }
-        libraries.implementAction("deletedCatalog.prepareClear") { args, _ in
-            session.prepareClear(args.first?.asString ?? "")
-        }
-        libraries.implementAction("deletedCatalog.confirmClear") { _, _ in
-            session.confirmClear()
-        }
-        libraries.implementAction("deletedCatalog.export") { _, _ in session.export() }
-        return libraries
+        libraries.bindAction("deletedCatalog.search") { (value: String, _: LoomCall) in session.search(value) }
+        libraries.bindAction("deletedCatalog.open") { (value: String, _: LoomCall) in session.open(value) }
+        libraries.bindAction("deletedCatalog.closeResult") { _ in session.closeResult() }
+        libraries.bindAction("deletedCatalog.prepareClear") { (value: String, _: LoomCall) in session.prepareClear(value) }
+        libraries.bindAction("deletedCatalog.confirmClear") { _ in session.confirmClear() }
+        libraries.bindAction("deletedCatalog.export") { _ in session.export() }
+        screen.libraries = libraries
     }
 
     private final class Session {
@@ -83,7 +82,7 @@ enum DeletedCatalogLoomLibrary {
 
         private func allowed(_ peer: PeerId? = nil) -> Bool {
             guard permitted, FastSettings.showDeletedMessages, context.isCurrent, !context.isFrozen, !context.isExternal, !context.isSupport,
-                  ChatUIHooks.shared.appIsLockedValue() == false,
+                  !context.sharedContext.lockState.isLocked,
                   let visibility = HiddenChatsContext.context(for: context.account).currentIfLoaded,
                   let archive = AppActions.perform(.archiveLockSession, context) else { return false }
             let status = archive.state.status(context.account.id)
@@ -94,7 +93,7 @@ enum DeletedCatalogLoomLibrary {
         func observe(_ update: @escaping (Value) -> Void) -> () -> Void {
             let subscriber = state.get().start(next: update)
             let hidden = HiddenChatsContext.context(for: context.account)
-            let locked = ChatUIHooks.shared.appIsLocked() ?? .single(true)
+            let locked = context.sharedContext.lockStates |> map(\.isLocked) |> distinctUntilChanged
             let selected = context.sharedContext.activeAccounts |> map { $0.primary?.id } |> distinctUntilChanged
             let archive = AppActions.perform(.archiveLockSession, context)
             let archiveChanges: Signal<ArchiveLockSession.State?, NoError> = archive.map { $0.changes |> map(Optional.some) } ?? .single(nil)
@@ -322,21 +321,19 @@ enum DeletedCatalogLoomLibrary {
             guard allowed(), request.isValid(epoch: epoch, displayed: displayed) else { return }
             LocalDeletedMessagesJournal.shared.clear(account: context.peerId.toInt64(), peers: request.peers, through: request.through) { [weak self] success in
                 guard let self, self.allowed() else { return }
-                if !success { alert(for: self.context.window, info: L.chat.deletedArchiveFailed) }
+                if !success { LoomAppUI.infoAbove(L.chat.deletedArchiveFailed, for: self.context.window) }
             }
         }
 
         func export() {
             guard allowed(), !exportBusy else { return }
             let request = epoch
-            let panel = NSSavePanel()
-            panel.nameFieldStringValue = "Telegram Saved Messages"
-            panel.canCreateDirectories = true
+            let panel = PlatformSavePanelRequest(nameFieldStringValue: "Telegram Saved Messages", canCreateDirectories: true)
             exportBusy = true
             publishExport("preparing")
-            panel.beginSheetModal(for: context.window) { [weak self] response in
+            Platform.current.filePanels.save(panel, host: .sheet(window: context.window)) { [weak self] response in
                 guard let self else { return }
-                guard response == .OK, let destination = panel.url, self.epoch == request, self.allowed() else {
+                guard let destination = response.value, self.epoch == request, self.allowed() else {
                     self.finishExport("")
                     return
                 }

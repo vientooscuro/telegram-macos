@@ -1,93 +1,64 @@
-import Foundation
+import OnDeviceSpeech
 import AppAnalytics
-import Cocoa
-import TGUIKit
+import Foundation
+import FoundationUtils
 import InputView
 import ColorPalette
 import SwiftSignalKit
 import LottiePlayer
 import TelegramCore
 import Postbox
-import Localization
 import InAppSettings
 import TelegramUtils
 import TelegramContext
-import InlineStickers
-import TelegramTheme
 import InlineStickerLayer
-import InputDataUI
+import TelegramTheme; import PlatformServices
+import InputDataUI; import FeatureNavigation
 import LoomCore
+import LoomUI
 
-public final class InputAnimatedEmojiAttach: View {
-    
-    fileprivate var attachmentValue: TextInputTextCustomEmojiAttribute?
-    fileprivate var size: NSSize?
-    fileprivate var textColor: NSColor?
-    fileprivate var context: (any AccountContextProtocol)?
-    
-    private var media: InlineStickerItemLayer!
-    public required init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        self.layer?.masksToBounds = false
-    }
-    
-    public var fileId: Int64 {
-        return media.fileId
-    }
-    
-    public func set(_ attachment: TextInputTextCustomEmojiAttribute, size: NSSize, context: any AccountContextProtocol, textColor: NSColor, playPolicy: LottiePlayPolicy = .loop) -> Void {
-        
-       
-        if media != nil {
-            self.media.removeFromSuperlayer()
-        }
-        
-        let fileId = attachment.fileId
-        let file = attachment.file
-        
-        self.attachmentValue = attachment
+public final class InputAnimatedEmojiAttach: InputEmojiLayerAttachment {
+    public let attachmentLayer = SimpleLayer()
+    public let renderSize: CGSize
+    public var fileId: Int64 { attachment.fileId }
 
+    private let attachment: TextInputTextCustomEmojiAttribute
+    private let context: any AccountContextProtocol
+    private let textColor: PlatformColor
+    private weak var hostView: PlatformHost? { didSet { media?.superview = hostView } }
+    private var media: InlineStickerItemLayer?
+
+    init(attachment: TextInputTextCustomEmojiAttribute, size: CGSize, context: any AccountContextProtocol, textColor: PlatformColor, playPolicy: LottiePlayPolicy) {
+        self.attachment = attachment
+        self.renderSize = size
         self.context = context
-        self.size = size
         self.textColor = textColor
-        
-        
-        self.media = .init(account: context.account, inlinePacksContext: context.inlinePacksContext, emoji: .init(fileId: fileId, file: file, emoji: ""), size: size, playPolicy: playPolicy, textColor: textColor)
-        
-        self.media.superview = self
-        let mediaRect = self.focus(media.frame.size)
-        
-        self.media.isPlayable = !TelegramUtilsHooks.shared.isLite(.emoji)
-        self.media.frame = mediaRect
-        self.layer?.addSublayer(media)
-                
-        needsLayout = true
+        attachmentLayer.masksToBounds = false
+        updatePlayPolicy(playPolicy)
     }
-    
-    public func updatePlayPolicy(_ playPolicy: LottiePlayPolicy) {
-        if let attachmentValue, let size, let context, let textColor {
-            self.set(attachmentValue, size: size, context: context, textColor: textColor, playPolicy: playPolicy)
-        }
-    }
-    
-    public override func layout() {
-        super.layout()
-        guard let media = self.media else {
-            return
-        }
-        media.frame = focus(media.frame.size)
 
+    public func hosted(in view: LoomView?) {
+        hostView = view
+        if view != nil { media?.isPlayable = !isLite(.emoji) }
     }
-    
-    public required convenience init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
+
+    public func setRenderFrame(_ frame: CGRect) {
+        media?.frame = frame
+    }
+
+    public func updatePlayPolicy(_ playPolicy: LottiePlayPolicy) {
+        let previousFrame = media?.frame
+        media?.removeFromSuperlayer()
+        let media = InlineStickerItemLayer(account: context.account, inlinePacksContext: context.inlinePacksContext,
+                                           emoji: .init(fileId: fileId, file: attachment.file, emoji: ""),
+                                           size: renderSize, playPolicy: playPolicy, textColor: textColor)
+        media.superview = hostView
+        media.isPlayable = hostView != nil && !isLite(.emoji)
+        if let previousFrame { media.frame = previousFrame }
+        attachmentLayer.addSublayer(media)
+        self.media = media
     }
 }
-
-
-
-
-
 
 public final class TextView_Interactions {
     public private(set) var presentation: Updated_ChatTextInputState
@@ -99,7 +70,6 @@ public final class TextView_Interactions {
     
     public var max_height: CGFloat = 40
     public var min_height: CGFloat = 40
-    public var max_input: Int = 100000
     public var inputIsEnabled: Bool = true
     fileprivate var allowsContentMutation: (() -> Bool)?
     public var canMutateContent: Bool { allowsContentMutation?() ?? true }
@@ -114,12 +84,12 @@ public final class TextView_Interactions {
         self.presentationPromise = ValuePromise(presentation, ignoreRepeated: true)
     }
     
-    public func update(animated:Bool = true, _ f:(Updated_ChatTextInputState)->Updated_ChatTextInputState)->Void {
+    public func update(animated _: Bool = true, _ f:(Updated_ChatTextInputState)->Updated_ChatTextInputState)->Void {
         guard canMutateContent else { return }
-        setPresentation(f(presentation), animated: animated)
+        setPresentation(f(presentation))
     }
 
-    fileprivate func setPresentation(_ presentation: Updated_ChatTextInputState, animated: Bool) {
+    fileprivate func setPresentation(_ presentation: Updated_ChatTextInputState) {
         let oldValue = self.presentation
         self.presentation = presentation
         if oldValue != presentation {
@@ -127,64 +97,109 @@ public final class TextView_Interactions {
         }
     }
     
-    public func insertText(_ text: NSAttributedString, selectedRange:Range<Int>? = nil) -> Updated_ChatTextInputState {
-        
+    public func insertText(_ text: Updated_ChatTextInputState, selectedRange: Range<Int>? = nil) -> Updated_ChatTextInputState {
         guard canMutateContent else { return presentation }
-        var selectedRange = selectedRange ?? presentation.selectionRange
-        let inputText = presentation.inputText.mutableCopy() as! NSMutableAttributedString
-        
-        if selectedRange.upperBound - selectedRange.lowerBound > 0 {
-            inputText.replaceCharacters(in: NSMakeRange(selectedRange.lowerBound, selectedRange.upperBound - selectedRange.lowerBound), with: text)
-            selectedRange = selectedRange.lowerBound ..< selectedRange.lowerBound
-        } else {
-            inputText.insert(text, at: selectedRange.lowerBound)
-        }
-        
-        let nRange:Range<Int> = selectedRange.lowerBound + text.length ..< selectedRange.lowerBound + text.length
-        return Updated_ChatTextInputState(inputText: inputText, selectionRange: nRange)
+        return presentation.replacingSelection(with: text, range: selectedRange)
     }
     
     public var inputDidUpdate:((Updated_ChatTextInputState)->Void) = { _ in }
-    public var processEnter:(NSEvent)->Bool = { event in return InputTextViewHooks.shared.checkSendingAbility(event) }
-    public var processPaste:(NSPasteboard)->Bool = { _ in return false }
+    public var processEnter:(PlatformInputEvent)->Bool = { event in return FastSettings.checkSendingAbility(for: event) }
+    public var processPaste: ((PlatformPasteboard) -> Bool)?
     public var processAttriburedCopy: (NSAttributedString) -> Bool = { _ in return false }
     public var responderDidUpdate:()->Void = { }
     
-    public var filterEvent: (NSEvent)->Bool = { _ in return true }
+    var filterCharacters: (String?) -> Bool = { _ in true }
+    public var filterEvent: (PlatformInputEvent) -> Bool = { _ in return true }
 }
 
 
-public final class UITextView : View, ChatInputTextViewDelegate {
+public final class InputEditingSession: ChatInputTextViewDelegate {
+    weak var richInputControl: LoomRichInputControl?
+    private static let loomSurfaceDocument = try? LoomScreenSource.bundled(id: "input.rich.surface", bundle: .module).bundledDocument()
+
+    public func makeLoomSurface(nativeControl: (any LoomNativeControl)? = nil, document: Document? = nil) -> LoomView? {
+        makeLoomSurface(nativeControl: nativeControl, document: document, frame: scrollView.frame, masksToBounds: true, images: nil)
+    }
+
+    func makeLoomSurface(images: LoomImageSource, masksToBounds: Bool) -> LoomView? {
+        makeLoomSurface(nativeControl: nil, document: nil, frame: scrollView.frame, masksToBounds: masksToBounds, images: images)
+    }
+
+    private func makeLoomSurface(nativeControl: (any LoomNativeControl)?, document: Document?, frame: NSRect, masksToBounds: Bool, images: LoomImageSource?) -> LoomView? {
+        guard let document = document ?? Self.loomSurfaceDocument else { return nil }
+        let editor = scrollView
+        let control = nativeControl ?? LoomPlatformInput(editor)
+        var surfaceTheme = LoomTheme.light
+        if images != nil { surfaceTheme.imageScale = System.backingScale }
+        let surface = LoomView(document: document, theme: surfaceTheme, initialState: [
+            "editorSize": [.double(Double(editor.frame.width)), .double(Double(editor.frame.height))],
+        ], frame: frame, images: images, media: { _, _ in control }, trust: .app, rendersInitially: false)
+        surface.backgroundToken = "clear"
+        surface.acceptsFocus = false
+        surface.usesAppKitAccessibility = true
+        surface.structuralAnimation = 0
+        surface.layer?.masksToBounds = masksToBounds
+        if #available(macOS 14.0, *) { surface.clipsToBounds = false }
+        surface.updateNow()
+        return surface
+    }
+
+    private var inputWindow: HandlerWindow? { scrollView.window as? HandlerWindow }
+
     public var allowsContentMutation: (() -> Bool)? {
         get { interactions.allowsContentMutation }
         set {
             interactions.allowsContentMutation = newValue
-            view.allowsUndoMutation = newValue
+            view.textView.allowsHistoryChanges = newValue
         }
     }
 
-    public func inputViewIsEnabled(_ event: NSEvent) -> Bool {
-        return interactions.canMutateContent && interactions.filterEvent(event) && interactions.inputIsEnabled
+    public func inputViewIsEnabled(_ event: PlatformInputEvent) -> Bool {
+        guard interactions.canMutateContent, interactions.filterEvent(event), interactions.inputIsEnabled else { return false }
+        switch event.keyPress.flatMap(LoomKeyNames.navigation) {
+        case "return": return interactions.filterCharacters("\r")
+        case "space": return interactions.filterCharacters(" ")
+        case nil: return event.modifiers.contains(.command) || interactions.filterCharacters(event.characters ?? "")
+        default: return true
+        }
+    }
+
+    public func inputViewProcessFormat(_ event: PlatformInputEvent) -> Bool {
+        let commands = KeyboardShortcut(event: event).map(Shortcuts.shared.commands)?.filter { $0.hasPrefix("markdown_") } ?? []
+        guard let command = commands.first else { return false }
+        if let action = view.editorMenu([])?.formats?.children.first(where: { $0.command == command })?.action { view.performEditorAction(action) }
+        return true
+    }
+
+    func allowsInput(_ characters: String?) -> Bool {
+        interactions.canMutateContent && interactions.inputIsEnabled && interactions.filterCharacters(characters)
     }
     
-    public func inputViewProcessEnter(_ theEvent: NSEvent) -> Bool {
-        return interactions.processEnter(theEvent)
+    public func inputViewProcessEnter(_ theEvent: PlatformInputEvent) -> Bool { interactions.processEnter(theEvent) }
+    public func inputViewMaybeClosed() -> Bool { false }
+    public var acceptsPastedImages: Bool { interactions.processPaste != nil }
+    public func inputViewProcessPastepoard(_ pboard: PlatformPasteboard) -> Bool { interactions.processPaste?(pboard) ?? richInputControl?.pasteReaction(pboard) ?? false }
+    public func inputViewCopyAttributedString(_ attributedString: NSAttributedString) -> Bool { interactions.processAttriburedCopy(attributedString) }
+    public func inputViewResponderDidUpdate() { interactions.responderDidUpdate() }
+
+    public func applyInputTheme(_ palette: LoomTheme, fontSize: CGFloat? = nil) {
+        let base = theme.inputTheme
+        func resolve(_ token: String, _ fallback: PlatformColor) -> PlatformColor {
+            palette.colorOrNil(.token(token)).map { PlatformColor($0) } ?? fallback
+        }
+        let next = InputViewTheme(
+            quote: base.quote,
+            indicatorColor: resolve("fieldCaret", base.indicatorColor),
+            backgroundColor: resolve("fieldSurface", base.backgroundColor),
+            selectingColor: resolve("fieldSelection", base.selectingColor),
+            textColor: resolve("fieldText", base.textColor),
+            accentColor: resolve("fieldLink", base.accentColor),
+            grayTextColor: resolve("fieldPlaceholder", base.grayTextColor),
+            fontSize: fontSize ?? base.fontSize
+        )
+        if !inputTheme.isValueEqual(to: next) { inputTheme = next }
     }
-    
-    public func inputViewMaybeClosed() -> Bool {
-        return false
-    }
-    public func inputViewProcessPastepoard(_ pboard: NSPasteboard) -> Bool {
-        return self.interactions.processPaste(pboard)
-    }
-    public func inputViewCopyAttributedString(_ attributedString: NSAttributedString) -> Bool {
-        return self.interactions.processAttriburedCopy(attributedString)
-    }
-    
-    public func inputViewResponderDidUpdate() {
-        self.interactions.responderDidUpdate()
-    }
-    
+
     public var inputTheme: InputViewTheme = theme.inputTheme {
         didSet {
             let placeholder = self.placeholder
@@ -196,7 +211,7 @@ public final class UITextView : View, ChatInputTextViewDelegate {
     public var placeholderFontSize: CGFloat? = nil
     public var placeholder: String = "" {
         didSet {
-            self.view.placeholderString = .initialize(string: placeholder, color: inputTheme.grayTextColor, font: .normal(placeholderFontSize ?? inputTheme.fontSize))
+            self.view.placeholderString = LoomCoreTextBackend.Label(placeholder, font: .normal(placeholderFontSize ?? inputTheme.fontSize), color: inputTheme.grayTextColor.cgColor)
             self.inputView.setAccessibilityLabel(placeholder.isEmpty ? nil : placeholder)
         }
     }
@@ -207,7 +222,7 @@ public final class UITextView : View, ChatInputTextViewDelegate {
     
     private var revealSpoilers: Bool = false {
         didSet {
-            self.updateInput(current: self.interactions.presentation, notifyInputChange: false)
+            self.updateInput(current: self.interactions.presentation, reason: .spoilers)
         }
     }
     
@@ -216,63 +231,46 @@ public final class UITextView : View, ChatInputTextViewDelegate {
     private var updatingInputState: Bool = false
     
     public var isEmpty: Bool {
-        return self.inputTextState.inputText.string.isEmpty
+        return self.inputView.string.isEmpty
     }
     
     public func chatInputTextViewDidUpdateText() {
         refreshInputView()
-        
-        let inputTextState = self.inputTextState
-     
-        self.interactions.update { _ in
-            return inputTextState
-        }
+        publishInput()
+    }
+
+    private func publishInput() {
+        let state = inputTextState
+        let previous = publishingInput
+        publishingInput = state
+        defer { publishingInput = previous }
+        interactions.update { _ in state }
     }
     
     public var inputTextState: Updated_ChatTextInputState {
         let selectionRange: Range<Int> = view.selectedRange.location ..< (view.selectedRange.location + view.selectedRange.length)
-        return Updated_ChatTextInputState(inputText: stateAttributedStringForText(view.attributedText.copy() as! NSAttributedString), selectionRange: selectionRange)
+        return Updated_ChatTextInputState(storage: view.attributedText, selectionRange: selectionRange)
     }
 
     private func refreshInputView() {
-        refreshTextInputAttributes(self.view.textView, theme: inputTheme, spoilersRevealed: revealSpoilers, availableEmojis: Set())
-       // refreshChatTextInputTypingAttributes(self.view.textView, theme: inputTheme)
+        refreshTextInputAttributes(self.view.textView, theme: inputTheme, spoilersRevealed: revealSpoilers)
     }
     
     public func chatInputTextViewDidChangeSelection(dueToEditing: Bool) {
         if !dueToEditing && !self.updatingInputState {
             refreshInputView()
-            let inputTextState = self.inputTextState
-            interactions.update { _ in
-                inputTextState
-            }
+            publishInput()
         }
 
     }
     
-    public func chatInputTextViewDidBeginEditing() {
-        
-    }
-    
-    public func chatInputTextViewDidFinishEditing() {
-        
-    }
-    
-    public func chatInputTextView(shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-        return interactions.canMutateContent
-    }
-    
-    public func inputTextCanTransform() -> Bool {
-        return interactions.canTransform
-    }
-    
-    public func inputTextSimpleTransform() -> Bool {
-        return interactions.simpleTransform
-    }
-    
+    public func chatInputTextView(shouldChangeTextIn _: NSRange, replacementText text: String) -> Bool { allowsInput(text) }
+    public func inputTextCanTransform() -> Bool { interactions.canTransform }
+    public func inputTextSimpleTransform() -> Bool { interactions.simpleTransform }
+
     public func inputViewRevealSpoilers() {
         self.revealSpoilers = true
-        delayDisposable.set(delaySignal(5.0).start(completed: { [weak self] in
+        delayDisposable.set((Signal<NoValue, NoError>.complete() |> delay(5.0, queue: .mainQueue())).start(completed: { [weak self] in
             self?.revealSpoilers = false
         }))
     }
@@ -283,16 +281,52 @@ public final class UITextView : View, ChatInputTextViewDelegate {
         return translateConfig.canTranslate
     }
 
-    public func inputTextTranslateLockIcon() -> NSImage? {
+    public func inputTextTranslateLockIcon() -> LoomImage? {
         guard let context = self.context else { return nil }
         if context.isPremium {
             return nil
         }
-        return TelegramThemeHooks.shared.image(.iconPremiumLock)
+        return themeImage(.iconPremiumLock)
+    }
+
+    public func inputTextShowMenu(_ items: [PlatformTextMenuItem], commands: [PlatformTextCommand], event: PlatformInputEvent) -> Bool {
+        guard let editor = view.editorMount.view as? LoomView else { return false }
+        func row(_ item: PlatformTextMenuItem) -> ContextMenuItem {
+            guard !item.isSeparator else { return ContextMenuItem.separator() }
+            let row = ContextMenuItem(item.title, handler: item.action.map { action in { [weak self] in self?.view.performEditorAction(action) } }, state: item.isChecked == true ? .on : nil)
+            row.templateImage = item.icon as? LoomImage
+            guard !item.children.isEmpty else { return row }
+            let menu = LoomMenuHost()
+            menu.items = item.children.map(row(_:))
+            row.documentSubmenu = menu
+            return row
+        }
+        func title(_ kind: PlatformTextCommand.Kind) -> String {
+            switch kind {
+            case let .correction(word): return word
+            case .ignoreSpelling: return L.richTextEditor.menuIgnoreSpelling
+            case .learnSpelling: return L.richTextEditor.menuLearnSpelling
+            case .cut: return L.richTextEditor.menuCut
+            case .copy: return L.richTextEditor.menuCopy
+            case .paste: return L.richTextEditor.menuPaste
+            case .selectAll: return L.richTextEditor.menuSelectAll
+            case .checkSpelling: return L.generalSettings.spellingCheckWhileTyping
+            }
+        }
+        let edits = commands.flatMap { command -> [ContextMenuItem] in
+            let row = ContextMenuItem(title(command.kind), handler: command.perform, state: command.kind == .checkSpelling(isOn: true) ? .on : nil)
+            switch command.kind {
+            case .ignoreSpelling, .checkSpelling: return [ContextMenuItem.separator(), row]
+            case .learnSpelling: return [row, ContextMenuItem.separator()]
+            default: return [row]
+            }
+        }
+        editor.showMenu(edits + items.flatMap { [ContextMenuItem.separator(), row($0)] }, event: event)
+        return true
     }
 
     public func inputTextTranslateSelected() {
-        guard let context = self.context, let window = _window else { return }
+        guard let context = self.context, let window = inputWindow else { return }
 
         let analyticsContext = captureInputAnalyticsContext()
         let presentation = analyticsContext.beginPresentation()
@@ -306,13 +340,13 @@ public final class UITextView : View, ChatInputTextViewDelegate {
         let textRange = NSMakeRange(range.lowerBound, range.upperBound - range.lowerBound)
         guard textRange.length > 0 else { return }
 
-        let selected = self.interactions.presentation.inputText.attributedSubstring(from: textRange)
+        let selected = self.interactions.presentation.fragment(in: range)
         let selectedText = selected.string
-        let selectedDraft = ChatTextInputState(attributedText: selected, selectionRange: 0 ..< 0)
+        let selectedDraft = selected.textInputState()
 
         let inheritedAnalyticsExclusion = selectedDraft.hasExcludedAnalytics
 
-        let language = InputTextViewHooks.shared.detectLanguage(selectedText)
+        let language = Translate.detectLanguage(for: selectedText)
 
         InputTextViewAppActions.showTranslateObserved(context, window, language, selectedDraft, analyticsContext: analyticsContext, onUse: { [weak self] translated in
             guard let self else { return }
@@ -321,7 +355,7 @@ public final class UITextView : View, ChatInputTextViewDelegate {
             defer { presentation.end() }
             let excludeResult = inheritedAnalyticsExclusion || currentOrigin.isExcluded || currentOrigin.scope?.isValid != true
             self.interactions.update { current in
-                return chatTextInputReplaceSelectedText(current, selectionRange: textRange.min..<textRange.max, text: translated, inheritedAnalyticsExclusion: excludeResult)
+                return chatTextInputReplaceSelectedText(current, selectionRange: textRange.min..<textRange.max, text: translated.textInputState(), inheritedAnalyticsExclusion: excludeResult)
             }
         })
     }
@@ -331,28 +365,27 @@ public final class UITextView : View, ChatInputTextViewDelegate {
         if !interactions.canTransform || !interactions.canMutateContent {
             return
         }
+        publishInput()
         switch reason {
         case let .attribute(attribute):
             self.interactions.update({ current in
-                return chatTextInputAddFormattingAttribute(current, attribute: attribute)
+                return chatTextInputAddFormattingAttribute(current, style: attribute)
             })
         case .url:
             let range = self.interactions.presentation.selectionRange
             let textRange = NSMakeRange(range.lowerBound, range.upperBound - range.lowerBound)
-            guard textRange.min != textRange.max, let window = _window else {
+            guard textRange.min != textRange.max, let window = inputWindow else {
                 return
             }
             
-            let text = self.interactions.presentation.inputText.attributedSubstring(from: textRange)
-            let inheritedAnalyticsExclusion = ChatTextInputState(attributedText: text, selectionRange: 0..<0).hasExcludedAnalytics
-            var link: String?
-            text.enumerateAttributes(in: NSMakeRange(0, text.length)) { attributes, _, _ in
-                if let linkAttribute = attributes[TextInputAttributes.textUrl] as? TextInputTextUrlAttribute {
-                    link = linkAttribute.url
-                }
-            }
+            let text = self.interactions.presentation.fragment(in: range)
+            let inheritedAnalyticsExclusion = text.hasExcludedAnalytics
+            let link = text.attributes.compactMap { attribute -> (Int, String)? in
+                if case let .url(range, url) = attribute { return (range.lowerBound, url) }
+                return nil
+            }.max { $0.0 < $1.0 }?.1
 
-            guard let environment = InputDataUIHooks.shared.loomEnvironment(theme),
+            guard let environment = InputDataUIHooks.loomEnvironment(theme),
                   let modal = LoomScreens.controller(
                       "input.urlformatter",
                       environment: environment,
@@ -370,28 +403,25 @@ public final class UITextView : View, ChatInputTextViewDelegate {
                               if let url = formattedUrl {
                                   current = chatTextInputAddLinkAttribute(current, selectionRange: textRange.min ..< textRange.max, url: url, text: formattedText, inheritedAnalyticsExclusion: inheritedAnalyticsExclusion)
                               } else {
-                                  current = chatTextInputClearFormattingAttributes(current, targetKey: TextInputAttributes.textUrl)
+                                  current = chatTextInputClearFormattingAttributes(current, style: .url)
                               }
                               return current
                           }
                       }
-                  ) as? ModalViewController else { return }
-            showModal(with: modal, for: window)
+                  ) as? ModalPresentable else { return }
+            LoomScreens.present(modal, for: window)
             
         case .date:
             let range = self.interactions.presentation.selectionRange
             let textRange = NSMakeRange(range.lowerBound, range.upperBound - range.lowerBound)
-            guard textRange.min != textRange.max, let window = _window, let context = self.context else {
+            guard textRange.min != textRange.max, let window = inputWindow, let context = self.context else {
                 return
             }
 
-            var existingDate: Int32? = nil
-            let text = self.interactions.presentation.inputText.attributedSubstring(from: textRange)
-            text.enumerateAttributes(in: NSMakeRange(0, text.length)) { attributes, _, _ in
-                if let dateAttr = attributes[TextInputAttributes.formattedDate] as? TextInputTextDateAttribute {
-                    existingDate = dateAttr.date
-                }
-            }
+            let existingDate = self.interactions.presentation.fragment(in: range).attributes.compactMap { attribute -> (Int, Int32)? in
+                if case let .date(range, date, _) = attribute { return (range.lowerBound, date) }
+                return nil
+            }.max { $0.0 < $1.0 }?.1
 
             let defaultDate: Date
             if let existingDate = existingDate {
@@ -399,11 +429,11 @@ public final class UITextView : View, ChatInputTextViewDelegate {
             } else {
                 defaultDate = Date(timeIntervalSince1970: Date().timeIntervalSince1970 + 60 * 60)
             }
-            AppActions.perform(.inputTextViewShowDateSelector, context, (window, defaultDate, { [weak self] date in
+            presentDateSelector(context: context, window: window, defaultDate: defaultDate, request: .date(title: L.edit.postSuggestionDateTitle, doneTitle: L.modal.done), selectedAt: { [weak self] date, _ in
                 self?.interactions.update { current in
                     return chatTextInputAddDateAttribute(current, selectionRange: textRange.min ..< textRange.max, date: Int32(date.timeIntervalSince1970))
                 }
-            }))
+            })
         case .clear:
             self.interactions.update({ current in
                 return chatTextInputClearFormattingAttributes(current)
@@ -412,77 +442,63 @@ public final class UITextView : View, ChatInputTextViewDelegate {
             self.interactions.update({ current in
                 return chatTextInputAddQuoteAttribute(current, selectionRange: range.min ..< range.max, collapsed: !quote.collapsed, doNotUpdateSelection: true)
             })
-            if let window = self._window {
-                showModalText(for: window, text: !quote.collapsed ? L.input.quoteCollapsed : L.input.quoteExpanded)
+            if let window = inputWindow {
+                LoomAppUI.toast(!quote.collapsed ? L.input.quoteCollapsed : L.input.quoteExpanded, for: window)
             }
         }
     }
     
-    public func insertText(_ string: NSAttributedString, range: Range<Int>? = nil) {
+    public func insertText(_ string: Updated_ChatTextInputState, range: Range<Int>? = nil) {
+        if range == nil { publishInput() }
         let updatedText = self.interactions.insertText(string, selectedRange: range)
         self.interactions.update { _ in
             updatedText
         }
     }
     
-    public func scrollToCursor() {
-        self.view.scrollToCursor()
-    }
-    
-    public func string() -> String {
-        return self.inputTextState.inputText.string
-    }
-    
-    public func highlight(for range: NSRange, whole: Bool) -> NSRect {
-        return self.view.highlight(for: range, whole: whole)
-    }
-    
-    public var inputView:NSTextView {
-        return self.view.inputView
-    }
-    
-    public var selectedRange: NSRange {
-        return self.view.selectedRange
-    }
+    public func scrollToCursor() { view.scrollToCursor() }
+    public func string() -> String { inputView.string }
+    public func highlight(for range: NSRange) -> NSRect { view.highlight(for: range) }
+    public var inputView: PlatformTextEditor { view.inputView }
+    public var selectedRange: NSRange { view.selectedRange }
     public var tokens: InputTextTokens? {
-        get {
-            return self.view.textView.tokens
-        }
-        set {
-            self.view.textView.tokens = newValue
-        }
+        get { view.tokens }
+        set { view.tokens = newValue }
     }
-    public var scrollView: ScrollView {
-        return self.view
-    }
-    
-    public var max_height: CGFloat {
-        return interactions.max_height
-    }
-    public var min_height: CGFloat {
-        return interactions.min_height
-    }
-    
+    public var scrollView: LoomView { view.scrollView }
+    public var max_height: CGFloat { interactions.max_height }
+    public var min_height: CGFloat { interactions.min_height }
+
     public let view: ChatInputTextView
     
     private var passNext: Bool = false
-    
+    private var correction: ChatTextInputState?
     private let presentationDisposable = MetaDisposable()
 
     public var interactions: TextView_Interactions {
         didSet {
-            observeInput()
+            if oldValue !== interactions {
+                observeInput()
+            }
         }
     }
 
     private func observeInput() {
         var previous = interactions.presentation
+        if !previous.string.isEmpty || !isEmpty {
+            updateInput(current: previous, reason: .attachment)
+        }
+        view.removeAllUndoActions()
         presentationDisposable.set((interactions.presentationUpdates |> deliverOnMainQueue).start(next: { [weak self] current in
             guard let self, current != previous else { return }
             previous = current
             self.passNext = true
-            defer { self.passNext = false }
-            self.updateInput(current: current)
+            self.updateInput(current: current, reason: .presentation)
+            self.passNext = false
+            if let next = self.correction.take(), !self.hasMarkedText {
+                let caret = max(0, next.inputText.utf16.count - self.view.attributedText.length + NSMaxRange(self.view.selectedRange))
+                self.set(ChatTextInputState(inputText: next.inputText, selectionRange: caret ..< caret, attributes: next.attributes))
+            }
         }))
     }
     
@@ -495,9 +511,10 @@ public final class UITextView : View, ChatInputTextViewDelegate {
     }
     public var isSecretChat: Bool = false
     public var analyticsContextProvider: (() -> AnalyticsContext)?
+    private var publishingInput: Updated_ChatTextInputState?
 
     private func captureInputAnalyticsContext(inherited: AnalyticsContext? = nil) -> AnalyticsContext {
-        guard let context, !isSecretChat, !ChatTextInputState(attributedText: interactions.presentation.inputText, selectionRange: 0..<0).hasExcludedAnalytics else {
+        guard let context, !isSecretChat, !interactions.presentation.hasExcludedAnalytics else {
             return Analytics.shared.unresolvedContext()
         }
         let current = Analytics.shared.captureContext(engine: context.engine, peerId: context.peerId, inherited: analyticsContextProvider?() ?? Analytics.shared.unresolvedContext())
@@ -506,21 +523,17 @@ public final class UITextView : View, ChatInputTextViewDelegate {
         return Analytics.shared.captureContext(engine: context.engine, peerId: context.peerId, inherited: inherited)
     }
 
-    public required init(frame frameRect: NSRect, interactions: TextView_Interactions) {
-        self.view = ChatInputTextView(frame: frameRect.size.bounds)
+    public init(size: NSSize, interactions: TextView_Interactions = .init(), view reused: ChatInputTextView? = nil) {
+        self.view = reused ?? ChatInputTextView(frame: size.bounds)
         self.interactions = interactions
-        super.init(frame: frameRect)
-        observeInput()
-        addSubview(view)
         view.delegate = self
-        
-        self.view.emojiViewProvider = { [weak self] attachment, size, theme in
+
+        self.view.emojiLayerProvider = { [weak self] attachment, size, theme in
             guard let self, let context = self.context else { return nil }
-            let rect = size.bounds.insetBy(dx: -1.5, dy: -1.5)
-            let view = InputAnimatedEmojiAttach(frame: rect)
-            view.set(self.withKnownFile(attachment), size: rect.size, context: context, textColor: theme.textColor, playPolicy: self.interactions.emojiPlayPolicy)
-            return view
+            return InputAnimatedEmojiAttach(attachment: self.withKnownFile(attachment), size: size, context: context,
+                                            textColor: theme.textColor, playPolicy: self.interactions.emojiPlayPolicy)
         }
+        observeInput()
     }
     
     public func updatePlayPolicy(_ playPolicy: LottiePlayPolicy) {
@@ -530,63 +543,60 @@ public final class UITextView : View, ChatInputTextViewDelegate {
     }
     
     public var emojis:[InputAnimatedEmojiAttach] {
-        return view.emojis.compactMap { $0 as? InputAnimatedEmojiAttach }
+        return view.emojiAttachments.compactMap { $0 as? InputAnimatedEmojiAttach }
     }
     
     
-    public override func layout() {
-        super.layout()
-    }
-    
-    public required convenience init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-    
-    public required convenience init(frame frameRect: NSRect) {
-        self.init(frame: frameRect, interactions: .init())
-    }
-    
-    public func set(_ input: ChatTextInputState) {
+    public func set(_ input: ChatTextInputState, correcting: Bool = false, startsHistory: Bool = false) {
         if passNext {
+            if correcting { correction = input }
             return
         }
-        let inputState = input.textInputState()
-        if self.interactions.presentation != inputState {
-            self.interactions.setPresentation(inputState, animated: true)
-        }
+        let input = input.textInputState()
+        guard interactions.presentation != input else { return }
+        interactions.setPresentation(input)
+        if startsHistory, !inputView.isApplyingHistory { view.removeAllUndoActions() }
     }
     
-    private func updateInput(current: Updated_ChatTextInputState, notifyInputChange: Bool = true) {
-        
+    private enum InputUpdateReason {
+        case attachment
+        case presentation
+        case spoilers
+    }
+
+    private func updateInput(current: Updated_ChatTextInputState, reason: InputUpdateReason) {
+        let wasUpdating = self.updatingInputState
         self.updatingInputState = true
-        
+        defer { self.updatingInputState = wasUpdating }
 
-        
-        let attributedText = textAttributedStringForStateText(current.inputText, fontSize: inputTheme.fontSize, textColor: inputTheme.textColor, accentTextColor: inputTheme.accentColor, writingDirection: nil, spoilersRevealed: revealSpoilers, availableEmojis: Set())
-        
-        
-        let textViewAttributed = textAttributedStringForStateText(view.attributedText.copy() as! NSAttributedString, fontSize: inputTheme.fontSize, textColor: inputTheme.textColor, accentTextColor: inputTheme.accentColor, writingDirection: nil, spoilersRevealed: revealSpoilers, availableEmojis: Set())
-
-
-        
-        let selectionRange = NSMakeRange(current.selectionRange.lowerBound, current.selectionRange.count)
-
-        if attributedText.string != textViewAttributed.string || chatTextAttributes(from: attributedText) != chatTextAttributes(from: textViewAttributed) {
-            let undoItem = InputViewUndoItem(was: textViewAttributed, be: attributedText, wasRange: self.view.selectedRange, beRange: selectionRange)
-            self.view.addUndoItem(undoItem)
-            if attributedText.length == 0 {
-                self.view.removeAllUndoActions()
-            }
+        if reason == .presentation, let publishingInput, publishingInput == current {
+            self.interactions.inputDidUpdate(current)
+            return
         }
-        
-        refreshInputView()
 
-        
-        if notifyInputChange {
+        applyDraft(current, updateSelection: reason != .spoilers)
+        refreshInputView()
+        if reason == .presentation {
             self.interactions.inputDidUpdate(current)
         }
-        self.updatingInputState = false
+    }
 
+    private func applyDraft(_ current: Updated_ChatTextInputState, updateSelection: Bool) {
+        let live = view.attributedText
+        let selection = NSRange(current.selectionRange.clamped(to: 0 ..< live.length))
+        let sameText = current.string.utf16.elementsEqual(live.string.utf16)
+        let liveAttributes = Updated_ChatTextInputState(storage: live, selectionRange: current.selectionRange).attributes
+        if !sameText || current.attributes != liveAttributes {
+            let attributedText = current.storageText(fontSize: inputTheme.fontSize, textColor: inputTheme.textColor, accentTextColor: inputTheme.accentColor, spoilersRevealed: revealSpoilers, reusing: live)
+            view.replaceContent(attributedText, selectedRange: NSRange(current.selectionRange.clamped(to: 0 ..< attributedText.length)))
+            if attributedText.length == 0 {
+                view.removeAllUndoActions()
+            }
+            return
+        }
+        if updateSelection && !inputView.hasMarkedText() {
+            view.selectedRange = selection
+        }
     }
     
     public var textAnchorHeight: CGFloat? {
@@ -599,23 +609,19 @@ public final class UITextView : View, ChatInputTextViewDelegate {
         set { view.animatesTextPlacement = newValue }
     }
 
-    public func updateLayout(size: NSSize, textHeight: CGFloat, transition: ContainedViewLayoutTransition) {
-        transition.updateFrame(view: self.view, frame: size.bounds)
-        self.view.updateLayout(size: size, textHeight: textHeight, transition: transition)
+    public func updateLayout(frame: NSRect, textHeight: CGFloat, curve: LoomCurve? = nil) {
+        LoomViewSlot(scrollView).move(to: frame, curve: curve)
+        view.updateLayout(size: frame.size, textHeight: textHeight, curve: curve)
     }
     
     public func height(for width: CGFloat) -> CGFloat {
         return self.view.textHeightForWidth(width)
     }
 
-    public func numberOfLines(for width: CGFloat) -> Int {
-        return self.view.numberOfLines(forWidth: width)
-    }
-
     public func setToEnd() {
         self.interactions.update({ current in
             var current = current
-            current.selectionRange = current.inputText.length ..< current.inputText.length
+            current.selectionRange = current.length ..< current.length
             return current
         })
     }
@@ -623,18 +629,71 @@ public final class UITextView : View, ChatInputTextViewDelegate {
     public func selectAll() {
         self.interactions.update({ current in
             var current = current
-            current.selectionRange = 0 ..< current.inputText.length
+            current.selectionRange = 0 ..< current.length
             return current
         })
     }
     
     public func makeFirstResponder() {
-        self.window?.makeFirstResponder(self.inputView)
+        focus()
     }
 
-    public override func updateLocalizationAndTheme(theme: PresentationTheme) {
-        super.updateLocalizationAndTheme(theme: theme)
-        self.inputTheme = theme.inputTheme
+    public var responder: LoomFocusTarget { view.editorResponder }
+
+    public var layout: PlatformTextLayout { inputView.layout }
+
+    public var editorWindow: LoomHostWindow? { view.editorMount.view.window }
+
+    @discardableResult
+    public func focus() -> Bool {
+        let editor = view.editorMount.view
+        return editor.window?.makeFirstResponder(editor) ?? false
+    }
+
+    public var isEditable: Bool {
+        get { inputView.isEditable }
+        set { inputView.isEditable = newValue }
+    }
+
+    public var hasMarkedText: Bool { inputView.hasMarkedText() }
+
+    public func setMarkedText(_ text: String, selectedRange: NSRange, replacementRange: NSRange) {
+        inputView.setMarkedText(text, selectedRange: selectedRange, replacementRange: replacementRange)
+    }
+
+    public func unmarkText() {
+        inputView.unmarkText()
+    }
+
+    public var editorString: String { inputView.string }
+
+
+    public var textStorage: NSMutableAttributedString { layout.text }
+
+    public func select(_ range: NSRange) {
+        inputView.setSelectedRange(range)
+    }
+
+    public func reveal(_ range: NSRange) {
+        view.reveal(range)
+    }
+
+    public func typeText(_ text: String) {
+        inputView.insertText(text, replacementRange: inputView.selectedRange())
+    }
+
+    public func setEditorAccessibilityLabel(_ label: String?) {
+        inputView.setAccessibilityLabel(label)
+    }
+
+    public var visibleEditorRect: NSRect { view.editorMount.view.visibleRect }
+
+    public func windowPoint(fromEditor point: NSPoint) -> NSPoint {
+        view.editorMount.view.convert(point, to: nil)
+    }
+
+    public func windowRect(fromEditor rect: NSRect) -> NSRect {
+        view.editorMount.view.convert(rect, to: nil)
     }
 
     deinit {

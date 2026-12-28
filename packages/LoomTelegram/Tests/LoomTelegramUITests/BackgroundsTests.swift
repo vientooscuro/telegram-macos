@@ -1,39 +1,24 @@
-import AppKit
 import XCTest
 @testable import LoomCompiler
 @testable import LoomCore
 @testable import LoomTelegram
 @testable import LoomUI
 
-final class BackgroundsTests: XCTestCase {
-    private var windows: [NSWindow] = []
-
+final class BackgroundsTests: WindowTestCase {
     override func tearDown() {
-        windows.forEach { $0.contentView = nil; $0.close() }
-        windows = []
+        closeTestWindows(detach: true)
         super.tearDown()
     }
 
     private func makeView(_ source: String, theme: LoomTheme = .light) throws -> LoomView {
-        let doc = try LoomCompiler.compile(source, prelude: LoomPrelude.telegram)
-        let view = LoomView(document: try Document(data: doc.encoded()), context: LoomUIContext(theme: theme, localize: { $0 }), frame: NSRect(x: 0, y: 0, width: 300, height: 200))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.borderless], backing: .buffered, defer: true)
-        window.isReleasedWhenClosed = false
-        window.contentView = view
-        windows.append(window)
-        view.updateNow()
-        return view
-    }
-
-    private func layer(_ view: LoomView, _ id: String) throws -> LoomLayer {
-        try XCTUnwrap(view.element(id: id)?.renderObject as? LoomLayer)
+        try mountTestView(testView(source, 300, 200, context: plainContext(theme)), windows: &windows)
     }
 
     private func gradient(_ l: LoomLayer) throws -> LoomGradientLayer {
         try XCTUnwrap(l.sublayers?.first(where: { $0 is LoomGradientLayer }) as? LoomGradientLayer)
     }
 
-    func testEdgeShadowIsShadowViewsGradient() throws {
+    func testEdgeShadowFadesFromClearToSolidAtItsEdge() throws {
         let edges: [(String, CGPoint, CGPoint)] = [("bottom", CGPoint(x: 0.5, y: 0), CGPoint(x: 0.5, y: 1)), ("top", CGPoint(x: 0.5, y: 1), CGPoint(x: 0.5, y: 0)), ("trailing", CGPoint(x: 0, y: 0.5), CGPoint(x: 1, y: 0.5)), ("leading", CGPoint(x: 1, y: 0.5), CGPoint(x: 0, y: 0.5))]
         for (edge, start, end) in edges {
             let view = try makeView("EdgeShadow(color: \"accent\", edge: \"\(edge)\").frame(width: 100, height: 40).id(\"s\")")
@@ -227,7 +212,7 @@ final class BackgroundsTests: XCTestCase {
         XCTAssertEqual(linear.colors?.count, 9)
         XCTAssertEqual(linear.locations?.first?.doubleValue, 0)
         XCTAssertEqual(linear.locations?.last?.doubleValue, 1)
-        let (a, b) = LoomWallpaperBackground.points(size: CGSize(width: 200, height: 100), rotation: 90)
+        let (a, b) = LoomWallpaperLayout.points(size: CGSize(width: 200, height: 100), rotation: 90)
         XCTAssertEqual(linear.startPoint, a)
         XCTAssertEqual(linear.endPoint, b)
         XCTAssertEqual(a.x, 0.5 - 0.25, accuracy: 1e-9)
@@ -240,13 +225,7 @@ final class BackgroundsTests: XCTestCase {
 
     func testWallpaperPatternTilesBlendAndInvert() throws {
         let source = "state colors = [\"#7FA381\", \"#FFF5C5\", \"#336F55\"]\nVStack { Wallpaper(colors: colors, pattern: \"pattern\", intensity: -40).frame(width: 300, height: 600).id(\"w\") }"
-        let doc = try LoomCompiler.compile(source, prelude: LoomPrelude.telegram)
-        let view = LoomView(document: try Document(data: doc.encoded()), context: LoomUIContext(theme: patternTheme(.light), localize: { $0 }), frame: NSRect(x: 0, y: 0, width: 300, height: 600))
-        let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: true)
-        window.isReleasedWhenClosed = false
-        window.contentView = view
-        windows.append(window)
-        view.updateNow()
+        let view = try mountTestView(testView(source, 300, 600, context: plainContext(patternTheme(.light))), windows: &windows)
         var tiles = try wallpaper(view, "w").tiles
         let scale = max(1, try layer(view, "w").contentsScale)
         let tile = CGSize(width: floor(100 / scale * min(300 / (100 / scale), 600 / (200 / scale))), height: 0)
@@ -270,13 +249,7 @@ final class BackgroundsTests: XCTestCase {
 
     func testWallpaperTilesFollowAnAnimatedResizeAndClipToTheFrame() throws {
         let source = "state w = 300\nstate h = 520\nVStack { Wallpaper(colors: [\"#7FA381\", \"#FFF5C5\", \"#336F55\"], pattern: \"pattern\", intensity: 50).frame(width: w, height: h).animation(duration: 0.2, curve: \"easeOut\").id(\"w\") }"
-        let doc = try LoomCompiler.compile(source, prelude: LoomPrelude.telegram)
-        let view = LoomView(document: try Document(data: doc.encoded()), context: LoomUIContext(theme: patternTheme(.light), localize: { $0 }), frame: NSRect(x: 0, y: 0, width: 400, height: 600))
-        let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: true)
-        window.isReleasedWhenClosed = false
-        window.contentView = view
-        windows.append(window)
-        view.updateNow()
+        let view = try mountTestView(testView(source, 400, 600, context: plainContext(patternTheme(.light))), windows: &windows)
         let wp = try wallpaper(view, "w")
         XCTAssertTrue(wp.masksToBounds)
         XCTAssertTrue(wp.tiles.allSatisfy { $0.animation(forKey: "bounds") == nil })
@@ -295,13 +268,7 @@ final class BackgroundsTests: XCTestCase {
 
     func testWallpaperTilesSnapWithoutAnAnimation() throws {
         let source = "state w = 300\nVStack { Wallpaper(colors: [\"#7FA381\", \"#FFF5C5\", \"#336F55\"], pattern: \"pattern\", intensity: 50).frame(width: w, height: 520).id(\"w\") }"
-        let doc = try LoomCompiler.compile(source, prelude: LoomPrelude.telegram)
-        let view = LoomView(document: try Document(data: doc.encoded()), context: LoomUIContext(theme: patternTheme(.light), localize: { $0 }), frame: NSRect(x: 0, y: 0, width: 400, height: 600))
-        let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: true)
-        window.isReleasedWhenClosed = false
-        window.contentView = view
-        windows.append(window)
-        view.updateNow()
+        let view = try mountTestView(testView(source, 400, 600, context: plainContext(patternTheme(.light))), windows: &windows)
         view.runtime.set("w", .int(360))
         view.updateNow()
         let wp = try wallpaper(view, "w")
@@ -331,7 +298,7 @@ final class BackgroundsTests: XCTestCase {
         view.updateNow()
         w = try wallpaper(view, "w")
         XCTAssertNil(w.backgroundColor)
-        XCTAssertEqual(w.linear?.startPoint, LoomWallpaperBackground.points(size: CGSize(width: 200, height: 100), rotation: 90).0)
+        XCTAssertEqual(w.linear?.startPoint, LoomWallpaperLayout.points(size: CGSize(width: 200, height: 100), rotation: 90).0)
         view.theme = themed(.light, .gradient(four, rotation: 0), phase: 3)
         view.updateNow()
         w = try wallpaper(view, "w")
@@ -376,13 +343,8 @@ final class BackgroundsTests: XCTestCase {
 
     private func sourcedView(_ source: FakeImageSource) throws -> LoomView {
         let doc = try LoomCompiler.compile("state pattern = \"peer:pattern\"\nstate shown = true\nVStack { if shown { Wallpaper(colors: [\"#7FA381\", \"#FFF5C5\", \"#336F55\"], pattern: pattern, intensity: -40).frame(width: 100, height: 140).id(\"w\") } }", prelude: LoomPrelude.telegram)
-        let view = LoomView(document: try Document(data: doc.encoded()), context: LoomUIContext(theme: .light, localize: { $0 }), frame: NSRect(x: 0, y: 0, width: 300, height: 200), images: source)
-        let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: true)
-        window.isReleasedWhenClosed = false
-        window.contentView = view
-        windows.append(window)
-        view.updateNow()
-        return view
+        let view = LoomView(document: try Document(data: doc.encoded()), context: LoomUIContext(theme: .light, localize: { $0 }), frame: CGRect(x: 0, y: 0, width: 300, height: 200), images: source)
+        return mountTestView(view, windows: &windows)
     }
 
     func testWallpaperPatternFromTheImageSourceDrawsWhenDelivered() throws {
@@ -461,7 +423,7 @@ final class BackgroundsTests: XCTestCase {
         XCTAssertEqual(w.cornerRadius, 0)
         XCTAssertTrue(l.masksToBounds)
         XCTAssertEqual(w.linear?.frame, CGRect(x: 0, y: 0, width: 300, height: 200))
-        view.setFrameSize(NSSize(width: 300, height: 400))
+        view.setFrameSize(CGSize(width: 300, height: 400))
         view.updateNow()
         w = try wallpaper(view, "w")
         XCTAssertEqual(w.frame, CGRect(x: 0, y: 0, width: 300, height: 400))
@@ -499,8 +461,7 @@ final class BackgroundsTests: XCTestCase {
             XCTAssertNil(m.root.superlayer)
             weakView = view
             weakMaterial = m
-            windows.forEach { $0.contentView = nil; $0.close() }
-            windows = []
+            closeTestWindows(detach: true)
         }
         drain { weakView == nil && weakMaterial == nil }
         XCTAssertNil(weakView)

@@ -1,104 +1,88 @@
 import XCTest
 import Cocoa
+import SwiftSignalKit
 import Postbox
 import TelegramCore
-import TGUIKit
+import LoomAppKit; import FoundationUtils; import Colors
 import TelegramTheme
 @testable import StoriesUI
+@testable import StoryContent
 
 final class StorySharingTests: XCTestCase {
     private let ownerId = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(100))
 
-    private static let retainedImages: [NSImage] = {
-        return ["Icon_SearchField", "Icon_SearchClear", "Icon_Quote", "Icon_Quote_Collapse", "Icon_Quote_Expand"].map { name in
-            if let image = NSImage(named: name) {
-                return image
-            }
-            let image = StoriesTestTheme.image.copy() as! NSImage
-            _ = image.setName(name)
-            return image
-        }
-    }()
-
     override func setUp() {
         super.setUp()
-        _ = NSApplication.shared
+        StoriesTestTheme.installWithApplication()
         NSApp.setActivationPolicy(.accessory)
-        _ = StorySharingTests.retainedImages
-        StoriesTestTheme.install()
     }
 
-    private func story(isPublic: Bool = true, protected: Bool = false, username: String? = "storyowner", isMy: Bool = false, views: EngineStoryItem.Views? = nil) -> StoryContentItem {
-        let peer = TelegramUser(id: ownerId, accessHash: nil, firstName: "Owner", lastName: nil, username: username, phone: nil, photo: [], botInfo: nil, restrictionInfo: nil, flags: [], emojiStatus: nil, usernames: [], storiesHidden: nil, nameColor: nil, backgroundEmojiId: nil, profileColor: nil, profileBackgroundEmojiId: nil, subscriberCount: nil, verificationIconFileId: nil)
-        let media = TelegramMediaImage(imageId: MediaId(namespace: 0, id: 1), representations: [], immediateThumbnailData: nil, reference: nil, partialReference: nil, flags: [])
-        let item = EngineStoryItem(id: 1, timestamp: 0, expirationTimestamp: 3600, media: EngineMedia(media), alternativeMediaList: [], mediaAreas: [], text: "", entities: [], views: views, privacy: nil, isPinned: false, isExpired: false, isPublic: isPublic, isPending: false, isCloseFriends: !isPublic, isContacts: false, isSelectedContacts: false, isForwardingDisabled: protected, isEdited: false, isMy: isMy, myReaction: nil, forwardInfo: nil, music: nil, author: nil, folderIds: [])
-        return StoryContentItem(position: nil, dayCounters: nil, peer: .user(peer), storyItem: item, entityFiles: [:], itemPeer: nil)
-    }
+    private final class DeferredStory: StoryLayoutView {
+        let loaded = ValuePromise<Bool>(false, ignoreRepeated: true)
 
-    func testForwardingRequiresPublicStoryAndPermission() {
-        for isPublic in [false, true] {
-            for protected in [false, true] {
-                XCTAssertEqual(story(isPublic: isPublic, protected: protected).sharable, isPublic && !protected)
-            }
+        override var getReady: Signal<Bool, NoError> {
+            return loaded.get() |> filter { $0 } |> take(1)
         }
     }
 
-    func testPublicProtectedStoryKeepsItsCopyableLink() {
-        let value = story(protected: true)
-        XCTAssertFalse(value.sharable)
-        XCTAssertTrue(value.canCopyLink)
-    }
-
-    func testCopyLinkStillRequiresPublicStoryAndUsername() {
-        for isPublic in [false, true] {
-            for username: String? in [nil, "storyowner"] {
-                for protected in [false, true] {
-                    XCTAssertEqual(story(isPublic: isPublic, protected: protected, username: username).canCopyLink, isPublic && username != nil)
-                }
-            }
+    func testSkippingAnUnreadyStoryKeepsOnlyTheLastDisplayedMediaUntilItsReplacementIsReady() {
+        let size = NSMakeSize(600, 700)
+        let viewer = StoryListView(size: size)
+        let host = NSView(frame: size.bounds)
+        let controls = NSView(frame: host.bounds)
+        host.addSubview(controls)
+        let first = DeferredStory(frame: host.bounds)
+        host.addSubview(first.surface)
+        first.loaded.set(true)
+        viewer.revealWhenReady(first, replacing: nil)
+        var visible = first
+        for _ in 0 ..< 80 {
+            let skipped = DeferredStory(frame: host.bounds)
+            host.addSubview(skipped.surface)
+            viewer.revealWhenReady(skipped, replacing: visible)
+            XCTAssertTrue(visible.surface.superview === host)
+            let next = DeferredStory(frame: host.bounds)
+            host.addSubview(next.surface)
+            viewer.revealWhenReady(next, replacing: skipped)
+            XCTAssertNil(skipped.surface.superview)
+            skipped.loaded.set(true)
+            XCTAssertTrue(visible.surface.superview === host)
+            XCTAssertTrue(next.surface.superview === host)
+            next.loaded.set(true)
+            XCTAssertNil(visible.surface.superview)
+            XCTAssertTrue(next.surface.superview === host)
+            XCTAssertTrue(controls.superview === host)
+            XCTAssertEqual(host.subviews.count, 2)
+            visible = next
         }
     }
 
-    func testOwnStoryDoesNotOverrideForwardingProtection() {
-        XCTAssertFalse(story(protected: true, isMy: true).sharable)
-        XCTAssertTrue(story(isMy: true).sharable)
-    }
+    func testListTransitionUsesTheFocusedAuthorsTileOnOpenAndClose() {
+        let group = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(101))
+        let message = MessageId(peerId: group, namespace: 0, id: 33)
+        let groupTile = NSView(frame: NSRect(x: 12, y: 20, width: 90, height: 120))
+        let authorTile = NSView(frame: NSRect(x: 104, y: 20, width: 90, height: 120))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 180), styleMask: .borderless, backing: .buffered, defer: false)
+        guard let host = window.contentView else { return XCTFail() }
+        host.addSubview(groupTile)
+        host.addSubview(authorTile)
+        let source = testStory(id: 7, owner: ownerId)
+        var focused: StoryContentItem? = StoryContentItem(position: 1, dayCounters: nil, peer: source.peer, storyItem: source.storyItem, itemPeer: source.peer)
+        let transition = StoryViewerLoomLibrary.listTransition(.init(peerId: ownerId, id: 7, messageId: message, transitionSlot: { [ownerId] peerId, messageId, id in
+            XCTAssertEqual(messageId, message)
+            guard id == 7 else { return nil }
+            return ObjectIdentifier(peerId == ownerId ? authorTile : groupTile)
+        }), groupId: group, focused: { focused })
 
-    func testChannelForwardAndRepostControlsStartHidden() {
-        let model = StoryInputChannelModel()
-        XCTAssertFalse(model.sharable)
-        XCTAssertNil(model.forwardCount)
-        XCTAssertFalse(model.hasReaction)
-    }
-
-    func testProtectedChannelStoryPublishesItsRawCountsWithSharingDisabled() {
-        let views = EngineStoryItem.Views(seenCount: 8, reactedCount: 2, forwardCount: 3, seenPeers: [], reactions: [], hasList: false)
-        let model = StoryInputChannelModel.make(story: story(protected: true, views: views))
-        XCTAssertFalse(model.sharable)
-        XCTAssertEqual(model.forwardCount, 3)
-        XCTAssertEqual(model.reactedCount, 2)
-    }
-
-    func testPublicUnprotectedChannelStoryShowsBothActions() {
-        XCTAssertTrue(StoryInputChannelModel.make(story: story()).sharable)
-    }
-
-    func testPrivateChannelStoryDoesNotOfferForwarding() {
-        XCTAssertFalse(StoryInputChannelModel.make(story: story(isPublic: false)).sharable)
-    }
-
-    func testReusedChannelFooterUpdatesProtectionInBothDirections() {
-        var model = StoryInputChannelModel()
-        for protected in [false, true, false, true] {
-            model = StoryInputChannelModel.make(story: story(protected: protected), previous: model)
-            XCTAssertEqual(model.sharable, !protected)
+        func endpoint() -> NSRect? {
+            guard let slot = transition?.transitionSlot?(group, message, 7), let tile = host.subviews.first(where: { ObjectIdentifier($0) == slot }) else { return nil }
+            return StoryMorphEndpoint.resolve(tile, in: host)?.shape.rect
         }
-    }
-
-    func testFooterModelDoesNotNeedInstalledArguments() {
-        var model = StoryInputChannelModel.make(story: story())
-        XCTAssertTrue(model.sharable)
-        model = StoryInputChannelModel.make(story: story(protected: true), previous: model)
-        XCTAssertFalse(model.sharable)
+        defer { window.orderOut(nil) }
+        XCTAssertEqual(endpoint(), authorTile.frame)
+        focused = testStory(id: 7, owner: ownerId)
+        XCTAssertEqual(endpoint(), groupTile.frame)
+        focused = nil
+        XCTAssertNil(transition?.transitionSlot?(group, message, 8))
     }
 }

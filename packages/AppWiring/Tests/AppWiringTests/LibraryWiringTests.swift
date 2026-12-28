@@ -1,0 +1,383 @@
+import AccountTestSupport
+import AppAnalytics
+import AppWiring
+@testable import ChatExportUI
+import ChatModeTypes
+import FeatureNavigation
+import Foundation
+import InputDataUI
+import LockdownMode
+import LoomCore
+import LoomTelegram
+import LoomUI
+import Postbox
+import TelegramContext
+import TelegramCore
+import XCTest
+
+private final class OpenChatPage: LoomPageContent, ChatPane {
+    let chatLocation: ChatLocation, mode = ChatMode.history
+    var openChat: any ChatInteractionProtocol { fatalError() }
+
+    init(_ id: PeerId) { chatLocation = .peer(id) }
+
+    func inheritAnalyticsContext(_ context: AnalyticsContext) {}
+    func pageLoaded() {}
+}
+
+final class LibraryWiringTests: WiringTestCase {
+    private func act(_ name: String, _ args: [Value] = [], from context: WiredAccount?) throws { libraries.callAction(name, args, try call(from: context)) }
+    private var opened: [String] { OpenedScreen.opened.map(\.id) }
+
+    func testEveryActionOfTheAppIsDeclaredAndInstalled() {
+        let names = [
+            "account.personalChannels", "account.setPersonalChannel", "app.analyticsScreen", "app.chatListMenu", "app.copyImage", "app.fiat", "app.grams", "app.levelHaptic", "app.saveImage", "app.shareImage",
+            "navigate.accountsLimit", "navigate.addAccount", "navigate.addTon", "navigate.back", "navigate.boost", "navigate.businessLink", "navigate.businessMessage", "navigate.export", "navigate.giftStore",
+            "navigate.giveaway", "navigate.mediaLimit", "navigate.passcode", "navigate.postStats", "navigate.premium", "navigate.quickReply", "navigate.quickSwitcher", "navigate.savedChat", "navigate.storage",
+            "navigate.switchAccount", "navigate.upgradedChat", "peers.get", "ui.checkSecret", "ui.confetti", "ui.confirmDestructive", "ui.focusVisible", "ui.pickCalendarDay", "ui.pickDate", "ui.pickDay",
+            "ui.pickFolder", "ui.pickPeers", "ui.pickTimeRange", "ui.popover", "ui.showAdMenu", "widgetHiddenSpace.hideChats", "widgetHiddenSpace.leave",
+        ]
+        let before = Set(LoomTelegramLibraries.registry().unimplemented)
+        XCTAssertEqual(names.filter { !before.contains($0) }, [])
+        let after = Set(libraries.unimplemented)
+        XCTAssertEqual(names.filter(after.contains), [])
+    }
+
+    func testPagesOpenTheirScreens() throws {
+        watch("settings.passcode_settings", "storage.usage", "quick.switcher")
+        let context = try account()
+        for name in ["navigate.passcode", "navigate.storage", "navigate.quickSwitcher"] { try act(name, from: context) }
+        XCTAssertEqual(opened, ["settings.passcode_settings", "storage.usage", "quick.switcher"])
+        XCTAssertTrue(OpenedScreen.opened.allSatisfy { $0.account === context })
+    }
+
+    func testWithoutAnAccountNothingOpens() throws {
+        watch("settings.passcode_settings", "storage.usage", "quick.switcher", "ton.add_funds", "app.time_range_picker", "boost.giveaway", "boost.reassign", "statistics.message", "premium.limit", "chat.screen", "share.modal")
+        watch("app.date_picker", asModal: true)
+        let calls: [(String, [Value])] = [
+            ("navigate.passcode", []), ("navigate.storage", []), ("navigate.quickSwitcher", []), ("navigate.addTon", [.int(5)]), ("navigate.giveaway", [.string("7"), .null, .bool(false)]),
+            ("navigate.boost", [.string("7"), .string("reassign")]), ("navigate.postStats", [.string("message:7:9")]), ("navigate.mediaLimit", [.string("savedGifs")]), ("navigate.accountsLimit", [.int(3)]),
+            ("navigate.savedChat", [.string("7")]), ("navigate.businessMessage", [.string("away"), .null]), ("navigate.quickReply", [.string("hello"), .null]), ("navigate.switchAccount", [.string("7")]),
+            ("ui.pickPeers", [.string("picked"), .record([:])]), ("ui.pickFolder", [.string("picked")]), ("ui.pickDate", [.string("picked"), .null, .string("Title"), .string("Done")]),
+            ("ui.pickTimeRange", [.string("picked"), .int(0), .int(60), .string("Hours"), .list([.string("Save"), .string("From"), .string("To")])]),
+        ]
+        for (name, args) in calls { try act(name, args, from: nil) }
+        settle()
+        XCTAssertEqual(opened, [])
+        XCTAssertEqual(sent.map(\.event), [])
+        XCTAssertEqual(panels.opened.count, 0)
+    }
+
+    func testOnlyAPositiveAmountOfTonIsAdded() throws {
+        watch("ton.add_funds")
+        let context = try account()
+        for amount in [Value.int(0), .int(-5), .null, .string("many")] { try act("navigate.addTon", [amount], from: context) }
+        try act("navigate.addTon", from: context)
+        XCTAssertEqual(opened, [])
+        try act("navigate.addTon", [.int(250)], from: context)
+        XCTAssertEqual(OpenedScreen.opened.map { $0.state["tonAmount"] }, [.int(250)])
+    }
+
+    func testTheChatPickerKeepsItsLimitAndNeverOffersTheOwnAccount() throws {
+        watch("share.modal")
+        watch("app.peer_picker", asModal: true)
+        let context = try account()
+        func pick(_ options: [String: Value]) throws -> ShareObject {
+            let count = opened.count
+            try act("ui.pickPeers", [.string("picked"), .record(options)], from: context)
+            waitUntil("The picker opens") { opened.count > count }
+            return try XCTUnwrap(OpenedScreen.opened.last?.native("share"))
+        }
+        XCTAssertEqual(try [Value.int(0), .int(-3), .int(7), .int(9000), .null].map { try pick(["limit": $0]).limit }, [1, 1, 7, 500, 100])
+        for (limit, expected) in [(.null, Int32.max), (.int(0), 1), (.int(2), 2)] as [(Value, Int32)] {
+            try act("ui.pickPeers", [.string("picked"), .record(["kind": "users", "limit": limit])], from: context)
+            XCTAssertEqual(OpenedScreen.opened.last?.native("limit"), expected)
+        }
+
+        let share = try pick(["categories": .list([.string("contacts"), .string("unknown")]), "selected": .list([.string("42"), .string("contacts"), .string("nobody"), .int(43)])])
+        let category = try XCTUnwrap(share.additionTopItems?.items.first?.peer.id)
+        XCTAssertEqual(share.additionTopItems?.items.count, 1)
+        XCTAssertEqual(share.defaultSelectedIds, [PeerId(42), category])
+        XCTAssertEqual(share.excludePeerIds, [context.peerId])
+        XCTAssertEqual(sent.count, 0)
+
+        _ = share.perform(to: [PeerId(42), category], threadId: nil).start()
+        XCTAssertEqual(sent.map(\.event), ["picked"])
+        XCTAssertEqual(sent.first?.values, [.list([.string("42"), .string("contacts")])])
+        XCTAssertEqual(try pick(["selected": .list((1 ... 600).map { .string(String($0)) })]).defaultSelectedIds.count, 500)
+    }
+
+    func testAMalformedChatPickerDoesNotOpen() throws {
+        watch("share.modal")
+        let context = try account()
+        for args in [[], [.string("picked")], [.int(1), .record([:])], [.string("picked"), .string("users")], [.string("picked"), .record([:]), .null]] as [[Value]] { try act("ui.pickPeers", args, from: context) }
+        settle()
+        XCTAssertEqual(opened, [])
+    }
+
+    func testADestructiveActionIsConfirmedOnlyWhenTheLockdownAllowsIt() throws {
+        restoreLockdown(.destructiveActions)
+        let context = try account(), args: [Value] = [.string("Delete"), .string("All messages"), .string("Delete")]
+        var answers: [Value?] = [], tokens: [LoomCallToken] = []
+        func confirm(_ call: (LoomCallToken) throws -> LoomCall) rethrows {
+            let token = LoomCallToken { answers.append(try? $0.get()) }
+            tokens.append(token)
+            XCTAssertNil(libraries.invokeAsync("ui.confirmDestructive", args, try call(token)))
+        }
+        LockdownMode.isEnabled = false
+        try confirm { try call(from: context, token: $0) }
+        waitUntil("An allowed action is confirmed") { answers == [.bool(true)] }
+        XCTAssertTrue(tokens[0].waivesTimeout)
+        XCTAssertEqual(notices, 0)
+
+        LockdownMode.isEnabled = true
+        LockdownMode.setRule(.never, for: .destructiveActions)
+        try confirm { try call(from: context, token: $0) }
+        waitUntil("A forbidden action is refused") { answers == [.bool(true), .bool(false)] }
+        XCTAssertEqual(notices, 1)
+
+        LockdownMode.isEnabled = false
+        confirm { LoomCall(trust: .app, token: $0) { _, _ in } }
+        waitUntil("An action without a window is refused") { answers == [.bool(true), .bool(false), .bool(false)] }
+    }
+
+    func testARefusedChatPublishesTheShownContactOrGroupAgain() throws {
+        let context = try account(), page = try LoomScreenController(.source("Rect()"), environment: environment)
+        page.leavingQuestion = { _ in { _ in } }
+        navigation.push(page, false)
+        for shown in [PeerId(42), PeerId(namespace: Namespaces.Peer.CloudGroup, id: ._internalFromInt64Value(7))] {
+            var published: [PeerId?] = []
+            context.globalPeerHandler.set(.single(.peer(shown)))
+            let watch = context.globalPeerHandler.get().start(next: { published.append($0?.peerId) })
+            defer { watch.dispose() }
+            try act("navigate.chat", ["43"], from: context)
+            XCTAssertEqual(published, [shown, shown])
+        }
+    }
+
+    func testTheLockdownLetsAPersonBackToAnOpenChatOnly() throws {
+        restoreLockdown(.nonContactChats)
+        var chats: [PeerId] = []
+        AppActions.register(.chatOpen) { chats.append($1.location.peerId) }
+        defer { AppActions.unregister(.chatOpen) }
+        LockdownMode.isEnabled = true
+        LockdownMode.setRule(.never, for: .nonContactChats)
+        let context = try account(), open = PeerId(42), other = PeerId(43)
+        func page(_ session: LoomPageContent?) throws -> LoomScreenController {
+            let page = try LoomScreenController(.source("Rect()"), environment: environment)
+            page.account = context
+            page.pageSession = session
+            return page
+        }
+        func go(to id: PeerId) throws { try act("navigate.chat", [.string(String(id.toInt64()))], from: context) }
+        let second = WiredAccount(try OfflineAccount.open(at: folder().path), window: window, environment: environment, navigation: navigation)
+        let foreign = try page(OpenChatPage(other))
+        foreign.account = second
+        navigation.push(foreign, false)
+        navigation.push(try page(OpenChatPage(open)), false)
+        navigation.push(try page(nil), false)
+        try go(to: other)
+        waitUntil("A page from another account does not count") { notices == 1 }
+        XCTAssertEqual(chats, [])
+        try go(to: open)
+        XCTAssertEqual(chats, [open])
+        withExtendedLifetime(second) { navigation.to(index: 0) }
+        try go(to: open)
+        waitUntil("A chat that was closed is refused again") { notices == 2 }
+        XCTAssertEqual(chats, [open])
+    }
+
+    func testTheDatePickerStartsAtTheGivenDateAndSendsWhatIsPicked() throws {
+        watch("app.date_picker", asModal: true)
+        let context = try account(), args: [Value] = [.string("picked"), .int(1_900_000_000), .string("Title"), .string("Done")]
+        try act("ui.pickDate", Array(args.prefix(3)), from: context)
+        XCTAssertEqual(opened, [])
+
+        try act("ui.pickDate", args, from: context)
+        let first = try XCTUnwrap(OpenedScreen.opened.last)
+        XCTAssertEqual(first.state["start"]?.asDouble, 1_900_000_000)
+        let selected: (Date, Int32?) -> Void = try XCTUnwrap(first.native("selected"))
+        selected(Date(timeIntervalSince1970: 1_900_000_600.7), nil)
+        XCTAssertEqual(sent.map(\.event), ["picked"])
+        XCTAssertEqual(sent.first?.values, [.int(1_900_000_600)])
+        guard case .date("Title", "Done")? = first.native("mode", as: DateSelectorRequest.self) else { return XCTFail("A date without another action") }
+
+        try act("ui.pickDate", args + [.int(3600), .string("Never")], from: context)
+        guard case let .dateAction("Title", "Done", "Never", callback)? = OpenedScreen.opened.last?.native("mode", as: DateSelectorRequest.self) else { return XCTFail("A date with another action") }
+        callback()
+        XCTAssertEqual(sent.last?.values, [.null])
+
+        try act("ui.pickDate", [.string("picked"), .int(1), .string("Title"), .string("Done"), .int(86400)], from: context)
+        XCTAssertGreaterThan(try XCTUnwrap(OpenedScreen.opened.last?.state["start"]?.asDouble), Date(timeIntervalSinceNow: 86000).timeIntervalSince1970)
+    }
+
+    func testTheTimeRangePickerGetsItsLabelsAndAnswersWithTwoTimes() throws {
+        watch("app.time_range_picker")
+        let context = try account(), labels = Value.list([.string("Save"), .string("From"), .string("To")])
+        let refused: [[Value]] = [
+            [.string("picked"), .int(60), .int(120), .string("Hours")], [.string("picked"), .null, .int(120), .string("Hours"), labels],
+            [.string("picked"), .int(60), .string("later"), .string("Hours"), labels], [.string("picked"), .int(60), .int(120), .string("Hours"), .list([.string("Save")])],
+        ]
+        for args in refused { try act("ui.pickTimeRange", args, from: context) }
+        XCTAssertEqual(opened, [])
+
+        for answer in [Value.list([.int(1), .int(2)]), .list([.int(1)]), .null] {
+            OpenedScreen.answer = answer
+            try act("ui.pickTimeRange", [.string("picked"), .int(60), .int(120), .string("Hours"), labels], from: context)
+        }
+        let state = try XCTUnwrap(OpenedScreen.opened.first).state
+        XCTAssertEqual(state["from"], .int(60))
+        XCTAssertEqual(state["to"], .int(120))
+        XCTAssertEqual(state["fromLabel"], .string("From"))
+        XCTAssertEqual(state["toLabel"], .string("To"))
+        XCTAssertEqual(state["heading"], .record(["text": .string("Hours")]))
+        XCTAssertEqual(state["saveButton"], .record(["title": .string("Save")]))
+        XCTAssertEqual(sent.map(\.values), [[.int(1), .int(2)]])
+    }
+
+    func testAPickedFolderIsSentAndACancelledPanelIsNot() throws {
+        let context = try account()
+        try act("ui.pickFolder", [.string("folder")], from: context)
+        waitUntil("The panel opens") { panels.opened.count == 1 }
+        settle()
+        XCTAssertEqual(sent.count, 0)
+        XCTAssertEqual(panels.opened.first?.canChooseDirectories, true)
+        XCTAssertEqual(panels.opened.first?.canChooseFiles, false)
+
+        let folder = try folder()
+        panels.answer = folder
+        try act("ui.pickFolder", [.string("folder")], from: context)
+        waitUntil("The folder is sent") { sent.count == 1 }
+        XCTAssertEqual(sent.first?.event, "folder")
+        XCTAssertEqual(sent.first?.values, [.record(["path": .string(folder.path)])])
+    }
+
+    func testTheAccountSwitchesOnlyToAnAccountId() throws {
+        let context = try account()
+        for args in [[], [.string("next")], [.null], [.string("77")]] as [[Value]] { try act("navigate.switchAccount", args, from: context) }
+        XCTAssertEqual(context.sharedContext.switched, [AccountRecordId(rawValue: 77)])
+    }
+
+    func testConfettiPlaysOverTheWindowOfTheAccount() throws {
+        let surface = try XCTUnwrap((window.contentHost as? LoomHostView)?.layer)
+        let context = try account()
+        let before = surface.sublayers?.count ?? 0
+        for args in [[], [.bool(false)], [.bool(true)]] as [[Value]] { try act("ui.confetti", args, from: context) }
+        let bursts = (surface.sublayers ?? []).dropFirst(before)
+        XCTAssertEqual(bursts.count, 3)
+        let largest = bursts.map { $0.sublayers?.map(\.bounds.width).max() ?? 0 }
+        XCTAssertGreaterThan(largest[2], max(largest[0], largest[1]))
+    }
+
+    func testAmountsAreFormattedAndAnImpossiblePrecisionIsRefused() {
+        XCTAssertEqual(libraries.callPure("app.fiat", [.double(12.5), .string("$"), .int(2)]).asString?.contains("$"), true)
+        for args in [[.double(1), .string("$")], [.double(.infinity), .string("$"), .int(2)], [.null, .string("$"), .int(2)], [.double(1), .string("$"), .int(-1)], [.double(1), .string("$"), .int(10)]] as [[Value]] {
+            XCTAssertEqual(libraries.callPure("app.fiat", args), .null, "\(args)")
+        }
+        XCTAssertEqual(libraries.callPure("app.grams", [.int(1_500_000_000)]).asString?.hasPrefix("1"), true)
+        XCTAssertEqual(libraries.callPure("app.grams", [.string("much")]), .null)
+        XCTAssertEqual(libraries.callPure("format.currency", [.int(1999), .string("USD")]).asString?.contains("19"), true)
+        XCTAssertEqual(libraries.callPure("format.currency", [.int(1999)]), .null)
+        XCTAssertEqual(libraries.callPure("format.currency", [.int(1234), .string("USD"), .bool(false)]), .string("$12.34"))
+        XCTAssertEqual(libraries.callPure("format.currency", [.int(1200), .string("USD"), .bool(true)]), .string("$12"))
+    }
+
+    func testALinkToPremiumSaysThatItCantBeBought() throws {
+        watch("premium.boarding")
+        let context = try account()
+        XCTAssertTrue(context.premiumIsBlocked)
+        execute(inapp: .route(.settings(link: "tg://settings/premium", section: .premium), context), window: window)
+        XCTAssertEqual(opened, [])
+        XCTAssertEqual(toasts.count, 1)
+    }
+
+    func testPostStatisticsOpenForAPostAndForAStory() throws {
+        watch("statistics.message")
+        let context = try account()
+        for id in ["", "message:7", "message:seven:9"] { try act("navigate.postStats", [.string(id)], from: context) }
+        XCTAssertEqual(opened, [])
+        try act("navigate.postStats", [.string("message:1007:9")], from: context)
+        try act("navigate.postStats", [.string("story:7:3")], from: context)
+        XCTAssertEqual(OpenedScreen.opened.map { $0.state["peerId"] }, [.string("1007"), .string("7")])
+        XCTAssertEqual(OpenedScreen.opened.map { $0.state["postId"] }, [.string("message:1007:9"), .string("story:7:3")])
+        XCTAssertEqual(OpenedScreen.opened.map { $0.state["isStory"] }, [.bool(false), .bool(true)])
+    }
+
+    func testAGiveawayAndABoostAreForTheirChat() throws {
+        watch("boost.giveaway", "boost.reassign")
+        let context = try account()
+        for name in ["navigate.giveaway", "navigate.boost"] { try act(name, [.string("chat"), .string("reassign"), .bool(true)], from: context) }
+        settle()
+        XCTAssertEqual(opened, [])
+        try act("navigate.giveaway", [.string("42"), .null, .bool(true)], from: context)
+        waitUntil("The giveaway opens") { opened == ["boost.giveaway"] }
+        XCTAssertEqual(OpenedScreen.opened.last?.native("peerId"), PeerId(42))
+        XCTAssertEqual(OpenedScreen.opened.last?.native("isGroup"), true)
+        try act("navigate.boost", [.string("42"), .string("reassign")], from: context)
+        XCTAssertEqual(OpenedScreen.opened.last?.id, "boost.reassign")
+        XCTAssertEqual(OpenedScreen.opened.last?.state["peer"], .string("42"))
+    }
+
+    func testAReachedLimitNamesWhatIsFull() throws {
+        watch("premium.limit")
+        let context = try account()
+        try act("navigate.mediaLimit", [.string("savedGifs")], from: context)
+        try act("navigate.mediaLimit", [.string("stickers")], from: context)
+        try act("navigate.accountsLimit", [.int(4)], from: context)
+        let limits = OpenedScreen.opened.compactMap { arguments -> LoomRecord? in
+            guard case let .record(limit)? = arguments.state["limit"] else { return nil }
+            return limit
+        }
+        XCTAssertEqual(limits.count, 3)
+        XCTAssertEqual(zip(limits, ["gifs", "stickers", "accounts"]).map { $0["kind"]?.asString?.contains($1) }, [true, true, true])
+        XCTAssertEqual(limits.last?["suppliedCount"], .int(4))
+    }
+
+    func testASavedChatOpensAsAThreadOfTheOwnAccount() throws {
+        watch("chat.screen")
+        let context = try account()
+        try act("navigate.savedChat", [.string("friend")], from: context)
+        XCTAssertEqual(opened, [])
+        try act("navigate.savedChat", [.string("42")], from: context)
+        guard case let .thread(thread)? = OpenedScreen.opened.last?.native("location", as: ChatLocation.self) else { return XCTFail("A thread is opened") }
+        XCTAssertEqual(thread.peerId, context.peerId)
+        XCTAssertEqual(thread.threadId, 42)
+        guard case .thread(mode: .savedMessages)? = OpenedScreen.opened.last?.native("mode", as: ChatMode.self) else { return XCTFail("Saved messages are opened") }
+    }
+
+    func testAutomaticMessagesOpenTheirOwnEditor() throws {
+        watch("chat.screen")
+        let context = try account(), longest = String(repeating: "x", count: 40)
+        try act("navigate.businessMessage", [.string("other"), .null], from: context)
+        for shortcut in [Value.string(""), .string(longest + "x"), .null] { try act("navigate.quickReply", [shortcut, .null], from: context) }
+        XCTAssertEqual(opened, [])
+        try act("navigate.businessMessage", [.string("away"), .null], from: context)
+        try act("navigate.businessMessage", [.string("greetings"), .null], from: context)
+        try act("navigate.quickReply", [.string(longest), .null], from: context)
+        let kinds = OpenedScreen.opened.compactMap { arguments -> ChatCustomContentsKind? in
+            guard case let .customChatContents(contents)? = arguments.native("mode", as: ChatMode.self) else { return nil }
+            return contents.kind
+        }
+        XCTAssertEqual(kinds, [.awayMessageInput, .greetingMessageInput, .quickReplyMessageInput(shortcut: longest)])
+    }
+
+    func testBackLeavesTheScreenThatAsked() throws {
+        let call = try call(from: nil)
+        _ = try self.call(from: nil)
+        var left: [Int] = []
+        for (index, screen) in screens.enumerated() { screen.popFromStack = { left.append(index) } }
+        libraries.callAction("navigate.back", [], call)
+        XCTAssertEqual(left, [0])
+        libraries.callAction("navigate.back", [], LoomCall(trust: .app) { _, _ in })
+        XCTAssertEqual(left, [0])
+    }
+
+    func testTheBarOfARunningExportLeavesTheChatInPlace() throws {
+        let context = try account()
+        startChatExport(context: context, peerId: PeerId(42), peerTitle: "Design", settings: ChatExportSettings(mediaTypes: [], sizeLimit: 0, path: try folder().path, encrypted: false))
+        defer { (runningExport.session as? ExportSession)?.cancel() }
+        let bar = try XCTUnwrap(navigation.headerOwners[.additional] as? LoomEmbeddedScreen).view
+        XCTAssertGreaterThan(bar.frame.height, 20)
+        XCTAssertLessThan(bar.frame.height, 100)
+    }
+}

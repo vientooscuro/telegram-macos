@@ -1,0 +1,14 @@
+meta background = "clear"
+meta acceptsFocus = false
+
+import peerStatus from "telegram:peerStatus"
+
+state badge = null
+
+ZStack(alignment: .topLeading) {
+    if badge {
+        let label = peerStatus.spoken(badge.label)
+        Media("statusArtwork").frame(width: badge.width, height: badge.height)
+            .accessibility(label, role: label == "" ? "none" : "button").id("statusArtwork")
+    }
+}.fillWidth().fillHeight().layoutDirection(.leftToRight)

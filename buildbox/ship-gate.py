@@ -16,7 +16,7 @@ REFUSED = 2
 BUNDLE_PLISTS = ("Telegram-Mac/Info.plist", "TelegramShare/Info.plist")
 TELEGRAM_VERSION_PLIST = "Telegram-Mac/Info.plist"
 TELEGRAM_IGNORED = re.compile(r"""^(?:
-      tools/(?:agent-harness|perflab|mascot-lab|duck-lab|duck-sprites|networklab|robustness|tests|voxel-clash|widget-serverless-demo)/
+      tools/(?:agent-harness|robustness|tests|voxel-clash|widget-serverless-demo)/
     | tools/agent-harness$
     | (?:docs|\.claude|\.github|images)/
     | [^/]+\.md$
@@ -44,7 +44,11 @@ DICTATOR_SUBMODULES = {
 DICTATOR_IGNORED = re.compile(r"^packages/[^/]+/Tests/")
 SUBMODULE_IGNORED = re.compile(r"(?:^|/)Tests/|^\.github/")
 DICTATOR_INSIDE_IGNORED = re.compile(r"(?:^|/)Tests/|^\.github/|^[^/]+\.md$")
-LOOM_CONTENT = re.compile(r"^(?:packages/[^/]+/Sources/(?:[^/]+/)?Loom/[^/]+\.loom|packages/LoomTelegram/Sources/LoomTelegram/Resources/prelude\.loom)$")
+LOOM_CONTENT = re.compile(r"^(?:packages/[^/]+/Sources/(?:[^/]+/)?Loom/[^/]+\.(?:loom|mock\.json)|packages/LoomTelegram/Sources/LoomTelegram/Resources/(?:prelude|families/[^/]+)\.loom)$")
+LOOM_STRINGS = "Telegram-Mac/en.lproj/Localizable.strings"
+LOOM_SKIN = re.compile(r"^skins/(?!OfficialSkins/)[^/]+/.+$")
+STRING_ENTRY = re.compile(r'^\s*"((?:[^"\\]|\\.)*)"\s*=\s*"((?:[^"\\]|\\.)*)"\s*;', re.M)
+MAX_LOOM_STRINGS = 400
 
 TRAILER = re.compile(r"^(deploy|skip-deploy)[ \t]*:[ \t]*(.*?)[ \t]*$", re.I | re.M)
 MAX_RANGE = 500
@@ -126,8 +130,34 @@ def is_gitlink(change):
 
 
 def is_loom_edit(change):
-    return (LOOM_CONTENT.match(change["path"]) is not None and change["old_mode"] == change["new_mode"] == "100644"
-            and not ZERO.match(change["old"]) and not ZERO.match(change["new"]))
+    if LOOM_SKIN.match(change["path"]) and not is_gitlink(change):
+        return True
+    return (LOOM_CONTENT.match(change["path"]) is not None and change["new_mode"] == "100644" and not ZERO.match(change["new"])
+            and (change["old_mode"] == "100644" or (change["old_mode"] == "000000" and ZERO.match(change["old"]))))
+
+
+def string_table(data):
+    if data is None:
+        return None
+    text = data.decode("utf-16") if data[:2] in (b"\xff\xfe", b"\xfe\xff") else data.decode("utf-8", errors="replace")
+    return dict(STRING_ENTRY.findall(text))
+
+
+def is_loom_strings_change(repository, base, head, change):
+    if change["path"] != LOOM_STRINGS or change["old_mode"] != "100644" or change["new_mode"] != "100644":
+        return False
+    old = string_table(show(repository, base, LOOM_STRINGS))
+    new = string_table(show(repository, head, LOOM_STRINGS))
+    if old is None or new is None or any(key not in new for key in old):
+        return False
+    changed = sorted(key for key, value in new.items() if old.get(key) != value)
+    if not changed or len(changed) > MAX_LOOM_STRINGS:
+        return False
+    patterns = []
+    for key in changed:
+        patterns += ["-e", '"%s"' % key]
+    used = git(repository, "grep", "-l", "-F", *patterns, head, "--", "*.swift", check=False)
+    return not used
 
 
 def plist_without_build(data):
@@ -192,6 +222,14 @@ def submodule_diff(repository, submodule, old, new, prefixes, label=None):
 def manifest_references(text):
     stripped = re.sub(r"//[^\n]*", "", text.decode(errors="replace"))
     stripped = re.sub(r"/\*.*?\*/", "", stripped, flags=re.S)
+    directory_default = re.compile(
+        r'(?m)^[ \t]*let[ \t]+([A-Za-z_]\w*)\s*=\s*'
+        r'ProcessInfo\.processInfo\.environment\s*\[\s*"[^"\n]+"\s*\]\s*\?\?\s*"(\.\.?/[^"\\\n]*)"'
+    )
+    defaults = directory_default.findall(stripped)
+    stripped = directory_default.sub("", stripped)
+    for name, directory in defaults:
+        stripped = stripped.replace(f'"\\({name})/', f'"{directory.rstrip("/")}/')
     return re.findall(r'"(\.\.?/[^"\\]*)"', stripped)
 
 
@@ -276,7 +314,7 @@ def dictator_reasons(repository, base, head, changes):
 
 
 def loom_only(repository, base, head, changes):
-    edits = [change for change in changes if is_loom_edit(change)]
+    edits = [change for change in changes if is_loom_edit(change) or is_loom_strings_change(repository, base, head, change)]
     if not edits or bundle_build(repository, base) != bundle_build(repository, head):
         return None
     edited = set(change["path"] for change in edits)

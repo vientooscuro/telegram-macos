@@ -1,6 +1,5 @@
 import XCTest
-import simd
-import SceneKit
+import ImageIO
 @testable import ModelPreviewCore
 @testable import ModelPreviewImport
 
@@ -30,10 +29,7 @@ final class ModelPreviewPayloadTests: XCTestCase {
 
     private func patched(_ data: Data, at offset: Int, value: UInt32) -> Data {
         var data = data
-        var little = value.littleEndian
-        withUnsafeBytes(of: &little) { bytes in
-            data.replaceSubrange(offset ..< offset + 4, with: bytes)
-        }
+        data.replaceSubrange(offset ..< offset + 4, with: littleEndianBytes(value))
         return data
     }
 
@@ -173,138 +169,6 @@ final class ModelPreviewPayloadTests: XCTestCase {
         XCTAssertGreaterThan(accepted, 0)
     }
 
-    func testHalfFloats() {
-        XCTAssertEqual(ModelPreviewExtractor.halfToFloat(0x3c00), 1)
-        XCTAssertEqual(ModelPreviewExtractor.halfToFloat(0xc000), -2)
-        XCTAssertEqual(ModelPreviewExtractor.halfToFloat(0x7bff), 65504)
-        XCTAssertEqual(ModelPreviewExtractor.halfToFloat(0x0001), 5.9604645e-8, accuracy: 1e-12)
-        XCTAssertEqual(ModelPreviewExtractor.halfToFloat(0x0000), 0)
-        XCTAssertEqual(ModelPreviewExtractor.halfToFloat(0x7c00), .infinity)
-        XCTAssertTrue(ModelPreviewExtractor.halfToFloat(0x7e00).isNaN)
-    }
-
-    private func triangleGeometry(_ element: SCNGeometryElement, vertices: [SCNVector3]) -> SCNGeometry {
-        return SCNGeometry(sources: [SCNGeometrySource(vertices: vertices)], elements: [element])
-    }
-
-    func testMirroredNodeKeepsFrontFaces() throws {
-        let element = SCNGeometryElement(indices: [UInt32(0), 1, 2], primitiveType: .triangles)
-        let geometry = triangleGeometry(element, vertices: [SCNVector3(0, 0, 0), SCNVector3(1, 0, 0), SCNVector3(0, 1, 0)])
-        for scale: CGFloat in [1, -1] {
-            let root = SCNNode()
-            let node = SCNNode(geometry: geometry)
-            node.scale = SCNVector3(scale, 1, 1)
-            root.addChildNode(node)
-            let payload = try ModelPreviewExtractor.extract(root, limits: .standard)
-            let mesh = payload.meshes[0]
-            let point = { (i: Int) -> SIMD3<Float> in
-                let index = Int(mesh.indices[i])
-                return SIMD3(mesh.positions[index * 3], mesh.positions[index * 3 + 1], mesh.positions[index * 3 + 2])
-            }
-            let normal = simd_cross(point(1) - point(0), point(2) - point(0))
-            XCTAssertGreaterThan(normal.z, 0, "scale \(scale)")
-        }
-    }
-
-    func testPolygonAndStripElements() throws {
-        let vertices = [SCNVector3(0, 0, 0), SCNVector3(1, 0, 0), SCNVector3(1, 1, 0), SCNVector3(0, 1, 0), SCNVector3(0.5, 2, 0)]
-        let polygonData = [UInt32(5), 0, 1, 2, 4, 3].withUnsafeBufferPointer { Data(buffer: $0) }
-        let polygon = SCNGeometryElement(data: polygonData, primitiveType: .polygon, primitiveCount: 1, bytesPerIndex: 4)
-        let strip = SCNGeometryElement(indices: [UInt16(0), 1, 3, 2, 4], primitiveType: .triangleStrip)
-        let lines = SCNGeometryElement(indices: [UInt16(0), 1], primitiveType: .line)
-        let root = SCNNode()
-        root.addChildNode(SCNNode(geometry: SCNGeometry(sources: [SCNGeometrySource(vertices: vertices)], elements: [polygon, strip, lines])))
-        let payload = try ModelPreviewExtractor.extract(root, limits: .standard)
-        XCTAssertEqual(payload.meshes.count, 2)
-        XCTAssertEqual(payload.meshes[0].triangleCount, 3)
-        XCTAssertEqual(payload.meshes[1].triangleCount, 3)
-    }
-
-    func testBrokenElementIsSkipped() throws {
-        let vertices = [SCNVector3(0, 0, 0), SCNVector3(1, 0, 0), SCNVector3(0, 1, 0)]
-        let polygonData = [UInt32(1_000_000), 0, 1, 2].withUnsafeBufferPointer { Data(buffer: $0) }
-        let polygon = SCNGeometryElement(data: polygonData, primitiveType: .polygon, primitiveCount: 1, bytesPerIndex: 4)
-        let outOfRange = SCNGeometryElement(indices: [UInt32(0), 1, 7], primitiveType: .triangles)
-        let good = SCNGeometryElement(indices: [UInt32(0), 1, 2], primitiveType: .triangles)
-        let root = SCNNode()
-        root.addChildNode(SCNNode(geometry: SCNGeometry(sources: [SCNGeometrySource(vertices: vertices)], elements: [polygon, outOfRange, good])))
-        let payload = try ModelPreviewExtractor.extract(root, limits: .standard)
-        XCTAssertEqual(payload.meshes.count, 1)
-        XCTAssertEqual(payload.meshes[0].indices, [0, 1, 2])
-    }
-
-    @available(macOS 13.0, *)
-    private func extractChannels(_ vertices: [SCNVector3], _ uv: [CGPoint], indices: [UInt32], primitiveType: SCNGeometryPrimitiveType, primitiveCount: Int, interleaved: Bool) throws -> ModelPreviewPayload.Mesh {
-        let element = SCNGeometryElement(data: indices.withUnsafeBufferPointer { Data(buffer: $0) }, primitiveType: primitiveType, primitiveCount: primitiveCount, indicesChannelCount: 2, interleavedIndicesChannels: interleaved, bytesPerIndex: 4)
-        let geometry = SCNGeometry(sources: [SCNGeometrySource(vertices: vertices), SCNGeometrySource(textureCoordinates: uv)], elements: [element], sourceChannels: [0, 1])
-        let root = SCNNode()
-        root.addChildNode(SCNNode(geometry: geometry))
-        let payload = try ModelPreviewExtractor.extract(root, limits: .standard)
-        XCTAssertEqual(payload.meshes.count, 1)
-        return payload.meshes[0]
-    }
-
-    private func assertCorners(_ mesh: ModelPreviewPayload.Mesh, positions: [SCNVector3], uv: [CGPoint], file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertEqual(mesh.indices.count, positions.count, file: file, line: line)
-        XCTAssertEqual(mesh.texcoords.count, mesh.vertexCount * 2, file: file, line: line)
-        guard mesh.texcoords.count == mesh.vertexCount * 2 else {
-            return
-        }
-        for corner in 0 ..< min(mesh.indices.count, positions.count) {
-            let index = Int(mesh.indices[corner])
-            guard index < mesh.vertexCount else {
-                return XCTFail("corner \(corner) points past the mesh", file: file, line: line)
-            }
-            XCTAssertEqual(SIMD3(mesh.positions[index * 3], mesh.positions[index * 3 + 1], mesh.positions[index * 3 + 2]), SIMD3(Float(positions[corner].x), Float(positions[corner].y), Float(positions[corner].z)), "corner \(corner)", file: file, line: line)
-            XCTAssertEqual(SIMD2(mesh.texcoords[index * 2], mesh.texcoords[index * 2 + 1]), SIMD2(Float(uv[corner].x), Float(uv[corner].y)), "corner \(corner)", file: file, line: line)
-        }
-    }
-
-    func testTexcoordsOnTheirOwnIndexChannelAreKept() throws {
-        guard #available(macOS 13.0, *) else {
-            throw XCTSkip("index channels need macOS 13")
-        }
-        let vertices = [SCNVector3(0, 0, 0), SCNVector3(1, 0, 0), SCNVector3(1, 1, 0), SCNVector3(0, 1, 0)]
-        let uv = [CGPoint(x: 0, y: 0), CGPoint(x: 1, y: 0), CGPoint(x: 1, y: 1), CGPoint(x: 0.5, y: 0), CGPoint(x: 1, y: 1), CGPoint(x: 0, y: 1)]
-        let positionIndices: [UInt32] = [0, 1, 2, 0, 2, 3]
-        let texcoordIndices: [UInt32] = [0, 1, 2, 3, 4, 5]
-        for interleaved in [false, true] {
-            let indices = interleaved ? zip(positionIndices, texcoordIndices).flatMap { [$0, $1] } : positionIndices + texcoordIndices
-            let mesh = try extractChannels(vertices, uv, indices: indices, primitiveType: .triangles, primitiveCount: 2, interleaved: interleaved)
-            XCTAssertEqual(mesh.triangleCount, 2)
-            XCTAssertEqual(mesh.vertexCount, 5, "the seam at the first corner splits it, the equal UVs at the third corner merge")
-            assertCorners(mesh, positions: positionIndices.map { vertices[Int($0)] }, uv: texcoordIndices.map { uv[Int($0)] })
-        }
-    }
-
-    func testPolygonsWithIndexChannelsAreTriangulatedPerChannel() throws {
-        guard #available(macOS 13.0, *) else {
-            throw XCTSkip("index channels need macOS 13")
-        }
-        let vertices = [SCNVector3(0, 0, 0), SCNVector3(1, 0, 0), SCNVector3(1, 1, 0), SCNVector3(0, 1, 0)]
-        let uv = [CGPoint(x: 0, y: 0), CGPoint(x: 1, y: 0), CGPoint(x: 1, y: 1), CGPoint(x: 0.25, y: 0.25), CGPoint(x: 0.75, y: 0.75), CGPoint(x: 0, y: 1)]
-        let positionIndices: [UInt32] = [0, 1, 2, 3]
-        let texcoordIndices: [UInt32] = [0, 1, 2, 5]
-        for interleaved in [false, true] {
-            let indices = [UInt32(4)] + (interleaved ? zip(positionIndices, texcoordIndices).flatMap { [$0, $1] } : positionIndices + texcoordIndices)
-            let mesh = try extractChannels(vertices, uv, indices: indices, primitiveType: .polygon, primitiveCount: 1, interleaved: interleaved)
-            XCTAssertEqual(mesh.triangleCount, 2)
-            XCTAssertEqual(mesh.vertexCount, 4)
-            let fan = [0, 1, 2, 0, 2, 3]
-            assertCorners(mesh, positions: fan.map { vertices[Int(positionIndices[$0])] }, uv: fan.map { uv[Int(texcoordIndices[$0])] })
-        }
-    }
-
-    func testTexcoordChannelOutOfRangeDropsOnlyTheUVs() throws {
-        guard #available(macOS 13.0, *) else {
-            throw XCTSkip("index channels need macOS 13")
-        }
-        let vertices = [SCNVector3(0, 0, 0), SCNVector3(1, 0, 0), SCNVector3(0, 1, 0)]
-        let mesh = try extractChannels(vertices, [CGPoint(x: 0, y: 0), CGPoint(x: 1, y: 0)], indices: [0, 1, 2, 0, 1, 9], primitiveType: .triangles, primitiveCount: 1, interleaved: false)
-        XCTAssertEqual(mesh.triangleCount, 1)
-        XCTAssertEqual(mesh.texcoords, [])
-    }
-
     func testFaceVaryingUsdTexcoordsSurviveImport() throws {
         let usda = """
         #usda 1.0
@@ -330,42 +194,42 @@ final class ModelPreviewPayloadTests: XCTestCase {
         XCTAssertTrue(texcoords.contains("0.5,0.0") || texcoords.contains("0.5,1.0"), "\(texcoords)")
     }
 
-    func testTooComplexModelIsRefused() {
-        var limits = ModelPreviewLimits.standard
-        limits.maxTriangles = 4
-        let root = SCNNode()
-        root.addChildNode(SCNNode(geometry: SCNSphere(radius: 1)))
-        XCTAssertThrowsError(try ModelPreviewExtractor.extract(root, limits: limits)) { error in
-            guard case ModelPreviewImportError.tooComplex = error else {
-                return XCTFail("\(error)")
-            }
-        }
-    }
-
-    func testTexturedUsdzTravelsAsRawPixels() throws {
+    func testTexturedUsdTravelsAsRawPixels() throws {
         let size = 16
         let context = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         context.setFillColor(CGColor(red: 0, green: 0, blue: 1, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: size, height: size))
         context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
         context.fill(CGRect(x: 0, y: size / 2, width: size, height: size / 2))
-        let pngURL = directory.appendingPathComponent("top-red.png")
-        let destination = CGImageDestinationCreateWithURL(pngURL as CFURL, "public.png" as CFString, 1, nil)!
+        let destination = CGImageDestinationCreateWithURL(directory.appendingPathComponent("top-red.png") as CFURL, "public.png" as CFString, 1, nil)!
         CGImageDestinationAddImage(destination, context.makeImage()!, nil)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
-
-        let scene = SCNScene()
-        let box = SCNBox(width: 1, height: 2, length: 3, chamferRadius: 0)
-        let material = SCNMaterial()
-        material.lightingModel = .physicallyBased
-        material.diffuse.contents = pngURL
-        box.materials = [material]
-        scene.rootNode.addChildNode(SCNNode(geometry: box))
-        let usdz = directory.appendingPathComponent("textured.usdz")
-        XCTAssertTrue(scene.write(to: usdz, options: nil, delegate: nil, progressHandler: nil))
-        try FileManager.default.removeItem(at: pngURL)
-
-        let payload = try ModelPreviewPayload.decode(ModelPreviewImporter.importPayload(url: usdz, limits: .standard).encoded(), limits: .standard)
+        let usda = """
+        #usda 1.0
+        def Mesh "Quad" {
+            point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 2, 0), (0, 2, 0)]
+            int[] faceVertexCounts = [4]
+            int[] faceVertexIndices = [0, 1, 2, 3]
+            texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (interpolation = "vertex")
+            rel material:binding = </Painted>
+        }
+        def Material "Painted" {
+            token outputs:surface.connect = </Painted/Surface.outputs:surface>
+            def Shader "Surface" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor.connect = </Painted/Picture.outputs:rgb>
+                token outputs:surface
+            }
+            def Shader "Picture" {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @top-red.png@
+                float3 outputs:rgb
+            }
+        }
+        """
+        let url = directory.appendingPathComponent("textured.usda")
+        try usda.write(to: url, atomically: true, encoding: .utf8)
+        let payload = try ModelPreviewPayload.decode(ModelPreviewImporter.importPayload(url: url, limits: .standard).encoded(), limits: .standard)
         XCTAssertEqual(payload.textures.count, 1)
         let texture = payload.textures[0]
         XCTAssertEqual(texture.width, size)
@@ -376,41 +240,23 @@ final class ModelPreviewPayloadTests: XCTestCase {
         XCTAssertTrue(bottom[2] > 200 && bottom[0] < 60 && bottom[3] == 255, "\(bottom)")
         XCTAssertEqual(payload.materials.first?.lighting, .physicallyBased)
         XCTAssertEqual(payload.materials.first?.texture, 0)
-        let model = try ModelPreviewModel(payload: payload)
-        XCTAssertEqual(model.statistics.dimensions.y, 2, accuracy: 0.001)
+        XCTAssertEqual(try ModelPreviewModel(payload: payload).statistics.dimensions.y, 2, accuracy: 0.001)
     }
 
-    func testOutsideTextureIsReadOnlyWithoutSandbox() throws {
-        let image = directory.appendingPathComponent("outside.png")
-        let context = CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 16, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-        context.setFillColor(CGColor(red: 0, green: 1, blue: 0, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
-        let destination = CGImageDestinationCreateWithURL(image as CFURL, "public.png" as CFString, 1, nil)!
-        CGImageDestinationAddImage(destination, context.makeImage()!, nil)
-        XCTAssertTrue(CGImageDestinationFinalize(destination))
-        XCTAssertEqual(TextureStore.image(from: image, maxDimension: 64)?.width, 4)
-    }
-
-    func testSandboxProbeSeesThisProcessIsNotSandboxed() {
-        XCTAssertFalse(ModelPreviewSandbox.isSandboxed)
-        XCTAssertTrue(ModelPreviewSandbox.canListUserHome)
-    }
-
-    func testServiceRefusesToParseOutsideSandbox() throws {
-        let url = directory.appendingPathComponent("cube.obj")
-        try "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n".write(to: url, atomically: true, encoding: .utf8)
-        let service = ModelPreviewImportService(timeout: 5)
-        let done = expectation(description: "reply")
-        service.importModel(try FileHandle(forReadingFrom: url), fileExtension: "obj") { data, error in
-            XCTAssertNil(data)
-            XCTAssertEqual(error, "notSandboxed")
-            done.fulfill()
+    func testTooComplexModelIsRefused() throws {
+        var limits = ModelPreviewLimits.standard
+        limits.maxTriangles = 1
+        let url = directory.appendingPathComponent("quad.obj")
+        try "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n".write(to: url, atomically: true, encoding: .utf8)
+        XCTAssertThrowsError(try ModelPreviewImporter.importPayload(url: url, limits: limits)) { error in
+            guard case ModelPreviewImportError.tooComplex = error else {
+                return XCTFail("\(error)")
+            }
         }
-        wait(for: [done], timeout: 5)
     }
 
     func testRemoteWithoutServiceIsUnavailable() {
-        let remote = ModelPreviewRemote(serviceName: nil)
+        let remote = ModelPreviewRemote()
         XCTAssertFalse(remote.isAvailable)
         let done = expectation(description: "reply")
         remote.importModel(path: "/dev/null", fileExtension: "obj") { result in
@@ -418,7 +264,7 @@ final class ModelPreviewPayloadTests: XCTestCase {
             done.fulfill()
         }
         wait(for: [done], timeout: 1)
-        XCTAssertNil(ModelPreviewRemote.embeddedServiceName(in: Bundle(for: ModelPreviewPayloadTests.self)))
+        XCTAssertFalse(ModelPreviewRemote.isEmbedded(in: Bundle(for: ModelPreviewPayloadTests.self)))
     }
 }
 

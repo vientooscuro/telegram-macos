@@ -1,4 +1,4 @@
-import InputView
+import ChatInputText
 
 extension ChatTextInputState {
     func removingTrackingLinks() -> ChatTextInputState {

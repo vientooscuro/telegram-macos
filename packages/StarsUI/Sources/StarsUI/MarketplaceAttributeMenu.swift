@@ -1,129 +1,60 @@
-import Cocoa
-import TGUIKit
+import Foundation
+import FoundationUtils; import Colors
 import TelegramCore
 import SwiftSignalKit
 import TelegramContext
-import TelegramMediaUtils
 import TelegramMedia
 import TelegramTheme
 import TelegramUtils
+import LoomCore
 import LoomUI
+import InputDataUI
 
-final class MarketplaceAttributeImages: LoomImageSource {
+final class MarketplaceAttributeImages {
     private static let prefix = "marketplaceAttribute:"
-    private static let side = NSMakeSize(18, 18)
+    private static let side = CGSize(width: 18, height: 18)
 
     private let context: any AccountContextProtocol
-    private let fallback: LoomImageSource?
-    private var attributes: [String: StarGift.UniqueGift.Attribute] = [:]
-    private var files: [String: TelegramMediaFile] = [:]
+    private var stickers: [String: (file: TelegramMediaFile, pattern: Bool)] = [:]
 
-    init(context: any AccountContextProtocol, fallback: LoomImageSource? = nil) {
+    init(context: any AccountContextProtocol) {
         self.context = context
-        self.fallback = fallback
     }
 
     func register(_ attribute: StarGift.UniqueGift.Attribute, id: String) -> String {
-        attributes[id] = attribute
+        switch attribute {
+        case let .model(_, file, _, _): return register(file, id: id)
+        case let .pattern(_, file, _): stickers[id] = (file, true)
+        default: stickers[id] = nil
+        }
         return Self.prefix + id
     }
 
     func register(_ file: TelegramMediaFile, id: String) -> String {
-        files[id] = file
+        stickers[id] = (file, false)
         return Self.prefix + id
     }
 
-    func handles(_ name: String) -> Bool {
-        name.hasPrefix(Self.prefix) || fallback?.handles(name) == true
-    }
-
-    func appliesTransforms(_ name: String) -> Bool {
-        !name.hasPrefix(Self.prefix) && fallback?.appliesTransforms(name) == true
-    }
-
-    func inlineMedia(_ id: String, size: CGSize, tint: CGColor) -> LoomInlineMedia? {
-        fallback?.inlineMedia(id, size: size, tint: tint)
-    }
-
-    func loadImage(_ name: String, size: CGSize, scale: CGFloat, options: LoomImageOptions, update: @escaping (CGImage?, Bool) -> Void) -> LoomImageRequest? {
-        guard name.hasPrefix(Self.prefix) else {
-            return fallback?.loadImage(name, size: size, scale: scale, options: options, update: update)
-        }
-        return loadImage(name, size: size, scale: scale, update: update)
-    }
-
-    func loadImage(_ name: String, size: CGSize, scale: CGFloat, update: @escaping (CGImage?, Bool) -> Void) -> LoomImageRequest? {
-        guard name.hasPrefix(Self.prefix) else {
-            return fallback?.loadImage(name, size: size, scale: scale, update: update)
-        }
-        let side = size.width > 0 && size.height > 0 ? size : Self.side
-        let id = String(name.dropFirst(Self.prefix.count))
-        if let file = files[id] {
-            return stickerImage(file, isPattern: false, side: side, update: update)
-        }
-        guard name.hasPrefix(Self.prefix), let attribute = attributes[id] else {
-            update(nil, false)
-            return nil
-        }
-        switch attribute {
-        case let .backdrop(_, _, innerColor, outerColor, _, _, _):
-            update(Self.backdropImage(inner: NSColor(UInt32(innerColor)), outer: NSColor(UInt32(outerColor)), side: side), false)
-            return nil
-        case let .model(_, file, _, _), let .pattern(_, file, _):
-            let isPattern: Bool
-            if case .pattern = attribute {
-                isPattern = true
-            } else {
-                isPattern = false
+    func source(fallback: LoomImageSource? = nil) -> LoomImageSource {
+        LoomChainedImageSource(.prefix(Self.prefix), fallback: fallback) { [self] name, size, _, _, update in
+            guard let (file, pattern) = stickers[String(name.dropFirst(Self.prefix.count))] else {
+                update(nil, false)
+                return nil
             }
-            return stickerImage(file, isPattern: isPattern, side: side, update: update)
-        default:
-            update(nil, false)
-            return nil
+            let side = size.width > 0 && size.height > 0 ? size : Self.side
+            let aspectSize = file.dimensions?.size.aspectFitted(side) ?? side
+            let signal = chatMessageAnimatedSticker(postbox: context.account.postbox, file: .standalone(media: file), small: false, scale: System.backingScale, size: aspectSize, fetched: true, thumbAtFrame: 0, isVideo: file.fileName == "webm-preview" || file.isVideoSticker)
+            let arguments = TransformImageArguments(corners: .init(), imageSize: side, boundingSize: aspectSize, emptyColor: pattern ? .fill(theme.colors.text.cgColor) : nil)
+            let images = signal |> map { $0.execute(arguments, $0.data)?.makeImage() } |> deliverOnMainQueue
+            let disposable = images.start(next: { image in
+                if let image { update(image, false) }
+            })
+            return LoomImageRequest { disposable.dispose() }
         }
     }
 
-    private func stickerImage(_ file: TelegramMediaFile, isPattern: Bool, side: NSSize, update: @escaping (CGImage?, Bool) -> Void) -> LoomImageRequest? {
-        let size = side
-        let aspectSize = file.dimensions?.size.aspectFitted(size) ?? size
-        let signal = chatMessageAnimatedSticker(postbox: context.account.postbox, file: .standalone(media: file), small: false, scale: System.backingScale, size: aspectSize, fetched: true, thumbAtFrame: 0, isVideo: file.fileName == "webm-preview" || file.isVideoSticker)
-        let arguments = TransformImageArguments(corners: .init(), imageSize: size, boundingSize: aspectSize, intrinsicInsets: .init(), emptyColor: isPattern ? .fill(theme.colors.text) : nil)
-        let result = signal |> map { data -> TransformImageResult in
-            let context = data.execute(arguments, data.data)
-            let image = context?.generateImage()
-            return TransformImageResult(image, context?.isHighQuality ?? false)
-        } |> deliverOnMainQueue
-        let disposable = MetaDisposable()
-        disposable.set(result.start(next: { result in
-            if let image = result.image {
-                update(image, false)
-            }
-        }))
-        return LoomImageRequest {
-            disposable.dispose()
-        }
-    }
-
-    private static func backdropImage(inner: NSColor, outer: NSColor, side: NSSize) -> CGImage? {
-        generateImage(side, rotatedContext: { size, ctx in
-            ctx.clear(size.bounds)
-            ctx.round(size, size.height / 2)
-
-            let colorSpace = CGColorSpaceCreateDeviceRGB()
-            let colors = [inner.cgColor, outer.cgColor] as CFArray
-            let locations: [CGFloat] = [0.0, 1.0]
-
-            if let gradient = CGGradient(colorsSpace: colorSpace, colors: colors, locations: locations) {
-                let center = CGPoint(x: size.width / 2, y: size.height / 2)
-                let radius = min(size.width, size.height) / 2
-
-                ctx.drawRadialGradient(
-                    gradient,
-                    startCenter: center, startRadius: 0,
-                    endCenter: center, endRadius: radius,
-                    options: [.drawsAfterEndLocation]
-                )
-            }
-        })
+    static func backdropColors(_ attribute: StarGift.UniqueGift.Attribute) -> [PlatformColor]? {
+        guard case let .backdrop(_, _, inner, outer, _, _, _) = attribute else { return nil }
+        return [PlatformColor(UInt32(inner)), PlatformColor(UInt32(outer))]
     }
 }

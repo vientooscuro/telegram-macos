@@ -1,10 +1,12 @@
 title "MessageInfo.JSON"
+requires account, payload
 meta presentation = "modal"
 meta closeButton = true
 meta width = 560
 
 import messageInspector
 
+state payload = nil
 state report = ["text": "", "canCopy": false] from messageInspector.state()
 
 Screen {

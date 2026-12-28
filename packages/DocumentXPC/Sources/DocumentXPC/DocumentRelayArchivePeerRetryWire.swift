@@ -1,3 +1,4 @@
+import DocumentMessages
 import Foundation
 
 public enum DocumentRelayArchivePeerRetryResult: Equatable {
@@ -27,8 +28,8 @@ public enum DocumentRelayArchivePeerRetryWire {
 
     static func decode(_ data: Data) -> DocumentRelayArchivePeerRetryResult? {
         guard data.count <= 20, data.starts(with: magic) else { return nil }
-        return try? data.withUnsafeBytes { bytes in
-            var reader = DocumentWireReader(data: data, bytes: bytes)
+        do {
+            var reader = DocumentWireReader(data: data)
             let flag = try reader.integer()
             let result: DocumentRelayArchivePeerRetryResult
             if flag == 0 {
@@ -44,7 +45,7 @@ public enum DocumentRelayArchivePeerRetryWire {
             }
             guard reader.offset == data.count else { throw DocumentWireError.invalid }
             return result
-        }
+        } catch { return nil }
     }
 
     public static func retainRestartReply() -> Data { retainRestart }

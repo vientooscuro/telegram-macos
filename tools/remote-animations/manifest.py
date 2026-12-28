@@ -25,22 +25,16 @@ thumbsup ton_gift_blue ton_gift_green ton_gift_red topics wallet_word_check wall
 '''.split()
 
 REMOTE_FILES = {
-    'badge.scn': 'Resources/premium/badge.scn',
-    'coin.scn': 'Resources/premium/coin.scn',
-    'lightspeed.scn': 'Resources/premium/lightspeed.scn',
-    'ocr_nn.bin': 'Resources/data/ocr_nn.bin',
-    'star2.scn': 'Resources/premium/star2.scn',
-    'swirl.scn': 'Resources/premium/swirl.scn',
 }
 
-NEVER_REMOTE_PACKAGES = ('packages/AuthUI', 'TelegramShare', 'packages/PasscodeUI', 'packages/CrashRecoveryUI')
+NEVER_REMOTE_PACKAGES = ('packages/AuthUI', 'TelegramShare', 'packages/FeatureScreensUI/Sources/FeatureScreensUI/PasscodeUI', 'packages/FeatureScreensUI/Sources/FeatureScreensUI/CrashRecoveryUI')
 
 
 def bundled_files():
     result = {}
     for folder in SEARCH:
         for dirpath, dirnames, filenames in os.walk(os.path.join(ROOT, folder)):
-            dirnames[:] = [d for d in dirnames if d != '.build']
+            dirnames[:] = [d for d in dirnames if d not in ('.build', 'Devkit')]
             for filename in filenames:
                 if not filename.endswith('.tgs'):
                     continue
@@ -53,25 +47,85 @@ def bundled_files():
 
 
 def is_remote(name, path):
-    rel = os.path.relpath(path, ROOT)
+    rel = os.path.relpath(path, ROOT).replace('\\', '/')
     if not rel.startswith('Resources/tgs/'):
         return False
-    if name.startswith('menu_') or name == 'banned':
+    if name.startswith('menu_'):
+        return False
+    if name == 'banned':
         return os.path.isdir(os.path.join(ASSETS, name + '.imageset'))
     return name in REMOTE_STICKERS
 
 
+def _strip_swift_comments(text):
+    out = []
+    i = 0
+    n = len(text)
+    depth = 0
+    in_string = False
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ''
+        if depth:
+            if ch == '/' and nxt == '*':
+                depth += 1
+                i += 2
+            elif ch == '*' and nxt == '/':
+                depth -= 1
+                i += 2
+            else:
+                if ch == '\n':
+                    out.append('\n')
+                i += 1
+        elif in_string:
+            out.append(ch)
+            if ch == '\\' and i + 1 < n:
+                out.append(nxt)
+                i += 2
+            else:
+                if ch == '"':
+                    in_string = False
+                i += 1
+        elif ch == '/' and nxt == '/':
+            i += 2
+            while i < n and text[i] != '\n':
+                i += 1
+        elif ch == '/' and nxt == '*':
+            depth = 1
+            i += 2
+        else:
+            if ch == '"':
+                in_string = True
+            out.append(ch)
+            i += 1
+    return ''.join(out)
+
+
+def _prelogin_error(name, remote):
+    if remote and name in REMOTE_STICKERS and used_before_login(name):
+        return '%s is shown before login and cannot load remotely' % name
+    return None
+
+
 def used_before_login(name):
-    needle = '.' + name
+    swift_pattern = re.compile(r'\.' + re.escape(name) + r'\s*[,.)]')
+    loom_pattern = re.compile(r'"lottie:' + re.escape(name) + r'(?::[^"\r\n]*)?"')
     for package in NEVER_REMOTE_PACKAGES:
         for dirpath, dirnames, filenames in os.walk(os.path.join(ROOT, package)):
-            dirnames[:] = [d for d in dirnames if d != '.build']
+            dirnames[:] = [d for d in dirnames if d not in ('.build', 'Tests')]
             for filename in filenames:
-                if filename.endswith('.swift'):
-                    with open(os.path.join(dirpath, filename), encoding='utf-8', errors='ignore') as handle:
-                        text = handle.read()
-                    if needle + ')' in text or needle + ',' in text or needle + '.' in text or '"%s"' % name in text:
+                is_swift = filename.endswith('.swift')
+                is_loom = filename.endswith('.loom') and not filename.endswith(('.test.loom', '.mock.loom'))
+                if not (is_swift or is_loom):
+                    continue
+                with open(os.path.join(dirpath, filename), encoding='utf-8', errors='ignore') as handle:
+                    text = handle.read()
+                if is_swift:
+                    stripped = _strip_swift_comments(text)
+                    if swift_pattern.search(stripped) or '"%s"' % name in stripped:
                         return True
+                if is_loom and loom_pattern.search(text):
+                    return True
     return False
 
 
@@ -148,8 +202,9 @@ def generate(args):
             data = handle.read()
         sha = hashlib.sha256(data).hexdigest()
         remote = is_remote(name, path)
-        if remote and name in REMOTE_STICKERS and used_before_login(name):
-            sys.exit('%s is shown before login and cannot load remotely' % name)
+        error = _prelogin_error(name, remote)
+        if error:
+            sys.exit(error)
         entries.append({
             'name': name,
             'sha256': sha,
@@ -177,6 +232,9 @@ def generate(args):
         'username': previous.get('username', 'macostgs'),
         'entries': entries,
     }
+    failures = schema_problems(manifest)
+    if failures:
+        sys.exit('\n'.join(failures))
     os.makedirs(os.path.dirname(MANIFEST), exist_ok=True)
     with open(MANIFEST, 'w') as handle:
         json.dump(manifest, handle, indent=1, sort_keys=True)
@@ -202,9 +260,16 @@ def problems(manifest):
             failures.append('%s.%s is in the manifest but not in the repo' % (entry['name'], ext))
             continue
         with open(path, 'rb') as handle:
-            sha = hashlib.sha256(handle.read()).hexdigest()
-        if sha != entry['sha256']:
+            data = handle.read()
+        if len(data) != entry['size']:
+            failures.append('%s.%s: manifest size %d, file size %d; rerun manifest.py generate' %
+                            (entry['name'], ext, entry['size'], len(data)))
+        if hashlib.sha256(data).hexdigest() != entry['sha256']:
             failures.append('%s changed; rerun manifest.py and upload it again' % entry['name'])
+        if ext == 'tgs':
+            error = _prelogin_error(entry['name'], entry['remote'])
+            if error:
+                failures.append(error)
     listed = {(entry['name'], entry.get('ext', 'tgs')) for entry in manifest['entries']}
     for name in files:
         if (name, 'tgs') not in listed:
@@ -263,5 +328,6 @@ strip_parser = sub.add_parser('strip')
 strip_parser.add_argument('resources')
 strip_parser.add_argument('--manifest')
 strip_parser.set_defaults(func=strip)
-arguments = parser.parse_args()
-arguments.func(arguments)
+if __name__ == '__main__':
+    arguments = parser.parse_args()
+    arguments.func(arguments)

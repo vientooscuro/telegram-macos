@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+import argparse
+import os
+import re
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+from l10n_source import swift_code_tokens
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+ROOTS = ("packages", "Telegram-Mac", "TelegramShare", "tools")
+SKIP = ("packages/Loom/", "packages/TGUIKit/", "packages/SharedCore/", "tools/agent-harness/")
+USAGE = """tguikit-imports: move Swift callers off the TGUIKit module name.
+
+TGUIKit is only a re-export of LoomNative (which re-exports LoomAppKit), kept for Dictator and unlanded branches.
+This rewrites `import TGUIKit`, `@testable import TGUIKit`, scoped imports and `TGUIKit.Name` qualifiers to LoomNative,
+and the TGUIKit package and product in tool Package.swift files. Run it after merging a branch that still imports TGUIKit.
+
+  tools/tguikit-imports           rewrite the tracked and untracked files
+  tools/tguikit-imports --check   list the files that still name TGUIKit; exit 1 if any"""
+
+CONDITIONAL = re.compile(r"^\s*#(if|elseif|else|endif)\b")
+IMPORT = re.compile(r"^(\s*)(@testable\s+)?import\s+TGUIKit(\s*//.*)?\s*$")
+SCOPED = re.compile(r"^(\s*import\s+(?:class|struct|enum|protocol|func|var|let|typealias)\s+)TGUIKit\.")
+LOOM_NATIVE = re.compile(r"^\s*(@testable\s+)?import\s+LoomNative\s*(?://.*)?$")
+QUALIFIED = re.compile(r"(?<![\w.\"])TGUIKit\.(?=[A-Za-z_])")
+PACKAGE_DEP = re.compile(r"\.package\((name:\s*\"TGUIKit\",\s*)?path:\s*\"((?:[^\"/]*/)*)TGUIKit\"\)")
+PRODUCT = re.compile(r"\.product\(name:\s*\"TGUIKit\",\s*package:\s*\"TGUIKit\"")
+TARGET_NAME = re.compile(r"(?<=[\[,\s])\"TGUIKit\"(?=\s*[,\]])")
+LOOM_NATIVE_PACKAGE = re.compile(r"\.package\([^)]*path:\s*\"(?:[^\"/]*/)*LoomNative\"")
+PACKAGE_LINE = re.compile(r"(?:\n[ \t]*\.package\((?:name:\s*\"TGUIKit\",\s*)?path:\s*\"(?:[^\"/]*/)*TGUIKit\"\),[ \t]*(?=\n)|\.package\((?:name:\s*\"TGUIKit\",\s*)?path:\s*\"(?:[^\"/]*/)*TGUIKit\"\),[ \t]*)")
+PRODUCT_LINE = re.compile(r"\n[ \t]*(?:\.product\(name:\s*\"TGUIKit\",\s*package:\s*\"TGUIKit\"[^)]*\)|\"TGUIKit\"),[ \t]*(?=\n)")
+DEPENDENCIES = re.compile(r'\bdependencies\s*:\s*\[(?:[^\[\]]|\[[.\w,\s]*\])*\]')
+NATIVE_PRODUCT = re.compile(r'(?:\[|,)\s*(?:\.product\(name:\s*"LoomNative",\s*package:\s*"LoomNative"\)|"LoomNative")\s*(?=,|\])')
+
+
+def tracked():
+    output = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *ROOTS],
+                            cwd=ROOT, capture_output=True, check=True).stdout
+    return sorted({path for path in output.decode().split("\0") if path and not path.startswith(SKIP)})
+
+
+def swift_lines(text):
+    starts = {token.start for token in swift_code_tokens(text) if token.text in ("#", "@", "import", "TGUIKit")}
+    offset = 0
+    for line in text.split("\n"):
+        declaration = line if offset + len(line) - len(line.lstrip()) in starts else ""
+        updated = line
+        if "TGUIKit." in line:
+            updated = QUALIFIED.sub(lambda m: "LoomNative." if offset + m.start() in starts else m[0], line)
+            if SCOPED.match(declaration):
+                updated = SCOPED.sub(r"\1LoomNative.", updated)
+        yield updated, declaration
+        offset += len(line) + 1
+
+
+def import_scopes(lines):
+    stack = [set()]
+    for line in lines:
+        directive = CONDITIONAL.match(line)
+        if directive:
+            branch = directive.group(1)
+            if branch == "if":
+                stack.append(set())
+            elif len(stack) > 1:
+                if branch == "endif":
+                    stack.pop()
+                else:
+                    stack[-1] = set()
+        native = LOOM_NATIVE.match(line)
+        if native:
+            stack[-1].add("testable" if native.group(1) else "plain")
+        yield stack[-1]
+
+
+def rewrite_swift(text):
+    lines = list(swift_lines(text))
+    scopes = list(import_scopes(declaration for _, declaration in lines))
+    result = []
+    for (line, declaration), imports in zip(lines, scopes):
+        match = IMPORT.match(declaration)
+        if match:
+            kind = "testable" if match.group(2) else "plain"
+            comment = match.group(3) or ""
+            if kind in imports or "testable" in imports:
+                if comment:
+                    result.append(match.group(1) + comment.lstrip())
+                continue
+            imports.add(kind)
+            result.append(f"{match.group(1)}{match.group(2) or ''}import LoomNative{comment}")
+            continue
+        result.append(line)
+    return "\n".join(result)
+
+
+def drop_duplicate_products(match):
+    dependencies = match.group()
+    if "#if" in dependencies or not NATIVE_PRODUCT.search(dependencies):
+        return dependencies
+    return PRODUCT_LINE.sub("", dependencies)
+
+
+def _has_active_loom_native_package(text):
+    if swift_code_tokens is None:
+        return LOOM_NATIVE_PACKAGE.search(text) is not None
+    code_starts = {token.start for token in swift_code_tokens(text)}
+    return any(match.start() in code_starts for match in LOOM_NATIVE_PACKAGE.finditer(text))
+
+
+def rewrite_manifest(text):
+    if _has_active_loom_native_package(text):
+        text = PACKAGE_LINE.sub("", text)
+        text = DEPENDENCIES.sub(drop_duplicate_products, text)
+    text = PACKAGE_DEP.sub(lambda m: f'.package(name: "LoomNative", path: "{m.group(2)}LoomNative")', text)
+    text = PRODUCT.sub('.product(name: "LoomNative", package: "LoomNative"', text)
+    return DEPENDENCIES.sub(
+        lambda m: TARGET_NAME.sub('.product(name: "LoomNative", package: "LoomNative")', m.group()),
+        text,
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(usage=USAGE)
+    parser.add_argument("--check", action="store_true")
+    arguments = parser.parse_args()
+    changed = []
+    for path in tracked():
+        full = os.path.join(ROOT, path)
+        if not os.path.isfile(full) or os.path.islink(full):
+            continue
+        if path.endswith("Package.swift"):
+            rewrite = lambda text: rewrite_manifest(rewrite_swift(text))
+        elif path.endswith(".swift"):
+            rewrite = rewrite_swift
+        else:
+            continue
+        with open(full, encoding="utf-8") as handle:
+            text = handle.read()
+        if "TGUIKit" not in text:
+            continue
+        updated = rewrite(text)
+        if updated == text:
+            continue
+        changed.append(path)
+        if not arguments.check:
+            with open(full, "w", encoding="utf-8") as handle:
+                handle.write(updated)
+    for path in changed:
+        print(path)
+    if arguments.check:
+        return 1 if changed else 0
+    print(f"tguikit-imports: rewrote {len(changed)} files", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

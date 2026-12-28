@@ -9,8 +9,11 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PRELUDE = "packages/LoomTelegram/Sources/LoomTelegram/Resources/prelude.loom"
+PRELUDE_FAMILIES = "packages/LoomTelegram/Sources/LoomTelegram/Resources/families"
 TEMPLATE = "tools/loom/design-guide.template.md"
 OUTPUT = "packages/LoomTelegram/Sources/LoomTelegram/Resources/design.md"
+GUIDELINES = "docs/loom/design/guidelines.md"
+SNIPPETS = "docs/loom/design/snippets.md"
 THEMES = "tools/loom/theme/themes.json"
 SCREENS = "packages/*/Sources/*/Loom/*.loom"
 
@@ -22,6 +25,15 @@ COLOR_CALL = re.compile(r'^color\(\s*(?:\.([A-Za-z][A-Za-z0-9]*)|"([A-Za-z][A-Za
 def read(path):
     with open(os.path.join(ROOT, path), encoding="utf-8") as f:
         return f.read()
+
+
+def read_prelude():
+    texts = [read(PRELUDE)]
+    families = os.path.join(ROOT, PRELUDE_FAMILIES)
+    for name in sorted(os.listdir(families)) if os.path.isdir(families) else []:
+        if name.endswith(".loom"):
+            texts.append(read(os.path.join(PRELUDE_FAMILIES, name)))
+    return "\n".join(texts)
 
 
 def strip_comments(text):
@@ -113,9 +125,33 @@ def split_args(args):
     return positional, labeled
 
 
+def mask_strings(text):
+    out = list(text)
+    in_string = False
+    i = 0
+    while i < len(text):
+        c = text[i]
+        if in_string:
+            if c != "\n":
+                out[i] = " "
+            if c == "\\" and i + 1 < len(text):
+                if text[i + 1] != "\n":
+                    out[i + 1] = " "
+                i += 2
+                continue
+            if c == '"':
+                in_string = False
+        elif c == '"':
+            in_string = True
+            out[i] = " "
+        i += 1
+    return "".join(out)
+
+
 def calls(text, name, modifier):
     prefix = r"\." if modifier else r"(?<![.\w])"
-    for m in re.finditer(prefix + re.escape(name) + r"\s*\(", text):
+    masked = mask_strings(text)
+    for m in re.finditer(prefix + re.escape(name) + r"\s*\(", masked):
         args = balanced(text, m.end() - 1)
         if args is not None:
             yield args
@@ -138,7 +174,35 @@ def token(value):
 
 
 def squash(value):
-    return re.sub(r"\s+", " ", value).strip()
+    out = []
+    in_string = False
+    pending_space = False
+    i = 0
+    while i < len(value):
+        c = value[i]
+        if in_string:
+            out.append(c)
+            if c == "\\" and i + 1 < len(value):
+                out.append(value[i + 1])
+                i += 2
+                continue
+            if c == '"':
+                in_string = False
+        elif c == '"':
+            if pending_space and out:
+                out.append(" ")
+            pending_space = False
+            in_string = True
+            out.append(c)
+        elif c.isspace():
+            pending_space = True
+        else:
+            if pending_space and out:
+                out.append(" ")
+            pending_space = False
+            out.append(c)
+        i += 1
+    return "".join(out)
 
 
 def top(counter, limit, render=str):
@@ -185,8 +249,34 @@ def balanced_braces(text, start):
     return ""
 
 
+def normalize_param(param):
+    depth = 0
+    in_string = False
+    i = 0
+    while i < len(param):
+        c = param[i]
+        if in_string:
+            if c == "\\" and i + 1 < len(param):
+                i += 2
+                continue
+            if c == '"':
+                in_string = False
+        elif c == '"':
+            in_string = True
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif c == "=" and depth == 0:
+            left = squash(param[:i])
+            right = squash(param[i + 1:])
+            return "%s = %s" % (left, right)
+        i += 1
+    return squash(param)
+
+
 def short_params(params, limit=7):
-    names = [re.sub(r"\s*=\s*", " = ", n) for n in params_list(params)]
+    names = [normalize_param(n) for n in params_list(params)]
     if len(names) > limit:
         return ", ".join(names[:limit]) + ", …"
     return ", ".join(names)
@@ -197,11 +287,18 @@ def params_list(params):
     depth = 0
     in_string = False
     current = ""
-    for c in params:
+    i = 0
+    while i < len(params):
+        c = params[i]
         if in_string:
             current += c
+            if c == "\\" and i + 1 < len(params):
+                current += params[i + 1]
+                i += 2
+                continue
             if c == '"':
                 in_string = False
+            i += 1
             continue
         if c == '"':
             in_string = True
@@ -214,6 +311,7 @@ def params_list(params):
             current = ""
         else:
             current += c
+        i += 1
     if current.strip():
         out.append(current.strip())
     return out
@@ -338,11 +436,14 @@ class Measure:
 
 
 def document_usage(texts, names):
+    components = set(names)
+    calls = re.compile(r"(?<![.\w])([A-Z][A-Za-z0-9]*)\s*[({]")
+    declarations = re.compile(r"^component ([A-Z][A-Za-z0-9]*)\b", re.M)
     usage = collections.Counter()
     for text in texts:
-        for name in names:
-            if re.search(r"(?<![.\w])" + re.escape(name) + r"\s*[({]", text) and not re.search(r"^component " + re.escape(name) + r"\b", text, re.M):
-                usage[name] += 1
+        masked = mask_strings(text)
+        used = components.intersection(calls.findall(masked))
+        usage.update(used.difference(declarations.findall(masked)))
     return usage
 
 
@@ -460,8 +561,22 @@ def screen_files():
     return files
 
 
+def embedded_doc(path):
+    lines = []
+    for line in read(path).split("\n"):
+        if re.match(r"^\s*!\[[^\]]*\]\([^)]*\)\s*$", line):
+            continue
+        if line.startswith("# ") and not lines:
+            continue
+        if line.startswith("## "):
+            line = "#" + line
+        line = re.sub(r"\[([^\]]+)\]\((?!https?:)[^)]*\)", r"\1", line)
+        lines.append(line)
+    return "\n".join(lines).strip("\n")
+
+
 def generate():
-    prelude = strip_comments(read(PRELUDE))
+    prelude = strip_comments(read_prelude())
     components = prelude_components(prelude)
     measure = Measure()
     texts = []
@@ -471,6 +586,8 @@ def generate():
         texts.append(text)
         measure.scan(text)
     sections = render(measure, texts, components)
+    sections["guidelines"] = embedded_doc(GUIDELINES)
+    sections["snippets"] = embedded_doc(SNIPPETS)
     template = read(TEMPLATE)
 
     def fill(m):

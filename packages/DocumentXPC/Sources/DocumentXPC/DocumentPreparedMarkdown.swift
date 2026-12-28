@@ -1,4 +1,5 @@
 import Foundation
+import DocumentRecords
 
 @available(macOS 12.0, *)
 public struct DocumentPreparedMarkdown: Codable {
@@ -17,12 +18,28 @@ public struct DocumentPreparedMarkdown: Codable {
         }
     }
 
+    public static let maximumImageBytes = 16 * 1024 * 1024
+
     public let markdown: DocumentMarkdownText
     public let formulas: [Formula]
 
     public init(markdown: DocumentMarkdownText, formulas: [Formula]) {
         self.markdown = markdown
         self.formulas = formulas
+    }
+
+    public static func build(markdown: DocumentMarkdownText, formulas: [(placeholder: String, latex: String, block: Bool)],
+                             render: (String, Bool, Int) -> DocumentFormulaRaster??) -> Self? {
+        var built: [Formula] = [], remainingBytes = maximumImageBytes
+        for formula in formulas {
+            guard let raster = render(formula.latex, formula.block, remainingBytes) else { return nil }
+            let bytes = raster?.image.data.count ?? 0
+            guard bytes <= remainingBytes else { return nil }
+            remainingBytes -= bytes
+            built.append(.init(placeholder: formula.placeholder, latex: formula.latex, block: formula.block, raster: raster))
+        }
+        let value = Self(markdown: markdown, formulas: built)
+        return value.isValid ? value : nil
     }
 
     public var isValid: Bool {
@@ -40,7 +57,7 @@ public struct DocumentPreparedMarkdown: Codable {
             units += count
             guard units <= 20_000 else { return false }
             if let image = formula.image {
-                guard formula.raster?.isValid == true, image.data.count <= 16 * 1024 * 1024 - imageBytes else { return false }
+                guard formula.raster?.isValid == true, image.data.count <= Self.maximumImageBytes - imageBytes else { return false }
                 imageBytes += image.data.count
             }
         }

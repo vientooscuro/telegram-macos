@@ -1,58 +1,90 @@
 title "GroupPermission.Title"
+requires account, peerId, memberId
+meta host = "PeerModerationUI.RestrictedMember"
 meta presentation = "modal"
 meta width = 350
 meta height = 360
 meta closeButton = true
 meta button = "Modal.Apply"
 meta returnKey = "primary"
-meta ready = "data"
+meta ready = "chat"
 meta analytics = "peer_info.permissions.exception"
 
-import "./peer.permission_titles.loom"
+import "telegram:rights"
+import "./peer.moderation.shared.loom"
+import peerInfo from "./peer.presence.loom"
 import ui
-import restricted
+import peers
+import account
+import time
+import dates from "telegram:dates"
+import timer from "telegram:timer"
 
-state data = nil from restricted.state()
+state peerId = ""
+state memberId = ""
+state participant = ""
+state banFlags = nil
+state banUntil = nil
+state bannedBy = nil
+state bannedAt = nil
+state reference = 0
+state chat = nil from peers.permissions(peerId)
+state member = nil from peers.peer(memberId)
+state author = nil from peers.peer(bannedBy)
+state timeDifference = 0 from account.timeDifference()
 state editedFlags = nil
 state editedUntil = nil
+state editedInterval = nil
 state mediaExpanded = false
+state durationChoices = profileFieldLayout == 1
 state finished = false
+state now = 0 from time.now(60000)
+state unsaved = false from ui.unsaved(hasDraft())
 
 let forever = 2147483647
 let intervals = [86400, 604800, 2592000, 2147483647]
-func flags() { return editedFlags ?? data.initialFlags }
-func until() { return editedUntil ?? data.initialUntil }
+func available() = chat == nil || member == nil ? false : chat.defaults != nil
+func attribution() = author == nil || bannedAt == nil ? nil : ["author": peerInfo.title(author), "date": bannedAt]
+func initialFlags() = banFlags ?? chat.defaults
+func initialUntil() = banUntil ?? forever
+func hasException() = banFlags != nil
+func submitsUnedited(participant, isChannel, banFlags) = participant == "member" ? banFlags == nil : participant == "" && isChannel == true
+func flags() = editedFlags ?? initialFlags()
+func restricted(flags) = unionFlags(completeRights(flags), chat.defaults)
+func hasDraft() = !finished && available() && (restricted(flags()) != restricted(initialFlags()) || (editedUntil != nil && until() != initialUntil()))
+func clock() = max(reference, floor(now + timeDifference))
+func ended(moment) = moment < clock() + 30
+func until() = ended(editedUntil ?? initialUntil()) ? forever : editedUntil ?? initialUntil()
+func allowed(bit) = isRightOn(flags(), bit, chat.defaults)
 
-func allowed(right) {
-    return right.enabled && !restricted.isBanned(flags(), right.mask)
+func attributionDate(timestamp) = dates.sameDay(dateParts(timestamp), dateParts(reference))
+    ? l10n("Time.TodayAt", shortTime(dateParts(timestamp).hour, dateParts(timestamp).minute))
+    : dates.fullDate(timestamp)
+func memberStatus(peer) = dates.userPresence(peerInfo.presence(peer, true), now, timeDifference) ?? l10n(peer.kind == "bot" ? "Presence.bot" : "Peer.Status.recently")
+func memberOnline(peer) = dates.userOnline(peerInfo.presence(peer, true), now, timeDifference)
+func duration(expiry) = expiry == forever ? l10n("Timer.Forever") : timer.periodTitle(expiry - clock())
+
+func selectedInterval() = until() == forever ? forever : editedUntil != nil ? editedInterval
+    : first([86400, 604800], seconds => seconds == timer.wholePeriod(until() - clock())) ?? until() - clock()
+
+on customUntil(timestamp) {
+    if timestamp != nil && !ended(timestamp) && timestamp < forever {
+        editedUntil = timestamp
+        editedInterval = nil
+    }
 }
 
-func intervalText(seconds) {
-    let interval = restricted.interval(seconds)
-    return interval.unit == "seconds" ? l10n("Timer.Seconds_other", interval.count)
-        : interval.unit == "minutes" ? l10n("Timer.Minutes_other", interval.count)
-        : interval.unit == "hours" ? l10n("Timer.Hours_other", interval.count)
-        : interval.unit == "days" ? l10n("Timer.Days_other", interval.count)
-        : interval.unit == "weeks" ? l10n("Timer.Weeks_other", interval.count)
-        : interval.unit == "months" ? l10n("Timer.Months_other", interval.count)
-        : l10n("Timer.Years_other", interval.count)
-}
-
-func duration(expiry) {
-    return expiry == 0 || expiry == forever ? l10n("Timer.Forever") : intervalText(expiry - data.reference)
-}
-
-on toggleRight(mask, on) {
-    editedFlags = restricted.toggle(flags(), mask, on)
+on toggleRight(bit, on) {
+    editedFlags = switchRight(flags(), bit, on)
 }
 
 on disabled(id) {
-    ui.toast(data.available ? l10n(data.isGroup ? "Channel.Exception.DisabledOption.Group" : "Channel.Exception.DisabledOption.Channel") : nil)
+    ui.toast(available() ? l10n(chat.isGroup ? "Channel.Exception.DisabledOption.Group" : "Channel.Exception.DisabledOption.Channel") : nil)
 }
 
 on open(id) {
     if id == "timeout" {
-        ui.menu("durationPicked", map(intervals, seconds => ["id": seconds, "title": seconds == forever ? l10n("Channel.BanForever") : intervalText(seconds)]))
+        ui.menu("durationPicked", map(intervals, seconds => ["id": seconds, "title": seconds == forever ? l10n("Channel.BanForever") : timer.periodTitle(seconds)]))
     }
     if id == "delete" && !finished {
         finished = true
@@ -62,18 +94,20 @@ on open(id) {
 
 on durationPicked(seconds) {
     if contains(intervals, seconds) {
-        editedUntil = seconds == forever ? forever : min(forever, data.reference + seconds)
+        editedUntil = seconds == forever ? forever : min(forever, clock() + seconds)
+        editedInterval = seconds
     }
 }
 
 on primary() {
     if !finished {
         finished = true
-        if data.available && (editedFlags != nil || editedUntil != nil || data.submitUnedited) {
-            let result = restricted.normalize(flags(), data.defaults)
+        if available() && (editedFlags != nil || editedUntil != nil || submitsUnedited(participant, chat.isChannel, banFlags)) {
+            let completed = completeRights(flags())
+            let effective = unionFlags(completed, chat.defaults)
             let expiry = until()
-            if (data.hasException && (result.completed != data.initialFlags || expiry != data.initialUntil)) || (!data.hasException && result.effective != 0) {
-                ui.done(["flags": result.effective, "until": expiry])
+            if (hasException() && (completed != initialFlags() || (editedUntil != nil && expiry != initialUntil()))) || (!hasException() && effective != 0) {
+                ui.done(["flags": effective, "until": expiry])
             } else {
                 ui.done()
             }
@@ -83,88 +117,75 @@ on primary() {
     }
 }
 
-Screen {
-    SectionGap().frame(height: 10)
-    if data.available {
-        Card(trailing: 0) {
-            HStack(spacing: 10) {
-                Image(data.member.avatar).frame(width: 40, height: 40)
-                VStack(spacing: 1, alignment: .leading) {
-                    Text(data.member.title).font(size: 14, weight: .medium).color(.text).lineLimit(1)
-                    Text(data.member.presence ?? l10n(data.member.isBot ? "Presence.bot" : "Peer.Status.recently")).font(.row).color(data.member.statusColor).lineLimit(1)
+FormPage(ready: available(), sections: [
+    ["id": "member"],
+    ["id": "rights", "header": l10n("GroupPermission.SectionTitle")],
+    ["id": "duration", "hidden": !durationChoices, "header": l10n("GroupPermission.Duration")],
+    ["hidden": durationChoices && attribution() == nil, "rows": [
+        ["kind": "value", "id": "timeout", "hidden": durationChoices, "title": l10n("GroupPermission.Duration"), "value": duration(until())],
+        ["kind": "action", "id": "delete", "title": l10n("GroupPermission.Delete"), "color": "red", "arrow": true, "hidden": attribution() == nil]]]
+]) {
+    slot section(s) {
+        if s.id == "member" {
+                Card(trailing: 0) {
+                    HStack(spacing: 10) {
+                        Avatar(image: "peer:" + member.id, size: 40)
+                        VStack(spacing: 1, alignment: .leading) {
+                            Label(text: peerInfo.title(member), role: .title).lineLimit(1)
+                            Label(text: memberStatus(member), role: .row, tone: memberOnline(member) ? "accent" : "secondary").lineLimit(1)
+                        }
+                        Spacer()
+                    }.padding(h: rowInset).frame(height: 60).pixelCenter().fillWidth()
+                }.padding(h: durationChoices ? 0 : 25)
+        } else if s.id == "duration" {
+            let selected = selectedInterval()
+            let custom = !contains([forever, 86400, 604800], selected)
+            Card {
+                for seconds in [forever, 86400, 604800] key seconds {
+                    FlatSettingsRow(id: "duration_" + str(seconds), height: 36) {
+                        DesktopRadio(selected: selected == seconds)
+                        Spacer().frame(width: 13)
+                        FlatSettingsLabel(text: seconds == forever ? l10n("Channel.BanForever") : timer.periodTitle(seconds))
+                        Spacer()
+                    }.onTap { emit("durationPicked", seconds) }
                 }
-                Spacer()
-            }.padding(h: rowInset).frame(height: 60).pixelCenter().fillWidth()
-        }.padding(h: 25)
-
-        SectionGap().frame(height: 16)
-        Header(text: l10n("GroupPermission.SectionTitle")).padding(leading: headerInset, bottom: 5, trailing: pageInset)
-        Card {
-            for right, index in data.rights key right.id {
-                Row(id: right.id, enabled: right.enabled) {
-                    if right.media {
-                        let mediaCount = count(data.mediaRights, item => !restricted.isBanned(flags(), item.mask))
-                        Text {
-                            Span(permissionTitle(right.kind))
-                            Span(" \(mediaCount)/\(count(data.mediaRights))").font(size: 11, weight: .semibold)
-                        }.font(.row).color(.text).lineLimit(1).padding(bottom: 1)
-                    } else {
-                        RowTitle(text: permissionTitle(right.kind)).lineLimit(1)
-                    }
+                FlatSettingsRow(id: "duration_custom", height: 36) {
+                    DesktopRadio(selected: custom)
+                    Spacer().frame(width: 13)
+                    FlatSettingsLabel(text: custom ? attributionDate(until()) : l10n("NewPoll.Custom"))
                     Spacer()
-                    Switch(on: allowed(right), enabled: right.enabled).offTint("red").disabledTint("secondary@0.6").offset(y: -1).id("toggle_" + right.id)
-                        .onChange { emit("toggleRight", right.mask, newValue) }
-                }.onTap {
-                    if !right.enabled {
-                        emit("disabled", right.id)
-                    } else if right.media {
-                        mediaExpanded = !mediaExpanded
-                    } else {
-                        emit("toggleRight", right.mask, !allowed(right))
-                    }
-                }
-                if index < count(data.rights) - 1 { RowSeparator() }
-                if right.media && mediaExpanded {
-                    for media in data.mediaRights key media.id {
-                        Row(id: media.id, enabled: media.enabled) {
-                            ZStack(alignment: .leading) {
-                                Checkbox(selected: allowed(media)).opacity(media.enabled ? 1 : 0.7)
-                            }.frame(width: 38)
-                            RowTitle(text: permissionTitle(media.kind), enabled: media.enabled).lineLimit(1)
+                }.onTap { ui.pickDate("customUntil", custom ? until() : clock() + 86400, l10n("GroupPermission.Duration"), l10n("Modal.Apply")) }
+            }
+        } else {
+                let rights = displayRights(groupRights(chat.isForum == true), durationChoices)
+                Card {
+                    for right, index in slice(rights, 0, 10) key right.bit {
+                        let id = "right_" + str(right.bit)
+                        let enabled = isRightOpen(right.bit, chat.defaults)
+                        let isMedia = right.bit == banSendMedia
+                        Row(id: id, enabled: enabled) {
+                            ModerationPermissionTitle(title: permissionTitle(right.kind), countText: isMedia ? rightCount(flags(), mediaSubRights(), chat.defaults) : "", countRole: "countSmall", singleLine: true)
                             Spacer()
-                        }.pixelCenter("round").onTap {
-                            if media.enabled {
-                                emit("toggleRight", media.mask, !allowed(media))
+                            PermissionSettingSwitch(on: allowed(right.bit), enabled: enabled).offset(y: -1).id("toggle_" + id)
+                                .onTap { if enabled { emit("toggleRight", right.bit, !allowed(right.bit)) } else { emit("disabled", id) } }.focusable(isMedia || !enabled)
+                        }.onTap {
+                            if !enabled {
+                                emit("disabled", id)
+                            } else if isMedia {
+                                mediaExpanded = !mediaExpanded
                             } else {
-                                emit("disabled", media.id)
+                                emit("toggleRight", right.bit, !allowed(right.bit))
                             }
                         }
-                        RowSeparator(inset: 38)
+                        if !durationChoices && index < count(rights) - 1 { RowSeparator() }
+                        if isMedia && mediaExpanded {
+                            ModerationSubRightsList(flags: flags(), defaults: chat.defaults, grouped: durationChoices, prefix: "right_", wideCheckbox: true, emitValue: true)
+                        }
                     }
                 }
-            }
         }
-        SectionGap()
-
-        let addedInfo = data.attribution == nil ? "" : l10n("GroupPermission.AddedInfo", data.attribution.author, data.attribution.date)
-        Card {
-            Row(id: "timeout") {
-                RowTitle(text: l10n("GroupPermission.Duration"))
-                Spacer()
-                RowValue(text: duration(until())).lineLimit(1).padding(leading: 16)
-                RowNext()
-            }
-            if addedInfo != "" {
-                RowSeparator()
-                Row(id: "delete") {
-                    RowTitle(text: l10n("GroupPermission.Delete"), color: "red")
-                    Spacer()
-                    RowNext()
-                }
-            }
-        }
-        if addedInfo != "" {
-            Text(addedInfo).font(.caption).color(.listGray).padding(leading: headerInset, top: 5, trailing: pageInset)
-        }
+    }
+    if attribution() != nil {
+        Label(text: l10n("GroupPermission.AddedInfo", attribution().author, attributionDate(attribution().date)), role: .footnote).padding(leading: headerInset, top: 5, trailing: infoInset)
     }
 }

@@ -1,8 +1,6 @@
-import Cocoa
 import TelegramCore
 import Postbox
-import ColorPalette
-import TGUIKit
+import TelegramTheme; import Colors
 
 public extension StarGift.UniqueGift {
     var file: TelegramMediaFile? {
@@ -27,22 +25,11 @@ public extension StarGift.UniqueGift {
         }
         return nil
     }
-    var patternColor: NSColor? {
-        for attribute in self.attributes {
-            inner: switch attribute {
-            case let .backdrop(_, _, _, _, patternColor, _, _):
-                return presentation.contentFilter.apply(NSColor(UInt32(patternColor)))
-            default:
-                break inner
-            }
-        }
-        return nil
-    }
-    var backdrop: [NSColor]? {
+    var backdrop: [PlatformColor]? {
         for attribute in self.attributes {
             inner: switch attribute {
             case let .backdrop(_, _, innerColor, outerColor, _, _, _):
-                return [NSColor(UInt32(innerColor)), NSColor(UInt32(outerColor))].map { presentation.contentFilter.apply($0) }
+                return [PlatformColor(UInt32(innerColor)), PlatformColor(UInt32(outerColor))].map { presentation.contentFilter.apply($0) }
             default:
                 break inner
             }

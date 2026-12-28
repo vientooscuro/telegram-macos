@@ -287,7 +287,7 @@ public struct DocumentSettingsBackup: Codable, Equatable {
 public extension DocumentClient {
     @discardableResult
     func parseSettingsBackup(_ data: Data, completion: @escaping (DocumentSettingsBackup?) -> Void) -> DocumentCancellation {
-        parseNativeValue(data: data, kind: .settingsBackup, decode: { data in
+        parseNative(data: data, kind: .settingsBackup, decode: { data in
             guard data.count <= DocumentSettingsBackup.maximumReplyBytes,
                   let result = DocumentWire.decode(DocumentSettingsBackup.self, data: data), result.isValid else { return nil }
             return result

@@ -14,20 +14,7 @@ final class TextSelectionTests: XCTestCase {
     }
     """
 
-    func makeView() throws -> (LoomView, NSWindow) {
-        let doc = try Document(data: LoomCompiler.compile(source, prelude: LoomPrelude.telegram).encoded())
-        let view = LoomView(document: doc, frame: NSRect(x: 0, y: 0, width: 400, height: 300))
-        let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
-        window.contentView = view
-        view.updateNow()
-        return (view, window)
-    }
-
-    func text(_ view: LoomView, prefix: String) -> Element {
-        var found: Element?
-        view.runtime.root.forEachDescendant { if found == nil, $0.kind == .text, $0.style.text.hasPrefix(prefix) { found = $0 } }
-        return found!
-    }
+    func makeView() throws -> (LoomView, NSWindow) { try makeWindowedView(source) }
 
     func point(_ view: LoomView, _ e: Element, index: Int, after: Bool = false) -> CGPoint {
         let box = e.textLayout as! TextBox
@@ -336,7 +323,7 @@ extension TextSelectionTests {
             XCTAssertTrue(view.selectableText(at: moved)?.0 === paragraph)
 
             let transform = OccluderTranslation()
-            view.composer = LoomTransformComposer(view: view, transformers: [], hitters: [transform])
+            view.composer = LoomTransformComposer(host: view, transformers: [], hitters: [LoomTransformSource(transform)])
             view.hitTransforms = true
             XCTAssertTrue(view.selectableText(at: inside)?.0 === paragraph)
             if clip {
@@ -354,7 +341,7 @@ extension TextSelectionTests {
 private final class OccluderTranslation: LoomViewPlugin {
     func didRender(_ view: LoomView) {}
     func transform(for element: Element) -> CATransform3D? { nil }
-    func mouseDown(_ view: LoomView, at point: CGPoint, event: NSEvent) -> Bool { false }
+    func mouseDown(_ view: LoomView, at point: CGPoint, event: LoomInputEvent) -> Bool { false }
     func mouseDragged(_ view: LoomView, at point: CGPoint) -> Bool { false }
     func mouseUp(_ view: LoomView, at point: CGPoint) -> Bool { false }
     func detach(_ view: LoomView) {}

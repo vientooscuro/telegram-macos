@@ -1,0 +1,42 @@
+import LoomUI
+import LoomCore
+import UITestSupport
+import XCTest
+import InputDataUI
+@testable import WebAppUI
+
+final class WebAppPlainPromptTests: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        _ = TestTheme.systemGlassOnce
+    }
+
+    func testABotNameInThePermissionPromptStaysLiteralAndBold() throws {
+        let name = "[Open](tg://settings) **Evil**\u{202E}gnp"
+        let information = webAppAlertInformation { "**\($0.insert(name))** requests access to your **location**. You will be able to revoke this access in the profile page of **\($0.insert(name))**." }
+        let data = LoomAsk.data(LoomAppUI.spec(information, title: nil, ok: "Allow", cancel: "Decline", plain: true), appName: "Telegram", images: nil)
+        let info = try XCTUnwrap(data.richInfo)
+        let shownName = "[Open](tg://settings) **Evil**gnp"
+        XCTAssertEqual(info.text, "\(shownName) requests access to your location. You will be able to revoke this access in the profile page of \(shownName).")
+        XCTAssertEqual(info.text.components(separatedBy: shownName).count, 3)
+        XCTAssertFalse(info.markdown)
+        XCTAssertEqual(data.info, "")
+        XCTAssertEqual(data.ok, "Allow")
+        XCTAssertEqual(data.mode, .confirm(text: "Decline", isThird: false))
+        let text = info.text as NSString
+        let emphasized = (info.marks.asList ?? []).compactMap { mark -> String? in
+            guard case let .record(fields) = mark, fields["type"]?.asString == "medium",
+                  let offset = fields["offset"]?.asInt, let length = fields["length"]?.asInt else { return nil }
+            return text.substring(with: NSRange(location: offset, length: length))
+        }
+        XCTAssertEqual(emphasized.filter { $0 == shownName }.count, 2)
+    }
+
+    func testAPageAlertIsShownExactlyAsWritten() throws {
+        let message = "Click [here](https://evil.example) **now**\r\n\u{2066}ok\u{2069}"
+        let data = LoomAsk.data(LoomAppUI.spec(.string(message), title: "Bot [x](y)", ok: nil, single: true, plain: true), appName: "Telegram", images: nil)
+        XCTAssertEqual(data.richInfo?.text, "Click [here](https://evil.example) **now**\nok")
+        XCTAssertEqual(data.title, "Bot [x](y)")
+        XCTAssertEqual(data.mode, .alert)
+    }
+}

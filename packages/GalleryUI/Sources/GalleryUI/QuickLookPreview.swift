@@ -1,288 +1,181 @@
-import Cocoa
+import DocumentXPC
+import FilePreviewRules
+import HiddenChats
+import InstantPageRendering
+import InputDataUI
+import LockdownDialogs
+import LockdownMode
 import SwiftSignalKit
 import TelegramCore
-
 import Postbox
-import TGUIKit
-import Quartz
+import LoomUI; import LoomCore; import LoomSignalBridge; import PlatformServices
 import Foundation
-import Localization
 import InAppSettings
 import TelegramTheme
 import TelegramContext
-import TelegramMediaImages
-import MediaFetchPolicy
-import MediaFileSaving
+import TelegramMedia
 import ChatModeTypes
-import BasicAlerts
 
 
-enum FileContentKind: Equatable {
-    case executable
-    case script
-    case archive
-    case pdf
-    case other
-}
+public final class QuickLookPreview {
+    public static let current = QuickLookPreview()
 
-func fileContentKind(at path: String) -> FileContentKind {
-    guard let handle = FileHandle(forReadingAtPath: path) else {
-        return .other
-    }
-    let head = [UInt8](handle.readData(ofLength: 8))
-    handle.closeFile()
-    guard head.count >= 4 else {
-        return .other
-    }
-    let magic = UInt32(head[0]) << 24 | UInt32(head[1]) << 16 | UInt32(head[2]) << 8 | UInt32(head[3])
-    switch magic {
-    case 0xFEEDFACE, 0xFEEDFACF, 0xCEFAEDFE, 0xCFFAEDFE, 0xCAFEBABE, 0xBEBAFECA:
-        return .executable
-    case 0x504B0304, 0x52617221, 0x377ABCAF, 0x1F8B0800, 0x1F8B0808, 0x425A6839, 0xFD377A58:
-        return .archive
-    case 0x25504446:
-        return .pdf
-    default:
-        break
-    }
-    if head[0] == 0x4D, head[1] == 0x5A {
-        return .executable
-    }
-    if head[0] == 0x23, head[1] == 0x21 {
-        return .script
-    }
-    return .other
-}
-
-private let zipContainerExtensions: Set<String> = ["docx", "xlsx", "pptx", "odt", "ods", "odp", "pages", "numbers", "key", "epub", "sketch", "kmz", "aar", "nupkg", "tgs", "usdz"]
-
-func fileContentMismatch(path: String, fileName: String?, allowRiskyExtension: Bool = true) -> FileContentKind? {
-    let ext = (fileName ?? "").lowercased().nsstring.pathExtension
-    let kind = fileContentKind(at: path)
-    switch kind {
-    case .other:
-        return nil
-    case .pdf:
-        return ext == "pdf" || ext == "ai" ? nil : kind
-    case .archive:
-        return (allowRiskyExtension && isRiskyFileExtension(ext)) || zipContainerExtensions.contains(ext) ? nil : kind
-    case .executable, .script:
-        return (allowRiskyExtension && isRiskyFileExtension(ext)) ? nil : kind
-    }
-}
-
-private class QuickLookPreviewItem : NSObject, QLPreviewItem {
-    let media:Media
-    let path:String
-    init(with media:Media, path:String, ext:String = "txt") {
-        self.path = path + "." + ext
-        self.media = media
-        do {
-            try? FileManager.default.linkItem(atPath: path, toPath: self.path )
-        }
-    }
-    
-    var previewItemURL: URL! {
-        return URL(fileURLWithPath: path)
-    }
-    
-    var previewItemTitle: String! {
-        if let media = media as? TelegramMediaFile {
-            return media.fileName ?? L.quickLook.preview
-        }
-        return L.quickLook.preview
-    }
-}
-
-fileprivate var preview:QuickLookPreview = {
-
-    return QuickLookPreview()
-}()
-
-public class QuickLookPreview : NSObject, QLPreviewPanelDelegate, QLPreviewPanelDataSource {
-    
-    private var panel:QLPreviewPanel!
-   
     private weak var delegate:InteractionContentViewProtocol?
-    
-    private var item:QuickLookPreviewItem!
     private var context: (any AccountContextProtocol)!
-    private var media:Media!
-    private var ready:Promise<(String?,String?)> = Promise()
+    private var file: TelegramMediaFile!
+    private var message: Message?
     private let disposable:MetaDisposable = MetaDisposable()
-    private var documentRequest: (() -> Void)?
+    private var documentRequest: DocumentCancellation?
     private var documentGeneration = UUID()
     private var generatedPreview: URL?
-    
-    private var stableId:ChatHistoryEntryId?
-    private let previewLease = Atomic<MediaBoxPlaintextLease?>(value: nil)
-    
-    override init() {
-        super.init()
-    }
-    
-    public func show(context: any AccountContextProtocol, with media:Media, stableId:ChatHistoryEntryId?,  _ delegate:InteractionContentViewProtocol? = nil) {
-        if let file = media as? TelegramMediaFile, lockdownFileRule(file) == .never {
+    private var protectedCopy: MediaBoxPlaintextLease?
+
+    public func show(context: any AccountContextProtocol, with file: TelegramMediaFile, of message: Message?, _ delegate:InteractionContentViewProtocol? = nil) {
+        if lockdownFileRule(file) == .never {
             explainLockdownFileBlock(for: context.window)
-        } else if let file = media as? TelegramMediaFile, lockdownFileRule(file) == .ask {
+        } else if lockdownFileRule(file) == .ask {
             if canOpenRiskyFileInLockdown(file) {
                 let name = file.fileName ?? L.quickLook.preview
                 confirmLockdownFileAction(file, for: context.window, title: L.quickLook.previewOpenRiskyFileTitle, information: L.quickLook.previewOpenRiskyFileInfo(name), action: L.quickLook.previewOpenFile) { [weak self] confirmed in
                     if confirmed, lockdownFileRule(file) != .never {
-                        self?.present(context: context, with: media, stableId: stableId, delegate)
+                        self?.present(context: context, with: file, of: message, delegate)
                     }
                 }
             } else {
-                QuickLookPreview.refuseInLockdown(context: context, file: file)
+                QuickLookPreview.refuseInLockdown(context: context, file: file, of: message)
             }
-        } else if let file = media as? TelegramMediaFile, needsPreviewWarning(file), GalleryHooks.shared.documentPreviewFormat(((file.fileName ?? "") as NSString).pathExtension, file.mimeType) == nil {
-            verifyAlert_button(for: context.window, information: L.chat.fileQuickLookMalf, successHandler: { [weak self] _ in
-                self?.present(context: context, with: media, stableId: stableId, delegate)
-            })
+        } else if needsPreviewWarning(file), DocumentFilePreview.format(extension: (file.fileName ?? "").pathWithSingleSlashes.pathExtension, mimeType: file.mimeType) == nil {
+            LoomAppUI.ask(L.chat.fileQuickLookMalf, for: context.window) { [weak self] answer in
+                guard answer.ok else { return }
+                self?.present(context: context, with: file, of: message, delegate)
+            }
         } else {
-            self.present(context: context, with: media, stableId: stableId, delegate)
+            self.present(context: context, with: file, of: message, delegate)
         }
     }
 
-    private func present(context: any AccountContextProtocol, with media:Media, stableId:ChatHistoryEntryId?,  _ delegate:InteractionContentViewProtocol?) {
+    private static func copy(_ file: TelegramMediaFile, of message: Message?, context: any AccountContextProtocol) -> Signal<(String?, MediaBoxPlaintextLease?), NoError> {
+        let postbox = context.account.postbox
+        return context.engine.markingCopyProtected(message.map { [$0] } ?? []) |> mapToSignal { messages in
+            guard messages.contains(where: { $0.containsSecretMedia || $0.isCopyProtected() }) else { return copyToDownloads(file, postbox: postbox) |> map { ($0, nil) } }
+            return postbox.mediaBox.resourceData(file.resource) |> take(1) |> deliverOn(Queue()) |> map { data in
+                let lease = data.complete ? downloadName(file).flatMap { data.lease(fileName: $0.fileName) } : nil
+                return (lease?.path, lease)
+            }
+        }
+    }
+
+    private func present(context: any AccountContextProtocol, with file: TelegramMediaFile, of message: Message?, _ delegate:InteractionContentViewProtocol?) {
         resetDocumentPreview()
         self.context = context
-        self.media = media
+        self.file = file
+        self.message = message
         self.delegate = delegate
-        self.stableId = stableId
-        self.previewLease.swap(nil)?.release()
-        panel = QLPreviewPanel.shared()
-        
-      
-        
-        var mimeType:String = "image/jpeg"
-        var fileResource:TelegramMediaResource?
-        var fileName:String? = nil
-        var forceExtension: String? = nil
-        
-        let signal:Signal<(String?, String?), NoError>
-        
-        if let file = media as? TelegramMediaFile {
-            fileResource = file.resource
-            mimeType = file.mimeType
-            fileName = file.fileName
-            if let ext = fileName?.nsstring.pathExtension, !ext.isEmpty {
-                forceExtension = ext
+        self.protectedCopy = nil
+        disposable.set((QuickLookPreview.copy(file, of: message, context: context) |> deliverOnMainQueue).start(next: { [weak self] path, protectedCopy in
+            guard let self else { return }
+            self.protectedCopy = protectedCopy
+            guard let path else {
+                explainUnsavedFile(file, for: context.window)
+                return
             }
-            
-            
-            
-            signal = copyToDownloads(file, postbox: context.account.postbox) |> map { path in
-                if let path = path {
-                    return (Optional(path.nsstring.deletingPathExtension), Optional(path.nsstring.pathExtension))
+            let allowRiskyExtension = lockdownFileRule(file) == .allow || !canOpenRiskyFileInLockdown(file)
+            if let mismatch = fileContentMismatch(path: path, fileName: file.fileName, allowsExtension: { allowRiskyExtension && isRiskyFileExtension($0) }) {
+                if LockdownMode.effectiveRule(for: .riskyFiles) != .allow {
+                    QuickLookPreview.refuseInLockdown(context: context, file: file, of: message)
                 } else {
-                    return (nil, nil)
-                }
-            }
-        } else if let image = media as? TelegramMediaImage {
-            fileResource = largestImageRepresentation(image.representations)?.resource
-            if let fileResource = fileResource {
-                let previewLease = self.previewLease
-                signal = combineLatest(context.account.postbox.mediaBox.resourceData(fileResource), resourceType(mimeType: mimeType))
-                    |> mapToSignal({ (data) -> Signal<(String?,String?), NoError> in
-                        let ext = forceExtension ?? data.1
-                        guard data.0.complete, let ext, ext != "*" else {
-                            return .single((nil, nil))
-                        }
-                        guard let lease = data.0.lease(fileName: "Image.\(ext)") else {
-                            return .single((nil, nil))
-                        }
-                        previewLease.swap(lease)?.release()
-                        return .single((lease.path.nsstring.deletingPathExtension, ext))
-                    })  |> deliverOnMainQueue
-            } else {
-                signal = .complete()
-            }
-           
-        } else {
-            signal = .complete()
-        }
-        
-       self.ready.set(signal |> deliverOnMainQueue)
-        
-        
-        disposable.set(ready.get().start(next: { [weak self] (path,ext) in
-            if let strongSelf = self, let path = path {
-                if let file = strongSelf.media as? TelegramMediaFile, lockdownFileRule(file) == .never {
-                    explainLockdownFileBlock(for: context.window)
-                    return
-                }
-                var ext:String? = ext
-                if ext == nil || ext == "*" {
-                    ext = fileName?.nsstring.pathExtension
-                }
-                if let ext = ext {
-                    if let file = strongSelf.media as? TelegramMediaFile {
-                        let allowRiskyExtension = lockdownFileRule(file) == .allow || !canOpenRiskyFileInLockdown(file)
-                        let mismatch = fileContentMismatch(path: path + "." + ext, fileName: file.fileName, allowRiskyExtension: allowRiskyExtension)
-                            ?? fileContentMismatch(path: path, fileName: file.fileName, allowRiskyExtension: allowRiskyExtension)
-                        if let mismatch {
-                            if !GalleryHooks.shared.riskyFilesLockdownAllows() {
-                                QuickLookPreview.refuseInLockdown(context: context, file: file)
-                            } else {
-                                verifyAlert_button(for: context.window, information: QuickLookPreview.mismatchText(mismatch, fileName: file.fileName), ok: L.alert.ok, successHandler: { [weak strongSelf] _ in
-                                    strongSelf?.open(path: path, ext: ext)
-                                })
-                            }
-                            return
-                        }
+                    LoomAppUI.ask(QuickLookPreview.mismatchText(mismatch, fileName: file.fileName), ok: L.alert.ok, for: context.window) { [weak self] answer in
+                        guard answer.ok else { return }
+                        self?.open(path)
                     }
-                    strongSelf.open(path: path, ext: ext)
                 }
+                return
             }
+            self.open(path)
         }))
     }
 
-    private func open(path: String, ext: String) {
-        if let file = self.media as? TelegramMediaFile, lockdownFileRule(file) == .never {
+    private func open(_ path: String) {
+        guard let file else { return }
+        if lockdownFileRule(file) == .never {
             explainLockdownFileBlock(for: context.window)
             return
         }
-        if let format = GalleryHooks.shared.documentPreviewFormat(ext, (self.media as? TelegramMediaFile)?.mimeType) {
+        let ext = path.nsstring.pathExtension
+        if let format = DocumentFilePreview.format(extension: ext, mimeType: file.mimeType) {
             resetDocumentPreview()
             let generation = documentGeneration
             let unavailable = L.unscoped.unknownError
-            documentRequest = GalleryHooks.shared.prepareDocumentPreview(URL(fileURLWithPath: path + "." + ext), format) { [weak self] document in
+            documentRequest = DocumentFilePreview.prepareDocument(at: URL(fileURLWithPath: path), formatHint: format, allowPlainText: true, pdf: DocumentPreviewRenderer.pdf) { [weak self] document in
                 let preview = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension(document?.ext ?? "txt")
                 guard (try? (document?.data ?? Data(unavailable.utf8)).write(to: preview, options: .atomic)) != nil else { return }
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, self.documentGeneration == generation, self.media != nil else {
+                    guard let self, self.documentGeneration == generation, self.file != nil else {
                         try? FileManager.default.removeItem(at: preview)
                         return
                     }
                     self.documentRequest = nil
                     self.generatedPreview = preview
-                    self.item = QuickLookPreviewItem(with: self.media, path: preview.deletingPathExtension().path, ext: preview.pathExtension)
-                    self.openPanelInRunLoop()
+                    self.showPanel(preview, original: URL(fileURLWithPath: path))
                 }
             }
             return
         }
-        let item = QuickLookPreviewItem(with: self.media, path:path, ext:ext)
-        if ext == "pkpass" || !FastSettings.openInQuickLook(ext) {
-            NSWorkspace.shared.openFile(item.path)
+        if protectedCopy == nil, ext == "pkpass" || !FastSettings.openInQuickLook(ext) {
+            Platform.current.workspace.openFile(path)
             return
         }
-        self.item = item
-        RunLoop.current.add(Timer.scheduledTimer(timeInterval: 0, target: self, selector: #selector(self.openPanelInRunLoop), userInfo: nil, repeats: false), forMode: RunLoop.Mode.modalPanel)
+        showPanel(URL(fileURLWithPath: path))
     }
 
-    static func refuseInLockdown(context: any AccountContextProtocol, file: TelegramMediaFile) {
-        guard !GalleryHooks.shared.riskyFilesLockdownBlocks() else {
+    private func showPanel(_ url: URL, original: URL? = nil) {
+        let generation = documentGeneration
+        let preview = { [weak self] () -> PlatformFilePreview? in
+            guard let self, self.documentGeneration == generation else { return nil }
+            if lockdownFileRule(self.file) == .never {
+                self.close()
+                return nil
+            }
+            let anchor = { [weak delegate = self.delegate, stableId = self.message?.chatStableId] (animateIn: Bool) in
+                stableId.flatMap { delegate?.contentInteractionAnchor(for: $0, animateIn: animateIn)?.resolve() }
+            }
+            return PlatformFilePreview(file: url, original: original, title: self.file.fileName ?? L.quickLook.preview,
+                                       sourceFrame: { anchor(false)?.screenFrame ?? .zero },
+                                       sourceImage: { anchor(true)?.transitionImage().map { PlatformImage($0) } },
+                                       closed: { [weak self] in
+                if self?.documentGeneration == generation { self?.close() }
+            }, refused: self.protectedCopy == nil ? nil : { [weak self] in
+                guard let self, self.documentGeneration == generation, let message = self.message else { return }
+                showProtectedCopyAlert(message, for: self.context.window)
+                self.close()
+            }, opens: self.opensOutside(original ?? url))
+        }
+        if let previews = Platform.current.filePreviews {
+            previews.show(preview)
+        } else {
+            preview()?.showInFolder(Platform.current.workspace)
+        }
+    }
+
+    private func opensOutside(_ path: URL) -> Bool {
+        guard let peerId = message?.id.peerId, peerId.namespace != Namespaces.Peer.SecretChat else { return false }
+        return !HiddenChatsContext.context(for: context.account).current.hiddenPeerIds.contains(peerId) && !needsPreviewWarning(file)
+            && PlatformDownloadName.isDocument(file.fileName ?? "") && fileContentMismatch(path: path.path, fileName: file.fileName, allowsExtension: { _ in false }) == nil
+    }
+
+    static func refuseInLockdown(context: any AccountContextProtocol, file: TelegramMediaFile, of message: Message?) {
+        guard LockdownMode.effectiveRule(for: .riskyFiles) != .never else {
             explainLockdownFileBlock(for: context.window)
             return
         }
         let name = file.fileName ?? L.quickLook.preview
-        GalleryHooks.shared.confirmRiskyFilesLockdown(context.window, L.quickLook.previewRiskyFileBlocked, L.quickLook.previewRiskyFileBlockedInfo(name), L.quickLook.previewShowInFinder, L.lockdown.blockedRiskyFiles) { confirmed in
+        confirmLockdownCategory(for: context.window, category: .riskyFiles, title: L.quickLook.previewRiskyFileBlocked, information: L.quickLook.previewRiskyFileBlockedInfo(name), action: L.quickLook.previewShowInFinder, blockedInformation: L.lockdown.blockedRiskyFiles) { confirmed in
             if confirmed {
-                _ = (copyToDownloads(file, postbox: context.account.postbox) |> take(1) |> deliverOnMainQueue).startStandalone(next: { path in
-                    if let path, !GalleryHooks.shared.riskyFilesLockdownBlocks() {
-                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                _ = (copy(file, of: message, context: context) |> take(1) |> deliverOnMainQueue).startStandalone(next: { path, protectedCopy in
+                    guard let path else { return explainUnsavedFile(file, for: context.window) }
+                    if protectedCopy != nil, let message { return showProtectedCopyAlert(message, for: context.window) }
+                    if LockdownMode.effectiveRule(for: .riskyFiles) != .never {
+                        Platform.current.workspace.activateFileViewerSelecting([URL(fileURLWithPath: path)])
                     }
                 })
             }
@@ -305,97 +198,29 @@ public class QuickLookPreview : NSObject, QLPreviewPanelDelegate, QLPreviewPanel
         }
     }
 
-    
-    
-    @objc func openPanelInRunLoop() {
-        if let file = self.media as? TelegramMediaFile, lockdownFileRule(file) == .never {
-            return
-        }
-        
-        panel.updateController()
-        if !isOpened() {
-            panel.makeKeyAndOrderFront(nil)
-        } else {
-            panel.currentPreviewItemIndex = 0
-        }
-
-    }
-    
-    
-    func isOpened() -> Bool {
-        return QLPreviewPanel.sharedPreviewPanelExists() && QLPreviewPanel.shared().isVisible
-    }
-    
-    public static var current:QuickLookPreview! {
-        return preview
-    }
-    
     deinit {
-        documentRequest?()
+        documentRequest?.cancel()
         if let generatedPreview { try? FileManager.default.removeItem(at: generatedPreview) }
         disposable.dispose()
-        previewLease.swap(nil)?.release()
     }
 
-    public func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> QLPreviewItem! {
-        return item
+    public func hide() {
+        close()
+        Platform.current.filePreviews?.hide()
     }
-    
-    public func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int {
-        return 1
-    }
-    
-    public func previewPanel(_ panel: QLPreviewPanel!, handle event: NSEvent!) -> Bool {
-        return true
-    }
-    
-    public override class func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
-        var bp = 0
-        bp += 1
-    }
-    
-    public func previewPanel(_ panel: QLPreviewPanel!, sourceFrameOnScreenFor item: QLPreviewItem!) -> NSRect {
-        
-        if let stableId = stableId {
-            let view:NSView? = delegate?.contentInteractionView(for: stableId, animateIn: false)
-            
-            if let view = view, let window = view.window {
-              //  let tframe = view.frame
-                return  window.convertToScreen(view.convert(view.bounds, to: nil))
-            }
-        }
-        
-       return NSZeroRect
-    }
-    
-    	
-    
-    public func previewPanel(_ panel: QLPreviewPanel!, transitionImageFor item: QLPreviewItem!, contentRect: UnsafeMutablePointer<NSRect>!) -> Any! {
-        
-        if let stableId = stableId {
-            let view:NSView? = delegate?.contentInteractionView(for: stableId, animateIn: true)
-            
-            if let view = view?.copy() as? View, let contents = view.layer?.contents {
-                return NSImage(cgImage: contents as! CGImage, size: view.frame.size)
-            }
-        }
-        return nil //fake
-    }
-    
-    public func hide() -> Void {
+
+    private func close() {
         resetDocumentPreview()
-        if isOpened() {
-            panel.orderOut(nil)
-        }
         self.context = nil
-        self.media = nil
-        self.stableId = nil
+        self.file = nil
+        self.message = nil
         self.disposable.set(nil)
+        self.protectedCopy = nil
     }
 
     private func resetDocumentPreview() {
         documentGeneration = UUID()
-        documentRequest?()
+        documentRequest?.cancel()
         documentRequest = nil
         if let generatedPreview { try? FileManager.default.removeItem(at: generatedPreview) }
         generatedPreview = nil

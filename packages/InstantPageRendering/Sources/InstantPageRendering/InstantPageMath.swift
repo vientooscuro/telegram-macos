@@ -1,7 +1,14 @@
-import Cocoa
-import TelegramTheme
-import TelegramUtils
-import TelegramContext
+import InstantPageCore; import LoomCore; import Colors; import Foundation; import LoomUI
+import PlatformServices
+import Postbox
+import SwiftMath
+#if canImport(MacPixels)
+import MacPixels
+#endif
+
+protocol InstantPageStoredFormula: Media, InstantPageFormula {
+    func attachment(fontSize: CGFloat, textColor: PlatformColor) -> InstantPageMathAttachment?
+}
 
 public enum InstantPageMathMode {
     case inline
@@ -9,59 +16,44 @@ public enum InstantPageMathMode {
 }
 
 public struct InstantPageMathRenderResult {
-    public let image: NSImage
+    public let image: LoomImage
     public let size: CGSize
-    public let width: CGFloat
     public let ascent: CGFloat
     public let descent: CGFloat
-    public init(image: NSImage, size: CGSize, width: CGFloat, ascent: CGFloat, descent: CGFloat) {
+    public init(image: LoomImage, size: CGSize, ascent: CGFloat, descent: CGFloat) {
         self.image = image
         self.size = size
-        self.width = width
         self.ascent = ascent
         self.descent = descent
     }
 }
 
-public final class InstantPageMathAttachment: NSObject {
-    public let latex: String
-    public let fontSize: CGFloat
-    public let textColor: NSColor
-    public let mode: InstantPageMathMode
+public final class InstantPageMathAttachment {
     public let rendered: InstantPageMathRenderResult
 
-    public init(latex: String, fontSize: CGFloat, textColor: NSColor, mode: InstantPageMathMode, rendered: InstantPageMathRenderResult) {
-        self.latex = latex
-        self.fontSize = fontSize
-        self.textColor = textColor
-        self.mode = mode
+    public init(rendered: InstantPageMathRenderResult) {
         self.rendered = rendered
-    }
-
-    public func isEqual(to other: InstantPageMathAttachment) -> Bool {
-        return self.latex == other.latex
-            && self.fontSize == other.fontSize
-            && self.mode == other.mode
-            && self.textColor.isEqual(other.textColor)
-            && self.rendered.size == other.rendered.size
-            && self.rendered.ascent == other.rendered.ascent
-            && self.rendered.descent == other.rendered.descent
     }
 }
 
-public func instantPageMathAttachment(latex: String, fontSize: CGFloat, textColor: NSColor, mode: InstantPageMathMode) -> InstantPageMathAttachment? {
+func instantPageMathAttachment(latex: String, fontSize: CGFloat, textColor: PlatformColor, mode: InstantPageMathMode) -> InstantPageMathAttachment? {
     return makeInstantPageMathAttachment(latex: latex, fontSize: fontSize, textColor: textColor, mode: mode, authoring: false)
 }
 
-public func instantPageMathAttachmentForAuthoring(latex: String, fontSize: CGFloat, textColor: NSColor, mode: InstantPageMathMode) -> InstantPageMathAttachment? {
+public func instantPageMathAttachmentForAuthoring(latex: String, fontSize: CGFloat, textColor: PlatformColor, mode: InstantPageMathMode) -> InstantPageMathAttachment? {
     return makeInstantPageMathAttachment(latex: latex, fontSize: fontSize, textColor: textColor, mode: mode, authoring: true)
 }
 
-private func makeInstantPageMathAttachment(latex: String, fontSize: CGFloat, textColor: NSColor, mode: InstantPageMathMode, authoring: Bool) -> InstantPageMathAttachment? {
-    let multiplier: CGFloat = 1.12
-    let effectiveFontSize = fontSize * multiplier
-    guard let rendered = InstantPageRenderHooks.shared.renderMath(latex, effectiveFontSize, textColor, mode, authoring) else {
-        return nil
-    }
-    return InstantPageMathAttachment(latex: latex, fontSize: effectiveFontSize, textColor: textColor, mode: mode, rendered: rendered)
+public func instantPageMathImageForAuthoring(latex: String, fontSize: CGFloat, color: LoomColor, mode: InstantPageMathMode) -> LoomPixelImage? {
+    let textColor = PlatformColor(color)
+    return instantPageMathAttachmentForAuthoring(latex: latex, fontSize: fontSize, textColor: textColor, mode: mode)?.rendered.image.cgImage
+}
+
+private func makeInstantPageMathAttachment(latex: String, fontSize: CGFloat, textColor: PlatformColor, mode: InstantPageMathMode, authoring: Bool) -> InstantPageMathAttachment? {
+    let mode: MTMathUILabelMode = mode == .inline ? .text : .display, fontSize = fontSize * 1.12
+    let formula = authoring ? MTMathRenderer.renderForAuthoring(latex: latex, fontSize: fontSize, mode: mode)
+        : MTMathRenderer.render(latex: latex, fontSize: fontSize, mode: mode)
+    guard let formula, let pixels = formula.drawing.raster(scale: System.backingScale, color: textColor.sRGB)?.cgImage else { return nil }
+    return InstantPageMathAttachment(rendered: InstantPageMathRenderResult(image: LoomImage(pixels, size: formula.size), size: formula.size,
+                                                                           ascent: formula.ascent, descent: formula.descent))
 }

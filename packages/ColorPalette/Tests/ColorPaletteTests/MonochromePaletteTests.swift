@@ -1,14 +1,14 @@
 import XCTest
-import AppKit
+import Colors
+import PlatformServices
 @testable import ColorPalette
 
 final class MonochromePaletteTests: XCTestCase {
-    private func components(_ color: NSColor) -> (CGFloat, CGFloat, CGFloat) {
-        let rgb = color.usingColorSpace(.deviceRGB) ?? color
-        return (rgb.redComponent, rgb.greenComponent, rgb.blueComponent)
+    private func components(_ color: PlatformColor) -> (CGFloat, CGFloat, CGFloat) {
+        return (color.redComponent, color.greenComponent, color.blueComponent)
     }
 
-    private func isGray(_ color: NSColor) -> Bool {
+    private func isGray(_ color: PlatformColor) -> Bool {
         let (red, green, blue) = components(color)
         return abs(red - green) < 0.004 && abs(green - blue) < 0.004
     }
@@ -19,17 +19,9 @@ final class MonochromePaletteTests: XCTestCase {
     }
 
     private func coloredFields(_ palette: ColorPalette) -> [String] {
-        var result: [String] = []
-        for child in Mirror(reflecting: palette).children {
-            guard let label = child.label, !keepsHue(label) else {
-                continue
-            }
-            if let color = child.value as? NSColor, !isGray(color) {
-                result.append(label)
-            }
-            if let colors = child.value as? [NSColor], colors.contains(where: { !isGray($0) }) {
-                result.append(label)
-            }
+        var result = palette.namedColors.filter { !keepsHue($0.name) && !isGray($0.color) }.map(\.name)
+        if palette.bubbleBackground_outgoing.contains(where: { !isGray($0) }) {
+            result.append("bubbleBackground_outgoing")
         }
         return result
     }
@@ -67,8 +59,8 @@ final class MonochromePaletteTests: XCTestCase {
         XCTAssertFalse(isGray(monochromeDarkPalette.greenUI))
     }
 
-    private func contrast(_ lhs: NSColor, _ rhs: NSColor) -> CGFloat {
-        func luminance(_ color: NSColor) -> CGFloat {
+    private func contrast(_ lhs: PlatformColor, _ rhs: PlatformColor) -> CGFloat {
+        func luminance(_ color: PlatformColor) -> CGFloat {
             let (red, green, blue) = components(color)
             func linear(_ value: CGFloat) -> CGFloat {
                 return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
@@ -111,28 +103,27 @@ final class MonochromePaletteTests: XCTestCase {
         }
     }
 
-    func testForegroundOnAForeignAccentFollowsTheFill() {
-        let periwinkle = nightAccentPalette.withAccentColor(PaletteAccentColor(NSColor(0xb4c0ff)))
-        XCTAssertFalse(periwinkle.parent.isMonochrome)
-        XCTAssertEqual(periwinkle.underSelectedColor.argb, 0xff000000)
-        XCTAssertEqual(nightAccentPalette.withAccentColor(PaletteAccentColor(NSColor(0x3e88f7))).underSelectedColor.argb, 0xffffffff)
-        XCTAssertEqual(dayClassicPalette.onFillColor(NSColor(0xffd54f)).argb, 0xff000000)
-        XCTAssertEqual(dayClassicPalette.onFillColor(NSColor(0x0088ff)).argb, 0xffffffff)
+    func testTheRingOfAStoryIsAccentAndGrayInABlackAndWhiteTheme() {
+        func ink(_ palette: ColorPalette, _ names: String...) -> [UInt32?] { names.map { palette.documentColors["story" + $0]?.argb } }
+        for palette in [monochromePalette, monochromeDarkPalette] {
+            let accent = palette.accent.argb, gray = palette.darkGrayText.argb
+            XCTAssertEqual(ink(palette, "UnreadStart", "UnreadEnd", "CloseStart", "CloseEnd", "LiveStart", "LiveEnd"), [accent, gray, gray, accent, accent, accent], palette.name)
+        }
+        for palette in [dayClassicPalette, whitePalette, nightAccentPalette] {
+            XCTAssertEqual(ink(palette, "UnreadStart", "UnreadEnd", "CloseStart", "CloseEnd", "LiveStart", "LiveEnd"),
+                           [0xff34c76f, 0xff3da1fd, 0xff7cd636, 0xff26b470, 0xffff3777, 0xffff2d55], palette.name)
+        }
+        XCTAssertEqual(ink(dayClassicPalette, "Read"), [0xffd8d8e1])
+        XCTAssertEqual(ink(nightAccentPalette, "Read"), [nightAccentPalette.grayText.withAlphaComponent(0.5).argb])
     }
 
-    func testMonochromeIntroOrderAndBadge() {
-        let palettes = [dayClassicPalette, whitePalette, nightAccentPalette, systemPalette, monochromeDarkPalette]
-        let pending = MonochromeThemeIntro.isPending(tried: false, currentIsMonochrome: false)
-        XCTAssertTrue(pending)
-        let ordered = MonochromeThemeIntro.ordered(palettes, pending: pending, isMonochrome: { $0.parent.isMonochrome })
-        XCTAssertTrue(ordered.first === monochromeDarkPalette)
-        XCTAssertEqual(ordered.dropFirst().map(\.name), [dayClassicPalette, whitePalette, nightAccentPalette, systemPalette].map(\.name))
-        XCTAssertFalse(MonochromeThemeIntro.isPending(tried: true, currentIsMonochrome: false))
-        XCTAssertFalse(MonochromeThemeIntro.isPending(tried: false, currentIsMonochrome: true))
-        let normal = MonochromeThemeIntro.ordered(palettes, pending: false, isMonochrome: { $0.parent.isMonochrome })
-        XCTAssertEqual(normal.map(\.name), palettes.map(\.name))
-        let withoutMonochrome = Array(palettes.dropLast())
-        XCTAssertEqual(MonochromeThemeIntro.ordered(withoutMonochrome, pending: true, isMonochrome: { $0.parent.isMonochrome }).map(\.name), withoutMonochrome.map(\.name))
+    func testForegroundOnAForeignAccentFollowsTheFill() {
+        let periwinkle = nightAccentPalette.withAccentColor(PaletteAccentColor(PlatformColor(0xb4c0ff)))
+        XCTAssertFalse(periwinkle.parent.isMonochrome)
+        XCTAssertEqual(periwinkle.underSelectedColor.argb, 0xff000000)
+        XCTAssertEqual(nightAccentPalette.withAccentColor(PaletteAccentColor(PlatformColor(0x3e88f7))).underSelectedColor.argb, 0xffffffff)
+        XCTAssertEqual(PlatformColor(0xffd54f).readableInk.argb, 0xff000000)
+        XCTAssertEqual(PlatformColor(0x0088ff).readableInk.argb, 0xffffffff)
     }
 
     func testNoPureBlackOrWhiteSurfacesOrText() {

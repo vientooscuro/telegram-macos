@@ -1,0 +1,11 @@
+import app
+
+component InfoDiamond(side, square, mediaId) {
+    if square {
+        ZStack {
+            Media("walletDiamond:\(side)").frame(width: side, height: side).id(mediaId)
+        }.frame(height: side).fillWidth().accessibility(role: "none").onTap { app.diamondTap(x) }
+    } else {
+        WalletDiamond(height: side, id: mediaId)
+    }
+}

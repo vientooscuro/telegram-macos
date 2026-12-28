@@ -1,4 +1,5 @@
 import Foundation
+import PlatformServices
 import SwiftSignalKit
 import TelegramCore
 
@@ -13,9 +14,9 @@ public enum ForkAudioPreference: String, CaseIterable {
     private var key: String { "ForkAudioPreference." + rawValue }
 
     public var isEnabled: Bool {
-        get { UserDefaults.standard.bool(forKey: key) }
+        get { UserDefaults.settings.bool(forKey: key) }
         nonmutating set {
-            UserDefaults.standard.set(newValue, forKey: key)
+            UserDefaults.settings.set(newValue, forKey: key)
             switch self {
             case .stopAfterVoice, .stopAfterRoundVideo: Self.applyPlaybackFlags()
             case .forceBuiltInMic: Self.microphonePreference.set(newValue)

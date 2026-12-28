@@ -1,33 +1,32 @@
-import Localization
-import Foundation
-import TGUIKit
+import Foundation; import PlatformServices
 import TelegramContext
 import LocalAgent
 import Postbox
 import TelegramCore
 import SwiftSignalKit
+import AssistantRules
 
 public final class AIAssistantCallListener {
     private static let agentKey = "ai_assistant_call_agent"
     private static let agentNameKey = "ai_assistant_call_agent_name"
     private static var active: [String: AIAssistantCallListener] = [:]
+    private static var finishing: [ObjectIdentifier: AIAssistantCallListener] = [:]
+    private static var takenJournals: Set<String> = []
+    static var calls: [String: AssistantCallState] = [:]
+    static var speakerPeerStates: [String: [String: Peer]] = [:]
 
     public static var agentId: Int? {
-        let value = UserDefaults.standard.integer(forKey: agentKey)
+        let value = UserDefaults.settings.integer(forKey: agentKey)
         return value > 0 ? value : nil
-    }
-
-    public static var isEnabled: Bool {
-        return agentId != nil
     }
 
     public static func setAgent(_ agent: LocalAgentCustomAgent?) {
         if let agent {
-            UserDefaults.standard.set(agent.id, forKey: agentKey)
-            UserDefaults.standard.set(agent.name, forKey: agentNameKey)
+            UserDefaults.settings.set(agent.id, forKey: agentKey)
+            UserDefaults.settings.set(agent.name, forKey: agentNameKey)
         } else {
-            UserDefaults.standard.removeObject(forKey: agentKey)
-            UserDefaults.standard.removeObject(forKey: agentNameKey)
+            UserDefaults.settings.removeObject(forKey: agentKey)
+            UserDefaults.settings.removeObject(forKey: agentNameKey)
         }
     }
 
@@ -35,27 +34,24 @@ public final class AIAssistantCallListener {
         if agentId == id {
             setAgent(nil)
         }
+        for listener in Array(active.values) + Array(finishing.values) {
+            listener.change { $0.agentRemoved(id) }
+        }
     }
 
     public static func callBecameActive(context: any AccountContextProtocol, key: String, title: String, isGroup: Bool) {
         assert(Thread.isMainThread)
-        guard let agent = agentId, AIAssistantCallRecorder.isSupported, active[key] == nil else {
+        guard let agent = agentId, AIAssistantCallRecorder.isSupported, active[key] == nil, let directory = try? AIAssistantCallAudio.makeDirectory() else {
             return
         }
-        let name = UserDefaults.standard.string(forKey: agentNameKey) ?? L.aiAssistant.callListenerCallNotes
-        guard let listener = AIAssistantCallListener(context: context, title: title, isGroup: isGroup, agent: agent, agentName: name) else {
-            return
+        let heading = isGroup ? title : L.aiAssistant.callListenerCallWith(title)
+        let name = UserDefaults.settings.string(forKey: agentNameKey) ?? L.aiAssistant.callListenerCallNotes
+        let journal = AssistantCallJournal(heading: heading, started: Date(), agent: agent, agentName: name, parts: [])
+        let listener = AIAssistantCallListener(context: context, title: title, isGroup: isGroup, journal: journal, directory: directory)
+        if listener.start(key, in: context) {
+            active[key] = listener
         }
-        guard listener.start() else {
-            AIAssistantCallAudio.release(listener.directory)
-            return
-        }
-        active[key] = listener
     }
-
-    static var micStates: [String: Bool] = [:]
-    static var speakerStates: [String: [String]] = [:]
-    static var speakerPeerStates: [String: [String: Peer]] = [:]
 
     public static func setSpeakerPeers(_ peers: [String: Peer], key: String) {
         speakerPeerStates[key] = peers
@@ -63,262 +59,189 @@ public final class AIAssistantCallListener {
     }
 
     public static func setMicEnabled(_ enabled: Bool, key: String) {
-        micStates[key] = enabled
+        calls[key, default: AssistantCallState()].micEnabled = enabled
         active[key]?.recorder.micEnabled = enabled
         AIAssistantLiveTranscript.setMicEnabled(enabled, key: key)
     }
 
     public static func setSpeakers(_ names: [String], key: String) {
-        speakerStates[key] = names
-        active[key]?.recorder.externalSpeaker = names.isEmpty ? nil : names.sorted().joined(separator: " & ")
+        calls[key, default: AssistantCallState()].speakers = names
+        active[key]?.recorder.externalSpeaker = calls[key]?.speaker
         AIAssistantLiveTranscript.setSpeakers(names, key: key)
     }
 
     public static func callEnded(key: String) {
         assert(Thread.isMainThread)
         active.removeValue(forKey: key)?.finish()
-        micStates.removeValue(forKey: key)
-        speakerStates.removeValue(forKey: key)
+        calls.removeValue(forKey: key)
         speakerPeerStates.removeValue(forKey: key)
         AIAssistantLiveTranscript.callEnded(key: key)
     }
 
     private weak var context: (any AccountContextProtocol)?
-    private let accountId: AccountRecordId
+    private let account: AccountRecordId
     private let accountPeer: Int64
-    private let detachedFlag = Atomic<Bool>(value: false)
-    private var detached: Bool {
-        return detachedFlag.with { $0 }
-    }
-    private let accountsDisposable = MetaDisposable()
-    private var removalObserver: NSObjectProtocol?
-    private static var liveJournals = Set<String>()
     private let title: String
     private let isGroup: Bool
-    private let recorder: AIAssistantCallRecorder
+    private let notes: Atomic<AssistantCallNotes>
     private let directory: URL
+    private let journalURL: URL
+    private let recorder: AIAssistantCallRecorder
+    private let candidateLanguages = LocalAgentLanguages.candidates()
     private let transcribeQueue = DispatchQueue(label: "org.telegram.ai-assistant.call-transcribe")
-    private let agent: Int
-    private let agentName: String
-    private var parts: [(start: Double, speaker: String?, text: String)] = []
-    private var started = Date()
     private var transcription: AIAssistantCallTranscription!
-    private var minutes = 1
-    private static var finishing: [ObjectIdentifier: AIAssistantCallListener] = [:]
+    private let detachedFlag = Atomic<Bool>(value: false)
+    private var detached: Bool { detachedFlag.with { $0 } }
+    private let accountsDisposable = MetaDisposable()
+    private var removalObserver: NSObjectProtocol?
+    private var seconds: Double = 0
 
-    private init?(context: any AccountContextProtocol, title: String, isGroup: Bool, agent: Int, agentName: String) {
-        guard let directory = try? AIAssistantCallAudio.makeDirectory() else {
-            return nil
-        }
+    private init(context: any AccountContextProtocol, title: String, isGroup: Bool, journal: AssistantCallJournal, directory: URL) {
         self.context = context
+        self.account = context.account.id
+        self.accountPeer = context.peerId.toInt64()
         self.title = title
         self.isGroup = isGroup
-        self.agent = agent
-        self.agentName = agentName
+        self.notes = Atomic(value: AssistantCallNotes(journal))
         self.directory = directory
+        self.journalURL = AIAssistantCallListener.journalDirectory(context).appendingPathComponent(AssistantCallJournal.fileName(UUID()))
         self.recorder = AIAssistantCallRecorder(directory: directory, chunkSeconds: 60)
-        self.candidateLanguages = LocalAgentLanguages.candidates()
-        self.journalURL = AIAssistantCallListener.journalDirectory(context).appendingPathComponent("call-in-progress-\(UUID().uuidString.lowercased()).json")
-        self.accountId = context.account.id
-        self.accountPeer = context.peerId.toInt64()
-        AIAssistantCallListener.liveJournals.insert(journalURL.lastPathComponent)
-        let accountId = self.accountId
-        accountsDisposable.set((context.sharedContext.activeAccounts |> deliverOnMainQueue).start(next: { [weak self] accounts in
-            if !accounts.accounts.contains(where: { $0.0 == accountId }) {
-                self?.detach()
+        self.transcription = AIAssistantCallTranscription(queue: transcribeQueue, attempt: { [weak self] item in
+            return self?.attempt(item.chunk, speaker: item.speaker) ?? .done
+        }, finished: { [weak self] failure in
+            DispatchQueue.main.async {
+                self?.deliver(failure: failure)
             }
-        }))
+        })
+    }
+
+    private static func journalDirectory(_ context: any AccountContextProtocol) -> URL {
+        return AIAssistantChats.directory(context.account.basePath)
+    }
+
+    private func change(_ event: (inout AssistantCallNotes) -> Bool) {
+        var isChanged = false
+        let changed = notes.modify { notes in
+            var changed = notes
+            isChanged = event(&changed)
+            return changed
+        }
+        guard isChanged, !detached, let data = changed.journal.data else {
+            return
+        }
+        try? FileManager.default.createDirectory(at: journalURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? AIAssistantEncryptedStorage.write(data, to: journalURL)
+    }
+
+    public static func recoverInterrupted(context: any AccountContextProtocol) {
+        let directory = journalDirectory(context)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        for name in AssistantCallJournal.interrupted(names, live: takenJournals) {
+            let url = directory.appendingPathComponent(name)
+            guard let data = try? AIAssistantEncryptedStorage.read(from: url) else {
+                continue
+            }
+            takenJournals.insert(name)
+            guard let journal = AssistantCallJournal(data: data) else {
+                AIAssistantEncryptedStorage.removeItem(at: url)
+                continue
+            }
+            carryOut(journal.cutOff(date: date(journal)), of: journal, at: url, in: AIAssistantChats.shared(context: context))
+        }
+    }
+
+    private static func date(_ journal: AssistantCallJournal) -> String {
+        return DateFormatter.localizedString(from: journal.started, dateStyle: .medium, timeStyle: .short)
+    }
+
+    private static func carryOut(_ ending: AssistantCallEnding, of journal: AssistantCallJournal, at url: URL, in chats: AIAssistantChats?) {
+        let chat = chats.map { self.chat(for: journal, in: $0) }
+        switch ending {
+        case .wait:
+            return
+        case let .say(news):
+            chat?.receive(text(news, heading: journal.heading))
+        case let .ask(prompt, news):
+            guard chat?.runPrompt(prompt, after: text(news, heading: journal.heading)) == true else {
+                return
+            }
+        }
+        AIAssistantEncryptedStorage.removeItem(at: url)
+    }
+
+    private static func chat(for journal: AssistantCallJournal, in chats: AIAssistantChats) -> AIAssistantChatContents {
+        let agentChat = journal.agent.flatMap { chats.agentContents(id: $0, name: journal.agentName ?? L.aiAssistant.callListenerCallNotes) }
+        return agentChat ?? chats.contents(AIAssistantConversation.mainId)
+    }
+
+    private static func text(_ news: AssistantCallNews, heading: String) -> String {
+        switch news {
+        case let .nothingHeard(minutes): return L.aiAssistant.callListenerEndedWithoutSpeech(heading, minutes)
+        case let .notTranscribed(failure, minutes): return L.aiAssistant.callListenerEndedWithFailure(heading, minutes, failure)
+        case let .writing(minutes): return L.aiAssistant.callListenerWritingNotes(heading, minutes)
+        case .cutOff: return L.aiAssistant.callListenerInterruptedWithTranscript(heading)
+        case .cutOffUnheard: return L.aiAssistant.callListenerInterruptedWithoutTranscript(heading)
+        }
+    }
+
+    private func start(_ key: String, in context: any AccountContextProtocol) -> Bool {
+        let call = AIAssistantCallListener.calls[key] ?? AssistantCallState()
+        let heading = notes.with { $0.journal.heading }
+        recorder.usesExternalSpeakers = isGroup
+        recorder.micEnabled = call.micEnabled
+        recorder.externalSpeaker = call.speaker
+        recorder.onChunk = { [weak self] chunk in
+            self?.transcribe(chunk)
+        }
+        watchAccount(in: context)
+        guard !detached else {
+            return false
+        }
+        do {
+            try recorder.start()
+        } catch {
+            if AIAssistantCallListener.calls[key, default: AssistantCallState()].failsForTheFirstTime() {
+                post(L.aiAssistant.callListenerCouldNotListen(heading, String(describing: error)))
+            }
+            close()
+            return false
+        }
+        AIAssistantCallListener.takenJournals.insert(journalURL.lastPathComponent)
+        change { notes in
+            notes.begin(at: Date())
+            return true
+        }
+        post(L.aiAssistant.callListenerTakingNotes(heading))
+        return true
+    }
+
+    private func watchAccount(in context: any AccountContextProtocol) {
         let accountPeer = self.accountPeer
         removalObserver = NotificationCenter.default.addObserver(forName: LocalAgentAccountLifecycle.didRemoveAccounts, object: nil, queue: .main) { [weak self] notification in
             if LocalAgentAccountLifecycle.includes(notification, account: accountPeer) {
                 self?.detach()
             }
         }
-        self.transcription = AIAssistantCallTranscription(queue: transcribeQueue, attempt: { [weak self] item in
-            return self?.attempt(item.chunk, speaker: item.speaker) ?? .done
-        }, finished: { [weak self] failure in
-            guard let self else {
-                return
+        let account = self.account
+        accountsDisposable.set((context.sharedContext.activeAccounts |> deliverOnMainQueue).start(next: { [weak self] accounts in
+            if !accounts.accounts.contains(where: { $0.0 == account }) {
+                self?.detach()
             }
-            let transcript = AIAssistantCallListener.transcript(self.parts)
-            DispatchQueue.main.async {
-                self.deliver(transcript: transcript, minutes: self.minutes, failure: failure)
-            }
-        })
+        }))
     }
-
-    private let journalURL: URL
-
-    static func journalDirectory(_ context: any AccountContextProtocol) -> URL {
-        return AIAssistantChats.directory(context.account.basePath)
-    }
-
-    static func journals(_ context: any AccountContextProtocol) -> [URL] {
-        let directory = journalDirectory(context)
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-        return names.filter { name in
-            (name == "call-in-progress.json" || (name.hasPrefix("call-in-progress-") && name.hasSuffix(".json"))) && !liveJournals.contains(name)
-        }.sorted().map { directory.appendingPathComponent($0) }
-    }
-
-    private func saveJournal() {
-        guard !detached else {
-            return
-        }
-        let object: [String: Any] = [
-            "heading": heading,
-            "started": started.timeIntervalSince1970,
-            "agent": agent,
-            "agentName": agentName,
-            "parts": parts.map { part -> [String: Any] in
-                var json: [String: Any] = ["start": part.start, "text": part.text]
-                json["speaker"] = part.speaker
-                return json
-            },
-        ]
-        if let data = try? JSONSerialization.data(withJSONObject: object) {
-            try? FileManager.default.createDirectory(at: journalURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? AIAssistantEncryptedStorage.write(data, to: journalURL)
-        }
-    }
-
-    public static func recoverInterrupted(context: any AccountContextProtocol) {
-        for url in journals(context) {
-            recoverInterrupted(context: context, url: url)
-        }
-    }
-
-    private static func recoverInterrupted(context: any AccountContextProtocol, url: URL) {
-        guard let data = try? AIAssistantEncryptedStorage.read(from: url) else {
-            return
-        }
-        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], let agent = object["agent"] as? Int, let heading = object["heading"] as? String else {
-            return
-        }
-        let started = Date(timeIntervalSince1970: object["started"] as? Double ?? Date().timeIntervalSince1970)
-        let parts = (object["parts"] as? [[String: Any]] ?? []).compactMap { part -> (start: Double, speaker: String?, text: String)? in
-            guard let text = part["text"] as? String else {
-                return nil
-            }
-            return (part["start"] as? Double ?? 0, part["speaker"] as? String, text)
-        }
-        let minutes = max(1, Int(((parts.last?.start ?? 0) / 60).rounded(.up)))
-        guard let contents = AIAssistantChats.shared(context: context).agentContents(id: agent, name: object["agentName"] as? String ?? L.aiAssistant.callListenerCallNotes) else {
-            return
-        }
-        let transcript = transcript(parts)
-        guard !transcript.isEmpty else {
-            AIAssistantEncryptedStorage.removeItem(at: url)
-            contents.receive(L.aiAssistant.callListenerInterruptedWithoutTranscript(heading))
-            return
-        }
-        contents.receive(L.aiAssistant.callListenerInterruptedWithTranscript(heading))
-        if contents.runPrompt(prompt(heading: heading, started: started, minutes: minutes, transcript: transcript, partial: true)) {
-            AIAssistantEncryptedStorage.removeItem(at: url)
-        }
-    }
-
-    static func prompt(heading: String, started: Date, minutes: Int, transcript: String, partial: Bool) -> String {
-        let date = DateFormatter.localizedString(from: started, dateStyle: .medium, timeStyle: .short)
-        let partialNote = partial ? " Telegram quit before the call ended, so the transcript stops early; say so in the notes." : ""
-        return """
-        [Call transcript · \(heading) · \(date) · \(minutes) min]
-        \(transcript)
-        [End of transcript]
-
-        This is a Whisper transcript of the user's Telegram call, recorded on their Mac. Lines are labelled with who was speaking: in group calls from Telegram's speaking indicator, in one-to-one calls from the user's microphone versus the call audio ("You" is the user). Labels can be wrong when people talk over each other. Write the notes in the language people spoke on the call; if parts of the transcript look like a mistranscription in the wrong language, say what the call was likely about instead of translating the garble.\(partialNote) Write the call notes now, following your instructions, and show them as a widget without asking: summary, key points, decisions, action items as checkboxes, and the speaker-labelled transcript in a collapsible section (keep the start and the end if all of it doesn't fit). Keep the transcript for follow-up questions.
-        """
-    }
-
-    private var heading: String {
-        return isGroup ? title : L.aiAssistant.callListenerCallWith(title)
-    }
-
-    private func start() -> Bool {
-        recorder.usesExternalSpeakers = isGroup
-        recorder.onChunk = { [weak self] chunk in
-            self?.transcribe(chunk)
-        }
-        do {
-            try recorder.start()
-        } catch {
-            post(L.aiAssistant.callListenerCouldNotListen(heading, String(describing: error)))
-            return false
-        }
-        started = Date()
-        saveJournal()
-        post(L.aiAssistant.callListenerTakingNotes(heading))
-        return true
-    }
-
-    private func speakerName(_ label: String?) -> String? {
-        guard let label else {
-            return nil
-        }
-        if isGroup {
-            return label
-        }
-        switch label {
-        case AIAssistantSpeakerSegmenter.me:
-            return L.aiAssistant.callListenerYou
-        case AIAssistantSpeakerSegmenter.remote:
-            return title
-        default:
-            return label
-        }
-    }
-
-    static func transcript(_ parts: [(start: Double, speaker: String?, text: String)]) -> String {
-        var lines: [(start: Double, speaker: String?, text: String)] = []
-        for part in parts.sorted(by: { $0.start < $1.start }) {
-            if let last = lines.last, last.speaker == part.speaker {
-                lines[lines.count - 1].text += " " + part.text
-            } else {
-                lines.append(part)
-            }
-        }
-        return lines.map { line in
-            let seconds = Int(line.start)
-            let time = String(format: "[%02d:%02d]", seconds / 60, seconds % 60)
-            if let speaker = line.speaker {
-                return "\(time) \(speaker): \(line.text)"
-            }
-            return "\(time) \(line.text)"
-        }.joined(separator: "\n")
-    }
-
-    private var callLanguage: String?
-    private var languageVotes: [String: Int] = [:]
-    private let candidateLanguages: [String]
 
     private func attempt(_ chunk: AIAssistantCallChunk, speaker: String?) -> AIAssistantCallTranscription.Outcome {
-        guard !detached else {
+        guard !detached, let audio = try? Data(contentsOf: chunk.url) else {
             return .done
         }
-        guard let audio = try? Data(contentsOf: chunk.url) else {
-            return .done
-        }
-        let languages = callLanguage.map { [$0] } ?? candidateLanguages
+        let languages = notes.with { $0.language }.map { [$0] } ?? candidateLanguages
         switch LocalAgentClient().transcribe(audio: audio, languages: languages, gate: .shared) {
         case let .success((text, language)):
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if callLanguage == nil, trimmed.count >= 20, let language {
-                languageVotes[language, default: 0] += 1
-                if languageVotes[language] == 3 {
-                    callLanguage = language
-                }
-            }
-            guard !detached else {
-                return .done
-            }
-            if !trimmed.isEmpty, !AIAssistantDominantSpeaker.isHallucination(trimmed) {
-                parts.append((chunk.start, speaker, trimmed))
-                saveJournal()
-            }
+            change { $0.hear(text, in: language, from: speaker, at: chunk.start, isInvented: AIAssistantDominantSpeaker.isHallucination) }
             try? FileManager.default.removeItem(at: chunk.url)
             return .done
         case let .failure(error):
-            if error.isPasscodeLocked {
+            if error.isAccessRevoked {
                 return .deferred
             }
             return .failed(AIAssistantChatContents.describe(error))
@@ -326,22 +249,17 @@ public final class AIAssistantCallListener {
     }
 
     private func transcribe(_ chunk: AIAssistantCallChunk) {
-        transcription.add(chunk, speaker: speakerName(chunk.speaker))
+        let speaker = chunk.speaker.map { assistantCallSpeakerName($0, isGroup: isGroup, title: title, you: L.aiAssistant.callListenerYou) }
+        transcription.add(chunk, speaker: speaker)
     }
 
     private func detach() {
         guard !detachedFlag.swap(true) else {
             return
         }
-        accountsDisposable.dispose()
-        if let removalObserver {
-            NotificationCenter.default.removeObserver(removalObserver)
-        }
-        AIAssistantCallListener.liveJournals.remove(journalURL.lastPathComponent)
         recorder.stop()
         transcription.cancel()
-        AIAssistantCallAudio.release(directory)
-        AIAssistantCallListener.finishing.removeValue(forKey: ObjectIdentifier(self))
+        close()
     }
 
     private func finish() {
@@ -349,58 +267,50 @@ public final class AIAssistantCallListener {
             return
         }
         recorder.stop()
-        minutes = max(1, Int((Date().timeIntervalSince(started) / 60).rounded()))
+        seconds = Date().timeIntervalSince(notes.with { $0.journal.started })
         AIAssistantCallListener.finishing[ObjectIdentifier(self)] = self
         transcription.finish()
     }
 
-    private func deliver(transcript: String, minutes: Int, failure: String?) {
+    private func deliver(failure: String?) {
         guard !detached else {
             return
         }
-        guard !LocalAgentPasscodeGate.shared.isLocked, !AIAssistantEncryptedStorage.isLocked else {
+        let notes = self.notes.with { $0 }
+        let isLocked = LocalAgentPasscodeGate.shared.isLocked || AIAssistantEncryptedStorage.isLocked
+        let ending = notes.end(after: seconds, failure: failure, date: AIAssistantCallListener.date(notes.journal), isLocked: isLocked)
+        guard ending != .wait else {
             transcription.retryDelivery()
             return
         }
-        let heading = self.heading
-        defer {
-            AIAssistantCallAudio.release(directory)
-            AIAssistantCallListener.finishing.removeValue(forKey: ObjectIdentifier(self))
-            AIAssistantCallListener.liveJournals.remove(journalURL.lastPathComponent)
-            accountsDisposable.dispose()
-            if let removalObserver {
-                NotificationCenter.default.removeObserver(removalObserver)
-            }
-        }
-        guard !transcript.isEmpty else {
-            if let failure {
-                post(L.aiAssistant.callListenerEndedWithFailure(heading, minutes, failure))
-            } else {
-                post(L.aiAssistant.callListenerEndedWithoutSpeech(heading, minutes))
-            }
-            AIAssistantEncryptedStorage.removeItem(at: journalURL)
-            return
-        }
-        let prompt = AIAssistantCallListener.prompt(heading: heading, started: started, minutes: minutes, transcript: transcript, partial: false)
-        guard let contents else {
-            AIAssistantEncryptedStorage.removeItem(at: journalURL)
-            return
-        }
-        contents.receive(L.aiAssistant.callListenerWritingNotes(heading, minutes))
-        if contents.runPrompt(prompt) {
-            AIAssistantEncryptedStorage.removeItem(at: journalURL)
-        }
+        AIAssistantCallListener.carryOut(ending, of: notes.journal, at: journalURL, in: chats)
+        close()
     }
 
-    private var contents: AIAssistantChatContents? {
-        guard !detached else {
-            return nil
+    private func close() {
+        accountsDisposable.dispose()
+        if let removalObserver {
+            NotificationCenter.default.removeObserver(removalObserver)
         }
-        let chats = AIAssistantChats.existing(accountId) ?? context.map { AIAssistantChats.shared(context: $0) }
-        return chats?.agentContents(id: agent, name: agentName)
+        AIAssistantCallAudio.release(directory)
+        AIAssistantCallListener.finishing.removeValue(forKey: ObjectIdentifier(self))
+    }
+
+    private var chats: AIAssistantChats? {
+        return AIAssistantChats.existing(account) ?? context.map { AIAssistantChats.shared(context: $0) }
     }
 
     private func post(_ text: String) {
-        contents?.receive(text)
+        let journal = notes.with { $0.journal }
+        chats.map { AIAssistantCallListener.chat(for: journal, in: $0) }?.receive(text)
+    }
+}
+
+func assistantCallSpeakerName(_ label: String, isGroup: Bool, title: String, you: @autoclosure () -> String) -> String {
+    guard !isGroup else { return label }
+    switch label {
+    case AIAssistantSpeakerSegmenter.me: return you()
+    case AIAssistantSpeakerSegmenter.remote: return title
+    default: return label
     }
 }

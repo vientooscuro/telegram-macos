@@ -1,0 +1,19 @@
+test "An invalid link stays open" {
+    handle("primary")
+    expectCall("ui.shake", args: ["address"])
+    expectCall("ui.done", count: 0)
+}
+
+test "The saved link carries its caption and preview choices" {
+    scenario("preview")
+    handle("toggle", args: ["media"])
+    handle("toggle", args: ["position"])
+    handle("primary")
+    expectCall("ui.done", args: [["address": "telegram.org", "title": "Telegram", "visible": true, "below": true, "large": false]])
+}
+
+test "A new caption draws the preview again" {
+    scenario("preview")
+    set(label: "Another caption")
+    expectCall("ui.publish")
+}

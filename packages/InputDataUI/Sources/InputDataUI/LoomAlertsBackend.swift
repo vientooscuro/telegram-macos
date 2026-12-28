@@ -1,0 +1,427 @@
+import ColorPalette
+import Colors
+import Foundation
+import FoundationUtils
+import LoomCore
+import LoomSignalBridge
+import LoomTelegram
+import LoomUI
+import Postbox
+import PlatformServices
+import SwiftSignalKit
+import TelegramCore
+import TelegramTheme
+import TelegramUtils
+
+enum LoomAlertsBackend {
+    private static func toastLibraries(_ callback: ((String) -> Void)? = nil) -> LoomLibraries {
+        let libraries = LoomLibraries([LoomTelegramLibraries.library("toast")])
+        libraries.implementAction("toast.invoke") { args, _ in callback?(args.first?.text ?? "") }
+        return libraries
+    }
+
+    private final class OpenAsk {
+        static var open: [OpenAsk] = []
+        let host: LoomAskHost, images: LoomImageSource?, appName: String
+        var update: ((ModalAlertData) -> Void)?
+        weak var controller: LoomScreenModal?
+        init(host: LoomAskHost, images: LoomImageSource?, appName: String) { self.host = host; self.images = images; self.appName = appName; Self.open.append(self) }
+        func close() { update = nil; Self.open.removeAll { $0 === self || $0.host.owner == nil } }
+    }
+
+    static func presentAsk(window: PlatformWindow, spec: Value, appName: String, images: LoomImageSource?, header: ModalAlertData.Header?, host: LoomAskHost?, closed: (() -> Void)?, reply: @escaping (Value) -> Void) {
+        guard let window = window as? HandlerWindow else { return }
+        var typed: String?
+        var request = LoomAsk.data(spec, appName: appName, images: images, host: host, typed: { typed = $0 })
+        if let header { request.header = header }
+        let initialText = request.footerField?.text
+        let text: () -> String? = { initialText.map { typed ?? $0 } }
+        let sf = recordFields(spec)
+        let hasThird = nonEmpty(sf["third"]) != nil
+        let open = host.map { OpenAsk(host: $0, images: images, appName: appName) }
+        var replied = false
+        let once: (Value) -> Void = { v in open?.close(); guard !replied else { return }; replied = true; reply(v) }
+        let palette = nonEmpty(sf["palette"]).flatMap { LoomAsk.palettes[$0]?() } ?? theme
+        let controller = presentModalAlert(for: window, data: request, completion: { result in
+            let picked = result.selected[0] == true
+            once(LoomAsk.answer(button: hasThird && picked ? "third" : "ok", checked: !hasThird && picked, text: text()))
+        }, cancel: { once(LoomAsk.answer(button: "cancel", checked: false, text: text())) }, onDeinit: {
+            once(LoomAsk.answer(button: "cancel", checked: false, dismissed: true, text: text())); closed?()
+        }, presentation: palette, takeNewData: open.map { o in { o.update = $0 } })
+        if controller == nil { open?.close() }
+        open?.controller = controller
+    }
+
+    static func closeAsk(owner: AnyObject) {
+        OpenAsk.open.last(where: { $0.host.owner === owner })?.controller?.closeDirectly()
+    }
+
+    static func updateAsk(owner: AnyObject, spec: Value) {
+        guard let open = OpenAsk.open.last(where: { $0.host.owner === owner }), let update = open.update else { return }
+        update(LoomAsk.data(spec, appName: open.appName, images: open.images, host: open.host))
+    }
+
+    static func anchorAsk(id: String, owner: AnyObject) -> (view: LoomView, rect: CGRect)? {
+        guard !id.isEmpty, let modal = OpenAsk.open.last(where: { $0.host.owner === owner })?.controller, let root = modal.screen.loomView else { return nil }
+        func find(_ view: LoomView) -> (view: LoomView, rect: CGRect)? {
+            if let el = view.element(id: id) { return (view, view.rect(of: el)) }
+            var found: (view: LoomView, rect: CGRect)?
+            view.runtime.root.forEachDescendant { el in guard found == nil, let nested = view.nativeView(for: el) as? LoomView else { return }; found = find(nested) }
+            return found
+        }
+        return find(root)
+    }
+
+    private final class NoticeModal: LoomScreenModal {
+        private let clickable: Bool
+        init(_ screen: LoomScreenController, size: CGSize, clickable: Bool) { self.clickable = clickable; super.init(screen, size: size) }
+        override var background: PlatformColor { .clear }
+        override var containerBackground: PlatformColor { .clear }
+        override var contentBelowBackground: Bool { true }
+        override var redirectMouseAfterClosing: Bool { true }
+        override var shouldCloseAllTheSameModals: Bool { true }
+        override var responderPriority: HandlerPriority { .modal }
+        override var canBecomeResponder: Bool { false }
+        override func firstResponder() -> LoomFocusTarget? { nil }
+        override func becomeFirstResponder() -> Bool? { nil }
+        override func returnKeyAction() -> KeyHandlerResult { .rejected }
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin, .maxYMargin]
+            for host in [view, screen.view, screen.loomView].compactMap({ $0 }) { host.layer?.masksToBounds = false }
+            if !clickable { screen.loomView?.hostHitTest = { _, _ in nil }; (view as? LoomHostView)?.isEventLess = true }
+        }
+    }
+
+    private static func presentNotice(_ controller: LoomScreenController, size: CGSize, for window: HandlerWindow, closable: Bool, fades: Bool = false) -> (() -> Void)? {
+        controller.loadViewIfNeeded(CGRect(origin: .zero, size: size))
+        controller.view.autoresizingMask = []; controller.view.layer?.masksToBounds = false; controller.loomView?.layer?.masksToBounds = false
+        var held: LoomScreenController? = controller
+        return Hosts.current.notice(controller, size: size, key: nil, closable: closable, fades: fades, in: window) { let c = held; held = nil; c?.didRemovedFromStack() }
+    }
+
+    static func presentToast(_ request: ToastRequest, for window: PlatformWindow) -> (() -> Void)? {
+        guard let window = window as? HandlerWindow else { return nil }
+        let target = LoomModalView.windowRedirect?(window.native()) as? HandlerWindow ?? window
+        let sizeInWindow = LoomSkinHost.token("toastMeasureInWindow", screen: "alerts.toast") == 1
+        let maxSize = sizeInWindow ? target.frame.size : (LoomModalView.parentViewRedirect?(target.native())?.frame.size ?? target.frame.size)
+        var state: [String: Value] = [
+            "timing": LoomSkinHost.toast(screen: "alerts.toast").record, "kind": .string("text"), "text": .string(request.text),
+            "title": .string(request.title ?? ""), "button": .string(request.button ?? ""), "seconds": .double(request.seconds ?? 0),
+            "forceDark": .bool(request.forceDark), "hasCallback": .bool(request.callback != nil), "maxWidth": .double(Double(maxSize.width))
+        ]
+        if request.forceDark {
+            state["chrome"] = .record(LoomRecord(["isDark": .bool(darkPalette.isDark), "forceDark": .bool(true), "tint": .string(darkPalette.background.loomSRGBHex), "rim": .string(darkPalette.text.withAlphaComponent(0.12).loomSRGBHex), "shadowColor": .string(darkPalette.text.loomSRGBHex), "hairline": .double(Double(System.pixel))]))
+        }
+        let pres = (request.theme as? TelegramPresentationTheme) ?? theme
+        weak var modal: NoticeModal?
+        guard let env = InputDataUIHooks.loomEnvironment(pres),
+              let controller = LoomScreens.controller("alerts.toast", environment: env, state: state, native: ["libraries": toastLibraries(request.callback)], onResult: { _ in modal?.close() }, onClose: request.closed) as? LoomScreenController else {
+            request.closed?(); return nil
+        }
+        controller.loadViewIfNeeded(CGRect(origin: .zero, size: maxSize))
+        guard let view = controller.loomView else { request.closed?(); return nil }
+        controller.viewDidResized(maxSize); view.updateNow()
+        let bounds = view.element(id: "toast").map { view.rect(of: $0) } ?? .zero
+        let measured = bounds.isEmpty ? view.layoutEngine.size(view.runtime.root, maxSize) : bounds.size
+        let size = CGSize(width: ceil(measured.width), height: ceil(measured.height))
+        controller.view.setFrameSize(size)
+        let notice = NoticeModal(controller, size: size, clickable: request.button != nil || request.callback != nil); modal = notice
+        LoomScreens.present(notice, for: window, style: (LoomSkinHost.toast(screen: "alerts.toast").fadeIn > 0 ? LoomModalStyle.fade : .alert).overlaid)
+        return { [weak notice] in notice?.close() }
+    }
+
+    static func presentSuccessToast(for window: PlatformWindow, icon: LoomPixelImage, seconds: Double) -> (() -> Void)? {
+        guard let window = window as? HandlerWindow else { return nil }
+        let timing = LoomSkinHost.toast(screen: "alerts.toast")
+        let state: [String: Value] = ["timing": timing.record, "kind": .string("success"), "seconds": .double(seconds), "icon": .record(LoomRecord(["name": .string("toast:icon"), "width": .double(Double(icon.backingSize.width)), "height": .double(Double(icon.backingSize.height))]))]
+        var close: (() -> Void)?
+        guard let env = InputDataUIHooks.loomEnvironment(theme),
+              let controller = LoomScreens.controller("alerts.toast", environment: env, state: state, native: ["libraries": toastLibraries(), "images": FixedImages(["toast:icon": icon])], onResult: { _ in close?() }) as? LoomScreenController,
+              let notice = presentNotice(controller, size: CGSize(width: 80, height: 80), for: window, closable: true, fades: timing.fadeIn > 0) else { return nil }
+        close = notice
+        return notice
+    }
+
+    private final class FixedImages: LoomImageSource {
+        let images: [String: LoomPixelImage]
+        init(_ images: [String: LoomPixelImage]) { self.images = images }
+        func handles(_ name: String) -> Bool { images[name] != nil }
+        func loadImage(_ name: String, size _: CGSize, scale _: CGFloat, update: @escaping (LoomPixelImage?, Bool) -> Void) -> LoomImageRequest? { update(images[name], false); return nil }
+    }
+
+    static func makeTableFooterRegion(rows: [ModalAlertData.TableRow], titleColor: ModalAlertData.TableColor?, onEvent: ((String, [Value]) -> Void)?) -> ModalAlertData.LoomRegion {
+        var icons: [String: LoomPixelImage] = [:]
+        let records = rows.map { row -> Value in
+            var iconName = ""
+            if let icon = row.icon { iconName = "tableFooterIcon:\(icon.key)"; icons[iconName] = icon.image }
+            return .record(["title": .string(row.title), "titleLines": .int(row.titleLineLimit ?? 0), "value": .string(row.value), "color": row.valueColor.map { .string($0.loomValue) } ?? .null, "link": row.link.map(Value.string) ?? .null, "valueLines": .int(row.valueLineLimit ?? 0), "badge": row.badge.map { .string($0.text) } ?? .null, "badgeColor": row.badge?.color.map { .string(ModalAlertData.TableColor.fixed($0).loomValue) } ?? .null, "icon": .string(iconName), "iconLabel": .string(row.icon?.accessibilityLabel ?? "")])
+        }
+        let source = LoomScreenSource.bundled(id: "alerts.table_footer", bundle: .module)
+        let runtime = (try? source.bundledDocument()).map { LoomRuntime(document: $0, libraries: .standard, trust: .app) }
+        runtime?.handle("prepare", [.list(records), titleColor.map { .string($0.loomValue) } ?? .null])
+        return ModalAlertData.LoomRegion(source: source, state: ["table": runtime?.value(of: "table") ?? .null], height: { proposed in
+            runtime?.handle("measure", [.double(Double(proposed))]); return CGFloat(runtime?.value(of: "measuredHeight")?.asDouble ?? 0)
+        }, images: icons.isEmpty ? nil : FixedImages(icons), onEvent: onEvent)
+    }
+
+    static func presentProgress(_ window: HandlerWindow, cancellable: Bool, cancel: @escaping () -> Void) -> (() -> Void)? {
+        var disposed = false, closed = false
+        func cancelOnce() { guard cancellable, !disposed else { return }; disposed = true; cancel() }
+        var closeModal: () -> Void = {}
+        let data: Value = .record(["mode": .string("pending"), "cancellable": .bool(cancellable), "hairline": .double(Double(System.pixel))])
+        guard let env = InputDataUIHooks.loomEnvironment(theme),
+              let controller = LoomScreens.controller("alerts.progress_modal", environment: env, state: ["data": data], onResult: { r in if r == .string("cancel") { cancelOnce() }; closed = true; closeModal() }) as? LoomScreenController else { return nil }
+        controller.onClose = { if !closed { closed = true; cancelOnce() } }
+        guard let notice = presentNotice(controller, size: CGSize(width: 44, height: 44), for: window, closable: false) else { return nil }
+        closeModal = notice
+        return { [weak controller] in closed = true; if let controller, controller.handle("dismiss") { return }; notice() }
+    }
+}
+
+public enum LoomToastCall {
+    public static func request(_ args: [Value], _ call: LoomCall) -> ToastRequest {
+        let opts = recordFields(args.count > 2 ? args[2] : nil)
+        let event = nonEmpty(opts["event"]), tap = nonEmpty(opts["tap"]), link = nonEmpty(opts["link"]), button = nonEmpty(opts["button"])
+        let arguments = opts["value"].map { [$0] } ?? []
+        let answer: ((Value) -> Void)? = {
+            guard opts["answer"]?.isTruthy == true, let owner = (call.origin as? LoomView).flatMap(LoomScreenController.owner(of:)) else { return nil }
+            weak var screen = owner; var answered = false
+            return { v in guard !answered else { return }; answered = true; guard let screen, screen.view.window != nil else { return }; screen.finish(v) }
+        }()
+        let callback: ((String) -> Void)? = event == nil && tap == nil && link == nil && (answer == nil || button == nil) ? nil : { value in
+            if value == "action", let event { call.send(event, arguments) }
+            else if !value.isEmpty, value != "action", let link { call.send(link, [.string(value)]) }
+            else if value != "action", let tap { call.send(tap, arguments) }
+            answer?(.string(value))
+        }
+        return ToastRequest(text: args.first?.text ?? "", title: nonEmpty(args.count > 1 ? args[1] : nil), button: button, seconds: opts["seconds"]?.asDouble, forceDark: opts["dark"]?.isTruthy == true, callback: callback, closed: answer.map { a in { a(.null) } })
+    }
+}
+
+public enum LoomTooltipCall {
+    public static func show(at anchor: InteractionContentAnchor.Region, text: String, options: Value = .null, call: LoomCall? = nil) {
+        let values = recordFields(options)
+        let linkEvent = nonEmpty(values["link"]), width = CGFloat(min(max(values["width"]?.asDouble ?? 350, 40), 600)), seconds = min(max(values["seconds"]?.asDouble ?? 3.0, 0.5), 30)
+        let alignment: LoomTextAlignment = values["alignment"]?.asString == "left" ? .leading : (values["alignment"]?.asString == "right" ? .trailing : .center)
+        let event = nonEmpty(values["event"])
+        let button: (String, () -> Void)? = nonEmpty(values["button"]).map { t in (t, { if let event { call?.send(event, []) } }) }
+        let r: CGRect? = {
+            let d = recordFields(values["rect"])
+            guard let x = d["x"]?.asDouble, let y = d["y"]?.asDouble, let w = d["width"]?.asDouble, let h = d["height"]?.asDouble, [x, y, w, h].allSatisfy({ $0.isFinite && abs($0) <= 10_000 }), w >= 0, h >= 0 else { return nil }
+            return CGRect(x: x, y: y, width: w, height: h)
+        }()
+        let target = r.map { InteractionContentAnchor.Region(view: anchor.view, rect: $0) } ?? anchor
+        if let hovering = values["hovering"], !LoomTooltip.follows(hovering: hovering.isTruthy, at: target) { return }
+        LoomTooltip.show(at: target, text: text, markdown: linkEvent != nil, openLink: { link in
+            guard let linkEvent, let url = link as? String, !url.isEmpty, url.utf8.count <= 2048 else { return }
+            call?.send(linkEvent, [.string(url)])
+        }, button: button, maxWidth: width, timeout: seconds, alignment: alignment)
+    }
+}
+
+enum ModalAlertHostBackend {
+    enum Slot: String { case header, footer }
+
+    final class OwnershipTransferImages: LoomImageSource {
+        private var account: ObjectIdentifier?, avatars: (any LoomPeerAvatarSource)?
+        func record(_ header: ModalAlertData.Header.Content?) -> Value {
+            guard case let .ownershipTransfer(peers)? = header else { account = nil; avatars = nil; return .null }
+            let id = ObjectIdentifier(peers.context.account)
+            if id != account { account = id; avatars = LoomPeerAvatars.make(account: peers.context.account, placeholderFont: { _ in .avatar(15) }) }
+            avatars?.replacePeers([peers.from, peers.to])
+            return .record(["from": peerRecord(peers.from), "to": peerRecord(peers.to)])
+        }
+        private func peerRecord(_ peer: Peer) -> Value {
+            var fields = LoomPeerRecord.name(peer) ?? LoomRecord(); fields["image"] = .string(LoomPeerAvatars.name(peer.id))
+            if let f = peer as? TelegramFilterCategory { fields["title"] = f.displayTitle.map(Value.string) }
+            else if let r = peer as? TelegramStoryRepostPeerObject { fields["title"] = r.displayTitle.map(Value.string); fields["repost"] = .bool(true) }
+            return .record(fields)
+        }
+        func handles(_ name: String) -> Bool { avatars?.handles(name) ?? false }
+        func loadImage(_ name: String, size: CGSize, scale: CGFloat, update: @escaping (LoomPixelImage?, Bool) -> Void) -> LoomImageRequest? { avatars?.loadImage(name, size: size, scale: scale, update: update) }
+    }
+
+    final class RegionHost {
+        let screen: LoomEmbeddedScreen, control: LoomDocumentModalView.HostedControl
+        private var appliedState: [String: Value], hadMedia: Bool, hadMediaMeasure: Bool, hadLayers: Bool
+        init?(session: Session, region: ModalAlertData.LoomRegion, size: CGSize) {
+            guard size.width > 0, let env = InputDataUIHooks.loomEnvironment(session.currentPresentation),
+                  let screen = LoomEmbeddedScreen(region.source, environment: env, account: region.account, frame: CGRect(origin: .zero, size: size), state: region.state, libraries: region.libraries, images: region.images, media: region.media, mediaMeasure: region.mediaMeasure, layers: region.layers, automaticallyUpdatesAppearance: session.fixedPresentation == nil, rendersInitially: false, hostTextRegistry: region.hostText) else { return nil }
+            if let fixed = session.fixedPresentation { screen.presentationOverride = fixed }
+            screen.view.backgroundToken = "clear"; screen.view.acceptsFocus = false; screen.onEvent = region.onEvent
+            #if os(macOS) && !LOOM_PORTABLE
+            screen.view.shapesOffMain = false
+            #endif
+            self.screen = screen; self.control = LoomDocumentModalView.HostedControl(view: screen.view)
+            appliedState = region.state; hadMedia = region.media != nil; hadMediaMeasure = region.mediaMeasure != nil; hadLayers = region.layers != nil
+        }
+        func fittingHeight(width: CGFloat) -> CGFloat {
+            let v = screen.view; if let slot = screen.document.meta["widthState"]?.asString { v.runtime.set(slot, .int(Int(width))) }
+            _ = v.runtime.flush(); return v.layoutEngine.size(v.runtime.root, CGSize(width: width, height: .infinity)).height
+        }
+        func apply(_ region: ModalAlertData.LoomRegion) {
+            var dirty = false; let ctx = region.account as? LoomUIContextProviding, imgs = region.images ?? ctx?.loomImages
+            if screen.view.images !== imgs { screen.view.images = imgs; dirty = true }
+            if let m = region.media { let am = ctx?.loomMedia; screen.view.media = { m($0, $1) ?? am?($0, $1) }; hadMedia = true; dirty = true }
+            else if hadMedia { screen.view.media = ctx?.loomMedia; hadMedia = false; dirty = true }
+            if region.mediaMeasure != nil || hadMediaMeasure { screen.view.mediaMeasure = region.mediaMeasure; hadMediaMeasure = region.mediaMeasure != nil; dirty = true }
+            if region.layers != nil || hadLayers { screen.view.hostedLayers = region.layers; hadLayers = region.layers != nil; dirty = true }
+            for k in appliedState.keys where region.state[k] == nil { screen.view.runtime.set(k, .null); dirty = true }
+            for (k, v) in region.state where appliedState[k] != v { screen.view.runtime.set(k, v); dirty = true }
+            appliedState = region.state; screen.onEvent = region.onEvent; if dirty { screen.view.updateNow() }
+        }
+    }
+
+    final class Regions {
+        private var mounted: [Slot: RegionHost] = [:], pending: [Slot: RegionHost] = [:]
+        func measure(_ session: Session, slot: Slot, width: CGFloat) -> CGSize? {
+            guard width > 0, width < CGFloat(Int.max), let region = session.region(for: slot) else { return nil }
+            if let h = region.height { return CGSize(width: width, height: h(width)) }
+            let host = mounted[slot] ?? pending[slot] ?? { guard let c = RegionHost(session: session, region: region, size: CGSize(width: width, height: 0)) else { return nil }; pending[slot] = c; return c }()
+            return host.map { CGSize(width: width, height: $0.fittingHeight(width: width)) }
+        }
+        func mount(_ session: Session, slot: Slot, size: CGSize) -> LoomNativeControl? {
+            guard let region = session.region(for: slot), let host = pending.removeValue(forKey: slot) ?? RegionHost(session: session, region: region, size: size) else { return nil }
+            mounted[slot] = host; host.screen.view.updateNow(); return host.control
+        }
+        func update(_ slot: Slot, region: ModalAlertData.LoomRegion?) {
+            if let region { (mounted[slot] ?? pending[slot])?.apply(region) } else { mounted[slot] = nil; pending[slot] = nil }
+        }
+    }
+
+    final class Session: LoomScreenLibrary {
+        let request: ModalAlertRequest
+        var data: ModalAlertData, revision = 1, headerRevision = 0, footerRevision = 0, fieldRevision = 0
+        let fixedPresentation: TelegramPresentationTheme?, ownershipTransfer = OwnershipTransferImages()
+        weak var controller: LoomScreenController?
+        var regions = Regions()
+        private let appearanceDisposable = MetaDisposable()
+        private var isClosed = false
+        var currentPresentation: TelegramPresentationTheme { fixedPresentation ?? theme }
+        var showsField: Bool { data.footer != nil && data.footer1Field != nil }
+        var shownField: ModalAlertData.Field? { data.footerField ?? (showsField ? data.footer1Field : nil) }
+
+        init(_ request: ModalAlertRequest) {
+            self.request = request; data = request.data
+            fixedPresentation = request.presentation !== theme ? request.presentation : nil
+        }
+        deinit { close() }
+        func bind(_ screen: inout LoomScreenConfiguration) {
+            let libraries = LoomTelegramLibraries.requests { [weak self] name, args, call in
+                if name == "openLink", let t = args.first?.asString, let link = self?.resolveLink(t) { LinkHooks.openLink(link) }
+                call.reply(.null)
+            }
+            libraries.linkValue = { [weak self] in self?.resolveLink($0) }
+            request.takeNewData? { [weak self] u in if Thread.isMainThread { self?.apply(u) } else { DispatchQueue.main.async { self?.apply(u) } } }
+            (screen.account, screen.title, screen.libraries, screen.images) = (shownField?.context, data.title ?? "", libraries, ownershipTransfer)
+            screen.media = { [weak self] el, _ in
+                guard let self, let slot = parseSlot(el.style.image) else { return nil }
+                return regions.mount(self, slot: slot, size: el.frame.size)
+            }
+            screen.mediaMeasure = { [weak self] el, width in
+                guard let self, let slot = parseSlot(el.style.image) else { return nil }
+                return regions.measure(self, slot: slot, width: width)
+            }
+            screen.presentation = fixedPresentation
+            screen.state["data"] = makeRecord()
+            if data.fullHeader { screen.meta["horizontalInset"] = 0 }
+        }
+        func attach(_ controller: LoomScreenController) {
+            self.controller = controller
+            guard fixedPresentation == nil else { return }
+            var applied = appAppearance
+            appearanceDisposable.set((appearanceSignal |> deliverOnMainQueue).start(next: { [weak self] a in guard a != applied else { return }; applied = a; self?.refreshTheme() }))
+        }
+        func close() {
+            guard !isClosed else { return }; isClosed = true; appearanceDisposable.dispose(); regions = Regions()
+            request.onDeinit?()
+        }
+        func finish(_ result: Value) {
+            guard case let .record(fields) = result, let action = fields["action"]?.asString else { return }
+            switch action {
+            case "confirm":
+                if let shownField, let text = fields["fieldText"]?.asString { shownField.update(text, fields["fieldEntities"] ?? .list([])) }
+                var selected: [Int: Bool] = [:]
+                if let list = fields["selected"]?.asList { for (i, item) in list.enumerated() { selected[i] = item.isTruthy } }
+                request.completion(ModalAlertResult(selected: selected))
+            case "third": request.completion(ModalAlertResult(selected: [0: true]))
+            case "cancel": request.cancel()
+            default: break
+            }
+        }
+        func region(for slot: Slot) -> ModalAlertData.LoomRegion? {
+            switch slot {
+            case .header: if case let .loom(r)? = data.header?.content { return r }; return nil
+            case .footer: if case let .loom(r)? = data.footer?.content { return r }; return nil
+            }
+        }
+        func apply(_ updated: ModalAlertData) {
+            guard !isClosed else { return }
+            var prev: [Slot: String] = [:]
+            for slot in [Slot.header, .footer] where region(for: slot) != nil { prev[slot] = rowKey(for: slot) }
+            if updated.header != data.header { headerRevision += 1 }
+            if updated.footer != data.footer { footerRevision += 1 }
+            if updated.footerField != data.footerField || updated.footer1Field != data.footer1Field { fieldRevision += 1 }
+            data = updated; revision += 1
+            var keys: Set<String> = []
+            for slot in [Slot.header, .footer] {
+                let k = rowKey(for: slot), cur = prev[slot] == k ? region(for: slot) : nil
+                regions.update(slot, region: cur); if cur != nil { keys.insert(k) }
+            }
+            controller?.set("data", makeRecord())
+            if !keys.isEmpty { controller?.loomView?.invalidateMedia { keys.contains($0) } }
+        }
+        func refreshTheme() { guard !isClosed else { return }; controller?.set("data", makeRecord()) }
+        func rowKey(for slot: Slot) -> String {
+            switch slot {
+            case .header: if case .loom? = data.header?.content { return "modalAlert:header:\(headerRevision)" }; return ""
+            case .footer: return data.footer == nil ? "" : "modalAlert:footer:\(footerRevision)"
+            }
+        }
+        func parseSlot(_ name: String) -> Slot? {
+            guard name.hasPrefix("modalAlert:") else { return nil }
+            let parts = name.split(separator: ":")
+            guard parts.count == 3, let slot = Slot(rawValue: String(parts[1])), name == rowKey(for: slot) else { return nil }
+            return slot
+        }
+        func resolveLink(_ target: String) -> Any? {
+            if target.hasPrefix("md:") { return LinkHooks.makeLink(String(target.dropFirst(3)), true) }
+            if target.hasPrefix("ext:") { return LinkHooks.makeLink(String(target.dropFirst(4)), false) }
+            if target.hasPrefix("rich:") { return Self.richLink(data.richInfo, String(target.dropFirst(5))) }
+            return nil
+        }
+        private static func richLink(_ rich: ModalAlertData.RichText?, _ key: String) -> Any? { rich.flatMap { $0.link?(key) ?? ($0.markdown ? LinkHooks.makeLink(key, true) : nil) } }
+        func makeRecord() -> Value {
+            let colors = currentPresentation.colors
+            let desc: Value = data.description.map { .record(["text": .string($0.string), "onlyWhenEnabled": .bool($0.onlyWhenEnabled)]) } ?? .null
+            let opts: [Value] = data.options.map { .record(["text": .string($0.string), "selected": .bool($0.isSelected), "mandatory": .bool($0.mandatory), "uncheckEverything": .bool($0.uncheckEverything)]) }
+            var rec: [String: Value] = [
+                "ready": .bool(true), "revision": .int(revision), "monochrome": .bool(colors.parent.isMonochrome), "dark": .bool(colors.isDark),
+                "backgroundColor": data.backgroundColor.map { .string($0.loomSRGBHex(uppercase: false)) } ?? .null,
+                "destructive": .bool(data.isDestructive), "needsPress": .bool(data.needsPress), "alignment": .int(Int(data.alignment.rawValue)), "usesFullHeaderInset": .bool(data.fullHeader),
+                "richInfo": data.richInfo?.record ?? .null, "info": .string(data.info),
+                "options": .list(opts), "description": desc, "disclaimer": data.disclaimer.map(Value.string) ?? .null,
+                "headerKey": .string(rowKey(for: .header)), "headerId": .string(data.header?.id.base as? String ?? ""), "ownershipTransfer": ownershipTransfer.record(data.header?.content),
+                "footerKey": .string(rowKey(for: .footer)),
+                "footerBottomInset": .double(Double(data.footerBottomInset)), "ok": .string(data.ok), "title": data.title.map(Value.string) ?? .null, "appTitle": .bool(data.title == appName),
+                "hasClose": .bool(data.hasClose), "fixedWidth": data.width.map { .double(Double($0)) } ?? .null, "fieldRevision": .int(fieldRevision),
+                "stacksButtons": .bool(data.stacksButtons), "exactWidePrimaryActionWidth": .bool(data.usesExactWidePrimaryActionWidth)
+            ]
+            if data.richInfo != nil {
+                rec["monospacedCode"] = .string(colors.monospacedCode.loomSRGBHex(uppercase: false))
+                rec["monospacedPre"] = .string(colors.monospacedPre.loomSRGBHex(uppercase: false))
+            }
+            if data.isDestructive { let red = colors.redUI; rec["destructiveTint"] = .string((red.blended(withFraction: 0.25, of: .black)).loomSRGBHex(uppercase: false)) }
+            if case let .confirm(text, third) = data.mode { rec["confirm"] = .record(["text": .string(text), "isThird": .bool(third)]) }
+            rec["plainField"] = data.footerField.map(fieldRecord)
+            rec["richField"] = data.footer1Field.map(fieldRecord)
+            return .record(rec)
+        }
+        private func fieldRecord(_ f: ModalAlertData.Field) -> Value {
+            var r: LoomRecord = ["placeholder": .string(f.placeholder), "limit": .int(f.limit), "emoji": .bool(f.emoji), "transforms": .bool(f.transforms), "text": .string(f.text), "entities": f.entities]
+            r["placeholderKey"] = f.placeholderKey.map(Value.string)
+            return .record(r)
+        }
+    }
+}

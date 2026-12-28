@@ -1,0 +1,488 @@
+test "editing the recipient query keeps Home and End and respects modifiers" {
+    set(query: "Al")
+    handle("key", args: ["end"])
+    handle("key", args: ["home"])
+    handle("key", args: ["pageDown", ["shift"]])
+    expectCall("ui.pass", count: 3)
+    expect(highlighted == "")
+}
+
+test "a short recipient list moves by its visible height" {
+    set(viewportHeight: 198, multipleSelection: true, hasFolders: false)
+    key("down")
+    key("pageDown")
+    expect(highlighted == "peer:300")
+    key("pageUp")
+    expect(highlighted == "peer:100")
+}
+
+test "page and boundary keys move between recipients" {
+    key("down")
+    key("down")
+    key("pageDown")
+    expect(highlighted == "peer:400")
+    key("pageUp")
+    expect(highlighted == "peer:100")
+    key("end")
+    expect(highlighted == "peer:400")
+    key("home")
+    expect(highlighted == "peer:100")
+}
+
+test "the field with the chips is the search that typed letters go to" {
+    focus("search")
+    expect(showCaption())
+}
+
+test "a forward cannot go to the previous search result" {
+    scenario("focused")
+    set(isForward: true, multipleSelection: false, searchFocused: true)
+    handle("searchChanged", args: ["https://t.me/ada"])
+    handle("returnPressed")
+    expectCall("share.selectRecipient", count: 0)
+    set(items: ["ready": false, "query": "@ada", "rows": [["id": "peer:5", "kind": "peer", "peerId": "5", "title": "Ada"]]])
+    handle("change", args: ["items"])
+    expectCall("share.selectRecipient", count: 0)
+    handle("clearSearch")
+    handle("returnPressed")
+    expectCall("share.selectRecipient", count: 0)
+    handle("searchChanged", args: ["https://t.me/ada"])
+    handle("returnPressed")
+    expectCall("share.selectRecipient", args: ["recipientDone", "5", "", "", [], "returnKey"], count: 1)
+}
+
+test "a new search cannot mark a previous recipient or send to the chosen ones" {
+    handle("togglePeer", args: ["400", "Bob", false, ""])
+    focus("search")
+    handle("tokenTextChanged", args: ["Alice"])
+    handle("key", args: ["down"])
+    expect(highlighted == "")
+    handle("key", args: ["return"])
+    expect(query == "Alice" && !inDestination())
+    expect(count(tokens) == 1 && tokens[0].id == "400")
+    expectCall("share.submit", count: 0)
+}
+
+test "return in the field with the chips picks the marked recipient or the first one found" {
+    handle("togglePeer", args: ["400", "Bob", false, ""])
+    focus("search")
+    handle("key", args: ["end"])
+    handle("key", args: ["up"])
+    handle("key", args: ["return"])
+    expect(count(tokens) == 2 && tokens[1].id == "300")
+    set(query: "Lab", items: ["ready": true, "query": "Lab", "rows": [["kind": "peer", "id": "peer:500", "peerId": "500", "title": "Lab Group", "selectable": true]]])
+    handle("key", args: ["return", [], true])
+    expect(count(tokens) == 2)
+    handle("key", args: ["return"])
+    expect(count(tokens) == 3 && tokens[2].id == "500")
+    handle("key", args: ["return", [], true])
+    expectCall("share.submit", count: 0)
+    handle("key", args: ["return"])
+    expectCall("share.submit", count: 1)
+}
+
+test "return in the empty field with the chips sends a comment only with the key for sending" {
+    handle("togglePeer", args: ["400", "Bob", false, ""])
+    type("comment", "Have a look")
+    focus("search")
+    handle("fieldKey", args: ["return", "search", false])
+    handle("key", args: ["return"])
+    expectCall("share.submit", count: 0)
+    handle("fieldKey", args: ["return", "search", true])
+    handle("key", args: ["return"])
+    expectCall("share.submit", count: 1)
+}
+
+test "return in the field with the chips picks nobody once the last chip is gone" {
+    handle("togglePeer", args: ["400", "Bob", false, ""])
+    handle("togglePeer", args: ["400", "Bob", false, ""])
+    focus("search")
+    handle("key", args: ["return"])
+    expect(count(tokens) == 0)
+    expectCall("share.submit", count: 0)
+}
+
+test "Select asks for a fresh topic after removing a forum recipient" {
+    handle("togglePeer", args: ["200", "Lab Forum", true, "2"])
+    handle("removeToken", args: ["200"])
+    handle("rowMenu", args: ["peer:200"])
+    expect(count(tokens) == 0)
+    expect(destinationScope() == "forum:200")
+}
+
+test "only badged assistants get the avatar overlay" {
+    scenario("assistants")
+    expect(element("aiBadge.ai:7").frame.width == 18)
+    expect(element("aiBadge.ai:7").frame.height == 18)
+    expect(!element("aiBadge.ai:8").exists)
+    expect(element("ai:8").frame.y - element("ai:7").frame.y == 48)
+}
+
+test "the auto-delete picker words each row's timer and the apply button" {
+    scenario("autoremove")
+    expect(rowStatus(items.rows[0]) == "auto-delete after 2 days")
+    expect(rowStatusColor(items.rows[0]) == "accent")
+    expect(rowStatus(items.rows[1]) == "auto-delete disabled")
+    expect(rowStatusColor(items.rows[1]) == "secondary")
+    expect(rowStatus(items.rows[2]) == "auto-delete after 2 weeks")
+    expect(rowStatusColor(items.rows[2]) == "accent")
+    expect(searchPlaceholder() == "Select chats...")
+    handle("appear")
+    expect(buttonState.title == "Apply a 2 days self-destruct timer")
+}
+
+test "other pickers highlight active peers except Saved Messages" {
+    expect(rowStatus(items.rows[0]) == items.rows[0].status)
+    expect(rowStatusColor(items.rows[0]) == "secondary")
+    expect(rowStatusColor(["statusActive": true, "isSelf": false]) == "accent")
+    expect(rowStatusColor(["statusActive": true, "isSelf": true]) == "secondary")
+    expect(searchPlaceholder() == "Share to...")
+    handle("appear")
+    expect(buttonState == [:])
+}
+
+test "peer badges, status marks and trust labels come from raw peer flags" {
+    expect(rowMarks(["isSelf": false, "isScam": true, "hasEmojiStatus": true, "peerId": "7"]).badge == "icon.peerScam")
+    expect(rowMarks(["isSelf": false, "isVerified": true, "hasEmojiStatus": true, "peerId": "7"]).mark == "peerStatus:7")
+    expect(rowMarks(["isSelf": false, "hasVerificationIcon": true, "peerId": "7"]).trust == "Verified")
+    expect(rowMarks(["isSelf": true, "isScam": true, "isVerified": true, "hasVerificationIcon": true, "peerId": "7"]) == [:])
+}
+
+test "a search for someone to share with names what was not found and cuts a long text" {
+    set(destinations: [], query: "harbour", items: ["ready": false, "scope": "", "communityChildren": [:], "rows": []])
+    expect(!element("empty").exists)
+    set(items: ["ready": true, "scope": "", "communityChildren": [:], "rows": []])
+    expect(contains(element("empty").text, "No Results Found") && contains(element("empty").text, "\"harbour\""))
+    set(query: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    expect(contains(element("empty").text, "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…\""))
+}
+
+test "topics and community chats are filtered by the query in the document" {
+    set(destinations: [["kind": "forum", "peerId": "200", "monoforum": false, "title": "Lab Forum"]], query: "", items: ["ready": true, "scope": "forum:200", "communityChildren": [:], "rows": [
+        ["id": "topic:1", "kind": "topic", "peerId": "200", "threadId": "1", "title": "General", "selectable": false, "separator": true],
+        ["id": "topic:2", "kind": "topic", "peerId": "200", "threadId": "2", "title": "Lab Notes", "selectable": false, "separator": true]
+    ]])
+    expect(count(listRows()) == 2)
+    set(query: "lab")
+    expect(count(listRows()) == 1 && listRows()[0].id == "topic:2")
+    handle("moveHighlight", args: [1])
+    expect(highlighted == "topic:2")
+    set(query: "notes ")
+    expect(count(listRows()) == 1 && listRows()[0].id == "topic:2")
+    set(query: "дфи")
+    expect(count(listRows()) == 1 && listRows()[0].id == "topic:2")
+    set(destinations: [])
+    expect(count(listRows()) == 2)
+}
+
+test "the focused list gets its Popular and Recent headers and row separators from the document" {
+    set(items: ["ready": true, "scope": "", "communityChildren": [:], "rows": [
+        ["id": "peer:1", "kind": "peer", "peerId": "1", "title": "Saved", "isSelf": true, "section": "", "selectable": true, "separator": true],
+        ["id": "peer:2", "kind": "peer", "peerId": "2", "title": "A", "section": "popular", "selectable": true, "separator": true],
+        ["id": "peer:3", "kind": "peer", "peerId": "3", "title": "B", "section": "popular", "selectable": true, "separator": true],
+        ["id": "peer:4", "kind": "peer", "peerId": "4", "title": "C", "section": "popular", "selectable": true, "separator": true],
+        ["id": "peer:5", "kind": "peer", "peerId": "5", "title": "D", "section": "popular", "selectable": true, "separator": true],
+        ["id": "peer:6", "kind": "peer", "peerId": "6", "title": "E", "section": "popular", "selectable": true, "separator": true],
+        ["id": "peer:7", "kind": "peer", "peerId": "7", "title": "F", "section": "recent", "selectable": true, "separator": true]
+    ]])
+    expect(count(listRows()) == 9)
+    expect(listRows()[0].id == "peer:1" && listRows()[0].separator == false)
+    expect(listRows()[1].id == "sep:1" && listRows()[1].kind == "separator" && listRows()[1].section == "popular")
+    expect(listRows()[2].separator && listRows()[5].separator && listRows()[6].separator == false)
+    expect(listRows()[7].id == "sep:2" && listRows()[7].section == "recent" && listRows()[8].id == "peer:7" && listRows()[8].separator)
+    set(items: ["ready": true, "scope": "", "communityChildren": [:], "rows": [
+        ["id": "peer:1", "kind": "peer", "peerId": "1", "title": "Saved", "isSelf": true, "section": "", "selectable": true, "separator": true],
+        ["id": "peer:7", "kind": "peer", "peerId": "7", "title": "F", "section": "recent", "selectable": true, "separator": true]
+    ]])
+    expect(count(listRows()) == 3 && listRows()[1].id == "sep:1" && listRows()[1].section == "recent")
+    set(items: ["ready": true, "scope": "", "communityChildren": [:], "rows": [
+        ["id": "peer:1", "kind": "peer", "peerId": "1", "title": "Saved", "isSelf": true, "section": "", "selectable": true, "separator": true]
+    ]])
+    expect(count(listRows()) == 1 && listRows()[0].separator)
+}
+
+test "the search field's focus ends a beat after it blurs, so a tap on a focused-list row lands first" {
+    handle("searchFocus", args: [true])
+    expect(searchFocused == true)
+    handle("searchFocus", args: [false])
+    expect(searchFocused == true)
+    advance(400)
+    expect(searchFocused == false)
+    handle("searchFocus", args: [true])
+    handle("searchFocus", args: [false])
+    advance(200)
+    handle("searchFocus", args: [true])
+    advance(400)
+    expect(searchFocused == true)
+}
+
+test "typing sets the query, and clearing the search empties the bound field" {
+    handle("searchChanged", args: ["  cats "])
+    expect(query == "cats")
+    handle("clearSearch")
+    expect(query == "")
+    expect(searchText == "")
+}
+
+test "folder tabs preserve custom emoji, the animation setting and plain titles" {
+    set(hasFolders: true, foldersData: ["ready": true, "folders": [
+        ["id": 0], ["id": 1, "title": "Work", "entities": []],
+        ["id": 2, "title": "Hi😀🎉!", "entities": [["offset": 2, "length": 2, "fileId": "101"], ["offset": 4, "length": 2, "fileId": "202"]], "animated": true],
+        ["id": 3, "title": "😀", "entities": [["offset": 0, "length": 2, "fileId": "101"]], "animated": false]
+    ]])
+    expect(folderTabs()[0] == "All Chats" && folderTabs()[1] == "Work")
+    expect(folderTabs()[2].title == "Hi😀🎉!")
+    expect(folderTabs()[2].spans[0].text == "Hi" && folderTabs()[2].spans[3].text == "!")
+    expect(folderTabs()[2].spans[1].emoji == "101" && folderTabs()[2].spans[2].emoji == "202")
+    expect(folderTabs()[3].spans[0].emoji == "101:still")
+    tap("tab.folders.3")
+    expect(folderId == 3)
+}
+
+test "Return in a new folder opens its first chat even when the previous mark is in both lists" {
+    set(isForward: true, multipleSelection: false, selectTopics: false, hasFolders: true,
+        foldersData: ["ready": true, "folders": [["id": 0], ["id": 1, "title": "Work", "entities": []]]])
+    key("end")
+    expect(highlighted == "peer:400")
+    tap("tab.folders.1")
+    handle("change", args: ["items"])
+    handle("returnPressed")
+    expectCall("share.selectRecipient", args: ["recipientDone", "100", "", "", [], "returnKey"], count: 1)
+}
+
+test "the first available folder replaces a stale selection" {
+    handle("togglePeer", args: ["300", "Ada", true, ""])
+    key("end")
+    set(folderId: 42, shownFolder: 42, foldersData: ["ready": true, "folders": [["id": 3], ["id": 7]]])
+    handle("change", args: ["foldersData"])
+    expect(folderId == 3)
+    handle("change", args: ["items"])
+    expect(highlighted == "" && count(tokens) == 1 && tokens[0].id == "300")
+    key("down")
+    handle("change", args: ["items"])
+    expect(highlighted == "peer:100")
+    set(folderId: 7)
+    handle("change", args: ["foldersData"])
+    expect(folderId == 7)
+}
+
+test "saved messages uses the skin bookmark and other recipients keep their avatar" {
+    expect(recipientAvatar(["isSelf": true, "avatar": "photo"]) == "peerLook:saved")
+    expect(recipientAvatar(["isSelf": false, "avatar": "photo"]) == "photo")
+}
+
+test "delivery and premium notices use the document strings" {
+    handle("premiumRequired", args: [["peerId": "28", "tokenTitle": "Sam"]])
+    expectCall("share.premiumRequired", count: 1)
+    handle("recipientDone", args: ["incomplete"])
+    expectCall("ui.info", count: 1)
+    expectCall("ui.done", args: [false], count: 1)
+}
+
+test "recent duplicates are suppressed only for popular rows that are visible" {
+    set(items: ["rows": [
+        ["id": "0", "peerId": "0", "section": "popular"],
+        ["id": "1", "peerId": "1", "section": "popular"],
+        ["id": "2", "peerId": "2", "section": "popular"],
+        ["id": "3", "peerId": "3", "section": "popular"],
+        ["id": "4", "peerId": "4", "section": "popular"],
+        ["id": "5", "peerId": "5", "section": "popular"],
+        ["id": "0", "peerId": "0", "section": "recent"], ["id": "5", "peerId": "5", "section": "recent"]]])
+    expect(count(listRows()) == 8 && listRows()[6].section == "recent" && listRows()[7].id == "5")
+}
+
+test "the payment prompt uses the quoted user, star and message counts" {
+    handle("paymentQuote", args: [3, 72, 4])
+    expect(paymentHeader != "" && contains(paymentInfo, "3") && contains(paymentInfo, "72") && contains(paymentInfo, "4"))
+    expect(paymentButton != "")
+}
+
+test "denied destinations leave the picker open for another recipient" {
+    set(submitting: true)
+    handle("recipientDone", args: ["restricted"])
+    expect(!submitting)
+    expectCall("share.resetPending", count: 1)
+    expectCall("ui.done", count: 0)
+    expectCall("ui.toast", count: 0)
+}
+
+test "closing the window asks before a written comment is lost" {
+    handle("close")
+    expectCall("ui.done", args: [false], count: 1)
+    handle("togglePeer", args: ["400", "Bob", false, ""])
+    type("comment", "Have a look")
+    handle("close")
+    tap("dismiss")
+    expectCall("ui.confirm", args: ["discarded", "Discard Changes", "Are you sure you want to discard all changes?", "Discard"], count: 2)
+    expectCall("ui.done", count: 1)
+    handle("discarded")
+    expectCall("ui.done", args: [false], count: 2)
+}
+
+test "a comment that came with the link, was sent or stays behind a forum closes without a question" {
+    set(comment: "Read this")
+    handle("appear")
+    handle("close")
+    expectCall("ui.done", args: [false], count: 1)
+    handle("togglePeer", args: ["400", "Bob", false, ""])
+    type("comment", " today")
+    set(submitting: true)
+    handle("close")
+    expectCall("ui.done", args: [false], count: 2)
+    set(submitting: false, destinations: [["kind": "forum", "peerId": "200", "monoforum": false, "title": "Lab Forum"]])
+    handle("close")
+    expect(!inDestination() && comment == "Read this today")
+    expectCall("ui.confirm", count: 0)
+}
+
+test "up and down move between lines of a comment and still pick chats on one line" {
+    handle("togglePeer", args: ["300", "Lab Group", false, ""])
+    type("comment", "First line\nSecond")
+    focus("comment")
+    handle("key", args: ["up"])
+    handle("key", args: ["down"])
+    set(comment: "A long comment that wraps onto the next line without a line break in the text")
+    handle("key", args: ["up"])
+    expectCall("ui.pass", count: 3)
+    expect(highlighted == "")
+    set(comment: "Short")
+    handle("key", args: ["down"])
+    expect(highlighted == "peer:100")
+}
+
+test "return in the comment sends to the recipient picked with the keyboard" {
+    handle("moveHighlight", args: [1])
+    handle("moveHighlight", args: [1])
+    handle("moveHighlight", args: [1])
+    handle("returnPressed")
+    expect(count(tokens) == 1 && tokens[0].id == "300")
+    type("comment", "Have a look")
+    focus("comment")
+    key("return")
+    expect(count(tokens) == 1)
+    expectCall("share.submit", count: 1)
+}
+
+test "return in the comment sends to the picked chats and adds none of the found ones" {
+    handle("togglePeer", args: ["300", "Lab Group", false, ""])
+    set(query: "Design", items: ["ready": true, "query": "Design", "rows": [["kind": "peer", "id": "peer:400", "peerId": "400", "title": "Design", "selectable": true]]])
+    type("comment", "For the group only")
+    focus("comment")
+    key("return")
+    expect(count(tokens) == 1 && tokens[0].id == "300")
+    expectCall("share.submit", count: 1)
+}
+
+test "a pasted link searches for the person in it" {
+    handle("searchChanged", args: ["https://t.me/ada"])
+    expect(query == "https://t.me/ada")
+    expectCall("share.items", args: ["@ada", false, 0, "", "", false, true], count: 1)
+}
+
+test "the smiley puts an emoji into the comment at the caret" {
+    handle("togglePeer", args: ["300", "Lab Group", false, ""])
+    tap("emojiButton")
+    expectCall("share.showEmoji", args: ["comment", "emojiButton"])
+}
+
+test "a new search starts at the top of the list" {
+    handle("searchChanged", args: ["a"])
+    expectCall("scroll.to", args: ["listScroll", "top", false], count: 1)
+}
+
+test "in a short window the picker leaves room for Done" {
+    handle("windowSize", args: [1280, 800])
+    expect(state("modalSize") == [360, 600])
+    handle("windowSize", args: [853, 480])
+    expect(state("modalSize") == [360, 400])
+    handle("windowSize", args: [640, 400])
+    expect(state("modalSize") == [360, 340])
+}
+
+test "formatting a supplied comment asks before closing until the formatting is removed" {
+    set(comment: "Read this")
+    handle("appear")
+    handle("commentChanged", args: ["Read this", [["type": "bold", "offset": 0, "length": 4]]])
+    tap("dismiss")
+    expectCall("ui.confirm", count: 1)
+    expectCall("ui.done", count: 0)
+    handle("commentChanged", args: ["Read this", []])
+    handle("close")
+    expectCall("ui.done", args: [false], count: 1)
+}
+
+test "a reply opens one chat without offering Select or a comment" {
+    set(multipleSelection: false, mutableSelection: false)
+    menu("peer:400")
+    expectCall("ui.menu", count: 0)
+    handle("rowMenu", args: ["peer:400"])
+    expect(!multipleSelection && count(tokens) == 0)
+    expect(!element("comment").exists && !element("sendButton").exists)
+    tap("peer:300")
+    expectCall("share.selectRecipient", args: ["recipientDone", "300", "", "", [], "rowAction"], count: 1)
+}
+
+test "a forward sends to the chat that is tapped, and Select starts a choice of several with a comment" {
+    set(isForward: true, multipleSelection: false)
+    expect(!element("heading").exists || element("peer:400").frame.height == 56)
+    tap("peer:400")
+    expectCall("share.selectRecipient", count: 1)
+    set(submitting: false)
+    menu("peer:400")
+    expectCall("ui.menu", args: ["rowMenu", [["title": "Select", "id": "peer:400", "icon": "menu_select_messages"]]], count: 1)
+    handle("rowMenu", args: ["peer:400"])
+    expect(multipleSelection && count(tokens) == 1 && tokens[0].id == "400")
+    tap("peer:300")
+    expect(count(tokens) == 2 && tokens[1].id == "300")
+    expect(element("comment").exists && element("sendButton").exists)
+}
+
+test "sharing keeps its own recipients and adds no forward heading" {
+    expect(!element("heading").exists)
+    expect(count(where(shareCells(), "list", true)) == 0)
+}
+
+test "a choice with a secret chat can't be scheduled" {
+    set(multipleSelection: true, items: ["ready": true, "scope": "", "communityChildren": [:], "rows": [
+        ["id": "400", "peerId": "400", "kind": "peer", "title": "Bob", "tokenTitle": "Bob", "selectable": true, "countsTowardLimit": false],
+        ["id": "500", "peerId": "500", "kind": "secret", "title": "Ann", "tokenTitle": "Ann", "selectable": true, "countsTowardLimit": false]
+    ]])
+    handle("open", args: ["400"])
+    handle("shareSendOptions")
+    expectCall("ui.menu", args: ["sendMenu", [["title": "Send Without Sound", "id": "silent", "icon": "menu_mute"], ["title": "Schedule Message", "id": "schedule", "icon": "menu_schedule_message"]]], count: 1)
+    handle("open", args: ["500"])
+    handle("shareSendOptions")
+    expectCall("ui.menu", args: ["sendMenu", [["title": "Send Without Sound", "id": "silent", "icon": "menu_mute"]]], count: 1)
+    handle("open", args: ["500"])
+    handle("shareSendOptions")
+    expectCall("ui.menu", args: ["sendMenu", [["title": "Send Without Sound", "id": "silent", "icon": "menu_mute"], ["title": "Schedule Message", "id": "schedule", "icon": "menu_schedule_message"]]], count: 2)
+}
+
+test "scheduling asks about the only recipient, and about no one when there are several" {
+    set(multipleSelection: true, items: ["ready": true, "scope": "", "communityChildren": [:], "rows": [
+        ["id": "400", "peerId": "400", "kind": "peer", "title": "Bob", "tokenTitle": "Bob", "selectable": true, "countsTowardLimit": false],
+        ["id": "500", "peerId": "500", "kind": "peer", "title": "Ann", "tokenTitle": "Ann", "selectable": true, "countsTowardLimit": false]
+    ]])
+    handle("open", args: ["400"])
+    handle("sendMenu", args: ["schedule"])
+    expectCall("share.pickScheduleDate", args: ["schedulePicked", "400"])
+    handle("open", args: ["500"])
+    handle("sendMenu", args: ["schedule"])
+    expectCall("share.pickScheduleDate", args: ["schedulePicked", "0"])
+}
+
+test "escape clears the recipient search before the box closes" {
+    set(query: "Lab")
+    handle("key", args: ["escape"])
+    expect(query == "")
+    expectCall("ui.pass", count: 0)
+    handle("key", args: ["escape"])
+    expectCall("ui.pass", count: 1)
+}
+
+test "in a window narrower than the picker it is as wide as the window" {
+    handle("windowSize", args: [304, 440])
+    expect(state("modalSize")[0] == 288)
+    handle("windowSize", args: [380, 550])
+    expect(state("modalSize")[0] == 360)
+}

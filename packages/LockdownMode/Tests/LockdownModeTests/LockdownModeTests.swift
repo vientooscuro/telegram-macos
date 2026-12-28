@@ -1,19 +1,29 @@
 import XCTest
+import Foundation
+import PlatformServices
+#if !LOOM_PORTABLE
+import PlatformMac
 import WebKit
 import ImageIO
 import AppKit
+#endif
 @testable import LockdownMode
 
 final class LockdownModeTests: XCTestCase {
     private func withDefaults(_ test: (UserDefaults) -> Void) {
         let suite = "LockdownModeTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
+        let previous = LockdownMode.defaults
         LockdownMode.defaults = defaults
         defer {
             defaults.removePersistentDomain(forName: suite)
-            LockdownMode.defaults = .standard
+            LockdownMode.defaults = previous
         }
         test(defaults)
+    }
+
+    func testLockdownUsesTheSettingsThatAreSaved() {
+        XCTAssertTrue(LockdownMode.defaults === UserDefaults.settings)
     }
 
     func testRuleDefaultsPreserveExistingRestrictions() {
@@ -202,12 +212,11 @@ final class LockdownModeTests: XCTestCase {
             LockdownMode.isEnabled = true
             XCTAssertEqual(LockdownMode.effectiveRule(for: .bots), .never)
             LockdownMode.setRule(.allow, for: .nonContactChats)
-            XCTAssertTrue(LockdownMode.requiresChatAuthorization)
+            XCTAssertTrue(LockdownMode.requiresChatAuthorization(scope: .baseline))
             LockdownMode.setRule(.allow, for: .bots)
-            XCTAssertFalse(LockdownMode.requiresChatAuthorization)
+            XCTAssertFalse(LockdownMode.requiresChatAuthorization(scope: .baseline))
             LockdownMode.setRule(.never, for: .nonContactChats)
-            XCTAssertTrue(LockdownMode.requiresChatAuthorization)
-            XCTAssertFalse(LockdownMode.requiresNonContactChatConfirmation)
+            XCTAssertTrue(LockdownMode.requiresChatAuthorization(scope: .baseline))
             LockdownMode.isEnabled = false
             for category in LockdownMode.Category.allCases {
                 XCTAssertEqual(LockdownMode.effectiveRule(for: category), .allow)
@@ -225,103 +234,124 @@ final class LockdownModeTests: XCTestCase {
     }
 
     func testTogglePersistsAndNotifiesOnce() {
-        let suite = "LockdownModeTests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        LockdownMode.defaults = defaults
-        defer {
-            defaults.removePersistentDomain(forName: suite)
-            LockdownMode.defaults = .standard
+        withDefaults { defaults in
+            var received: [Bool] = []
+            let token = NotificationCenter.default.addObserver(forName: LockdownMode.changed, object: nil, queue: nil) { note in
+                received.append(note.userInfo?["enabled"] as? Bool ?? false)
+            }
+            defer { NotificationCenter.default.removeObserver(token) }
+            XCTAssertFalse(LockdownMode.isEnabled)
+            LockdownMode.isEnabled = true
+            LockdownMode.isEnabled = true
+            XCTAssertTrue(LockdownMode.isEnabled)
+            XCTAssertTrue(defaults.bool(forKey: LockdownMode.key))
+            LockdownMode.isEnabled = false
+            XCTAssertEqual(received, [true, false])
         }
-        var received: [Bool] = []
-        let token = NotificationCenter.default.addObserver(forName: LockdownMode.changed, object: nil, queue: nil) { note in
-            received.append(note.userInfo?["enabled"] as? Bool ?? false)
-        }
-        defer { NotificationCenter.default.removeObserver(token) }
-        XCTAssertFalse(LockdownMode.isEnabled)
-        LockdownMode.isEnabled = true
-        LockdownMode.isEnabled = true
-        XCTAssertTrue(LockdownMode.isEnabled)
-        XCTAssertTrue(defaults.bool(forKey: LockdownMode.key))
-        LockdownMode.isEnabled = false
-        XCTAssertEqual(received, [true, false])
     }
 
-    func testNonContactConfirmationDefaultsOnAndPersistsAnOptOut() {
-        let suite = "LockdownModeTests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        LockdownMode.defaults = defaults
-        defer {
-            defaults.removePersistentDomain(forName: suite)
-            LockdownMode.defaults = .standard
+    func testWebPolicyForwardsOnlyRestrictedConfigurations() {
+        final class Configuration: PlatformWebViewConfiguration {
+            var requests: [Bool] = []
+            func enableLockdown(ephemeral: Bool) { requests.append(ephemeral) }
         }
-
-        XCTAssertTrue(LockdownMode.confirmNonContactChats)
-        XCTAssertFalse(LockdownMode.requiresNonContactChatConfirmation)
-        LockdownMode.isEnabled = true
-        XCTAssertTrue(LockdownMode.requiresNonContactChatConfirmation)
-        LockdownMode.confirmNonContactChats = false
-        XCTAssertFalse(LockdownMode.requiresNonContactChatConfirmation)
-
-        LockdownMode.defaults = UserDefaults(suiteName: suite)!
-        LockdownMode.isEnabled = false
-        LockdownMode.isEnabled = true
-        XCTAssertFalse(LockdownMode.requiresNonContactChatConfirmation)
-        LockdownMode.confirmNonContactChats = true
-        XCTAssertTrue(LockdownMode.requiresNonContactChatConfirmation)
+        withDefaults { _ in
+            let configuration = Configuration()
+            LockdownMode.applyWebLockdown(to: configuration)
+            XCTAssertTrue(configuration.requests.isEmpty)
+            LockdownMode.isEnabled = true
+            LockdownMode.applyWebLockdown(to: configuration)
+            LockdownMode.applyWebLockdown(to: configuration, ephemeral: false)
+            LockdownMode.setRule(.allow, for: .advancedWebFeatures)
+            LockdownMode.applyWebLockdown(to: configuration)
+            XCTAssertEqual(configuration.requests, [true, false])
+        }
     }
 
-    func testWebLockdownAppliesOnlyWhenEnabled() {
-        let suite = "LockdownModeTests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        LockdownMode.defaults = defaults
-        defer {
-            defaults.removePersistentDomain(forName: suite)
-            LockdownMode.defaults = .standard
+    func testPagesAreBlockedOnlyWhereTheEngineCannotRestrictThem() {
+        let previous = Platform.current, webViews = HeadlessWebViews()
+        defer { Platform.install(previous) }
+        withDefaults { _ in
+            for (engine, isEnabled, rule, opens, expected) in [(webViews, true, LockdownMode.Rule.never, false, true), (webViews, false, .never, false, false), (webViews, true, .allow, false, false),
+                                                               (webViews, true, .never, true, false), (nil, true, .never, false, false)] as [(HeadlessWebViews?, Bool, LockdownMode.Rule, Bool, Bool)] {
+                Platform.install(Platform.headless(webViews: engine))
+                (LockdownMode.isEnabled, webViews.opensLockedDownPages) = (isEnabled, opens)
+                LockdownMode.setRule(rule, for: .advancedWebFeatures)
+                XCTAssertEqual(LockdownMode.blocksWebPages, expected)
+            }
         }
-        let off = WKWebViewConfiguration()
-        LockdownMode.applyWebLockdown(to: off)
-        XCTAssertTrue(off.websiteDataStore.isPersistent)
-        LockdownMode.isEnabled = true
-        let on = WKWebViewConfiguration()
-        LockdownMode.applyWebLockdown(to: on)
-        XCTAssertFalse(on.websiteDataStore.isPersistent)
-        XCTAssertTrue(on.defaultWebpagePreferences.isLockdownModeEnabled)
-        let keep = WKWebViewConfiguration()
-        LockdownMode.applyWebLockdown(to: keep, ephemeral: false)
-        XCTAssertTrue(keep.websiteDataStore.isPersistent)
-        XCTAssertTrue(keep.defaultWebpagePreferences.isLockdownModeEnabled)
-        LockdownMode.setRule(.allow, for: .advancedWebFeatures)
-        let allowed = WKWebViewConfiguration()
-        LockdownMode.applyWebLockdown(to: allowed)
-        XCTAssertTrue(allowed.websiteDataStore.isPersistent)
-        XCTAssertFalse(allowed.defaultWebpagePreferences.isLockdownModeEnabled)
+    }
+
+    #if !LOOM_PORTABLE
+    @available(macOS 13.0, *) func testWebLockdownAppliesOnlyWhenEnabled() {
+        withDefaults { _ in
+            let off = WKWebViewConfiguration()
+            LockdownMode.applyWebLockdown(to: off)
+            XCTAssertTrue(off.websiteDataStore.isPersistent)
+            LockdownMode.isEnabled = true
+            let on = WKWebViewConfiguration()
+            LockdownMode.applyWebLockdown(to: on)
+            XCTAssertFalse(on.websiteDataStore.isPersistent)
+            XCTAssertTrue(on.defaultWebpagePreferences.isLockdownModeEnabled)
+            let keep = WKWebViewConfiguration()
+            LockdownMode.applyWebLockdown(to: keep, ephemeral: false)
+            XCTAssertTrue(keep.websiteDataStore.isPersistent)
+            XCTAssertTrue(keep.defaultWebpagePreferences.isLockdownModeEnabled)
+            LockdownMode.setRule(.allow, for: .advancedWebFeatures)
+            let allowed = WKWebViewConfiguration()
+            LockdownMode.applyWebLockdown(to: allowed)
+            XCTAssertTrue(allowed.websiteDataStore.isPersistent)
+            XCTAssertFalse(allowed.defaultWebpagePreferences.isLockdownModeEnabled)
+        }
+    }
+
+    func testWebViewsShareAProcessPoolThatOutlivesThem() {
+        let pools = autoreleasepool { () -> [ObjectIdentifier] in
+            let page = WKWebView(frame: .zero, configuration: .sharingAppLifetimeProcessPool())
+            let privatePage = WKWebViewConfiguration.sharingAppLifetimeProcessPool()
+            privatePage.websiteDataStore = .nonPersistent()
+            return [page.configuration, privatePage].map { ObjectIdentifier($0.processPool) }
+        }
+        let later = WKWebViewConfiguration.sharingAppLifetimeProcessPool()
+        XCTAssertEqual(Set(pools), [ObjectIdentifier(later.processPool)])
+        XCTAssertTrue(later.websiteDataStore.isPersistent)
     }
 
     func testImageAllowlistRejectsBMPButDecodesPNG() throws {
         guard #available(macOS 14.2, *) else {
             throw XCTSkip("needs macOS 14.2")
         }
-        let suite = "LockdownModeTests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        LockdownMode.defaults = defaults
-        defer {
-            defaults.removePersistentDomain(forName: suite)
-            LockdownMode.defaults = .standard
-        }
+        let previous = Platform.current
+        MacPlatform.install()
+        defer { Platform.install(previous) }
         let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
         let png = rep.representation(using: .png, properties: [:])!
         let bmp = rep.representation(using: .bmp, properties: [:])!
-        XCTAssertFalse(LockdownMode.restrictImageFormats())
-        LockdownMode.setRule(.allow, for: .rareImageFormats)
-        LockdownMode.isEnabled = true
-        XCTAssertFalse(LockdownMode.restrictImageFormats())
-        LockdownMode.setRule(.never, for: .rareImageFormats)
-        XCTAssertTrue(LockdownMode.restrictImageFormats())
-        let decodedPNG = CGImageSourceCreateWithData(png as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
-        let decodedBMP = CGImageSourceCreateWithData(bmp as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
-        XCTAssertNotNil(decodedPNG)
-        XCTAssertNil(decodedBMP)
-        LockdownMode.setRule(.allow, for: .rareImageFormats)
-        XCTAssertTrue(LockdownMode.restrictImageFormats())
+        withDefaults { _ in
+            XCTAssertFalse(LockdownMode.restrictImageFormats())
+            LockdownMode.setRule(.allow, for: .rareImageFormats)
+            LockdownMode.isEnabled = true
+            XCTAssertFalse(LockdownMode.restrictImageFormats())
+            LockdownMode.setRule(.never, for: .rareImageFormats)
+            XCTAssertTrue(LockdownMode.restrictImageFormats())
+            let decodedPNG = CGImageSourceCreateWithData(png as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+            let decodedBMP = CGImageSourceCreateWithData(bmp as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+            XCTAssertNotNil(decodedPNG)
+            XCTAssertNil(decodedBMP)
+            LockdownMode.setRule(.allow, for: .rareImageFormats)
+            XCTAssertTrue(LockdownMode.restrictImageFormats())
+        }
     }
+    #else
+    func testImageFormatsAreRestrictedWithoutAPictureDecoderInTheApp() {
+        withDefaults { _ in
+            XCTAssertFalse(LockdownMode.restrictImageFormats())
+            LockdownMode.setRule(.allow, for: .rareImageFormats)
+            LockdownMode.isEnabled = true
+            XCTAssertFalse(LockdownMode.restrictImageFormats())
+            LockdownMode.setRule(.never, for: .rareImageFormats)
+            XCTAssertTrue(LockdownMode.restrictImageFormats())
+        }
+    }
+    #endif
 }

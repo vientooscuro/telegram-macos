@@ -2,31 +2,30 @@ import XCTest
 import Foundation
 @testable import ImageDecodeXPC
 
-final class RemoteImageSourceTests: XCTestCase {
-    func testBoundedFileReadOwnsItsBytes() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let url = directory.appendingPathComponent("image")
-        let expected = Data((0 ..< 128 * 1024).map { UInt8(truncatingIfNeeded: $0) })
-        try expected.write(to: url)
-        let result = try XCTUnwrap(isolatedImageData(contentsOf: url))
-        let file = try FileHandle(forWritingTo: url)
-        file.truncateFile(atOffset: 0)
-        file.closeFile()
-        XCTAssertEqual(result, expected)
-        XCTAssertNil(isolatedImageData(contentsOf: url))
-        XCTAssertNil(isolatedImageData(contentsOf: directory))
-        XCTAssertNil(isolatedImageData(contentsOf: URL(string: "https://example.invalid/image")!))
-    }
+final class RemoteImageSourceTests: ImageDecodeLiveTestCase {
+    func testRemoteImageSourceReusesMetadataFromDecodeAndPreservesOnNoOpUpdate() throws {
+        let data = try makeEncodedImage(width: 32, height: 24)
+        let client = self.client!
+        onBackground(timeout: 5) {
+            guard let source = remoteImageSourceCreateWithData(data, client: client) else { return XCTFail("failed to create source") }
+            let sentBefore = ImageDecodeClient.sentCount
+            XCTAssertNotNil(remoteImageSourceCreateImageAtIndex(source, 0, nil))
+            let sentAfterDecode = ImageDecodeClient.sentCount
+            XCTAssertGreaterThan(sentAfterDecode, sentBefore)
+            XCTAssertEqual(remoteImageSourceGetCount(source), 1)
+            XCTAssertEqual(remoteImageSourceGetType(source), "public.png")
+            let props = remoteImageSourceCopyPropertiesAtIndex(source, 0)
+            XCTAssertEqual(props?["PixelWidth"] as? Int, 32)
+            XCTAssertEqual(props?["PixelHeight"] as? Int, 24)
+            XCTAssertEqual(ImageDecodeClient.sentCount, sentAfterDecode)
 
-    func testOversizedFileIsRejectedBeforeReading() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        FileManager.default.createFile(atPath: url.path, contents: Data())
-        defer { try? FileManager.default.removeItem(at: url) }
-        let file = try FileHandle(forWritingTo: url)
-        file.truncateFile(atOffset: UInt64(ImageDecodeLimits.maximumInputBytes) + 1)
-        file.closeFile()
-        XCTAssertNil(isolatedImageData(contentsOf: url))
+            let incremental = RemoteImageSource(data: Data(), incremental: true, client: client)
+            incremental.update(data, complete: true)
+            XCTAssertEqual(remoteImageSourceGetCount(incremental), 1)
+            let sentAfterFirst = ImageDecodeClient.sentCount
+            incremental.update(data, complete: true)
+            XCTAssertEqual(remoteImageSourceGetCount(incremental), 1)
+            XCTAssertEqual(ImageDecodeClient.sentCount, sentAfterFirst)
+        }
     }
 }

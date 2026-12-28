@@ -8,56 +8,81 @@ meta background = "card"
 meta analytics = "settings.business.timezone"
 meta ready = "data"
 
-import businessTimezones
+import searchField from "telegram:searchfield"
 import ui
+import names from "telegram:names"
 
-state data = ["ready": false, "timezones": [], "selected": nil] from businessTimezones.state()
+state data = ["ready": false, "timezones": [], "selected": nil]
 state query = ""
+state mark = nil
 
-func utc(zone) = l10n("Business.Hours.UTC") + (zone.utcOffset >= 0 ? "+" : "") + replace(replace(str(zone.utcOffset / 60 / 60), ".5", ":30"), ".0", "")
+func utc(zone, prefix, clock) {
+    let seconds = zone.utcOffset
+    let hours = str(seconds / 60 / 60)
+    let offset = prefix + (seconds >= 0 ? "+" : "") + (seconds % 3600 == 0 ? hours : replace(halfHourOffset(hours), ".0", ""))
+    return clock && seconds % 1800 != 0 ? quarterHourOffset(offset) : offset
+}
 
-func result(zone) = ["id": zone.id, "title": zone.title, "offset": zone.utcOffset, "utc": utc(zone)]
+func halfHourOffset(text) = replace(replace(text, ".50", ":30"), ".5", ":30")
+func quarterHourOffset(text) = replace(replace(text, ".75", ":45"), ".25", ":15")
 
-on key(name) {
-    if name == "return" {
-        if data.ready { ui.done(result(data.selected)) }
-    } else {
+func result(zone) = ["id": zone.id, "title": zone.title, "offset": zone.utcOffset, "utc": utc(zone, l10n("Business.Hours.UTC"), false)]
+
+func found() {
+    let typed = names.typed(quarterHourOffset(halfHourOffset(query)))
+    let prefix = l10n("Business.Hours.UTC")
+    return filter(data.timezones, zone => names.fits(zone.title + ", " + utc(zone, prefix, true), typed))
+}
+
+on key(name, modifiers, repeated) {
+    let zones = found()
+    let hit = data.ready ? searchField.pressResult(name, modifiers, repeated, map(zones, "id"), mark, query) : nil
+    let zone = hit?.open != nil ? find(zones, zone => zone.id == hit.open) : name == "return" && hit == nil && data.ready ? data.selected : nil
+    if zone != nil {
+        ui.done(result(zone))
+    } else if hit?.mark != nil {
+        mark = hit.mark
+        ui.revealMinimal("timezone." + mark.id, hit.edge)
+    } else if name == "escape" && query != "" {
+        query = ""
+    } else if name != "return" {
         ui.pass()
     }
 }
 
 component TimezoneRow(zone, checked) {
-    let offset = utc(zone)
+    let offset = utc(zone, l10n("Business.Hours.UTC"), true)
     ZStack(alignment: .bottom) {
-        Divider().padding(h: 40)
+        Separator().padding(h: 40)
         Row(id: "timezone.\(zone.id)") {
             ZStack(alignment: .topLeading) {
-                Text(zone.title).font(.row).lineLimit(1).padding(top: 10)
-                Text(offset).font(.body).color(.secondary).padding(top: 34, bottom: 6)
+                Label(text: zone.title, role: .row).lineLimit(1).padding(top: 10)
+                Label(text: offset, role: .secondary).padding(top: 34, bottom: 6)
             }
             Spacer()
-            if checked { Image("icon.pollSelected") }
-        }.padding(h: pageInset).margin(h: pageInset).pixelCenter("round")
+            if checked { Icon(name: "icon.pollSelected") }
+        }.padding(h: infoInset).margin(h: pageInset).pixelCenter("round")
             .accessibility(zone.title, role: "radioButton", value: checked, help: offset)
             .onTap { ui.done(result(zone)) }
     }
 }
 
-FillScreen {
+FillScreen(surface: "card") {
     if data.ready {
-        let term = lower(query)
-        let matches = term == "" ? data.timezones : filter(data.timezones, zone => contains(lower(zone.title + ", " + utc(zone)), term))
-        HStack(spacing: 0) {
-            SearchField(l10n("SearchField.Search"), text: $query).id("search").fillWidth()
-        }.padding(h: 10, v: 10).frame(height: 50).fillWidth()
+        let matches = found()
+        InputCard(variant: .searchBar) {
+            SearchInput(text: $query).id("search").fillWidth()
+        }
         if count(matches) == 0 {
-            EmptyState().id("empty").accessibility(l10n("RequestJoin.List.SearchEmpty.Header"), role: "staticText")
+            SearchEmpty(query: query).id("empty")
         } else {
             List(spacing: 0) {
                 for zone in matches key zone.id {
-                    TimezoneRow(zone: zone, checked: zone == data.selected)
+                    Surface(role: searchField.marksResult(mark, query, zone.id) ? "selection" : "plain") {
+                        TimezoneRow(zone: zone, checked: zone == data.selected)
+                    }
                 }
             }
         }
     }
-}.background(.card)
+}

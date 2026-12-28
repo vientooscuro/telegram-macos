@@ -1,70 +1,100 @@
-import Cocoa
 import Foundation
-import LoomNative
+import LoomUI; import PlatformServices; import FoundationUtils; import Colors
 import SwiftSignalKit
-import AVFoundation
-import TelegramMediaPlayer
+import LottiePlayer
 
-private final class MediaPlayerViewLayer: AVSampleBufferDisplayLayer {
-    override func action(forKey event: String) -> CAAction? {
-        return NSNull()
-    }
+public func makeSampleVideoLayer(_ layer: LoomVideoLayer) -> PlatformSampleVideoLayer? {
+    #if canImport(AppKit) && !LOOM_PORTABLE
+    Platform.current.sampleVideoLayer(layer)
+    #else
+    PortableSampleVideoLayer(layer)
+    #endif
 }
 
-private enum PollStatus: CustomStringConvertible {
-    case delay(Double)
-    case finished
+public func makeSampleSynchronizer(_ layer: LoomVideoLayer?) -> (any PlatformSampleSynchronizer)? {
+    #if canImport(AppKit) && !LOOM_PORTABLE
+    Platform.current.makeSampleSynchronizer(videoDisplay: layer)
+    #else
+    PortableSampleSynchronizer(videoDisplay: layer ?? LoomEffects.videoLayer(), sound: PortableSoundClock(audio: Platform.current.audio))
+    #endif
+}
 
-    var description: String {
-        switch self {
-        case let .delay(value):
-            return "delay(\(value))"
-        case .finished:
-            return "finished"
+public var sampleBuffers: (any PlatformSampleBuffers)? {
+    #if canImport(AppKit) && !LOOM_PORTABLE
+    Platform.current.sampleBuffers
+    #else
+    PortableSampleBuffers.shared
+    #endif
+}
+
+public final class MediaPlayerSurface: VideoPlayerSurface {
+    private enum PollStatus {
+        case waitingForLayer
+        case finished
+    }
+
+    public let layer = SimpleLayer()
+    private lazy var cornersMask = LoomEffects.shapeLayer(scale: System.backingScale)
+    private var hasPlaybackClock = false
+    weak var playerContext: VideoPlayerProxyContext<MediaPlayerSurface>? {
+        didSet {
+            guard self.playerContext != nil, self.hasPlaybackClock else { return }
+            self.clearVideo(detachClock: true)
         }
     }
-}
-
-public final class MediaPlayerSurface {
-
-    private struct PollState {
-        let generation: Int
-        var numFrames: Int
-        var maxTakenTime: Double
-    }
-
-    public let layer: CALayer
-    weak var container: CALayer?
 
     var videoInHierarchy: Bool = true
     var updateVideoInHierarchy: ((Bool) -> Void)?
 
-    public var isActive: Bool {
+    var isActive: Bool {
         get { self.videoInHierarchy }
         set {
             guard self.videoInHierarchy != newValue else { return }
             self.videoInHierarchy = newValue
             if newValue {
                 self.updateState()
+            } else {
+                self.stopWaitingForLayer()
             }
             self.updateVideoInHierarchy?(newValue)
         }
     }
 
-    public private(set) var videoLayer: AVSampleBufferDisplayLayer?
+    private var display: (layer: LoomVideoLayer, video: PlatformSampleVideoLayer)?
+    private var lastVideoLayoutSize: CGSize?
+    private var videoGravity: VideoGravity = .resize
+    public var videoLayer: LoomVideoLayer? {
+        self.makeDisplay()?.layer
+    }
+
+    private func makeDisplay() -> (layer: LoomVideoLayer, video: PlatformSampleVideoLayer)? {
+        if let display { return display }
+        let videoLayer = LoomEffects.videoLayer()
+        guard let video = makeSampleVideoLayer(videoLayer) else { return nil }
+        video.preventsCapture = self.preventsCapture
+        video.gravity = self.videoGravity.sampleGravity
+        let display: (layer: LoomVideoLayer, video: PlatformSampleVideoLayer) = (videoLayer, video)
+        self.display = display
+        self.layer.insertSublayer(videoLayer, at: 0)
+        self.updateVideoLayout(videoLayer)
+        return display
+    }
     private var didNotifyVideoLayerReadyForDisplay: Bool = false
     public var hasSentFramesToDisplay: (() -> Void)?
 
     public var preventsCapture: Bool = false {
         didSet {
-            if #available(macOS 10.15, *) {
-                videoLayer?.preventsCapture = preventsCapture
+            if let display {
+                display.video.preventsCapture = preventsCapture
+            } else if preventsCapture {
+                _ = self.videoLayer
             }
         }
     }
 
-    public func setVideoLayerGravity(_ gravity: AVLayerVideoGravity) {
-        videoLayer?.videoGravity = gravity
+    public func setVideoLayerGravity(_ gravity: VideoGravity) {
+        self.videoGravity = gravity
+        self.display?.video.gravity = gravity.sampleGravity
     }
 
     public func setVideoGeometry(rotationAngle: Double, aspect: Double) {
@@ -73,30 +103,34 @@ public final class MediaPlayerSurface {
         }
         self.currentRotationAngle = rotationAngle
         self.currentAspect = aspect
-        self.updateVideoTransform()
+        if let display { updateVideoTransform(display.layer) }
     }
 
-    private func updateVideoTransform() {
-        guard let videoLayer else { return }
+    private var appliedAngle: Double = 0
+    private var appliedAspect: Double = 1
+
+    private func updateVideoTransform(_ videoLayer: LoomVideoLayer) {
         let angle = videoLayer.contentsAreFlipped() ? currentRotationAngle : -currentRotationAngle
+        guard angle != appliedAngle || currentAspect != appliedAspect else { return }
+        appliedAngle = angle
+        appliedAspect = currentAspect
         var transform = CGAffineTransform(rotationAngle: CGFloat(angle))
         if abs(sin(angle)) > 0.1 {
             transform = transform.scaledBy(x: CGFloat(currentAspect), y: CGFloat(1.0 / currentAspect))
         }
-        if videoLayer.affineTransform() != transform {
-            videoLayer.setAffineTransform(transform)
-        }
+        videoLayer.setAffineTransform(transform)
     }
 
     var takeFrameAndQueue: (Queue, () -> MediaTrackFrameResult)?
-    var timer: SwiftSignalKit.Timer?
+    private var waitingForLayer = false
     var polling = false
     private var pollingGeneration = 0
+    private let frameRequestGeneration = Atomic(value: 0)
 
     var currentRotationAngle = 0.0
     var currentAspect = 1.0
 
-    public var state: (timebase: CMTimebase, requestFrames: Bool, rotationAngle: Double, aspect: Double)? {
+    public var state: (timebase: AnyObject, requestFrames: Bool, rotationAngle: Double, aspect: Double)? {
         didSet {
             if oldValue?.timebase !== self.state?.timebase {
                 self.invalidatePolling()
@@ -105,19 +139,7 @@ public final class MediaPlayerSurface {
         }
     }
 
-    private let clipLayer: SimpleLayer
-
-    public var cornerRadius: CGFloat = .cornerRadius
-
-    public var positionFlags: LayoutPositionFlags? {
-        didSet {
-            self.updateCorners()
-        }
-    }
-
-    private let cornersMask = SimpleShapeLayer()
-
-    public var corners: ImageCorners? {
+    public var corners: LoomImageOptions? {
         didSet {
             if oldValue != corners {
                 self.updateCorners()
@@ -133,257 +155,148 @@ public final class MediaPlayerSurface {
         }
     }
 
-    public var transformArguments: TransformImageArguments? {
-        didSet {
-            self.updateLayout()
-        }
-    }
-
     public init() {
-        let clipLayer = SimpleLayer()
-        self.clipLayer = clipLayer
-        self.layer = clipLayer
-
-        let videoLayer = MediaPlayerViewLayer()
-        if #available(macOS 10.15, *) {
-            videoLayer.preventsCapture = self.preventsCapture
+        layer.didEnterHierarchy = { [weak self] in
+            if let self, let display = self.display { self.updateVideoTransform(display.layer) }
         }
-        videoLayer.videoGravity = .resize
-        self.videoLayer = videoLayer
-        clipLayer.didEnterHierarchy = { [weak self] in
-            self?.updateVideoTransform()
-        }
-        clipLayer.addSublayer(videoLayer)
-        self.updateLayout()
-        self.updateState()
     }
 
     deinit {
         assert(Queue.mainQueue().isCurrent())
-        self.timer?.invalidate()
-        self.videoLayer?.removeFromSuperlayer()
-        self.videoLayer?.flushAndRemoveImage()
+        self.invalidatePolling()
+        self.display?.layer.removeFromSuperlayer()
+        self.display?.video.flushAndRemoveImage()
     }
 
     private func updateCorners() {
-        let container = self.container
-        if let corners = self.corners {
-            container?.mask = nil
-            container?.cornerRadius = 0.0
-            container?.masksToBounds = false
-            let radius = corners.topLeft.corner
-            if corners == ImageCorners(radius: radius) {
-                self.clipLayer.mask = nil
-                self.clipLayer.cornerRadius = radius
-                self.clipLayer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMaxXMaxYCorner, .layerMinXMaxYCorner]
-                self.clipLayer.masksToBounds = radius > 0
-            } else {
-                self.clipLayer.cornerRadius = 0.0
-                self.clipLayer.masksToBounds = false
-                self.cornersMask.frame = self.clipLayer.bounds
-                self.cornersMask.path = CGPath.bubbleCorners(size: self.clipLayer.bounds.size, corners: corners)
-                self.clipLayer.mask = self.cornersMask
-            }
-            return
-        }
-        guard let container else {
-            return
-        }
-        self.clipLayer.mask = nil
-        guard let positionFlags = self.positionFlags else {
-            container.masksToBounds = false
-            container.cornerRadius = 0.0
-            self.clipLayer.masksToBounds = false
-            self.clipLayer.cornerRadius = 0.0
-            return
-        }
-        var largeCorners: CACornerMask = []
-        if positionFlags.contains(.top) && positionFlags.contains(.left) {
-            largeCorners.insert(.layerMinXMinYCorner)
-        }
-        if positionFlags.contains(.top) && positionFlags.contains(.right) {
-            largeCorners.insert(.layerMaxXMinYCorner)
-        }
-        if positionFlags.contains(.bottom) && positionFlags.contains(.right) {
-            largeCorners.insert(.layerMaxXMaxYCorner)
-        }
-        if positionFlags.contains(.bottom) && positionFlags.contains(.left) {
-            largeCorners.insert(.layerMinXMaxYCorner)
-        }
-        let smallCorners = CACornerMask([.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMaxXMaxYCorner, .layerMinXMaxYCorner]).subtracting(largeCorners)
+        let corners = self.corners ?? LoomImageOptions()
+        let radius = corners.topLeft, isUniform = corners == LoomImageOptions(radius: radius)
+        self.layer.cornerRadius = isUniform ? radius : 0.0
+        self.layer.masksToBounds = isUniform && radius > 0
+        if !isUniform { self.updateCornerMask(corners) }
+        self.layer.mask = isUniform ? nil : self.cornersMask
+    }
 
-        container.mask = nil
-        container.cornerRadius = .cornerRadius * 3 + 2
-        container.maskedCorners = largeCorners
-        container.masksToBounds = !largeCorners.isEmpty
-
-        self.clipLayer.cornerRadius = self.cornerRadius
-        self.clipLayer.maskedCorners = smallCorners
-        self.clipLayer.masksToBounds = !smallCorners.isEmpty
+    private func updateCornerMask(_ corners: LoomImageOptions) {
+        let bounds = self.layer.bounds
+        self.cornersMask.frame = bounds
+        self.cornersMask.path = corners.cornerPath(in: bounds.size.bounds)
     }
 
     private func updateState() {
         if let (timebase, requestFrames, rotationAngle, aspect) = self.state {
-            if let videoLayer = self.videoLayer {
-                let timebaseChanged = videoLayer.controlTimebase !== timebase
-                if timebaseChanged {
-                    self.timer?.invalidate()
-                    self.timer = nil
-                }
-                if timebaseChanged || videoLayer.status == .failed {
-                    videoLayer.flush()
-                    videoLayer.controlTimebase = timebase
+            if let video = self.makeDisplay()?.video {
+                let timebaseChanged = video.clock !== timebase
+                if timebaseChanged || video.hasFailed {
+                    self.stopWaitingForLayer()
+                    video.flush()
+                    video.clock = timebase
+                    self.hasPlaybackClock = true
                 }
 
                 self.setVideoGeometry(rotationAngle: rotationAngle, aspect: aspect)
 
-                if self.videoInHierarchy {
-                    if requestFrames {
-                        self.startPolling()
-                    }
+                if requestFrames {
+                    self.startPolling()
+                } else {
+                    self.stopWaitingForLayer()
                 }
             }
         }
     }
 
-    private func startPolling() {
-        if !self.polling, let (pollingTimebase, _, _, _) = self.state {
-            self.polling = true
-            let pollingGeneration = self.pollingGeneration
-            MediaPlayerSurface.poll(node: self, completion: { [weak self] status in
-                self?.polling = false
+    private func stopWaitingForLayer() {
+        guard self.waitingForLayer else { return }
+        self.waitingForLayer = false
+        self.display?.video.stopRequestingMediaData()
+    }
 
-                if let strongSelf = self, let (currentTimebase, requestFrames, _, _) = strongSelf.state, requestFrames {
-                    strongSelf.timer?.invalidate()
-                    strongSelf.timer = nil
-                    if strongSelf.pollingGeneration != pollingGeneration || currentTimebase !== pollingTimebase {
-                        if strongSelf.videoInHierarchy {
-                            strongSelf.startPolling()
-                        }
-                        return
-                    }
-                    switch status {
-                    case let .delay(delay):
-                        strongSelf.timer = SwiftSignalKit.Timer(timeout: delay, repeat: true, completion: {
-                            if let strongSelf = self, let videoLayer = strongSelf.videoLayer, let (currentTimebase, requestFrames, _, _) = strongSelf.state, currentTimebase === pollingTimebase, requestFrames, strongSelf.videoInHierarchy {
-                                if videoLayer.isReadyForMoreMediaData {
-                                    strongSelf.timer?.invalidate()
-                                    strongSelf.timer = nil
-                                    strongSelf.startPolling()
-                                }
-                            }
-                        }, queue: Queue.mainQueue())
-                        strongSelf.timer?.start()
-                    case .finished:
-                        break
-                    }
+    private func startPolling() {
+        guard self.videoInHierarchy, !self.polling, !self.waitingForLayer,
+              let state = self.state, state.requestFrames else { return }
+        self.polling = true
+        let generation = self.pollingGeneration
+        MediaPlayerSurface.pollInner(node: self, generation: generation) { [weak self] status in
+            guard let self, self.pollingGeneration == generation else { return }
+            self.polling = false
+            guard self.videoInHierarchy, self.state?.requestFrames == true else { return }
+            if case .waitingForLayer = status, let video = self.makeDisplay()?.video {
+                self.waitingForLayer = true
+                video.requestMediaDataWhenReady(on: .main) { [weak self] in
+                    guard let self, self.waitingForLayer, self.pollingGeneration == generation else { return }
+                    self.stopWaitingForLayer()
+                    self.startPolling()
                 }
-            })
+            }
         }
     }
 
-    private static func pollInner(node: MediaPlayerSurface, layerTime: Double, state: PollState, completion: @escaping (PollStatus) -> Void) {
+    private static func pollInner(node: MediaPlayerSurface, generation: Int, completion: @escaping (PollStatus) -> Void) {
         assert(Queue.mainQueue().isCurrent())
 
-        guard node.pollingGeneration == state.generation, node.state != nil, node.videoInHierarchy,
+        guard node.pollingGeneration == generation, node.state?.requestFrames == true, node.videoInHierarchy,
               let (takeFrameQueue, takeFrame) = node.takeFrameAndQueue,
-              let videoLayer = node.videoLayer else {
+              let video = node.makeDisplay()?.video else {
             completion(.finished)
             return
         }
-        if !videoLayer.isReadyForMoreMediaData {
-            completion(.delay(max(1.0 / 30.0, state.maxTakenTime - layerTime)))
+        if !video.isReadyForMoreMediaData {
+            completion(.waitingForLayer)
             return
         }
 
-        var state = state
-
+        let frameRequestGeneration = node.frameRequestGeneration
         takeFrameQueue.async { [weak node] in
+            guard frameRequestGeneration.with({ $0 == generation }) else { return }
             switch takeFrame() {
             case let .restoreState(frames, atTime, soft):
-                if !soft {
-                    Queue.mainQueue().async {
-                        guard let strongSelf = node, strongSelf.pollingGeneration == state.generation, let videoLayer = strongSelf.videoLayer else {
-                            return
-                        }
-                        videoLayer.flush()
-                    }
-                }
-                for i in 0 ..< frames.count {
-                    let frame = frames[i]
-                    let frameTime = CMTimeGetSeconds(frame.position)
-                    state.maxTakenTime = frameTime
-                    let attachments = CMSampleBufferGetSampleAttachmentsArray(frame.sampleBuffer, createIfNecessary: true)! as NSArray
-                    let dict = attachments[0] as! NSMutableDictionary
-                    if i == 0 && !soft {
-                        CMSetAttachment(frame.sampleBuffer, key: kCMSampleBufferAttachmentKey_ResetDecoderBeforeDecoding as NSString, value: kCFBooleanTrue as AnyObject, attachmentMode: kCMAttachmentMode_ShouldPropagate)
-                        CMSetAttachment(frame.sampleBuffer, key: kCMSampleBufferAttachmentKey_EndsPreviousSampleDuration as NSString, value: kCFBooleanTrue as AnyObject, attachmentMode: kCMAttachmentMode_ShouldPropagate)
-                    }
-                    if !soft {
-                        if CMTimeCompare(frame.position, atTime) < 0 {
-                            dict.setValue(kCFBooleanTrue as AnyObject, forKey: kCMSampleAttachmentKey_DoNotDisplay as NSString as String)
-                        } else if CMTimeCompare(frame.position, atTime) == 0 {
-                            dict.setValue(kCFBooleanTrue as AnyObject, forKey: kCMSampleAttachmentKey_DisplayImmediately as NSString as String)
-                            dict.setValue(kCFBooleanTrue as AnyObject, forKey: kCMSampleBufferAttachmentKey_EndsPreviousSampleDuration as NSString as String)
-                        }
-                    }
-                    Queue.mainQueue().async {
-                        guard let strongSelf = node, strongSelf.pollingGeneration == state.generation, let videoLayer = strongSelf.videoLayer else {
-                            return
-                        }
-                        videoLayer.enqueue(frame.sampleBuffer)
-                        if #available(macOS 14.4, *) {
-                        } else {
-                            if !strongSelf.didNotifyVideoLayerReadyForDisplay {
-                                strongSelf.didNotifyVideoLayerReadyForDisplay = true
-                                strongSelf.hasSentFramesToDisplay?()
-                            }
-                        }
-                    }
+                let marks: [(PlatformSampleDisplay, Bool)] = frames.enumerated().map { index, frame in
+                    guard !soft else { return (.normal, false) }
+                    let position = frame.positionSeconds
+                    let time = atTime
+                    return (position < time ? .hidden : (position == time ? .immediate : .normal), index == 0)
                 }
                 Queue.mainQueue().async {
-                    guard let node else {
+                    guard let strongSelf = node else {
                         return
                     }
-                    MediaPlayerSurface.pollInner(node: node, layerTime: layerTime, state: state, completion: completion)
-                }
-            case let .frame(frame):
-                state.numFrames += 1
-                let frameTime = CMTimeGetSeconds(frame.position)
-                if frame.resetDecoder {
-                    Queue.mainQueue().async {
-                        guard let strongSelf = node, strongSelf.pollingGeneration == state.generation, let videoLayer = strongSelf.videoLayer else {
-                            return
+                    if strongSelf.pollingGeneration == generation, let video = strongSelf.makeDisplay()?.video {
+                        if !soft {
+                            video.flush()
                         }
-                        videoLayer.flush()
-                    }
-                }
-
-                if frame.decoded && frameTime < layerTime {
-                    Queue.mainQueue().async {
-                        guard let node else {
-                            return
+                        for (frame, mark) in zip(frames, marks) {
+                            video.mark(frame.sampleBuffer, display: mark.0, resetsDecoder: mark.1)
+                            video.enqueue(frame.sampleBuffer)
                         }
-                        MediaPlayerSurface.pollInner(node: node, layerTime: layerTime, state: state, completion: completion)
-                    }
-                } else {
-                    state.maxTakenTime = frameTime
-                    Queue.mainQueue().async {
-                        guard let strongSelf = node, strongSelf.pollingGeneration == state.generation, let videoLayer = strongSelf.videoLayer else {
-                            return
-                        }
-                        videoLayer.enqueue(frame.sampleBuffer)
-                        if !strongSelf.didNotifyVideoLayerReadyForDisplay {
+                        if !frames.isEmpty, !strongSelf.didNotifyVideoLayerReadyForDisplay {
                             strongSelf.didNotifyVideoLayerReadyForDisplay = true
                             strongSelf.hasSentFramesToDisplay?()
                         }
                     }
-
-                    Queue.mainQueue().async {
-                        guard let node else {
+                    MediaPlayerSurface.pollInner(node: strongSelf, generation: generation, completion: completion)
+                }
+            case let .frame(frame):
+                let frameTime = frame.positionSeconds
+                Queue.mainQueue().async {
+                    guard let node, node.pollingGeneration == generation, node.state != nil, let video = node.display?.video else {
+                        return
+                    }
+                    if frame.resetDecoder {
+                        video.flush()
+                    }
+                    defer {
+                        MediaPlayerSurface.pollInner(node: node, generation: generation, completion: completion)
+                    }
+                    if frame.decoded {
+                        let layerTime = video.clockSeconds
+                        if frameTime < layerTime && !coversPlaybackTime(frame, layerTime) {
                             return
                         }
-                        MediaPlayerSurface.pollInner(node: node, layerTime: layerTime, state: state, completion: completion)
+                    }
+                    video.enqueue(frame.sampleBuffer)
+                    if !node.didNotifyVideoLayerReadyForDisplay {
+                        node.didNotifyVideoLayerReadyForDisplay = true
+                        node.hasSentFramesToDisplay?()
                     }
                 }
             case .skipFrame:
@@ -391,13 +304,9 @@ public final class MediaPlayerSurface {
                     guard let node else {
                         return
                     }
-                    MediaPlayerSurface.pollInner(node: node, layerTime: layerTime, state: state, completion: completion)
+                    MediaPlayerSurface.pollInner(node: node, generation: generation, completion: completion)
                 }
-            case .noFrames:
-                DispatchQueue.main.async {
-                    completion(.finished)
-                }
-            case .finished:
+            case .noFrames, .finished:
                 DispatchQueue.main.async {
                     completion(.finished)
                 }
@@ -405,73 +314,75 @@ public final class MediaPlayerSurface {
         }
     }
 
-    private static func poll(node: MediaPlayerSurface, completion: @escaping (PollStatus) -> Void) {
-        if let _ = node.videoLayer, let (timebase, _, _, _) = node.state {
-            let layerTime = CMTimeGetSeconds(CMTimebaseGetTime(timebase))
-
-            let loopImpl: (PollState) -> Void = { [weak node] state in
-                guard let node else {
-                    return
-                }
-                MediaPlayerSurface.pollInner(node: node, layerTime: layerTime, state: state, completion: completion)
-            }
-            loopImpl(PollState(generation: node.pollingGeneration, numFrames: 0, maxTakenTime: layerTime + 0.1))
-        }
+    private static func coversPlaybackTime(_ frame: MediaTrackFrame, _ time: Double) -> Bool {
+        let end = frame.endSeconds
+        return end.isFinite && end > time
     }
 
     public func updateLayout() {
         let bounds = self.bounds
-        if self.clipLayer.frame != bounds {
-            self.clipLayer.frame = bounds
-        }
-        if self.corners != nil {
-            self.updateCorners()
-        }
-
-        let size = bounds.size
-        let fittedRect: CGRect
-        if let arguments = self.transformArguments {
-            var fittedSize = arguments.imageSize
-            if abs(fittedSize.width - size.width).isLessThanOrEqualTo(CGFloat(1.0)) {
-                fittedSize.width = size.width
+        let previous = self.layer.frame
+        if previous != bounds {
+            self.layer.frame = bounds
+            if let corners, previous.size != bounds.size, self.layer.mask != nil {
+                self.updateCornerMask(corners)
             }
-            if abs(fittedSize.height - size.height).isLessThanOrEqualTo(CGFloat(1.0)) {
-                fittedSize.height = size.height
-            }
-            fittedRect = CGRect(origin: CGPoint(x: (size.width - fittedSize.width) / 2.0, y: (size.height - fittedSize.height) / 2.0), size: fittedSize)
-        } else {
-            fittedRect = CGRect(origin: .zero, size: size)
         }
-
-        if let videoLayer = self.videoLayer {
-            videoLayer.position = CGPoint(x: fittedRect.midX, y: fittedRect.midY)
-            videoLayer.bounds = CGRect(origin: CGPoint(), size: fittedRect.size)
-            self.updateVideoTransform()
+        if let display {
+            self.updateVideoLayout(display.layer)
         }
     }
 
+    private func updateVideoLayout(_ videoLayer: LoomVideoLayer) {
+        let size = self.bounds.size
+        updateVideoTransform(videoLayer)
+        guard self.lastVideoLayoutSize != size else { return }
+        self.lastVideoLayoutSize = size
+        videoLayer.position = CGPoint(x: size.width / 2, y: size.height / 2)
+        videoLayer.bounds = CGRect(origin: .zero, size: size)
+    }
+
     private func invalidatePolling() {
-        self.pollingGeneration += 1
-        self.timer?.invalidate()
-        self.timer = nil
+        self.pollingGeneration = self.frameRequestGeneration.modify { $0 + 1 }
+        self.polling = false
+        self.stopWaitingForLayer()
+    }
+
+    private func clearVideo(detachClock: Bool) {
+        self.display?.video.flushAndRemoveImage()
+        self.didNotifyVideoLayerReadyForDisplay = false
+        if detachClock {
+            self.display?.video.clock = nil
+            self.hasPlaybackClock = false
+        }
     }
 
     public func reset(removeImage: Bool = false) {
         self.invalidatePolling()
         if removeImage {
-            self.videoLayer?.flushAndRemoveImage()
+            self.clearVideo(detachClock: self.state == nil)
         } else {
-            self.videoLayer?.flush()
+            self.display?.video.flush()
         }
         self.updateState()
     }
 }
 
-public final class MediaPlayerView: View {
+extension VideoGravity {
+    var sampleGravity: PlatformSampleGravity {
+        switch self {
+        case .resize: return .resize
+        case .resizeAspect: return .resizeAspect
+        case .resizeAspectFill: return .resizeAspectFill
+        }
+    }
+}
+
+public final class MediaPlayerView: LoomHostView {
 
     public let surface = MediaPlayerSurface()
 
-    public var videoLayer: AVSampleBufferDisplayLayer? {
+    public var videoLayer: LoomVideoLayer? {
         return self.surface.videoLayer
     }
 
@@ -480,43 +391,21 @@ public final class MediaPlayerView: View {
         set { self.surface.hasSentFramesToDisplay = newValue }
     }
 
-    public var preventsCapture: Bool {
-        get { self.surface.preventsCapture }
-        set { self.surface.preventsCapture = newValue }
-    }
+    #if os(macOS) && !LOOM_PORTABLE
+    public var preventsCapture: Bool { get { surface.preventsCapture } set { surface.preventsCapture = newValue } }
+    #endif
 
-    public func setVideoLayerGravity(_ gravity: AVLayerVideoGravity) {
+    public func setVideoLayerGravity(_ gravity: VideoGravity) {
         self.surface.setVideoLayerGravity(gravity)
     }
 
-    public var state: (timebase: CMTimebase, requestFrames: Bool, rotationAngle: Double, aspect: Double)? {
-        get { self.surface.state }
-        set { self.surface.state = newValue }
+    public func setVideoGravity(_ gravity: VideoGravity) {
+        self.setVideoLayerGravity(gravity)
     }
 
-    public var cornerRadius: CGFloat {
-        get { self.surface.cornerRadius }
-        set { self.surface.cornerRadius = newValue }
-    }
-
-    public var positionFlags: LayoutPositionFlags? {
-        get { self.surface.positionFlags }
-        set { self.surface.positionFlags = newValue }
-    }
-
-    public var corners: ImageCorners? {
-        get { self.surface.corners }
-        set { self.surface.corners = newValue }
-    }
-
-    public var transformArguments: TransformImageArguments? {
-        get { self.surface.transformArguments }
-        set { self.surface.transformArguments = newValue }
-    }
-
-    public init(backgroundThread: Bool = false) {
+    #if canImport(AppKit) && !LOOM_PORTABLE
+    public override init() {
         super.init()
-        self.surface.container = self.layer
         self.layer?.addSublayer(self.surface.layer)
         self.surface.bounds = self.bounds
     }
@@ -544,6 +433,20 @@ public final class MediaPlayerView: View {
             self.updateLayout()
         }
     }
+    #else
+    public convenience init() { self.init(frame: .zero) }
+
+    required public init(frame: CGRect) {
+        super.init(frame: frame)
+        self.addSubview(LoomLayerView(self.surface.layer))
+        self.surface.bounds = self.bounds
+    }
+
+    public override func frameSizeDidChange(from previous: CGSize) {
+        super.frameSizeDidChange(from: previous)
+        self.updateLayout()
+    }
+    #endif
 
     public func updateLayout() {
         if self.surface.bounds != self.bounds {

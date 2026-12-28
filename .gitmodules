@@ -1,6 +1,3 @@
-[submodule "submodules/libtgvoip"]
-	path = submodules/libtgvoip
-	url = https://github.com/telegramdesktop/libtgvoip.git
 [submodule "submodules/Sparkle"]
 	path = submodules/Sparkle
 	url = https://github.com/macosswift/sparkle.git
@@ -17,9 +14,6 @@
 [submodule "submodules/libprisma"]
 	path = submodules/libprisma
 	url = https://github.com/TelegramMessenger/libprisma.git
-[submodule "submodules/regex"]
-	path = submodules/regex
-	url = https://github.com/boostorg/regex.git
 [submodule "third-party/twidget"]
 	path = third-party/twidget
 	url = https://github.com/TelegramMessenger/twidget.git

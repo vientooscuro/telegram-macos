@@ -1,4 +1,5 @@
 import Foundation
+import PlatformServices
 import SwiftSignalKit
 
 public enum PeerColorSaturation {
@@ -6,7 +7,7 @@ public enum PeerColorSaturation {
     private static let value = ValuePromise<Int>(load(), ignoreRepeated: true)
 
     private static func load() -> Int {
-        min(100, max(0, UserDefaults.standard.object(forKey: key) as? Int ?? 100))
+        min(100, max(0, UserDefaults.settings.object(forKey: key) as? Int ?? 100))
     }
 
     public static var current: Int { load() }
@@ -14,7 +15,7 @@ public enum PeerColorSaturation {
 
     public static func update(_ percent: Int) {
         let percent = min(100, max(0, percent))
-        UserDefaults.standard.set(percent, forKey: key)
+        UserDefaults.settings.set(percent, forKey: key)
         value.set(percent)
     }
 }

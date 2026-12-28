@@ -1,0 +1,53 @@
+title "PeerInfo.Notifications"
+meta presentation = "modal"
+meta closeButton = true
+meta width = 300
+meta button = "Chat.Input.Mute"
+meta returnKey = "primary"
+meta analytics = "app.option_picker"
+
+import ui
+
+state duration = 2147483647
+state submitted = false
+
+func durations() = [
+    ["seconds": 3600, "title": l10n("ChatList.Mute.1Hour")],
+    ["seconds": 14400, "title": l10n("ChatList.Mute.4Hours")],
+    ["seconds": 28800, "title": l10n("ChatList.Mute.8Hours")],
+    ["seconds": 86400, "title": l10n("ChatList.Mute.1Day")],
+    ["seconds": 259200, "title": l10n("ChatList.Mute.3Days")],
+    ["seconds": 2147483647, "title": l10n("ChatList.Mute.Forever")]
+]
+
+on key(name, modifiers) {
+    if count(modifiers ?? []) > 0 || !contains(["up", "down", "home", "end", "pageUp", "pageDown"], name) {
+        ui.pass()
+    } else if !submitted {
+        let choices = durations()
+        let index = findIndex(choices, choice => choice.seconds == duration)
+        let last = count(choices) - 1
+        let next = name == "up" ? max(0, index - 1) : name == "down" ? min(last, index + 1) : name == "home" || name == "pageUp" ? 0 : last
+        duration = choices[next].seconds
+    }
+}
+
+on primary() {
+    if !submitted {
+        submitted = true
+        ui.done(duration)
+    }
+}
+
+FormPage(sections: [["id": "durations"]]) {
+    slot section(s) {
+        Card {
+            for option, index in durations() key option.seconds {
+                if index > 0 { RowSeparator() }
+                ChoiceRow(id: "option-" + index, title: option.title, on: duration == option.seconds, mark: "check")
+                    .onTap { if !submitted { duration = option.seconds } }
+                    .accessibility(role: "radioButton", value: duration == option.seconds)
+            }
+        }
+    }
+}

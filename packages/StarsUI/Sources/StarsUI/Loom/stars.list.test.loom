@@ -1,0 +1,112 @@
+test "the top-up header stops asking for Stars once the balance covers the purchase" {
+    set(scrollOffset: 1, data: ["source": "purchase", "currency": "stars", "peerTitle": "Shop", "requested": 500, "balance": 700])
+    expect(element("header-title").text == "Get Stars")
+    expect(element("floating-title").text == "Get Stars")
+    set(data: ["source": "purchase", "currency": "stars", "peerTitle": "Shop", "requested": 500, "balance": 500])
+    expect(element("header-title").text == "Get Stars")
+}
+
+test "a scrolled top-up waits for the new balance before showing a shortfall" {
+    set(scrollOffset: 1, data: ["source": "buy", "currency": "stars", "requested": 500, "balance": nil])
+    expect(element("loading").exists)
+    expect(element("floating-title").text == "Get Stars")
+    set(data: ["source": "buy", "currency": "stars", "requested": 500, "balance": 300])
+    expect(element("header-title").text == "200 Stars Needed")
+    expect(element("floating-title").text == "200 Stars Needed")
+}
+
+test "Purchase remains locked until the result" {
+    scenario("pending")
+    handle("buy", args: ["250"])
+    tap("dismiss")
+    handle("openAffiliate")
+    handle("statsOrWithdraw")
+    expectCall("ui.done", count: 0)
+    expect(!state("closable"))
+    expectCall("payments.purchaseStars", count: 0)
+}
+
+test "a transaction row formats its date in the document and appends refund and TON status" {
+    scenario("dated")
+    expect(transactionDate(["date": 1765800000, "amount": 5, "nanos": 0, "currency": "stars", "refund": false, "failed": false, "pending": false]) == "Dec 15, 2025 at 12:00 PM")
+    expect(transactionDate(["date": 1765800000, "amount": 5, "nanos": 0, "currency": "stars", "refund": true, "failed": false, "pending": false]) == "Dec 15, 2025 at 12:00 PM — Refund")
+    expect(transactionDate(["date": 1765800000, "amount": -5, "nanos": 0, "currency": "ton", "refund": false, "failed": true, "pending": false]) == "Dec 15, 2025 at 12:00 PM — Not Completed")
+    expect(transactionDate(["date": 1765800000, "amount": -5, "nanos": 0, "currency": "ton", "refund": false, "failed": false, "pending": true]) == "Dec 15, 2025 at 12:00 PM — Pending")
+    expect(transactionDate(["date": 1765800000, "amount": -5, "nanos": 0, "currency": "stars", "refund": false, "failed": true, "pending": false]) == "Dec 15, 2025 at 12:00 PM")
+}
+
+test "Dollars follow the rate" {
+    expect(usdText(15000000000, 3) == "45")
+    expect(usdText(120500000000, 3) == formatNumber(361.5))
+    expect(usdText(1234567890123, 3.1) == formatNumber(3827.16))
+    expect(overviewText(["ton": 120500000000, "rate": 3]) == ["ton": formatNumber(120.5), "usd": formatNumber(361.5)])
+    expect(overviewSpans("5", formatNumber(3827.16))[1].text == " ≈$" + formatNumber(3827))
+    expect(overviewSpans("5", formatNumber(3827.16))[2].text == substring(formatNumber(0.16), 1))
+}
+
+test "Stars amounts show cents only when fractional" {
+    expect(txAmountText(["currency": "stars", "amount": 0, "nanos": 500000000]) == "0.50")
+    expect(txAmountText(["currency": "stars", "amount": 0, "nanos": -500000000]) == "-0.50")
+    expect(txAmountText(["currency": "stars", "amount": -50, "nanos": 0]) == "-50")
+    expect(txAmountText(["currency": "ton", "amount": -2000000000, "nanos": 0]) == "-2")
+    expect(txAmountText(["currency": "stars", "amount": 250, "nanos": 0]) == "250")
+}
+
+test "the TON account shows its balance, dollars, overview and pending withdrawal" {
+    scenario("ton")
+    expect(element("balance-amount").text == "1,234.56")
+    expect(element("balance-info").text == "~3,827.16$")
+    expect(element("withdrawing-footer").exists)
+}
+
+test "a subscription row shows its renewal from the raw timestamp" {
+    expect(subDateText(["cancelled": false, "observedAt": 1765756800, "renewDate": 1767225600 - dateParts(1767225600).tzOffset]) == "renews on Jan 1 at " + shortTime(0, 0))
+}
+
+test "a cancelled subscription expires in the future and has expired in the past" {
+    expect(subDateText(["cancelled": true, "observedAt": 1765756800, "renewDate": 1767225600 - dateParts(1767225600).tzOffset]) == "expires on Jan 1 at " + shortTime(0, 0))
+    expect(indexOf(subDateText(["cancelled": true, "observedAt": 1765756800, "renewDate": 1764547200]), "expired on ") == 0)
+}
+
+test "an option shows its price in its own currency" {
+    set(data: ["source": "buy", "currency": "stars", "balance": 120, "options": [["id": "250", "amount": 250, "price": 399, "currency": "USD"], ["id": "500", "amount": 500, "price": 1234567, "currency": "AED"]]])
+    expect(contains(element("option.250").text, "$3.99"))
+    expect(contains(element("option.500").text, "د.إ.") && contains(element("option.500").text, " 12,345.67"))
+}
+
+test "TON shows the diamond scene, and the sticker on Intel" {
+    scenario("ton")
+    set(platform: ["arch": "arm64"])
+    expect(element("balance-diamond").exists && !element("balance-star").exists)
+    set(platform: ["arch": "x86_64"])
+    expect(element("balance-sticker").exists && !element("balance-diamond").exists)
+    expect(element("balance-sticker").frame.width == element("balance-sticker").frame.height)
+    expect(element("balance-sticker").frame.x * 2 + element("balance-sticker").frame.width == element("header").frame.width)
+}
+
+test "TON fiat value changes with the configured rate" {
+    set(data: ["currency": "ton", "balance": 15000000000], tonUsdRate: nil)
+    expect(tonBalanceUsd() == "45")
+    set(tonUsdRate: 4)
+    expect(tonBalanceUsd() == "60")
+}
+
+test "cancellation overrides expiry and the renewal second remains active" {
+    expect(subscriptionStatus(["cancelled": true, "observedAt": 11, "renewDate": 10]) == "cancelled")
+    expect(subscriptionStatus(["cancelled": false, "observedAt": 11, "renewDate": 10]) == "expired")
+    expect(subscriptionStatus(["cancelled": false, "observedAt": 10, "renewDate": 10]) == "active")
+}
+
+test "paid media takes precedence over a photo or avatar" {
+    expect(thumbnailKind(["paidImage": "media:paid", "photo": "media:photo", "avatar": "peer:3"]) == "media")
+    expect(thumbnailKind(["photo": "media:photo", "avatar": "peer:3"]) == "photo")
+    expect(thumbnailKind(["avatar": "peer:3"]) == "avatar")
+    expect(thumbnailKind([:]) == "icon")
+}
+
+test "a tiny TON balance is not shown as whole dollars" {
+    expect(usdText(10000, 3) == "0" && usdText(21700, 3) == "0" && usdText(3400000, 3) == "0.01")
+    set(data: ["currency": "ton", "source": "account", "balance": 10000, "subscriptions": [], "transactions": [], "overviewAvailable": ["ton": 10000, "rate": 3], "overviewTotal": ["ton": 21700, "rate": 3]])
+    expect(element("balance-info").text == "~0$")
+    expect(contains(element("overview-available").text, "≈$0 ") && contains(element("overview-total").text, "≈$0 "))
+}

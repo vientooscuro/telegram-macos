@@ -1,4 +1,4 @@
-import Cocoa
+import Foundation
 import LockdownMode
 import LoomCore
 import TelegramTheme
@@ -14,7 +14,7 @@ public final class HTMLWidgetSnapshot {
         let height: CGFloat
         let appearance: HTMLBubbleAppearance
         let locale: String
-        let completion: (CGImage?, CGSize) -> Void
+        let completion: (LoomPixelImage?, CGSize) -> Void
     }
 
     private static var pending: [Request] = []
@@ -23,7 +23,7 @@ public final class HTMLWidgetSnapshot {
     private static var pendingBytes = 0
 
     public static func render(html: String, data: String?, width: Int32, height: Int32, presentation: TelegramPresentationTheme, locale: String,
-                              completion: @escaping (CGImage?, CGSize) -> Void) {
+                              completion: @escaping (LoomPixelImage?, CGSize) -> Void) {
         precondition(Thread.isMainThread)
         let htmlBytes = html.utf8.count
         let dataBytes = data?.utf8.count ?? 0
@@ -52,11 +52,11 @@ public final class HTMLWidgetSnapshot {
 
     private var host: WidgetHost?
     private var renderer: RemoteWidgetRenderer?
-    private var completion: ((CGImage?, CGSize) -> Void)?
+    private var completion: ((LoomPixelImage?, CGSize) -> Void)?
 
     private func start(_ request: Request) {
         let scheme = request.appearance.dark ? "dark" : "light"
-        guard let renderer = TwidgetRemoteRendering.make(theme: scheme, width: request.width) as? RemoteWidgetRenderer else {
+        guard let renderer = TwidgetRemoteRendering.make(theme: scheme, width: request.width) else {
             finish(nil)
             return
         }
@@ -110,19 +110,14 @@ public final class HTMLWidgetSnapshot {
               height >= 1, height <= 1536 else { return }
         let size = CGSize(width: host.view.frame.width, height: height)
         if host.view.frame.size != size {
-            host.view.setFrameSize(size)
+            host.view.frame.size = size
         }
-        guard let image = renderer.snapshot(), image.size == size,
-              let bitmap = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
-              let space = bitmap.colorSpace, let data = bitmap.dataProvider?.data,
-              let provider = CGDataProvider(data: data),
-              let content = CGImage(width: bitmap.width, height: bitmap.height, bitsPerComponent: bitmap.bitsPerComponent,
-                                    bitsPerPixel: bitmap.bitsPerPixel, bytesPerRow: bitmap.bytesPerRow, space: space,
-                                    bitmapInfo: bitmap.bitmapInfo, provider: provider, decode: nil, shouldInterpolate: true, intent: bitmap.renderingIntent) else { return }
-        finish((content, size))
+        guard let image = renderer.snapshot(), abs(image.size.width - size.width) < 0.5, abs(image.size.height - size.height) < 0.5,
+              let bitmap = image.cgImage else { return }
+        finish((bitmap, size))
     }
 
-    private func finish(_ result: (CGImage, CGSize)?) {
+    private func finish(_ result: (LoomPixelImage, CGSize)?) {
         guard let completion else { return }
         self.completion = nil
         host?.onChange = nil

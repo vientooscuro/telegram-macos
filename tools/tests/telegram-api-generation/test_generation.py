@@ -1,9 +1,9 @@
 import concurrent.futures
 import importlib.util
-import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -11,6 +11,11 @@ import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[3]
+TOOLS = Path(__file__).resolve().parents[2]
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(TOOLS))
+
+from xcode_project import load as load_xcode_project
 spec = importlib.util.spec_from_file_location("prepare_telegram_api", ROOT / "scripts/prepare-telegram-api.py")
 generation = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(generation)
@@ -141,24 +146,46 @@ printf 'probes\\n' > Tests/SwiftPMGenerated/SchemaAccessorProbes.swift
 
 
 class IntegrationTests(unittest.TestCase):
-    def test_shared_app_schemes_prepare_before_build(self):
-        for name in ["Telegram", "Release", "TelegramShare"]:
+    def test_shared_app_schemes_build_checked_targets_without_rewriting_sources(self):
+        for name, expected in [("Telegram", {"Telegram"}), ("Release", {"Telegram"}), ("TelegramShare", {"Telegram", "TelegramShare"})]:
             scheme = ET.parse(ROOT / f"Telegram.xcodeproj/xcshareddata/xcschemes/{name}.xcscheme")
+            entries = scheme.findall("BuildAction/BuildActionEntries/BuildActionEntry")
+            for flag in ("buildForRunning", "buildForArchiving"):
+                targets = {entry.find("BuildableReference").get("BlueprintName") for entry in entries if entry.get(flag) == "YES"}
+                self.assertTrue(expected <= targets, (name, flag, targets))
             actions = scheme.findall("BuildAction/PreActions/ExecutionAction/ActionContent")
-            self.assertTrue(any('python3 "$SRCROOT/scripts/prepare-telegram-api.py"' in action.get("scriptText", "") and action.find("EnvironmentBuildable/BuildableReference") is not None for action in actions))
+            for action in actions:
+                self.assertNotIn("prepare-telegram-api.py", action.get("scriptText", ""))
 
     def test_ci_prepares_before_xcode_and_targets_check_freshness(self):
         configure = (ROOT / "scripts/configure_frameworks.sh").read_text()
         self.assertLess(configure.index("prepare-telegram-api.py"), configure.index("xcrun xcodebuild"))
-        for name, build in [("build-mac.sh", "xcodebuild archive"), ("build-vm.sh", "fastlane Release")]:
+        self.assertIn("xcodebuild install", (ROOT / "buildbox/archive-release.sh").read_text())
+        for name, build in [("build-mac.sh", "bash buildbox/archive-release.sh"), ("build-vm.sh", "fastlane Release")]:
             script = (ROOT / "buildbox" / name).read_text()
             self.assertLess(script.index("scripts/configure_frameworks.sh"), script.index(build))
-        project = json.loads(subprocess.check_output(["plutil", "-convert", "json", "-o", "-", str(ROOT / "Telegram.xcodeproj/project.pbxproj")]))
+        project = load_xcode_project(ROOT / "Telegram.xcodeproj/project.pbxproj")
+        checked = set()
+        api = "$(SRCROOT)/submodules/telegram-ios/submodules/TelegramApi"
         for target in project["objects"].values():
             if target.get("isa") == "PBXNativeTarget" and target["name"] in ["Telegram", "TelegramShare"]:
-                phase = project["objects"][target["buildPhases"][0]]
+                checked.add(target["name"])
+                phases = [project["objects"][key] for key in target["buildPhases"]]
+                sources = next(i for i, item in enumerate(phases) if item["isa"] == "PBXSourcesBuildPhase")
+                phase = next(item for item in phases[:sources] if item.get("name") == "Check TelegramApi Sources")
                 self.assertIn('prepare-telegram-api.py" --check', phase["shellScript"])
-                self.assertEqual(phase["alwaysOutOfDate"], "1")
+                self.assertNotEqual(phase.get("alwaysOutOfDate"), "1")
+                self.assertTrue({
+                    "$(SRCROOT)/scripts/prepare-telegram-api.py",
+                    "$(SRCROOT)/submodules/telegram-ios/build-system/SwiftTL/Package.swift",
+                    "$(SRCROOT)/.build/telegram-api-generation/state.json",
+                    f"{api}/swift_scheme.tl",
+                    f"{api}/generate-swiftpm.sh",
+                    f"{api}/Sources/SwiftPMGenerated/Api0.swift",
+                }.issubset(phase["inputPaths"]))
+                self.assertIn("$(DERIVED_FILE_DIR)/check-telegram-api.stamp", phase["outputPaths"])
+                self.assertIn('&& touch "$DERIVED_FILE_DIR/check-telegram-api.stamp"', phase["shellScript"])
+        self.assertEqual(checked, {"Telegram", "TelegramShare"})
 
 
 if __name__ == "__main__":

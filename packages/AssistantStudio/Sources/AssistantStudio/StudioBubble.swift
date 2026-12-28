@@ -1,6 +1,4 @@
-import AppKit
 import Foundation
-@_spi(LoomTools) import Loom3D
 import LoomCompilerXPC
 import LoomCore
 import LoomPlugins
@@ -50,29 +48,16 @@ enum StudioBubbleRenderer {
         let probe = LoomWidgetSession(document: document, state: [:], theme: theme, locale: "en", canRequest: false, ask: { _ in }, request: { _, done in done(.failure(.notAllowed)) })
         let height = probe.height(for: width, fixed: 0)
         let view = LoomView.withSoftwareSnapshot {
-            LoomWidgetSession.makeView(document: document, state: [:], theme: theme, locale: "en", frame: NSRect(x: 0, y: 0, width: width, height: height))
+            LoomWidgetSession.makeView(document: document, state: [:], theme: theme, locale: "en", frame: CGRect(x: 0, y: 0, width: width, height: height))
         }
         view.setPlaybackActive(true)
         view.updateNow()
-        var notes: [String] = []
-        for action in actions {
-            if let target = action["tap"] as? String {
-                guard let element = view.findTappable(target) else { notes.append("nothing tappable matches \"\(target)\""); continue }
-                view.tap(element)
-            } else if let values = action["set"] as? [String: Any] {
-                for (key, value) in values { view.runtime.set(key, StudioJSON.value(value)) }
-            }
-            view.updateNow()
-        }
-        return (view, notes)
+        return (view, StudioSandbox.applyActions(actions, to: view, allowsInput: false))
     }
 
     static func capture(_ view: LoomView, directory: URL, name: String) throws -> [String: Any] {
-        if let scene = view.plugin(LoomScenePlugin.self), scene.stats.metal {
-            let captured = scene.withSnapshot { Result { try StudioCapture.describe(view, directory: directory, name: name) } }
-            if let captured { return try captured.get() }
-        }
-        return try StudioCapture.describe(view, directory: directory, name: name)
+        func describe() -> Result<[String: Any], Error> { Result { try StudioCapture.describe(view, directory: directory, name: name) } }
+        return try (view.withSceneStill(describe) ?? describe()).get()
     }
 
     static func smoke(_ document: Document, entry: LoomPluginManifest.Entry) -> [String: Any] {
@@ -117,7 +102,7 @@ extension AssistantStudio {
 
     public func bubble(_ id: String) throws -> StudioBubble {
         guard DraftStore.validPluginID(id) else { throw StudioError("id must look like assistant.<lowercase-name>") }
-        let files = try seededBubbleFiles(id)
+        let files = try seededFiles(id, missingMessage: "no project \(id); create it with addon_new kind bubble")
         guard tested[id] == LoomPluginPackage.hash(files) else {
             throw StudioError("run addon_test on \(id) first: only a tested project can be sent", kind: "untested")
         }
@@ -132,14 +117,6 @@ extension AssistantStudio {
         return StudioBubble(project: id, name: package.manifest.name, entry: entry, files: shipped, digest: LoomPluginPackage.hash(files))
     }
 
-    private func seededBubbleFiles(_ id: String) throws -> [String: Data] {
-        if drafts.exists(id) { return try drafts.files(id) }
-        if let item = ledger.item(id), let version = item.current?.version, let snapshot = ledger.snapshot(id, version: version) {
-            return snapshot
-        }
-        throw StudioError("no project \(id); create it with addon_new kind bubble", kind: "missing")
-    }
-
     public func installBubble(_ texts: [String: String], summary: String, completion: @escaping (Reply) -> Void) {
         let files = texts.filter { StudioBubble.shippedPath($0.key) }.mapValues { Data($0.utf8) }
         guard let manifest = files["plugin.json"].flatMap(StudioJSON.object), let id = manifest["id"] as? String, DraftStore.validPluginID(id) else {
@@ -151,10 +128,7 @@ extension AssistantStudio {
             let before = drafts.exists(id) ? try drafts.files(id) : [:]
             let after = before.filter { $0.key.hasPrefix("assets/") }.merging(files) { _, new in new }
             if after != before {
-                _ = try edits.record(id, actor: "user", summary: "Installed the version shown in the chat", before: before, after: after) {
-                    try drafts.replace(id, files: after)
-                }
-                notify(.draftChanged(id: id, actor: "user"))
+                try commitDraft(id, actor: "user", summary: "Installed the version shown in the chat", before: before, after: after)
             }
         } catch {
             completion(Self.failure(error))

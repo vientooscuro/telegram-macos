@@ -1,7 +1,6 @@
-import Cocoa
-
-import TelegramCore
 import Postbox
+import SwiftSignalKit
+import TelegramCore
 
 private enum ApplicationSpecificPreferencesKeyValues: Int32 {
     case inAppNotificationSettings
@@ -25,6 +24,7 @@ private enum ApplicationSpecificPreferencesKeyValues: Int32 {
     case downloadedPaths = 53
     case someSettings = 54
     case dockSettings = 55
+    case unsentEdits = 56
     case enhancedPowerSaving = 1106
 }
 
@@ -32,14 +32,13 @@ public struct ApplicationSpecificPreferencesKeys {
     public static let automaticMediaDownloadSettings = applicationSpecificPreferencesKey(ApplicationSpecificPreferencesKeyValues.automaticMediaDownloadSettings.rawValue)
     public static let recentEmoji = applicationSpecificPreferencesKey(ApplicationSpecificPreferencesKeyValues.recentEmoji.rawValue)
     public static let instantViewAppearance = applicationSpecificPreferencesKey(ApplicationSpecificPreferencesKeyValues.instantViewAppearance.rawValue)
-    public static let readArticles = applicationSpecificPreferencesKey(ApplicationSpecificPreferencesKeyValues.readArticles.rawValue)
     public static let stickerSettings = applicationSpecificPreferencesKey(ApplicationSpecificPreferencesKeyValues.stickerSettings.rawValue)
     public static let launchSettings = applicationSpecificPreferencesKey(ApplicationSpecificPreferencesKeyValues.launchSettings.rawValue)
     public static let autoplayMedia = applicationSpecificPreferencesKey(ApplicationSpecificPreferencesKeyValues.autoplayMedia.rawValue)
     public static let downloadedPaths = applicationSpecificPreferencesKey(ApplicationSpecificPreferencesKeyValues.downloadedPaths.rawValue)
-    public static let walletPasscodeTimeout = applicationSpecificPreferencesKey(ApplicationSpecificPreferencesKeyValues.walletPasscodeTimeout.rawValue)
     public static let chatListSettings = applicationSpecificPreferencesKey(ApplicationSpecificPreferencesKeyValues.chatListSettings.rawValue)
     public static let voipDerivedState = applicationSpecificPreferencesKey(ApplicationSpecificPreferencesKeyValues.voipDerivedState.rawValue)
+    public static let unsentEdits = applicationSpecificPreferencesKey(ApplicationSpecificPreferencesKeyValues.unsentEdits.rawValue)
     public static let someSettings = applicationSpecificPreferencesKey(ApplicationSpecificPreferencesKeyValues.someSettings.rawValue)
     public static let enhancedPowerSaving = applicationSpecificPreferencesKey(ApplicationSpecificPreferencesKeyValues.enhancedPowerSaving.rawValue)
 }
@@ -56,6 +55,33 @@ public struct ApplicationSharedPreferencesKeys {
     public static let dockSettings = applicationSpecificPreferencesKey(ApplicationSpecificPreferencesKeyValues.dockSettings.rawValue)
 }
 
+func readObservedSetting<View, Setting: Decodable>(_ signal: Signal<View, NoError>, key: ValueBoxKey, default initial: @autoclosure @escaping () -> Setting, entries: @escaping (View) -> [ValueBoxKey: PreferencesEntry]) -> Signal<Setting, NoError> {
+    return signal |> map { entries($0)[key]?.get(Setting.self) ?? initial() }
+}
+
+public extension Postbox {
+    internal func observeSetting<Setting: Decodable>(_ key: ValueBoxKey, default initial: @autoclosure @escaping () -> Setting) -> Signal<Setting, NoError> {
+        return readObservedSetting(preferencesView(keys: [key]), key: key, default: initial(), entries: { $0.values })
+    }
+
+    func updateSetting<Setting: Codable>(_ key: ValueBoxKey, default initial: @autoclosure @escaping () -> Setting, _ f: @escaping (Setting) -> Setting) -> Signal<Void, NoError> {
+        return transaction { transaction in
+            transaction.updatePreferencesEntry(key: key) { PreferencesEntry(f($0?.get(Setting.self) ?? initial())) }
+        }
+    }
+}
+
+public extension AccountManager {
+    internal func observeSetting<Setting: Decodable>(_ key: ValueBoxKey, default initial: @autoclosure @escaping () -> Setting) -> Signal<Setting, NoError> {
+        return readObservedSetting(sharedData(keys: [key]), key: key, default: initial(), entries: { $0.entries })
+    }
+
+    func updateSetting<Setting: Codable>(_ key: ValueBoxKey, default initial: @autoclosure @escaping () -> Setting, _ f: @escaping (Setting) -> Setting) -> Signal<Void, NoError> {
+        return transaction { transaction in
+            transaction.updateSharedData(key) { PreferencesEntry(f($0?.get(Setting.self) ?? initial())) }
+        }
+    }
+}
 
 private enum ApplicationSpecificItemCacheCollectionIdValues: Int8 {
     case instantPageStoredState = 0
@@ -78,6 +104,15 @@ public struct ApplicationSpecificItemCacheCollectionId {
     public static let richTextComposerDraft = applicationSpecificItemCacheCollectionId(ApplicationSpecificItemCacheCollectionIdValues.richTextComposerDraft.rawValue)
 
 }
+
+public extension ItemCacheEntryId {
+    static func key(_ id: Int64) -> ValueBoxKey {
+        let key = ValueBoxKey(length: 8)
+        key.setInt64(0, value: id)
+        return key
+    }
+}
+
 private enum ApplicationSpecificOrderedItemListCollectionIdValues: Int32 {
     case settingsSearchRecentItems = 0
 }

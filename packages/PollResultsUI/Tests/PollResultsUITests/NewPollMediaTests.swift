@@ -1,0 +1,29 @@
+import XCTest
+import LoomCore
+import Postbox
+import TelegramCore
+@testable import PollResultsUI
+
+final class NewPollMediaTests: XCTestCase {
+    func testLocationChangesWhenItsThumbnailLoads() {
+        let map = TelegramMediaMap(latitude: 37.79, longitude: -122.39, heading: nil, accuracyRadius: nil, venue: nil)
+        let pending = NewPollMedia.location(map, hasThumbnail: false)
+        let loaded = NewPollMedia.location(map, hasThumbnail: true)
+        XCTAssertFalse(pending.hasThumbnail)
+        XCTAssertTrue(loaded.hasThumbnail)
+        XCTAssertNotEqual(pending, loaded)
+        XCTAssertEqual(loaded, .location(map, hasThumbnail: true))
+        XCTAssertTrue(loaded.media.isEqual(to: map))
+        XCTAssertFalse(NewPollMedia.cloud(map).hasThumbnail)
+    }
+
+    func testNewTasksOfAChecklistGetIdsThatNobodyUses() {
+        let tasks: [Value] = [["text": "Pack", "taskId": 3], ["text": "Tickets"], ["text": "Water", "taskId": 9]]
+        func ids(_ tasks: [Value], _ current: [Int32], appends: Bool = false) -> [Int32] { ChecklistScreen.items(tasks, opened: [3, 5, 9], current: current.map { .init(text: "", entities: [], id: $0) }, appends: appends).map(\.id) }
+        XCTAssertEqual(ids(tasks, []), [1, 2, 3])
+        XCTAssertEqual(ids(tasks, [3, 5]), [3, 6, 7])
+        XCTAssertEqual(ids(tasks, [3, 5], appends: true), [6, 7, 8])
+        XCTAssertEqual(ids([["text": "Pack"]], [.max], appends: true), [1])
+        XCTAssertEqual(ids(tasks, [3, 5, 9, 10]), [3, 11, 9, 10], "a task that somebody added while the list was being edited stays")
+    }
+}

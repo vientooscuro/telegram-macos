@@ -4,7 +4,7 @@ import Postbox
 import SwiftSignalKit
 import TelegramCore
 
-struct LocalChatPins: Codable {
+public struct LocalChatPins: Codable {
     private static let key = applicationSpecificPreferencesKey(27)
     let peerIds: [Int64]
 
@@ -83,7 +83,7 @@ struct LocalChatPins: Codable {
         }
     }
 
-    static func reorder(account: Account, item: PinnedItemId, reference: PinnedItemId?, down: Bool) -> Signal<Bool, NoError> {
+    public static func reorder(account: Account, item: PinnedItemId, reference: PinnedItemId?, down: Bool) -> Signal<Bool, NoError> {
         account.postbox.transaction { transaction -> Bool in
             let serverPins = transaction.getPinnedItemIds(groupId: .root)
             guard case let .peer(peerId) = item, !serverPins.contains(item), contains(peerId, transaction: transaction) else { return false }

@@ -4,16 +4,25 @@ meta width = 340
 meta height = 300
 meta returnKey = "primary"
 meta analytics = "bot.mini_app.emoji_status_request"
+meta avatarFont = 10
+meta footerListBackground = "card"
+requires account
 
 import ui
-import webApp
-import "./webapp.peer.loom"
+import peers
+import people from "telegram:people"
 
-state preview = nil from webApp.emojiStatusPreview()
+state botId = ""
+state accountId = ""
+state emojiFileId = nil
+state bot = nil from peers.peer(botId)
+state owner = nil from peers.peer(accountId)
 state result = nil
 
+func statusPeerTitle(peer) = people.readyTitle(peer)
+
 on primary() {
-    if preview != nil { emit("complete", true) }
+    if emojiFileId != nil && bot != nil { emit("complete", true) }
 }
 
 on close() { emit("complete", false) }
@@ -25,34 +34,35 @@ on complete(confirmed) {
     }
 }
 
-FillScreen(bottom: 0) {
-    if preview != nil {
-        let emoji = "emoji:" + preview.emojiFileId
-        ZStack(alignment: .topLeading) {
+on dismiss() { emit("close") }
+
+InfoSheet(bottom: 0, ready: emojiFileId != nil && bot != nil, close: "icon.glassClose", closeInset: 15, blocks: [
+    ["kind": "status"]
+]) {
+    slot custom(b) {
+        let emoji = "emoji:" + emojiFileId
+        Surface(role: .card) {
             VStack(spacing: 0, alignment: .center) {
                 Spacer().frame(height: 10)
                 StickerHeaderContent(source: emoji, size: 100, bottom: 15) {
                     VStack(spacing: 0, alignment: .center) {
-                        Text(l10n("Webapp.SetEmoji.Header")).font(.title).textAlign(.center).id("heading")
-                        Text(l10n("Webapp.SetEmoji.Info", webAppPeerTitle(preview.bot))).markdown("medium")
-                            .font(.body).textAlign(.center).padding(top: 7, bottom: 15).id("explanation")
+                        Label(text: l10n("Webapp.SetEmoji.Header"), role: .heading).textAlign(.center).id("heading")
+                        Label(text: l10n("Webapp.SetEmoji.Info", statusPeerTitle(bot))).markdown("medium")
+                            .textAlign(.center).padding(top: 7, bottom: 15).id("explanation")
                     }.pixelCenter("round").fillWidth()
-                    if preview.account != nil {
+                    if owner != nil {
                         VStack(spacing: 0, alignment: .center) {
-                            HStack(spacing: 10, alignment: .center) {
-                                Image("emojiStatusPreview:avatar").frame(width: 20, height: 20).id("avatar")
-                                Text(webAppPeerTitle(preview.account)).font(.body).lineLimit(1)
-                                Media(emoji).frame(width: 18, height: 18).id("badge-emoji")
-                            }.frame(height: 20).padding(trailing: 2)
-                                .background(.track).cornerRadius(10, curve: "continuous").id("account-badge")
+                            Surface(role: .track, shape: .button) {
+                                HStack(spacing: 10, alignment: .center) {
+                                    Avatar(image: owner.avatar, size: 20).id("avatar")
+                                    Label(text: statusPeerTitle(owner)).lineLimit(1)
+                                    Media(emoji).frame(width: 18, height: 18).id("badge-emoji")
+                                }.frame(height: 20).padding(trailing: 2)
+                            }.id("account-badge")
                         }.pixelCenter("round").fillWidth()
                     }
                 }
             }.fillWidth()
-            ImageButton(image: "icon.glassClose", width: 36, height: 36, scale: 1.03)
-                .glass(radius: 18).margin(top: 15, leading: 15)
-                .accessibility(l10n("VoiceOver.Common.Close")).id("dismiss")
-                .onTap { emit("close") }
-        }.fillWidth().background(.card)
+        }.fillWidth()
     }
 }

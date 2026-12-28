@@ -6,40 +6,62 @@ meta width = 320
 meta height = 300
 meta analytics = "app.link_input"
 meta returnKey = "primary"
+meta typeFocus = "url"
 
-import inputURL
+import app
 import ui
 
+state labeledFields = accountInfoLayout == 1
 state text = ""
 state url = ""
 state defaultURL = nil
 state decodedDefaultURL = nil
+state givenURL = ""
 state hosts = []
 
 func detectLink(candidate) {
-    let detected = inputURL.detect(candidate)
-    let normalized = detected == nil ? inputURL.normalize(candidate) : candidate
-    return detected ?? (normalized == candidate ? nil : inputURL.detect(normalized))
+    let detected = app.urlDetect(candidate)
+    let normalized = detected == nil ? app.urlNormalize(candidate) : candidate
+    return detected ?? (normalized == candidate ? nil : app.urlDetect(normalized))
 }
 
 func inspectLink(candidate) {
     let link = detectLink(candidate)
-    let authority = inputURL.authority(link ?? candidate)
+    let authority = app.urlAuthority(link ?? candidate)
     let host = authority.host
     let hasHost = host != nil && host != "" && (authority.hasScheme || authority.user == nil)
     return ["url": link, "host": hasHost ? lower(host) : nil]
 }
 
 on appear() {
-    decodedDefaultURL = inputURL.decode(defaultURL)
+    decodedDefaultURL = app.urlDecode(defaultURL)
     if decodedDefaultURL == nil {
-        inputURL.readClipboard("clipboard")
+        app.clipboardURL("clipboard")
     } else {
-        url = decodedDefaultURL
+        givenURL = decodedDefaultURL
+        url = givenURL
     }
 }
 
-on clipboard(value) { if url == "" { url = value ?? "" } }
+on appeared() {
+    if url == givenURL { ui.focus(text == "" ? "text" : "url", true) }
+}
+
+on clipboard(value) {
+    if url == "" && value != nil {
+        givenURL = value
+        url = givenURL
+        if focusedField == "url" { ui.focus("url", true) }
+    }
+}
+
+on fieldKey(name, id, send) {
+    if name == "tab" {
+        ui.focus(id == "text" ? "url" : "text", true)
+    } else {
+        ui.pass()
+    }
+}
 
 on submit(id) { emit("primary") }
 
@@ -66,15 +88,9 @@ on primary() {
     }
 }
 
-Screen {
-    SectionGap().frame(height: 10)
-    Header(text: l10n("InputFormatter.Text.Header"))
-    Card() {
-        InputRow(text: $text, id: "text", placeholder: l10n("InputFormatter.Text.Placeholder"), limit: 10000, counter: true)
-    }
-    SectionGap()
-    Header(text: l10n("InputFormatter.URL.Header"))
-    Card() {
-        InputRow(text: $url, id: "url", placeholder: l10n("InputFormatter.URL.Placeholder"), limit: 10000, counter: true)
-    }
-}
+FormPage(sections: [
+    ["header": labeledFields ? nil : l10n("InputFormatter.Text.Header"), "rows": [
+        ["kind": "input", "id": "text", "value": $text, "placeholder": l10n("InputFormatter.Text.Placeholder"), "limit": 10000, "counter": true, "multiline": true]]],
+    ["header": labeledFields ? nil : l10n("InputFormatter.URL.Header"), "rows": [
+        ["kind": "input", "id": "url", "value": $url, "placeholder": l10n("InputFormatter.URL.Placeholder"), "limit": 10000, "counter": true]]]
+])

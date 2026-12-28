@@ -222,18 +222,13 @@ enum StudioLookup {
     }
 
     static func signature(_ name: String, _ parameters: [TelegramReadParameter]) -> String {
-        let parts = parameters.map { parameter -> String in
-            var type = parameter.kind.typeName
-            let choices = parameter.kind.choices
+        StudioCapabilities.signature(name, parameters: parameters) { kind in
+            let choices = kind.choices
             if !choices.isEmpty && choices.count <= 14 {
-                type = choices.map { "\"\($0)\"" }.joined(separator: "|")
+                return choices.map { "\"\($0)\"" }.joined(separator: "|")
             }
-            var text = parameter.name + ": " + type
-            if parameter.nullable { text += "?" }
-            if parameter.omittable { text = "[" + text + "]" }
-            return text
+            return kind.typeName
         }
-        return name + "(" + parts.joined(separator: ", ") + ")"
     }
 
     static func contextual(_ example: String) -> String {
@@ -250,14 +245,9 @@ enum StudioLookup {
 
     static func buildEntries() -> [Entry] {
         var list: [Entry] = []
-        for area in TelegramAPICatalog.unavailableAreas {
+        for area in TelegramAPICatalog.unavailableAreas + StudioCapabilities.platformRules {
             list.append(Entry(.unavailable, id: "unavailable/\(area.name)", kind: "unavailable", strong: area.name, covers: area.covers) {
                 ["kind": "unavailable", "name": area.name, "summary": area.summary]
-            })
-        }
-        for rule in StudioCapabilities.platformRules {
-            list.append(Entry(.unavailable, id: "unavailable/\(rule.name)", kind: "unavailable", strong: rule.name, covers: rule.covers) {
-                ["kind": "unavailable", "name": rule.name, "summary": rule.summary]
             })
         }
         for source in TelegramReadSource.allCases {
@@ -300,7 +290,7 @@ enum StudioLookup {
                 return ["kind": "starter", "name": template.kind, "summary": summary, "points": places]
             })
         }
-        for spec in AssistantStudio.specs where spec.name != "addon_capabilities" {
+        for spec in StudioToolSpec.all where spec.name != "addon_capabilities" {
             let summary = firstSentences(spec.description, 2)
             list.append(Entry(.other, id: "tool/\(spec.name)", kind: "tool", strong: spec.name + " " + spec.title, normal: spec.subtitle + " " + spec.description) {
                 ["kind": "tool", "name": spec.name, "summary": summary]
@@ -332,10 +322,10 @@ enum StudioLookup {
         if let sample = TelegramAPICatalog.sampleResult(source) { collectKeys(sample, depth: 0, into: &weak) }
         let choices = source.parameters.flatMap { $0.kind.choices }
         let delivery = source.isEventStream ? "event stream" : source.delivery.rawValue
-        let parameterNames = source.parameters.map(\.name).joined(separator: " ")
-        var entry = Entry(.data, id: source.rawValue, kind: "read", strong: name, normal: returnType + " " + parameterNames, choices: choices, weak: weak, source: source) {
-            ["kind": "read", "name": signature(source.rawValue, source.parameters), "permission": source.permission.rawValue,
-             "delivery": delivery, "use": readUse(source)]
+        let description = TelegramReadSource.descriptions[source] ?? ""
+        var entry = Entry(.data, id: source.rawValue, kind: "read", strong: name, normal: returnType + " " + source.parameters.map(\.name).joined(separator: " ") + " " + description, choices: choices, weak: weak, source: source) {
+            (["kind": "read", "name": signature(source.rawValue, source.parameters), "permission": source.permission.rawValue,
+              "delivery": delivery, "use": readUse(source)] as [String: Any]).merging(description.isEmpty ? [:] : ["summary": description]) { $1 }
         }
         entry.needs = neededIds(source.parameters)
         if source.isLive { entry.prior = 1.05 }

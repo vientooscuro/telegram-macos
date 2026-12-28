@@ -1,18 +1,30 @@
-import Cocoa
-import AvatarUI
+import Foundation
+import InAppSettings
+import InputDataUI
 import LoomCore
-import LoomTelegram
+import LoomTelegramAPI
+import Postbox
+import TelegramCore
+import TelegramUtils
 import LoomUI
-import ShortPeerRow
+import NewsRules
 import SwiftSignalKit
 import TelegramContext
+import PlatformServices; import FoundationUtils
 
-final class NewsHomeFeeds {
+public final class NewsHomeFeeds {
+    private static var live: [() -> NewsHomeFeeds?] = []
+    public static func dropTarget(in window: PlatformWindow, atWindowPoint point: NSPoint) -> (message: Message, chat: Peer, rect: NSRect)? {
+        guard let hit = window.host(at: point) else { return nil }
+        return sequence(first: hit, next: \.parentHost).compactMap { view in
+            (view as? LoomView).flatMap { loom in live.compactMap({ $0() }).first { $0.surface.view === loom }.flatMap { NewsFeedRows.peerDropTarget(in: loom, atWindowPoint: point, rows: $0.rows(forKey:)) } }
+        }.first
+    }
     private let context: any AccountContextProtocol
     private let arguments: NewsArguments
     private let surface: NewsLoomSurface
-    private let pages: [NewsListLoomLibrary.Page]
-    private let avatars: LoomPeerAvatars
+    private let pages: [NewsFeedPage]
+    private let avatars: any LoomPeerAvatarSource
     private let images: NewsRowImages
     private let isActive: (Int) -> Bool
     private(set) var search: NewsSearchFeed?
@@ -21,7 +33,7 @@ final class NewsHomeFeeds {
     var openPost: ((Int, NewsPostRowItem) -> Bool)?
     var hasReader: () -> Bool = { false }
 
-    init(context: any AccountContextProtocol, arguments: NewsArguments, surface: NewsLoomSurface, pages: [NewsListLoomLibrary.Page], avatars: LoomPeerAvatars, images: NewsRowImages, isActive: @escaping (Int) -> Bool) {
+    init(context: any AccountContextProtocol, arguments: NewsArguments, surface: NewsLoomSurface, pages: [NewsFeedPage], avatars: any LoomPeerAvatarSource, images: NewsRowImages, isActive: @escaping (Int) -> Bool) {
         self.context = context
         self.arguments = arguments
         self.surface = surface
@@ -35,17 +47,22 @@ final class NewsHomeFeeds {
                 self?.isActive(tab) ?? true
             }
         }
+        Self.live.removeAll { $0() == nil }
+        Self.live.append { [weak self] in self }
+    }
+
+    static func liveMenu(_ key: Int) -> Value {
+        for box in live {
+            if let rows = box()?.rows(forKey: key) { return rows.menu(key) }
+        }
+        return .list([])
     }
 
     var hostText: LoomHostText {
         arguments.postContentCache.hostText
     }
 
-    private lazy var drawnImages: LoomImageSource = NewsDrawnImages(base: images, drawn: AppActions.perform(.newsDrawnImageSource, context))
-
-    var imageSource: LoomImageSource {
-        return drawnImages
-    }
+    private(set) lazy var imageSource: LoomImageSource = NewsDrawnImages(base: images, drawn: AppActions.perform(.newsDrawnImageSource, context))
 
     func rows(forKey key: Int) -> NewsFeedRows? {
         let scope = NewsFeedRows.scope(of: key)
@@ -57,16 +74,8 @@ final class NewsHomeFeeds {
 
     func attach(view: LoomView) {
         surface.view = view
-        view.allowsRevealDirection = { [weak self] _ in
-            self?.allowsReveal() ?? true
-        }
-        view.peerDropTargets = { [weak self, weak view] point in
-            guard let self, let view else { return nil }
-            return NewsFeedRows.peerDropTarget(in: view, atWindowPoint: point, rows: self.rows(forKey:))
-        }
-        for page in pages {
-            page.feed.viewAttached()
-        }
+        view.allowsRevealDirection = { [weak self] _ in self?.allowsReveal() ?? true }
+        for page in pages { page.feed.viewAttached() }
         search?.rows.view = view
         resizedWidth = view.bounds.width
         installHeightHint(view)
@@ -85,53 +94,43 @@ final class NewsHomeFeeds {
 
     private static let offscreenRemeasureDelay: Double = 0.15
     private var resizedWidth: CGFloat = 0
-    private var offscreenRemeasure: DispatchWorkItem?
+    private lazy var offscreenRemeasure = NewsDeadlineTimer { [weak self] in self?.remeasureOffscreenRows() }
+
+    private var allRows: [NewsFeedRows] { pages.map(\.feed.rows) + [search?.rows].compactMap { $0 } }
 
     func viewResized() {
-        let started = CACurrentMediaTime()
+        let started = ProcessInfo.processInfo.systemUptime
         let width = surface.bounds.width
         if width != resizedWidth {
             resizedWidth = width
             deferOffscreenRows()
         }
-        let defers = offscreenRemeasure != nil
+        let defers = offscreenRemeasure.isArmed
         for page in pages where !defers || isActive(page.tab) {
             page.viewResized()
         }
         if !defers || isActive(2) {
             search?.viewResized()
         }
-        NewsFeedTrace.log("resize \(surface.bounds.size) defers \(defers) \(String(format: "%.2f", (CACurrentMediaTime() - started) * 1000)) ms")
+        NewsFeedTrace.log("resize \(surface.bounds.size) defers \(defers) \(NewsFeedTrace.ms(from: started, digits: 2)) ms")
     }
 
     private func deferOffscreenRows() {
-        for page in pages {
-            page.feed.rows.defersOffscreenWidth = true
+        for rows in allRows {
+            rows.defersOffscreenWidth = true
         }
-        search?.rows.defersOffscreenWidth = true
-        scheduleOffscreenRemeasure()
-    }
-
-    private func scheduleOffscreenRemeasure() {
-        offscreenRemeasure?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            self?.remeasureOffscreenRows()
-        }
-        offscreenRemeasure = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + NewsHomeFeeds.offscreenRemeasureDelay, execute: work)
+        offscreenRemeasure.schedule(after: NewsHomeFeeds.offscreenRemeasureDelay)
     }
 
     private func remeasureOffscreenRows() {
         if surface.view?.isLiveResizing == true {
-            scheduleOffscreenRemeasure()
+            offscreenRemeasure.schedule(after: NewsHomeFeeds.offscreenRemeasureDelay)
             return
         }
-        let started = CACurrentMediaTime()
-        offscreenRemeasure = nil
-        for page in pages {
-            page.feed.rows.defersOffscreenWidth = false
+        let started = ProcessInfo.processInfo.systemUptime
+        for rows in allRows {
+            rows.defersOffscreenWidth = false
         }
-        search?.rows.defersOffscreenWidth = false
         for page in pages {
             page.remeasureOffscreenRows()
         }
@@ -141,7 +140,7 @@ final class NewsHomeFeeds {
                 search.rows.republish?()
             }
         }
-        NewsFeedTrace.log("resize settled \(surface.bounds.size) \(String(format: "%.2f", (CACurrentMediaTime() - started) * 1000)) ms")
+        NewsFeedTrace.log("resize settled \(surface.bounds.size) \(NewsFeedTrace.ms(from: started, digits: 2)) ms")
     }
 
     func openSearch() -> NewsSearchFeed {
@@ -162,13 +161,8 @@ final class NewsHomeFeeds {
     }
 
     private func allowsReveal() -> Bool {
-        for page in pages where isActive(page.tab) {
-            return page.feed.rows.allowsReveal()
-        }
-        if isActive(2), let search {
-            return search.rows.allowsReveal()
-        }
-        return true
+        let rows = pages.first { isActive($0.tab) }?.feed.rows ?? (isActive(2) ? search?.rows : nil)
+        return rows?.allowsReveal() ?? true
     }
 
     var media: LoomNativeControlFactory {
@@ -176,7 +170,7 @@ final class NewsHomeFeeds {
             guard let self else { return nil }
             let source = element.style.image
             let owner: NewsFeedRows?
-            if source.hasPrefix("news-body:") || source.hasPrefix("news-preview:") {
+            if source.hasPrefix("news-body:") {
                 owner = source.split(separator: ":").last.flatMap { Int($0) }.flatMap { self.rows(forKey: $0) }
             } else {
                 owner = self.pages.first?.feed.rows
@@ -185,124 +179,138 @@ final class NewsHomeFeeds {
         }
     }
 
-    func register(into libraries: LoomLibraries) {
-        libraries.implementSource("newsList.pill") { [weak self] args, _, update in
-            self?.pageSubscription(args) { $0.subscribePill(update) } ?? {}
-        }
-        libraries.implement("newsList.pillAccessibilityLabel") { args in
-            NewsListLoomLibrary.pillAccessibilityLabel(args[0].text)
-        }
-        libraries.implementSource("newsList.chrome") { [weak self] args, _, update in
-            self?.pageSubscription(args) { $0.subscribeChrome(update) } ?? {}
-        }
-        libraries.implementSource("newsList.edge") { [weak self] args, _, update in
-            self?.pageSubscription(args) { $0.subscribeEdge(update) } ?? {}
-        }
-        libraries.implementSource("newsList.refresh") { [weak self] args, _, update in
-            self?.pageSubscription(args) { $0.subscribeRefresh(update) } ?? {}
-        }
-        libraries.implementSource("newsList.rows") { [weak self] args, call, update in
+    func observe(_ request: LoomReadRequest, call: LoomCall, update: @escaping (Value) -> Void) -> () -> Void {
+        switch request.fields {
+        case let .newsListPill(tab): return page(tab)?.subscribe(\.pill, update: update) ?? {}
+        case let .newsListChrome(tab): return page(tab)?.subscribe(\.chrome, update: update) ?? {}
+        case let .newsListEdge(tab): return page(tab)?.subscribe(\.edge, update: update) ?? {}
+        case let .newsListRefresh(tab): return page(tab)?.subscribe(\.refresh, update: update) ?? {}
+        case let .newsListRows(tab):
             let view = call.origin as? LoomView
-            self?.installHeightHint(view)
-            return self?.pageSubscription(args) { $0.feed.subscribe(view: view, update: update) } ?? {}
+            installHeightHint(view)
+            return page(tab)?.feed.subscribe(view: view, update: update) ?? {}
+        case let .newsListAvatars(tab): return page(tab)?.feed.subscribeAvatars(update: update) ?? {}
+        case let .newsSearchRows(session): return searchSubscription(session, update) { $0.subscribe(view: call.origin as? LoomView, update: update) }
+        case let .newsSearchAvatars(session): return searchSubscription(session, update) { $0.subscribeAvatars(update: update) }
+        case let .newsSearchResults(request, limit, delay):
+            guard let query = request?["query"]?.asString, !query.isEmpty, let attempt = request?["attempt"]?.asInt,
+                  let limit = Int32(exactly: limit), limit > 0, delay >= 0, delay.isFinite else { return {} }
+            return (newsSearchResults(context: context, query: query, limit: limit, delay: delay) |> deliverOnMainQueue).startStrict(next: { [weak self] results in
+                if let feed = self?.search { update(feed.receive(results, attempt: attempt)) }
+            }).dispose
+        default: return {}
         }
-        libraries.implementSource("newsList.avatars") { [weak self] args, _, update in
-            self?.pageSubscription(args) { $0.feed.subscribeAvatars(update: update) } ?? {}
-        }
-        libraries.implementAction("newsList.openNewPosts") { [weak self] args, _ in
-            guard let tab = args.first?.asInt else { return }
-            self?.onNewPosts(tab)
-        }
-        libraries.implementAction("newsList.rowAction") { [weak self] args, _ in
-            guard let key = args[0].asInt else { return }
-            self?.rows(forKey: key)?.activate(key)
-        }
-        libraries.implementAction("newsList.feedback") { [weak self] args, _ in
-            guard let key = args[0].asInt, let action = args[1].asString else { return }
-            self?.rows(forKey: key)?.feedback(key, action)
-        }
-        libraries.implementAction("newsList.open") { [weak self] args, _ in
-            guard let self, let key = args[0].asInt,
-                  let item = self.rows(forKey: key)?.row(forKey: key) as? NewsPostRowItem,
-                  !item.isLeaving else { return }
-            if self.openPost?(NewsFeedRows.scope(of: key), item) != true {
-                item.open()
-            }
-        }
-        libraries.implement("newsList.menu") { [weak self] args in
-            guard let key = args[0].asInt else { return .list([]) }
-            return self?.rows(forKey: key)?.menu(key) ?? .list([])
-        }
-        libraries.implementAction("newsList.menuPick") { [weak self] args, _ in
-            guard let key = args[0].asInt, let action = args[1].asString else { return }
-            self?.rows(forKey: key)?.menuPick(key, action)
-        }
-        libraries.implementAction("newsList.openTile") { [weak self] args, _ in
-            guard let key = args[0].asInt, let index = args[1].asInt else { return }
-            self?.rows(forKey: key)?.openTile(key, index)
-        }
-        libraries.implementAction("newsList.openPeer") { [weak self] args, _ in
-            guard let key = args[0].asInt else { return }
-            self?.rows(forKey: key)?.openPeer(key)
-        }
-        libraries.implementAction("newsList.swipe") { [weak self] args, _ in
-            guard let key = args[0].asInt, let action = args[1].asString else { return }
-            self?.rows(forKey: key)?.swipe(key, action)
-        }
-        libraries.implementAction("newsList.interest") { [weak self] args, _ in
-            guard let key = args[0].asInt, let id = args[1].asInt else { return }
-            self?.rows(forKey: key)?.interest(key, Int32(clamping: id))
-        }
-        registerSearch(into: libraries)
     }
 
-    private func pageSubscription(_ args: [Value], _ subscribe: (NewsListLoomLibrary.Page) -> () -> Void) -> () -> Void {
-        guard let tab = args.first?.asInt, pages.indices.contains(tab) else { return {} }
-        return subscribe(pages[tab])
+    func perform(_ request: LoomActionRequest) {
+        switch request.fields {
+        case let .newsListOpenNewPosts(tab):
+            NewsFeedTrace.log("open new posts tab \(tab) by \(Self.describeTrigger(Platform.current.input.currentEvent))")
+            onNewPosts(tab)
+        case let .newsListRowAction(key): rows(forKey: key)?.activate(key)
+        case let .newsListFeedback(key, action): rows(forKey: key)?.feedback(key, action)
+        case let .newsListOpen(key):
+            guard let item = rows(forKey: key)?.row(forKey: key) as? NewsPostRowItem, !item.isLeaving else { return }
+            if openPost?(NewsFeedRows.scope(of: key), item) != true { item.open() }
+        case let .newsListMenuPick(key, action): rows(forKey: key)?.menuPick(key, action)
+        case let .newsListOpenTile(key, index): rows(forKey: key)?.openTile(key, index)
+        case let .newsListOpenPeer(key): rows(forKey: key)?.openPeer(key)
+        case let .newsListSwipe(key, action): rows(forKey: key)?.swipe(key, action)
+        case let .newsListInterest(key, id): rows(forKey: key)?.interest(key, Int32(clamping: id))
+        case let .newsSearchPresent(version): search?.present(version: version)
+        case let .newsSearchLayout(mode, overrides, expanded, scope):
+            guard let mode = NewsDisplayMode(rawValue: mode) else { return }
+            let rowModes = Dictionary(uniqueKeysWithValues: overrides.compactMap { id, v in v.asInt.flatMap(NewsDisplayMode.init(rawValue:)).map { (id, $0) } })
+            search?.layout(NewsSearchPresentation(mode: mode, rowModes: rowModes, expandedText: Set(expanded.compactMap(\.asString)), scope: scope, locksDisplayMode: hasReader()))
+        case let .newsSearchTrack(active, activity): search?.track(active: active, activity: activity)
+        default: break
+        }
     }
 
-    private func registerSearch(into libraries: LoomLibraries) {
-        let service = arguments.service
-        libraries.implementSource("newsSearch.results") { [weak self] args, _, update in
-            guard case let .record(request) = args[0], let query = request["query"]?.asString, !query.isEmpty,
-                  let attempt = request["attempt"]?.asInt,
-                  let limit = args[1].asInt.flatMap(Int32.init(exactly:)), limit > 0,
-                  let delay = args[2].asDouble, delay >= 0, delay.isFinite else { return {} }
-            let signal = newsSearchResults(service: service, query: query, limit: limit, delay: delay)
-            let disposable = (signal |> deliverOnMainQueue).startStrict(next: { result in
-                guard let feed = self?.search else { return }
-                update(feed.receive(result, attempt: attempt))
-            })
-            return { disposable.dispose() }
-        }
-        libraries.implementSource("newsSearch.rows") { [weak self] args, call, update in
-            guard let self, let session = args.first?.asInt, session != 0, session == self.searchSession, let feed = self.search else {
-                update(.list([]))
-                return {}
+    func join(_ key: Int, forNews: Bool, call: LoomCall) {
+        guard let peer = (rows(forKey: key)?.row(forKey: key) as? NewsPostRowItem)?.post.peer else { return call.fail("cancelled") }
+        let title = Value.string(peer.displayTitle), peers = context.engine.peers
+        let request = peers.joinChannel(peerId: peer.id, hash: nil, forNews: forNews) |> take(1)
+            |> mapToSignal { result -> Signal<Value, JoinChannelError> in
+                guard case .joined = result else { return .single(.null) }
+                if forNews { return .single(title) }
+                return peers.updatePeerMuteSetting(peerId: peer.id, threadId: nil, muteInterval: PeerMuteRules.Change.forever.muteInterval)
+                    |> castError(JoinChannelError.self) |> map { _ in title } |> then(.single(title)) |> take(1)
             }
-            return feed.subscribe(view: call.origin as? LoomView, update: update)
+        call.waiveTimeout()
+        call.onCancel((request |> deliverOnMainQueue).start(next: { [context] value in
+            call.reply(value)
+            if !forNews, value != .null { AppActions.perform(.offerFolderAfterJoin, context, peer.id) }
+        }, error: { [context] error in
+            if case .inviteRequestSent = error {
+                call.fail("requested")
+                if !forNews { AppActions.perform(.offerFolderAfterJoin, context, peer.id) }
+            } else { call.fail("failed") }
+        }).dispose)
+    }
+
+    private func page(_ tab: Int) -> NewsFeedPage? { pages.indices.contains(tab) ? pages[tab] : nil }
+
+    private func searchSubscription(_ session: Int, _ update: (Value) -> Void, _ subscribe: (NewsSearchFeed) -> () -> Void) -> () -> Void {
+        guard session != 0, session == searchSession, let search else {
+            update(.list([]))
+            return {}
         }
-        libraries.implementSource("newsSearch.avatars") { [weak self] args, _, update in
-            guard let self, let session = args.first?.asInt, session != 0, session == self.searchSession, let feed = self.search else {
-                update(.list([]))
-                return {}
-            }
-            return feed.subscribeAvatars(update: update)
+        return subscribe(search)
+    }
+
+    private static func describeTrigger(_ event: PlatformInputEvent?) -> String {
+        guard let e = event else { return "no event" }
+        let age = (ProcessInfo.processInfo.systemUptime - e.timestamp) * 1000
+        return String(format: "event type %@ %.0f ms ago window %d at %@ mouse %@ buttons %lu", "\(e.kind)", age, e.hostWindow?.windowNumber ?? -1, "\(e.locationInWindow)", "\(Platform.current.input.mouseLocation)", Platform.current.input.pressedMouseButtons)
+    }
+}
+
+final class NewsFeedHost: LoomScreenLibrary, LoomAppDataHost {
+    private let feeds: NewsHomeFeeds, actions: NewsHomeActions, state: Signal<Value, NoError>?, reading: NewsReadingChannel?, viewed: NewsViewedStore?
+    private let openSettings: (() -> Void)?, jumpToPost: ((String) -> Void)?, prepareChannel: ((String) -> Void)?, prepareMode: (() -> Void)?, readerMatches: ((String, @escaping (Value) -> Void) -> () -> Void)?
+
+    init(feeds: NewsHomeFeeds, actions: NewsHomeActions, state: Signal<Value, NoError>? = nil, reading: NewsReadingChannel? = nil, viewed: NewsViewedStore? = nil, openSettings: (() -> Void)? = nil, jumpToPost: ((String) -> Void)? = nil, prepareChannel: ((String) -> Void)? = nil, prepareMode: (() -> Void)? = nil, readerMatches: ((String, @escaping (Value) -> Void) -> () -> Void)? = nil) {
+        self.feeds = feeds; self.actions = actions; self.state = state; self.reading = reading; self.viewed = viewed
+        self.openSettings = openSettings; self.jumpToPost = jumpToPost; self.prepareChannel = prepareChannel; self.prepareMode = prepareMode; self.readerMatches = readerMatches
+    }
+
+    func bind(_ screen: inout LoomScreenConfiguration) {
+        (screen.media, screen.layers, screen.images, screen.hostTextRegistry) = (feeds.media, NewsRefreshDropMedia.layers, feeds.imageSource, feeds.hostText)
+    }
+
+    func observe(_ request: LoomReadRequest, call: LoomCall, update: @escaping (Value) -> Void) -> () -> Void {
+        switch request.fields {
+        case .newsHomeState: return state.map { ($0 |> deliverOnMainQueue).start(next: update).dispose } ?? {}
+        case .newsHomeReading: return reading?.observeReading(call: call, update: update) ?? {}
+        case .newsHomeReadingEdge: return reading?.observeReadingEdge(call: call, update: update) ?? {}
+        case .newsHomeViewedVersion: return viewed?.observe { update(.int($0)) } ?? {}
+        case let .newsHomeReaderMatches(query): return readerMatches?(query, update) ?? {}
+        default: return feeds.observe(request, call: call, update: update)
         }
-        libraries.implementAction("newsSearch.present") { [weak self] args, _ in
-            self?.search?.present(version: args[0].asInt)
+    }
+
+    func perform(_ request: LoomActionRequest, call _: LoomCall) {
+        switch request.fields {
+        case let .newsHomeSelectTab(index): actions.selectTab(index)
+        case .newsHomeReloadFeed: actions.reloadFeed?()
+        case .newsHomeMarkAllRead: actions.markAllRead?()
+        case let .newsHomeSetMode(mode): if let mode = NewsDisplayMode(rawValue: mode) { actions.setMode(mode) }
+        case .newsHomePrepareMode: prepareMode?()
+        case let .newsHomeSearch(text): actions.search(text)
+        case let .newsHomeSearchState(focused, animated): actions.searchState?(focused, animated)
+        case let .newsHomeSearchResponder(responder): actions.searchResponder?(responder)
+        case .newsHomeOpenSettings: openSettings?()
+        case let .newsHomeJumpToPost(identity): jumpToPost?(identity)
+        case let .newsHomePrepareChannel(identity): prepareChannel?(identity)
+        case .newsHomeChannelsReplaced: reading?.channelsReplaced()
+        case .newsHomeRevealReading: reading?.revealReading()
+        default: feeds.perform(request)
         }
-        libraries.implementAction("newsSearch.layout") { [weak self] args, _ in
-            guard let mode = args[0].asInt.flatMap(NewsDisplayMode.init(rawValue:)),
-                  case let .record(overrides) = args[1], let expandedText = args[2].asList, let scope = args[3].asInt else { return }
-            let rowModes = Dictionary(uniqueKeysWithValues: overrides.compactMap { id, value in
-                value.asInt.flatMap(NewsDisplayMode.init(rawValue:)).map { (id, $0) }
-            })
-            guard let self else { return }
-            self.search?.layout(NewsSearchPresentation(mode: mode, rowModes: rowModes, expandedText: Set(expandedText.compactMap(\.asString)), scope: scope, locksDisplayMode: self.hasReader()))
-        }
-        libraries.implementAction("newsSearch.track") { [weak self] args, _ in
-            self?.search?.track(active: args[0].isTruthy, activity: args[1].isTruthy)
-        }
+    }
+
+    func write(_ request: LoomWriteRequest, call: LoomCall) {
+        guard case let .newsListJoin(key, forNews) = request.fields else { return call.fail("unsupported") }
+        feeds.join(key, forNews: forNews, call: call)
     }
 }

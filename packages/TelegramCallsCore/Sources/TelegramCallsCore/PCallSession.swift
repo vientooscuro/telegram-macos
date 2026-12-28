@@ -1,269 +1,57 @@
-import Cocoa
+import Foundation; import PlatformServices
+import CallEngine
 import SwiftSignalKit
 import TelegramCore
 import InAppSettings
 import Postbox
-import LoomNative
-import CoreGraphics
+import LoomCore
+import LoomUI
 
-import TelegramVoip
-import TgVoipWebrtc
-import Localization
-import ColorPalette
 import TelegramContext
 import TelegramUtils
-import AVFoundation
-import SystemPermissions
 
 public enum PresentationCallConferenceState {
     case preparing
     case ready
 }
 
-public enum CallTone {
-    case undefined
-    case ringback
-    case busy
-    case connecting
-    case failed
-    case ended
-    case ringing
-}
-
-func callTone(for state: CallState.State, isReconnecting: Bool, previous: CallSessionState?, hasCallContext: Bool, isOutgoing: Bool, isAcceptingIncomingConference: Bool = false) -> CallTone? {
-    if isAcceptingIncomingConference {
-        return nil
-    }
-    if isReconnecting {
-        return .connecting
-    }
-    guard let previous = previous else {
-        if hasCallContext {
-            return nil
-        }
-        return isOutgoing ? .ringback : .ringing
-    }
-    switch previous {
-    case .accepting, .active, .dropping, .requesting:
-        switch state {
-        case .connecting:
-            if case .requesting = previous {
-                return .ringback
-            } else {
-                return .connecting
-            }
-        case .requesting(true):
-            return .ringback
-        case let .terminated(_, reason, _):
-            guard let reason = reason else {
-                return nil
-            }
-            switch reason {
-            case let .ended(type):
-                switch type {
-                case .busy:
-                    return .busy
-                case .hungUp, .missed:
-                    return .ended
-                case .switchedToConference:
-                    return nil
-                }
-            case .error:
-                return .failed
-            }
-        case .ringing:
-            return .ringing
-        default:
-            return nil
-        }
-    case .ringing:
-        if case .ringing = state {
-            return .ringing
-        }
-        return nil
-    default:
-        return nil
-    }
-}
-
-public enum ScreenCaptureLaunchError {
-    case permission
-}
-
-
-extension CallState.State {
-    public func statusText(_ accountPeer: Peer?, _ videoState: CallState.VideoState) -> CallControllerStatusValue {
-        let statusValue: CallControllerStatusValue
-        switch self {
-        case .waiting, .connecting:
-            statusValue = .text(L.call.statusConnecting, nil)
-        case let .requesting(ringing):
-            if ringing {
-                statusValue = .text(L.call.statusRinging, nil)
-            } else {
-                statusValue = .text(L.call.statusRequesting, nil)
-            }
-        case .terminating:
-            statusValue = .text(L.call.statusEnded, nil)
-        case let .terminated(_, reason, _):
-            if let reason = reason {
-                switch reason {
-                case let .ended(type):
-                    switch type {
-                    case .busy:
-                        statusValue = .text(L.call.statusBusy, nil)
-                    case .hungUp, .missed:
-                        statusValue = .text(L.call.statusEnded, nil)
-                    case .switchedToConference:
-                        statusValue = .text(L.call.statusEnded, nil)
-                    }
-                case .error:
-                    statusValue = .text(L.call.statusFailed, nil)
-                }
-            } else {
-                statusValue = .text(L.call.statusEnded, nil)
-            }
-        case .ringing:
-            if let accountPeer = accountPeer {
-                statusValue = .text(L.call.statusCallingAccount(accountPeer.addressName ?? accountPeer.compactDisplayTitle), nil)
-            } else {
-                statusValue = .text(L.call.statusCalling, nil)
-            }
-        case .active(let timestamp, let reception, _), .reconnecting(let timestamp, let reception, _):
-            if case .reconnecting = self {
-                statusValue = .text(L.call.statusConnecting, reception)
-            } else {
-                statusValue = .timer(timestamp, reception)
-            }
-        }
-        return statusValue
-    }
-}
-
-
-
-
-
-
- public struct CallState: Equatable {
-    public enum State: Equatable {
-        case waiting
-        case ringing
-        case requesting(Bool)
-        case connecting(Data?)
-        case active(Double, Int32?, Data)
-        case reconnecting(Double, Int32?, Data)
-        case terminating(CallSessionTerminationReason?)
-        case terminated(CallId?, CallSessionTerminationReason?, Bool)
-    }
-    
-    
-    public enum VideoState: Equatable {
-        case notAvailable
-        case inactive(Bool)
-        case active(Bool)
-        case paused(Bool)
-
-    }
-    
-    
-    public enum RemoteAudioState: Equatable {
-        case active
-        case muted
-    }
-    
-    public enum RemoteBatteryLevel: Equatable {
-        case normal
-        case low
-    }
-
-    
-    public enum RemoteVideoState: Equatable {
-        case inactive
-        case active
-        case paused
-    }
-    
-    
-    public let state: State
-    public let videoState: VideoState
-    public let remoteVideoState: RemoteVideoState
-    public let isMuted: Bool
-    public let isOutgoingVideoPaused: Bool
-    public let remoteAspectRatio: Float
-    public let remoteAudioState: RemoteAudioState
-    public let remoteBatteryLevel: RemoteBatteryLevel
-    public let isScreenCapture: Bool
-    public let participants: [EnginePeer]
-    public let conferenceReference: MessageId?
-    public let supportsConferenceCalls: Bool
-
-
-     public init(state: State, videoState: VideoState, remoteVideoState: RemoteVideoState, isMuted: Bool, isOutgoingVideoPaused: Bool, remoteAspectRatio: Float, remoteAudioState: RemoteAudioState, remoteBatteryLevel: RemoteBatteryLevel, isScreenCapture: Bool, participants: [EnginePeer], conferenceReference: MessageId?, supportsConferenceCalls: Bool) {
-        self.state = state
-        self.videoState = videoState
-        self.remoteVideoState = remoteVideoState
-        self.isMuted = isMuted
-        self.isOutgoingVideoPaused = isOutgoingVideoPaused
-        self.remoteAspectRatio = remoteAspectRatio
-        self.remoteAudioState = remoteAudioState
-        self.remoteBatteryLevel = remoteBatteryLevel
-        self.isScreenCapture = isScreenCapture
-        self.participants = participants
-        self.conferenceReference = conferenceReference
-        self.supportsConferenceCalls = supportsConferenceCalls
-    }
-}
-
-
-
-
-
-
-
-public func getPrivateCallSessionData(_ account: Account, accountManager: AccountManager<TelegramAccountManagerTypes>, peerId: PeerId) -> Signal<PCallSession.InitialData, NoError> {
+public func getPrivateCallSessionData(_ account: Account, sharedContext: any SharedAccountContextProtocol, peerId: PeerId) -> Signal<PCallSession.InitialData, NoError> {
     return combineLatest(
-        account.postbox.preferencesView(keys: [PreferencesKeys.voipConfiguration, ApplicationSpecificPreferencesKeys.voipDerivedState]),
-        account.postbox.transaction { transaction -> Peer? in
-            return transaction.getPeer(peerId)
-        },
-        voiceCallSettings(accountManager),
-        accountManager.sharedData(keys: [SharedDataKeys.proxySettings]) |> map { view in
-            view.entries[SharedDataKeys.proxySettings]?.get(ProxySettings.self) ?? ProxySettings.defaultSettings
-        },
-        account.networkType
-    ) |> take(1) |> map { preferences, peer, voiceSettings, proxy, networkType in
-        
-        let configuration = preferences.values[PreferencesKeys.voipConfiguration]?.get(VoipConfiguration.self) ?? VoipConfiguration.defaultValue
-        let derivedState = preferences.values[ApplicationSpecificPreferencesKeys.voipDerivedState]?.get(VoipDerivedState.self) ?? VoipDerivedState.default
-        
-        let callProxy: ProxyServerSettings?
-        if proxy.useForCalls, let activeServer = proxy.effectiveActiveServer, case .socks5 = activeServer.connection {
-            callProxy = activeServer
-        } else {
-            callProxy = nil
+        account.postbox.transaction { $0.getPeer(peerId) },
+        voiceCallSettings(sharedContext.accountManager),
+        sharedContext.accountManager.sharedData(keys: [SharedDataKeys.proxySettings]) |> take(1) |> mapToSignal { view in
+            callProxy(view.entries[SharedDataKeys.proxySettings]?.get(ProxySettings.self) ?? ProxySettings.defaultSettings, system: sharedContext.systemProxy)
         }
-        return PCallSession.InitialData(configuration: configuration, derivedState: derivedState, peer: peer, voiceSettings: voiceSettings, proxyServerSettings: callProxy, networkType: networkType)
+    ) |> take(1) |> map { peer, voiceSettings, proxy in
+        PCallSession.InitialData(peer: peer, voiceSettings: voiceSettings, proxyServerSettings: proxy)
     }
+}
+
+func callProxy(_ settings: ProxySettings, system: SystemProxyFollower?) -> Signal<ProxyServerSettings?, NoError> {
+    guard settings.useForCalls else { return .single(nil) }
+    if let server = settings.effectiveActiveServer {
+        guard case .socks5 = server.connection else { return .single(nil) }
+        return .single(server)
+    }
+    guard let system else { return .single(nil) }
+    return Signal { subscriber in
+        let observation = system.observe { status in
+            switch status.route {
+            case .waiting: break
+            case .direct where status.isEnabled && status.answer != .direct: subscriber.putNext(ProxyServerSettings(host: "", port: 0, connection: .socks5(username: nil, password: nil)))
+            case .direct, .http: subscriber.putNext(nil)
+            case let .socks5(endpoint): subscriber.putNext(ProxyServerSettings(host: endpoint.host, port: Int32(endpoint.port), connection: .socks5(username: nil, password: nil)))
+            }
+        }
+        return ActionDisposable { observation.cancel() }
+    } |> take(1)
 }
 
 public class PCallSession {
-    
     public struct InitialData {
-        public let configuration: VoipConfiguration
-        public let derivedState: VoipDerivedState
         public let peer: Peer?
         public let voiceSettings: VoiceCallSettings
         public let proxyServerSettings: ProxyServerSettings?
-        public let networkType: NetworkType
-        public init(configuration: VoipConfiguration, derivedState: VoipDerivedState, peer: Peer?, voiceSettings: VoiceCallSettings, proxyServerSettings: ProxyServerSettings?, networkType: NetworkType) {
-            self.configuration = configuration
-            self.derivedState = derivedState
-            self.peer = peer
-            self.voiceSettings = voiceSettings
-            self.proxyServerSettings = proxyServerSettings
-            self.networkType = networkType
-        }
     }
     
     public let peerId:PeerId
@@ -285,10 +73,8 @@ public class PCallSession {
     public var canEnableLiveCaptions: Bool {
         guard !hangUpRequested else { return false }
         switch sessionState?.state {
-        case .terminated, .dropping:
-            return false
-        default:
-            return true
+        case .terminated, .dropping: return false
+        default: return true
         }
     }
 
@@ -296,16 +82,9 @@ public class PCallSession {
     private var callContextState: OngoingCallContextState?
     private var ongoingContextStateDisposable: Disposable?
     private var reception: Int32?
-    private var requestedVideoAspect: Float?
     private var receptionDisposable: Disposable?
-    
-    
-    private let serializedData: String?
-    private let dataSaving: VoiceCallDataSaving
-    private let derivedState: VoipDerivedState
+
     private let proxyServer: ProxyServerSettings?
-    private let currentNetworkType: NetworkType
-    private let updatedNetworkType: Signal<NetworkType, NoError>
     
     private let devicesDisposable = MetaDisposable()
     
@@ -313,40 +92,30 @@ public class PCallSession {
     
     private let statePromise:ValuePromise<CallState> = ValuePromise()
     private var presentationState: CallState? = nil
-    public var state:Signal<CallState, NoError> {
-        return statePromise.get()
-    }
+    public var state:Signal<CallState, NoError> { statePromise.get() }
     private let audioLevelPromise: Promise<Float> = Promise(0)
-    public var audioLevel:Signal<Float, NoError> {
-        return audioLevelPromise.get()
-    }
+    public var audioLevel:Signal<Float, NoError> { audioLevelPromise.get() }
     
     private let canBeRemovedPromise = Promise<Bool>(false)
     private var didSetCanBeRemoved = false {
         didSet {
             if didSetCanBeRemoved {
-                CallsCoreHooks.shared.removeCall(self)
+                sharedContext.callHost.removeCall(self)
             }
         }
     }
-    public var canBeRemoved: Signal<Bool, NoError> {
-        return self.canBeRemovedPromise.get()
-    }
-    
-    private let hungUpPromise = ValuePromise<Bool>()
+    public var canBeRemoved: Signal<Bool, NoError> { self.canBeRemovedPromise.get() }
     
     private var activeTimestamp: Double?
-    
-    
-    private var player:CallAudioPlayer? = nil
+
+    private var player: (path: String, sound: PlatformSound?)? = nil
     
     private var hangUpRequested: Bool = false
     private let requestMicroAccessDisposable = MetaDisposable()
-    
-    
+
     private let callSessionManager: CallSessionManager
     
-    private var videoCapturer: OngoingCallVideoCapturer?
+    private var videoCapturer: CallCamera?
     
     public let isOutgoing: Bool
     public private(set) var isVideo: Bool
@@ -354,36 +123,19 @@ public class PCallSession {
     private let isVideoAvailable: Bool
     private var videoIsForceDisabled: Bool
     public private(set) var isScreenCapture: Bool
-    private var screenCaptureSource: VideoSourceMac?
-    private let enableStunMarking: Bool
-    private let enableTCP: Bool
-    public let preferredVideoCodec: String?
+    private var screenCaptureSource: String?
     
     private let incomingConferenceSource: EngineMessage.Id?
     private let conferenceStableId: Int64?
-    
-    private var supportsConferenceCalls: Bool = true
-    
-    public weak var window: Window?
 
+    public weak var window: PlatformWindow?
 
-    
-    public var isIncomingConference: Bool {
-        return incomingConferenceSource != nil
-    }
+    public var isIncomingConference: Bool { incomingConferenceSource != nil }
 
     private var incomingParticipants: [EnginePeer]
     
     private var previousVideoState: CallState.VideoState?
-    private var previousRemoteAudioState: CallState.RemoteAudioState?
-    private var previousRemoteBatteryLevel: CallState.RemoteBatteryLevel?
-    
-    
-    
-    private var droppedCall = false
-    private var dropCallKitCallTimer: SwiftSignalKit.Timer?
-    private var incomingRingingTimer: SwiftSignalKit.Timer?
-    
+
     private var remoteAspectRatio: Float = 0
     private var remoteBatteryLevel: CallState.RemoteBatteryLevel = .normal
     private var remoteAudioState: CallState.RemoteAudioState = .active
@@ -392,34 +144,25 @@ public class PCallSession {
     public let engine: TelegramEngine
     public let sharedContext: (any SharedAccountContextProtocol)
     
-    public var accountContext: (any AccountContextProtocol)? {
-        return CallsCoreHooks.shared.accountContext(account.id)
-    }
+    public var accountContext: (any AccountContextProtocol)? { sharedContext.callHost.accountContext(for: account.id) }
     
-    private var alertWindow: Window? {
-        return self.window ?? CallsCoreHooks.shared.activeWindow()
-    }
-    
-    
-    private weak var conferenceCallImpl: PresentationGroupCallImpl?
-    public var conferenceCall: PresentationGroupCall? {
-        return self.conferenceCallImpl
-    }
+    private var alertWindow: PlatformWindow? { self.window ?? sharedContext.callHost.activeWindow }
+
+    private weak var conferenceCallImpl: PresentationGroupCall?
+    public var conferenceCall: PresentationGroupCall? { self.conferenceCallImpl }
     private var conferenceCallDisposable: Disposable?
     private var upgradedToConferenceCompletions = Bag<(PresentationGroupCall) -> Void>()
 
-    
     private var isAcceptingIncomingConference: Bool = false
     private var waitForConferenceCallReadyDisposable: Disposable?
     public private(set) var conferenceStateValue: PresentationCallConferenceState?
     
     public private(set) var pendingInviteToConferencePeerIds: [EnginePeer.Id] = []
     
-    private var devices: IODevices = .init(camera: [], audioInput: [], audioOutput: [], loading: true)
+    private var devices: IODevices = .init(camera: [], audioInput: [], audioOutput: [])
     private let devicesListDisposable = MetaDisposable()
     
     public init(sharedContext: (any SharedAccountContextProtocol), account: Account, isOutgoing: Bool, incomingConferenceSource: EngineMessage.Id?, incomingParticipants: [EnginePeer], peerId:PeerId, id: CallSessionInternalId, initialState:CallSession?, startWithVideo: Bool, isVideoPossible: Bool, data: PCallSession.InitialData) {
-        
         self.account = account
         self.engine = TelegramEngine(account: account)
         self.sharedContext = sharedContext
@@ -430,74 +173,35 @@ public class PCallSession {
             OpusDredWeightsLoader.shared.prewarm()
         }
         self.callSessionManager = account.callSessionManager
-        self.updatedNetworkType = account.networkType
         self.isOutgoing = isOutgoing
         self.incomingConferenceSource = incomingConferenceSource
         
-        if let _ = incomingConferenceSource {
-            self.conferenceStableId = Int64.random(in: Int64.min ..< Int64.max)
-        } else {
-            self.conferenceStableId = nil
-        }
-
-        
+        self.conferenceStableId = incomingConferenceSource == nil ? nil : Int64.random(in: Int64.min ..< Int64.max)
         self.isScreenCapture = false
-        self.isVideo = initialState?.type == .video
-        self.isVideo = self.isVideo || startWithVideo
+        self.isVideo = initialState?.type == .video || startWithVideo
         
-        let devices = AVCaptureDevice.devices(for: .video).filter({ $0.isConnected && !$0.isSuspended })
+        let devices = Platform.current.captureDevices.cameras(includingMuxed: false)
         
         self.isVideoPossible = isVideoPossible && !devices.isEmpty
         
         self.videoIsForceDisabled = !isVideoPossible
         
-        let isVideoAvailable: Bool
-        if #available(OSX 10.14, *) {
-            let status = AVCaptureDevice.authorizationStatus(for: .video)
-            switch status {
-            case .notDetermined:
-                isVideoAvailable = true
-            case .authorized:
-                isVideoAvailable = true
-            case .denied:
-                isVideoAvailable = false
-            case .restricted:
-                isVideoAvailable = false
-            @unknown default:
-                isVideoAvailable = false
-            }
-        } else {
-            isVideoAvailable = true
-        }
-        
-        self.isVideoAvailable = isVideoAvailable
-        
-        
-        self.serializedData = data.configuration.serializedData
-        self.dataSaving = .never
-        self.derivedState = data.derivedState
+        self.isVideoAvailable = Platform.current.capturePermissions.status(of: .video) != .denied
+
         self.proxyServer = data.proxyServerSettings
         self.peer = data.peer
-        self.currentNetworkType = data.networkType
-        self.devicesContext = CallsCoreHooks.shared.devicesContext(sharedContext)
-        self.enableStunMarking = false
-        self.enableTCP = false
-        self.preferredVideoCodec = nil
+        self.devicesContext = sharedContext.callHost.devicesContext
         
         if self.isVideo {
             let cameraId = devicesContext.currentCameraId ?? devices.first(where: { $0.uniqueID == data.voiceSettings.cameraInputDeviceId })?.uniqueID ?? ""
-            self.videoCapturer = OngoingCallVideoCapturer(cameraId)
-            self.statePromise.set(CallState(state: isOutgoing ? .waiting : .ringing, videoState: self.isVideoPossible ? .active(self.isVideoAvailable) : .notAvailable, remoteVideoState: .inactive, isMuted: self.isMuted, isOutgoingVideoPaused: self.isOutgoingVideoPaused, remoteAspectRatio: self.remoteAspectRatio, remoteAudioState: self.remoteAudioState, remoteBatteryLevel: self.remoteBatteryLevel, isScreenCapture: self.isScreenCapture, participants: self.incomingParticipants, conferenceReference: self.incomingConferenceSource, supportsConferenceCalls: self.supportsConferenceCalls))
-        } else {
-            self.statePromise.set(CallState(state: isOutgoing ? .waiting : .ringing, videoState: .notAvailable, remoteVideoState: .inactive, isMuted: self.isMuted, isOutgoingVideoPaused: self.isOutgoingVideoPaused, remoteAspectRatio: self.remoteAspectRatio, remoteAudioState: self.remoteAudioState, remoteBatteryLevel: self.remoteBatteryLevel, isScreenCapture: self.isScreenCapture, participants: self.incomingParticipants, conferenceReference: self.incomingConferenceSource, supportsConferenceCalls: self.supportsConferenceCalls))
+            self.videoCapturer = CallCamera(cameraId)
         }
-        
+        self.publishInitialState()
+
         devicesDisposable.set(self.devicesContext.updater().start(next: { [weak self] values in
-            guard let `self` = self else {
-                return
-            }
+            guard let self else { return }
             if isVideoAvailable, self.isVideo, !self.isOutgoingVideoPaused, let id = values.camera {
-                self.videoCapturer?.switchVideoInput(id)
+                self.videoCapturer?.switchDevice(id)
             }
             if let id = values.input {
                 self.ongoingContext?.switchAudioInput(id)
@@ -507,82 +211,27 @@ public class PCallSession {
             }
         }))
         
-        if let timeout = incomingRingingTimeout(isIncomingConference: !isOutgoing && incomingConferenceSource != nil) {
-            let timer = SwiftSignalKit.Timer(timeout: timeout, repeat: false, completion: { [weak self] in
-                self?.incomingRingingTimedOut()
-            }, queue: Queue.mainQueue())
-            self.incomingRingingTimer = timer
-            timer.start()
-        }
-
         if let incomingConferenceSource = incomingConferenceSource {
-            self.sessionStateDisposable.set((self.engine.data.subscribe(
-                TelegramEngine.EngineData.Item.Messages.Message(id: incomingConferenceSource)
-            )
-            |> deliverOnMainQueue).startStrict(next: { [weak self] message in
-                guard let self else {
-                    return
+            self.sessionStateDisposable.set(conferenceInvitationStates(self.engine, incomingConferenceSource).startStrict(next: { [weak self] state in
+                guard let self else { return }
+                if case .terminated(_, .ended(.missed), _) = state {
+                    guard self.isStillRinging else { return }
+                    self.drop(.missed)
                 }
-
-                let state: CallSessionState
-                if let message = message {
-                    var foundAction: TelegramMediaAction?
-                    for media in message.media {
-                        if let action = media as? TelegramMediaAction {
-                            foundAction = action
-                            break
-                        }
-                    }
-
-                    if let action = foundAction, case let .conferenceCall(conferenceCall) = action.action {
-                        if conferenceCall.flags.contains(.isMissed) || conferenceCall.duration != nil {
-                            state = .terminated(id: nil, reason: .ended(.hungUp), options: CallTerminationOptions())
-                        } else {
-                            state = .ringing
-                        }
-                    } else {
-                        state = .terminated(id: nil, reason: .ended(.hungUp), options: CallTerminationOptions())
-                    }
-                } else {
-                    state = .terminated(id: nil, reason: .ended(.hungUp), options: CallTerminationOptions())
-                }
-                
-                self.updateSessionState(
-                    sessionState: CallSession(
-                        id: self.internalId,
-                        stableId: self.conferenceStableId,
-                        isOutgoing: false,
-                        type: self.isVideo ? .video : .audio,
-                        state: state,
-                        isVideoPossible: true
-                    ),
-                    callContextState: nil,
-                    reception: nil
-                )
+                self.updateConferenceInvitation(state)
             }))
         } else {
-            var callSessionState: Signal<CallSession, NoError> = .complete()
-            if let initialState = initialState {
-                callSessionState = .single(initialState)
-            }
-            callSessionState = callSessionState
-            |> then(callSessionManager.callState(internalId: id))
-            
-            let signal = callSessionState |> deliverOnMainQueue
-            
-            self.sessionStateDisposable.set(signal.start(next: { [weak self] sessionState in
-                if let strongSelf = self {
-                    strongSelf.updateSessionState(sessionState: sessionState, callContextState: strongSelf.callContextState, reception: strongSelf.reception)
-                }
+            let initialSessionState: Signal<CallSession, NoError> = initialState.map { .single($0) } ?? .complete()
+            self.sessionStateDisposable.set((initialSessionState |> then(callSessionManager.callState(internalId: id)) |> deliverOnMainQueue).start(next: { [weak self] sessionState in
+                guard let self else { return }
+                self.updateSessionState(sessionState: sessionState, callContextState: self.callContextState, reception: self.reception)
             }))
         }
         
-        devicesListDisposable.set((devicesContext.signal |> deliverOnMainQueue).start(next: { [weak self] devices in
-            self?.devices = devices
-        }))
+        devicesListDisposable.set((devicesContext.signal |> deliverOnMainQueue).start(next: { [weak self] in self?.devices = $0 }))
 
-        assertOnMainThread()
-        CallsCoreHooks.shared.showCall(self)
+        assert(Thread.isMainThread)
+        sharedContext.callHost.showCall(with: self)
     }
     
     public func drop(_ reason:DropCallReason) {
@@ -591,59 +240,42 @@ public class PCallSession {
 
     private var isStillRinging: Bool {
         guard let state = presentationState?.state else { return true }
-        if case .ringing = state {
-            return true
-        }
+        if case .ringing = state { return true }
         return false
     }
 
-    private func incomingRingingTimedOut() {
-        incomingRingingTimer = nil
-        guard !isAcceptingIncomingConference, isStillRinging else { return }
-        sessionStateDisposable.dispose()
-        drop(.missed)
-        updateSessionState(sessionState: CallSession(
-            id: internalId,
-            stableId: conferenceStableId,
-            isOutgoing: false,
-            type: isVideo ? .video : .audio,
-            state: .terminated(id: nil, reason: .ended(.missed), options: CallTerminationOptions()),
-            isVideoPossible: true
-        ), callContextState: nil, reception: nil)
-    }
-
     private func acceptAfterAccess() {
-        incomingRingingTimer?.invalidate()
-        incomingRingingTimer = nil
         if self.incomingConferenceSource != nil {
             self.conferenceStateValue = .preparing
             self.isAcceptingIncomingConference = true
             self.sessionStateDisposable.dispose()
             
-            self.updateSessionState(sessionState: CallSession(
-                id: self.internalId,
-                stableId: self.conferenceStableId,
-                isOutgoing: false,
-                type: self.isVideo ? .video : .audio,
-                state: .ringing,
-                isVideoPossible: true
-            ),
-            callContextState: nil, reception: nil)
-            
+            self.updateConferenceInvitation(.ringing)
         } else {
             account.callSessionManager.accept(internalId: internalId)
         }
     }
     
+    private func updateConferenceInvitation(_ state: CallSessionState, type: CallSession.CallType? = nil) {
+        self.updateSessionState(
+            sessionState: CallSession(id: self.internalId, stableId: self.conferenceStableId, isOutgoing: false,
+                                      type: type ?? (self.isVideo ? .video : .audio), state: state, isVideoPossible: true),
+            callContextState: nil,
+            reception: nil
+        )
+    }
+
     public func acceptCallSession() {
         let window = self.alertWindow
         requestMicroAccessDisposable.set((requestMicrophonePermission() |> deliverOnMainQueue).start(next: { [weak self] access in
             if access {
+                if self?.incomingConferenceSource == nil, !hasMicrophone(), let window { CallsCoreHooks.shared.notice(window, "noMicrophone", [], { _ in }) }
                 self?.acceptAfterAccess()
             } else if let window {
-                CallsCoreHooks.shared.verifyAlert(window, L.requestAcces.errorHaveNotAccessCall, L.modal.ok, "", L.requestAcces.errorConirmSettings, { [weak self] optionSelected in
-                    if optionSelected {
-                        openSystemSettings(.microphone)
+                CallsCoreHooks.shared.notice(window, "microphoneDenied", [], { [weak self] answer in
+                    guard let answer else { return }
+                    if answer == "settings" {
+                        Platform.current.workspace.openSettings(.microphone)
                     }
                     self?.drop(.hangUp)
                 })
@@ -651,11 +283,8 @@ public class PCallSession {
                 self?.drop(.hangUp)
             }
         }))
-        
     }
-    
-    
-    
+
     private var isOutgoingVideoPaused: Bool = false
     private var isMuted: Bool = false
     
@@ -672,29 +301,36 @@ public class PCallSession {
     }
     
     private func setIsMuted(_ isMuted: Bool) {
-        assertOnMainThread()
+        assert(Thread.isMainThread)
         self.isMuted = isMuted
+        screenPicker?.updateDefaultMuted(isMuted)
         self.ongoingContext?.setIsMuted(isMuted)
         if let conferenceCall = self.conferenceCallImpl, self.conferenceStateValue == .preparing {
             conferenceCall.setIsMuted(action: isMuted ? .muted(isPushToTalkActive: false) : .unmuted)
         }
+        self.refreshSessionState(publishInitial: true)
+    }
+
+    private func refreshSessionState(publishInitial: Bool = false) {
         if let state = self.sessionState {
             self.updateSessionState(sessionState: state, callContextState: self.callContextState, reception: self.reception)
-        } else {
+        } else if publishInitial {
             self.publishInitialState()
         }
     }
-    
+
     private func publishInitialState() {
-        let videoState: CallState.VideoState
-        if self.isVideo {
-            videoState = self.isVideoPossible ? .active(self.isVideoAvailable) : .notAvailable
-        } else {
-            videoState = .notAvailable
-        }
-        self.statePromise.set(CallState(state: self.isOutgoing ? .waiting : .ringing, videoState: videoState, remoteVideoState: .inactive, isMuted: self.isMuted, isOutgoingVideoPaused: self.isOutgoingVideoPaused, remoteAspectRatio: self.remoteAspectRatio, remoteAudioState: self.remoteAudioState, remoteBatteryLevel: self.remoteBatteryLevel, isScreenCapture: self.isScreenCapture, participants: self.incomingParticipants, conferenceReference: self.incomingConferenceSource, supportsConferenceCalls: self.supportsConferenceCalls))
+        let videoState: CallState.VideoState = self.isVideo && self.isVideoPossible ? .active(self.isVideoAvailable) : .notAvailable
+        self.statePromise.set(self.makePresentationState(self.isOutgoing ? .waiting : .ringing, videoState: videoState, remoteVideoState: .inactive))
     }
-    
+
+    private func makePresentationState(_ state: CallState.State, videoState: CallState.VideoState, remoteVideoState: CallState.RemoteVideoState, supportsConferenceCalls: Bool = true) -> CallState {
+        CallState(state: state, videoState: videoState, remoteVideoState: remoteVideoState,
+                  isMuted: self.isMuted, isOutgoingVideoPaused: self.isOutgoingVideoPaused, remoteAspectRatio: self.remoteAspectRatio,
+                  remoteAudioState: self.remoteAudioState, remoteBatteryLevel: self.remoteBatteryLevel, isScreenCapture: self.isScreenCapture,
+                  participants: self.incomingParticipants, conferenceReference: self.incomingConferenceSource, supportsConferenceCalls: supportsConferenceCalls)
+    }
+
     private func updateSessionState(sessionState: CallSession, callContextState: OngoingCallContextState?, reception: Int32?) {
         if case .video = sessionState.type {
             self.isVideo = true
@@ -703,186 +339,65 @@ public class PCallSession {
         self.sessionState = sessionState
         self.callContextState = callContextState
         self.reception = reception
-        
-        
-        var presentationState: CallState?
-        
-        var wasActive = false
-        var wasTerminated = false
-        if let previous = previous {
-            switch previous.state {
-            case .active:
-                wasActive = true
-            case .terminated:
-                wasTerminated = true
-            default:
-                break
-            }
+
+        let step = CallStep(from: previous?.state, to: sessionState.state, engine: callContextState?.state, reception: reception,
+                            startedAt: self.activeTimestamp ?? CFAbsoluteTimeGetCurrent(), hangUpRequested: self.hangUpRequested)
+        switch step.state {
+        case let .active(startedAt, _, _), let .reconnecting(startedAt, _, _): self.activeTimestamp = startedAt
+        default: break
         }
-        
-        
+
         self.remoteAspectRatio = callContextState?.remoteAspectRatio ?? 0
         
         let mappedVideoState: CallState.VideoState
         let mappedRemoteVideoState: CallState.RemoteVideoState
-        let mappedRemoteAudioState: CallState.RemoteAudioState
-        let mappedRemoteBatteryLevel: CallState.RemoteBatteryLevel
-        if let callContextState = callContextState {
-            switch callContextState.videoState {
-            case .notAvailable:
-                mappedVideoState = .notAvailable
-            case .active:
-                if videoIsForceDisabled {
-                    mappedVideoState = .inactive(self.isVideoAvailable)
-                } else {
-                    mappedVideoState = .active(self.isVideoAvailable)
-                }
-            case .inactive:
-                mappedVideoState = .inactive(self.isVideoAvailable)
-            case .paused:
-                mappedVideoState = .paused(self.isVideoAvailable)
+        if let callContextState {
+            mappedVideoState = switch callContextState.videoState {
+            case .notAvailable: .notAvailable
+            case .active: self.videoIsForceDisabled ? .inactive(self.isVideoAvailable) : .active(self.isVideoAvailable)
+            case .inactive: .inactive(self.isVideoAvailable)
+            case .paused: .paused(self.isVideoAvailable)
             }
-            switch callContextState.remoteVideoState {
-            case .inactive:
-                mappedRemoteVideoState = .inactive
-            case .active:
-                mappedRemoteVideoState = .active
-            case .paused:
-                mappedRemoteVideoState = .paused
-            }
-            switch callContextState.remoteAudioState {
-            case .active:
-                mappedRemoteAudioState = .active
-            case .muted:
-                mappedRemoteAudioState = .muted
-            }
-            switch callContextState.remoteBatteryLevel {
-            case .normal:
-                mappedRemoteBatteryLevel = .normal
-            case .low:
-                mappedRemoteBatteryLevel = .low
-            }
+            mappedRemoteVideoState = callContextState.remoteVideoState
             self.previousVideoState = mappedVideoState
-            self.previousRemoteAudioState = mappedRemoteAudioState
-            self.previousRemoteBatteryLevel = mappedRemoteBatteryLevel
+            self.remoteAudioState = callContextState.remoteAudioState
+            self.remoteBatteryLevel = callContextState.remoteBatteryLevel
         } else {
             if let previousVideoState = self.previousVideoState {
                 mappedVideoState = previousVideoState
+            } else if self.videoIsForceDisabled {
+                mappedVideoState = .inactive(self.isVideoAvailable)
+            } else if self.isVideo {
+                mappedVideoState = .active(self.isVideoAvailable)
             } else {
-                if self.videoIsForceDisabled {
-                    mappedVideoState = .inactive(self.isVideoAvailable)
-                } else if self.isVideo {
-                    mappedVideoState = .active(self.isVideoAvailable)
-                } else if self.isVideoPossible {
-                    mappedVideoState = .inactive(self.isVideoAvailable)
-                } else {
-                    mappedVideoState = .notAvailable
-                }
+                mappedVideoState = self.isVideoPossible ? .inactive(self.isVideoAvailable) : .notAvailable
             }
             mappedRemoteVideoState = .inactive
-            if let previousRemoteAudioState = self.previousRemoteAudioState {
-                mappedRemoteAudioState = previousRemoteAudioState
-            } else {
-                mappedRemoteAudioState = .active
-            }
-            if let previousRemoteBatteryLevel = self.previousRemoteBatteryLevel {
-                mappedRemoteBatteryLevel = previousRemoteBatteryLevel
-            } else {
-                mappedRemoteBatteryLevel = .normal
-            }
-        }
-        
-        self.remoteAudioState = mappedRemoteAudioState
-        self.remoteBatteryLevel = mappedRemoteBatteryLevel
-        
-        switch sessionState.state {
-        case .ringing:
-            presentationState = CallState(state: .ringing, videoState: mappedVideoState, remoteVideoState: mappedRemoteVideoState, isMuted: self.isMuted, isOutgoingVideoPaused: self.isOutgoingVideoPaused, remoteAspectRatio: remoteAspectRatio, remoteAudioState: self.remoteAudioState, remoteBatteryLevel: self.remoteBatteryLevel, isScreenCapture: self.isScreenCapture, participants: self.incomingParticipants, conferenceReference: self.incomingConferenceSource, supportsConferenceCalls: self.supportsConferenceCalls)
-        case .accepting:
-            presentationState = CallState(state: .connecting(nil), videoState: mappedVideoState, remoteVideoState: mappedRemoteVideoState, isMuted: self.isMuted, isOutgoingVideoPaused: self.isOutgoingVideoPaused, remoteAspectRatio: self.remoteAspectRatio, remoteAudioState: self.remoteAudioState, remoteBatteryLevel: self.remoteBatteryLevel, isScreenCapture: self.isScreenCapture, participants: self.incomingParticipants, conferenceReference: self.incomingConferenceSource, supportsConferenceCalls: self.supportsConferenceCalls)
-        case let .dropping(reason):
-            presentationState = CallState(state: .terminating(reason), videoState: mappedVideoState, remoteVideoState: mappedRemoteVideoState, isMuted: self.isMuted, isOutgoingVideoPaused: self.isOutgoingVideoPaused, remoteAspectRatio: self.remoteAspectRatio, remoteAudioState: self.remoteAudioState, remoteBatteryLevel: self.remoteBatteryLevel, isScreenCapture: self.isScreenCapture, participants: self.incomingParticipants, conferenceReference: self.incomingConferenceSource, supportsConferenceCalls: self.supportsConferenceCalls)
-        case let .terminated(id, reason, options):
-            presentationState = CallState(state: .terminated(id, reason, options.contains(.reportRating)), videoState: mappedVideoState, remoteVideoState: mappedRemoteVideoState, isMuted: self.isMuted, isOutgoingVideoPaused: self.isOutgoingVideoPaused, remoteAspectRatio: self.remoteAspectRatio, remoteAudioState: self.remoteAudioState, remoteBatteryLevel: self.remoteBatteryLevel, isScreenCapture: self.isScreenCapture, participants: self.incomingParticipants, conferenceReference: self.incomingConferenceSource, supportsConferenceCalls: self.supportsConferenceCalls)
-        case let .requesting(ringing):
-            presentationState = CallState(state: .requesting(ringing), videoState: mappedVideoState, remoteVideoState: mappedRemoteVideoState, isMuted: self.isMuted, isOutgoingVideoPaused: self.isOutgoingVideoPaused, remoteAspectRatio: self.remoteAspectRatio, remoteAudioState: self.remoteAudioState, remoteBatteryLevel: self.remoteBatteryLevel, isScreenCapture: self.isScreenCapture, participants: self.incomingParticipants, conferenceReference: self.incomingConferenceSource, supportsConferenceCalls: self.supportsConferenceCalls)
-        case .active(_, _, _, _, _, _, _, _, _), .switchedToConference:
-            var isConference = false
-            if case .switchedToConference = sessionState.state {
-                isConference = true
-            }
-            
-            var supportsConferenceCalls = false
-            if case let .active(_, _, _, _, _, _, _, _, value) = sessionState.state {
-                supportsConferenceCalls = value
-            }
-            
-            if let callContextState = callContextState, !isConference, case let .active(_, _, keyVisualHash, _, _, _, _, _, _) = sessionState.state {
-                switch callContextState.state {
-                case .initializing:
-                    presentationState = CallState(state: .connecting(keyVisualHash), videoState: mappedVideoState, remoteVideoState: mappedRemoteVideoState, isMuted: self.isMuted, isOutgoingVideoPaused: self.isOutgoingVideoPaused, remoteAspectRatio: self.remoteAspectRatio, remoteAudioState: self.remoteAudioState, remoteBatteryLevel: self.remoteBatteryLevel, isScreenCapture: self.isScreenCapture, participants: self.incomingParticipants, conferenceReference: self.incomingConferenceSource, supportsConferenceCalls: supportsConferenceCalls)
-                case .failed:
-                    presentationState = nil
-                    self.callSessionManager.drop(internalId: self.internalId, reason: .disconnect, debugLog: .single(nil))
-                case .connected:
-                    let timestamp: Double
-                    if let activeTimestamp = self.activeTimestamp {
-                        timestamp = activeTimestamp
-                    } else {
-                        timestamp = CFAbsoluteTimeGetCurrent()
-                        self.activeTimestamp = timestamp
-                    }
-                    presentationState = CallState(state: .active(timestamp, reception, keyVisualHash), videoState: mappedVideoState, remoteVideoState: mappedRemoteVideoState, isMuted: self.isMuted, isOutgoingVideoPaused: self.isOutgoingVideoPaused, remoteAspectRatio: self.remoteAspectRatio, remoteAudioState: self.remoteAudioState, remoteBatteryLevel: self.remoteBatteryLevel, isScreenCapture: self.isScreenCapture, participants: self.incomingParticipants, conferenceReference: self.incomingConferenceSource, supportsConferenceCalls: supportsConferenceCalls)
-                case .reconnecting:
-                    let timestamp: Double
-                    if let activeTimestamp = self.activeTimestamp {
-                        timestamp = activeTimestamp
-                    } else {
-                        timestamp = CFAbsoluteTimeGetCurrent()
-                        self.activeTimestamp = timestamp
-                    }
-                    presentationState = CallState(state: .reconnecting(timestamp, reception, keyVisualHash), videoState: mappedVideoState, remoteVideoState: mappedRemoteVideoState, isMuted: self.isMuted, isOutgoingVideoPaused: self.isOutgoingVideoPaused, remoteAspectRatio: self.remoteAspectRatio, remoteAudioState: self.remoteAudioState, remoteBatteryLevel: self.remoteBatteryLevel, isScreenCapture: self.isScreenCapture, participants: self.incomingParticipants, conferenceReference: self.incomingConferenceSource, supportsConferenceCalls: supportsConferenceCalls)
-                }
-            } else if !isConference, case let .active(_, _, keyVisualHash, _, _, _, _, _, _) = sessionState.state {
-                presentationState = CallState(state: .connecting(keyVisualHash), videoState: mappedVideoState, remoteVideoState: mappedRemoteVideoState, isMuted: self.isMuted, isOutgoingVideoPaused: self.isOutgoingVideoPaused, remoteAspectRatio: self.remoteAspectRatio, remoteAudioState: self.remoteAudioState, remoteBatteryLevel: self.remoteBatteryLevel, isScreenCapture: self.isScreenCapture, participants: self.incomingParticipants, conferenceReference: self.incomingConferenceSource, supportsConferenceCalls: supportsConferenceCalls)
-            }
-        }
-        
-        
-        var conferenceCallData: InternalGroupCallReference?
-        if let incomingConferenceSource = self.incomingConferenceSource {
-            if self.isAcceptingIncomingConference {
-                conferenceCallData = .message(id: incomingConferenceSource)
-            }
-        } else {
-            switch sessionState.state {
-            case let .switchedToConference(slug):
-                conferenceCallData = .link(slug: slug)
-            default:
-                break
-            }
         }
 
-        
+        var supportsConferenceCalls = true
+        if case let .active(_, _, _, _, _, _, _, _, value) = sessionState.state { supportsConferenceCalls = value }
+        if step.losesConnection { self.drop(.disconnect) }
+        let presentationState = step.state.map {
+            self.makePresentationState($0, videoState: mappedVideoState, remoteVideoState: mappedRemoteVideoState, supportsConferenceCalls: supportsConferenceCalls)
+        }
+
+        var conferenceCallData: InternalGroupCallReference?
+        if let incomingConferenceSource {
+            if isAcceptingIncomingConference { conferenceCallData = .message(id: incomingConferenceSource) }
+        } else if case let .switchedToConference(slug) = sessionState.state {
+            conferenceCallData = .link(slug: slug)
+        }
+
         if let conferenceCallData {
             if self.conferenceCallDisposable == nil {
                 let conferenceCallSignal = self.engine.calls.getCurrentGroupCall(reference: conferenceCallData)
                 self.conferenceCallDisposable = (conferenceCallSignal
                 |> deliverOnMainQueue).startStrict(next: { [weak self] groupCall in
-                    guard let self else {
-                        return
-                    }
-                    let keyPair: TelegramKeyPair? = TelegramE2EEncryptionProviderImpl.shared.generateKeyPair()
+                    guard let self else { return }
+                    let keyPair: TelegramKeyPair? = makeCallKeyPair()
                     guard let keyPair, let groupCall, let accountContext = self.accountContext else {
-                        self.updateSessionState(sessionState: CallSession(
-                            id: self.internalId,
-                            stableId: self.conferenceStableId,
-                            isOutgoing: false,
-                            type: .audio,
-                            state: .terminated(id: nil, reason: .ended(.switchedToConference(slug: "")), options: CallTerminationOptions()),
-                            isVideoPossible: true
-                        ),
-                        callContextState: nil, reception: nil)
+                        self.updateConferenceInvitation(.terminated(id: nil, reason: .ended(.switchedToConference(slug: "")), options: []), type: .audio)
                         return
                     }
                     
@@ -890,16 +405,13 @@ public class PCallSession {
                     
                     if self.videoCapturer != nil {
                         if let screenCaptureSource {
-                            initialOutput.screencast = .init(capturer: OngoingCallVideoCapturer(screenCaptureSource.deviceIdKey()), source: screenCaptureSource)
+                            initialOutput.screencast = screenCaptureSource
                         } else {
-                            let device = self.devices.camera.first(where: { self.devicesContext.currentCameraId == $0.uniqueID })
-                            if let device {
-                                initialOutput.video = .init(capturer: OngoingCallVideoCapturer(device.uniqueID), source: CameraCaptureDevice(device))
-                            }
+                            initialOutput.video = self.devices.camera.first(where: { self.devicesContext.currentCameraId == $0.uniqueID })?.uniqueID
                         }
                     }
                     
-                    let conferenceCall = PresentationGroupCallImpl(
+                    let conferenceCall = PresentationGroupCall(
                         accountContext: accountContext,
                         initialCall: (EngineGroupCallDescription(
                             id: groupCall.info.id,
@@ -929,10 +441,7 @@ public class PCallSession {
                     for peerId in self.pendingInviteToConferencePeerIds {
                         let _ = conferenceCall.invitePeer(peerId)
                     }
-                    
-                    
-                    
-                    
+
                     self.conferenceStateValue = .preparing
                     
                     self.waitForConferenceCallReadyDisposable?.dispose()
@@ -940,20 +449,10 @@ public class PCallSession {
                         conferenceCall.state,
                         conferenceCall.members
                     )
-                    |> filter { state, members in
-//                        if state.networkState != .connected {
-//                            return false
-//                        }
-                        return true
-                    }
-                    |> map { _, _ -> Void in
-                        return Void()
-                    }
+                    |> map { _, _ in () }
                     |> take(1)
                     |> timeout(10.0, queue: .mainQueue(), alternate: .single(Void()))).start(next: { [weak self] _ in
-                        guard let self else {
-                            return
-                        }
+                        guard let self else { return }
                         
                         self.ongoingContextStateDisposable?.dispose()
                         
@@ -965,37 +464,22 @@ public class PCallSession {
                             f(conferenceCall)
                         }
                         
-                        guard let window else {
-                            return
-                        }
+                        guard let window else { return }
                         
                         AppActions.perform(.callsCorePresentUpgradedConferenceCall, accountContext, (self.sharedContext, conferenceCall, window))
-                        
                     })
                 }, error: { [weak self] _ in
-                    guard let self else {
-                        return
-                    }
-                    self.updateSessionState(sessionState: CallSession(
-                        id: self.internalId,
-                        stableId: self.conferenceStableId,
-                        isOutgoing: false,
-                        type: .audio,
-                        state: .terminated(id: nil, reason: .error(.generic), options: CallTerminationOptions()),
-                        isVideoPossible: true
-                    ),
-                    callContextState: nil, reception: nil)
+                    guard let self else { return }
+                    self.updateConferenceInvitation(.terminated(id: nil, reason: .error(.generic), options: []), type: .audio)
                 })
             }
         }
 
-        
-        
-        switch sessionState.state {
-        case .requesting:
+        switch step.engine {
+        case .keep:
             break
-        case let .active(id, key, _, connections, maxLayer, version, customParameters, allowsP2P, _):
-            if !wasActive {
+        case .start:
+            if case let .active(id, key, _, connections, _, version, customParameters, allowsP2P, _) = sessionState.state {
                 let logName = "\(id.id)_\(id.accessHash)"
                 
                 let dredStart = CallDredSettings.callStart(customParameters: customParameters, bridgeSupportsDred: OngoingCallContext.supportsOpusDred, inMemoryWeights: OpusDredWeightsLoader.shared.inMemoryWeights())
@@ -1005,7 +489,7 @@ public class PCallSession {
                 let opusDnnWeights = dredStart.weights
                 Logger.shared.log("PCallSession", CallDredSettings.logLine(customParameters: customParameters, bridgeSupportsDred: OngoingCallContext.supportsOpusDred, weightsSize: opusDnnWeights?.count))
                 
-                let ongoingContext = OngoingCallContext(account: account, callSessionManager: self.callSessionManager, internalId: self.internalId, proxyServer: proxyServer, initialNetworkType: self.currentNetworkType, updatedNetworkType: self.updatedNetworkType, serializedData: self.serializedData, dataSaving: dataSaving, derivedState: self.derivedState, key: key, isOutgoing: sessionState.isOutgoing, video: self.videoCapturer, connections: connections, maxLayer: maxLayer, version: version, customParameters: customParameters, opusDnnWeights: opusDnnWeights, allowP2P: allowsP2P, enableTCP: self.enableTCP, enableStunMarking: self.enableStunMarking, logName: logName, preferredVideoCodec: self.preferredVideoCodec, inputDeviceId: self.devicesContext.currentMicroId, outputDeviceId: self.devicesContext.currentOutputId)
+                let ongoingContext = OngoingCallContext(account: account, callSessionManager: self.callSessionManager, internalId: self.internalId, proxyServer: proxyServer, key: key, isOutgoing: sessionState.isOutgoing, camera: self.videoCapturer, connections: connections, version: version, customParameters: customParameters, opusDnnWeights: opusDnnWeights, allowP2P: allowsP2P, logName: logName, audio: .system(input: self.devicesContext.currentMicroId ?? "", output: self.devicesContext.currentOutputId ?? ""))
                 self.ongoingContext = ongoingContext
                 
                 ongoingContext.setIsMuted(self.isMuted)
@@ -1021,76 +505,30 @@ public class PCallSession {
                 
                 self.audioLevelPromise.set(ongoingContext.audioLevel)
                 
-                if let requestedVideoAspect = self.requestedVideoAspect {
-                    ongoingContext.setRequestedVideoAspect(requestedVideoAspect)
-                }
-                
-                
-                self.ongoingContextStateDisposable = (ongoingContext.state
-                                                      |> deliverOnMainQueue).start(next: { [weak self] contextState in
-                    if let strongSelf = self {
-                        if let sessionState = strongSelf.sessionState {
-                            strongSelf.updateSessionState(sessionState: sessionState, callContextState: contextState, reception: strongSelf.reception)
-                        } else {
-                            strongSelf.callContextState = contextState
-                        }
-                    }
+                self.ongoingContextStateDisposable = (ongoingContext.state |> deliverOnMainQueue).start(next: { [weak self] contextState in
+                    self?.callContextState = contextState
+                    self?.refreshSessionState()
                 })
-                
-                self.receptionDisposable = (ongoingContext.reception
-                                            |> deliverOnMainQueue).start(next: { [weak self] reception in
-                    if let strongSelf = self {
-                        if let sessionState = strongSelf.sessionState {
-                            strongSelf.updateSessionState(sessionState: sessionState, callContextState: strongSelf.callContextState, reception: reception)
-                        } else {
-                            strongSelf.reception = reception
-                        }
-                    }
+                self.receptionDisposable = (ongoingContext.reception |> deliverOnMainQueue).start(next: { [weak self] reception in
+                    self?.reception = reception
+                    self?.refreshSessionState()
                 })
-                
             }
-        case let .terminated(id, _, options):
-            if wasActive {
-                let debugLogValue = Promise<String?>()
-                self.ongoingContext?.stop(callId: id, sendDebugLogs: options.contains(.sendDebugLogs), debugLogValue: debugLogValue)
-            }
-        default:
-            if wasActive {
-                let debugLogValue = Promise<String?>()
-                self.ongoingContext?.stop(debugLogValue: debugLogValue)
-            }
+        case .stop:
+            var id: CallId?
+            if case let .terminated(ended, _, _) = sessionState.state { id = ended }
+            self.ongoingContext?.stop(callId: id, debugLogValue: Promise<String?>())
         }
-        switch sessionState.state {
-        case .terminated, .dropping:
+        if step.isOver || conferenceCallData != nil { screenPicker?.orderOut() }
+        if step.isOver {
             self.onStopLiveCaptions?()
-            if wasActive {
+            if step.engine == .stop {
                 self.audioLevelPromise.set(.single(0))
             }
-        default:
-            break
         }
-        if case let .terminated(_, reason, _) = sessionState.state, !wasTerminated {
-            if !self.didSetCanBeRemoved {
-                if !terminationKeepsCallForRecall(reason, hangUpRequested: self.hangUpRequested) {
-                    self.didSetCanBeRemoved = true
-                    self.canBeRemovedPromise.set(.single(true) |> delay(1.6, queue: Queue.mainQueue()))
-                }
-            }
-            self.hungUpPromise.set(true)
-            if sessionState.isOutgoing {
-                if !self.droppedCall {
-                    let dropCallKitCallTimer = SwiftSignalKit.Timer(timeout: 1.6, repeat: false, completion: { [weak self] in
-                        if let strongSelf = self {
-                            strongSelf.dropCallKitCallTimer = nil
-                            if !strongSelf.droppedCall {
-                                strongSelf.droppedCall = true
-                            }
-                        }
-                    }, queue: Queue.mainQueue())
-                    self.dropCallKitCallTimer = dropCallKitCallTimer
-                    dropCallKitCallTimer.start()
-                }
-            }
+        if step.becomesRemovable, !self.didSetCanBeRemoved {
+            self.didSetCanBeRemoved = true
+            self.canBeRemovedPromise.set(.single(true) |> delay(1.6, queue: Queue.mainQueue()))
         }
         
         if let presentationState = presentationState {
@@ -1098,26 +536,18 @@ public class PCallSession {
             self.presentationState = presentationState
             self.updateTone(presentationState, callContextState: callContextState, previous: previous)
         }
-        
     }
     
     private func updateTone(_ state: CallState, callContextState: OngoingCallContextState?, previous: CallSession?) {
-        var isReconnecting = false
-        if let callContextState = callContextState, case .reconnecting = callContextState.state {
-            isReconnecting = true
-        }
-        let tone = callTone(for: state.state, isReconnecting: isReconnecting, previous: previous?.state, hasCallContext: callContextState != nil, isOutgoing: self.isOutgoing, isAcceptingIncomingConference: self.isAcceptingIncomingConference)
-        if let tone = tone {
+        let isReconnecting = callContextState?.state == .reconnecting
+        if let tone = callTone(for: state.state, isReconnecting: isReconnecting, previous: previous?.state, hasCallContext: callContextState != nil, isOutgoing: self.isOutgoing, isAcceptingIncomingConference: self.isAcceptingIncomingConference) {
             playTone(tone)
         } else {
             stopTone()
         }
     }
-    
-    
-    
+
     deinit {
-        incomingRingingTimer?.invalidate()
         drop(.disconnect)
         sessionStateDisposable.dispose()
         ongoingContextStateDisposable?.dispose()
@@ -1126,275 +556,85 @@ public class PCallSession {
         devicesListDisposable.dispose()
         conferenceCallDisposable?.dispose()
     }
-    
-    
-    public func requestVideo() {
-        if isVideoAvailable {
-            let requestVideo: Bool = self.videoCapturer == nil
-            if self.videoCapturer == nil {
-                let videoCapturer = OngoingCallVideoCapturer(devicesContext.currentCameraId ?? "")
-                self.videoCapturer = videoCapturer
-                self.videoIsForceDisabled = false
-            }
-            if self.isScreenCapture {
-                self.videoCapturer?.switchVideoInput(devicesContext.currentCameraId ?? "")
-            }
-            self.isScreenCapture = false
-            self.isOutgoingVideoPaused = false
-            
-            if let videoCapturer = self.videoCapturer, requestVideo {
-                self.ongoingContext?.requestVideo(videoCapturer)
-            }
-            if let state = self.sessionState {
-                self.updateSessionState(sessionState: state, callContextState: self.callContextState, reception: self.reception)
-            }
-            //            setRequestedVideoAspect(Float(System.cameraAspectRatio))
-        }
-    }
-    
-    public func enableScreenCapture(_ source: VideoSourceMac) {
-        
-        let id = source.deviceIdKey()
-        
-        let requestVideo: Bool = self.videoCapturer == nil
-        if self.videoCapturer == nil {
-            let videoCapturer = OngoingCallVideoCapturer(id)
-            self.videoCapturer = videoCapturer
-            self.videoIsForceDisabled = false
-        }
-        
-        self.isOutgoingVideoPaused = true
-        self.isScreenCapture = true
-        self.screenCaptureSource = source
-        
-        if let videoCapturer = self.videoCapturer, requestVideo {
-            self.ongoingContext?.requestVideo(videoCapturer)
-        }
-        if !requestVideo {
-            self.videoCapturer?.switchVideoInput(id)
-        }
-        //        setRequestedVideoAspect(Float(System.aspectRatio))
-        
-        if let state = self.sessionState {
-            self.updateSessionState(sessionState: state, callContextState: self.callContextState, reception: self.reception)
-        }
-    }
-    public func disableScreenCapture() {
-        self.videoCapturer?.switchVideoInput(devicesContext.currentCameraId ?? "")
-        if let _ = self.videoCapturer {
-            self.videoCapturer = nil
-            self.ongoingContext?.disableVideo()
-            self.videoIsForceDisabled = true
-        }
-        self.isOutgoingVideoPaused = true
-        self.isScreenCapture = false
-        self.screenCaptureSource = nil
-        
-        if let state = self.sessionState {
-            self.updateSessionState(sessionState: state, callContextState: self.callContextState, reception: self.reception)
-        }
-    }
-    
-    private weak var captureSelectWindow: NSWindow?
-    
-    public func toggleScreenCapture() -> ScreenCaptureLaunchError? {
-        if !self.isScreenCapture {
-            if let captureSelectWindow = captureSelectWindow {
-                captureSelectWindow.orderFrontRegardless()
-            } else {
-                self.captureSelectWindow = CallsCoreHooks.shared.presentScreenCapturePicker(CallsCoreHooks.shared.devicesContext(sharedContext), self.isMuted, self.accountContext, { [weak self] source, value in
-                    self?.enableScreenCapture(source)
-                })
-            }
-        } else {
-            self.disableScreenCapture()
-        }
-        return nil
-    }
-    
-    public func disableVideo() {
-        if let _ = self.videoCapturer {
-            self.videoCapturer = nil
-            self.ongoingContext?.disableVideo()
-            self.videoIsForceDisabled = true
-        }
-        self.isScreenCapture = false
-        self.isOutgoingVideoPaused = true
-        if let state = self.sessionState {
-            self.updateSessionState(sessionState: state, callContextState: self.callContextState, reception: self.reception)
-        }
-    }
-    
-    
-    public func setRequestedVideoAspect(_ aspect: Float) {
-        self.requestedVideoAspect = aspect
-        self.ongoingContext?.setRequestedVideoAspect(aspect)
-    }
-    
-    
-    @discardableResult public func hangUpCurrentCall() -> Signal<Bool, NoError> {
-        return hangUpCurrentCall(false)
-    }
-    
-    public func hangUpCurrentCall(_ external: Bool) -> Signal<Bool, NoError> {
-        hangUpRequested = true
-        onStopLiveCaptions?()
-        var reason:CallSessionTerminationReason = .ended(.hungUp)
-        if let session = sessionState {
-            if case .terminated = session.state {
-                reason = session.isOutgoing ? .ended(.missed) : .ended(.busy)
-            }
-        }
-        let removable = hangUpMakesCallRemovable(sessionState?.state, isOutgoing: sessionState?.isOutgoing ?? false, hasCallContext: callContextState != nil)
-        discardCurrentCallWithReason(reason)
 
-        if removable {
-            self.didSetCanBeRemoved = true
-            self.canBeRemovedPromise.set(.single(true))
+    public func requestVideo() {
+        if isVideoAvailable { capture(devicesContext.currentCameraId ?? "", isScreen: false) }
+    }
+
+    private func capture(_ device: String, isScreen: Bool) {
+        let changesSource = isScreen || isScreenCapture
+        (isOutgoingVideoPaused, isScreenCapture, screenCaptureSource) = (isScreen, isScreen, isScreen ? device : nil)
+        if let videoCapturer {
+            if changesSource { videoCapturer.switchDevice(device) }
+        } else {
+            let camera = CallCamera(device)
+            videoCapturer = camera
+            videoIsForceDisabled = false
+            ongoingContext?.requestVideo(camera)
         }
+        videoCapturer?.onFailure = { [weak self] in self?.disableScreenCapture() }
+        refreshSessionState()
+    }
+
+    public func disableScreenCapture() { disableVideo(clearScreenCaptureSource: true) }
+
+    private weak var screenPicker: (any DesktopCapturePicker)?
+
+    public func toggleScreenCapture() {
+        if isScreenCapture { return disableScreenCapture() }
+        if let screenPicker { return screenPicker.orderFront() }
+        screenPicker = CallsCoreHooks.shared.presentScreenCapturePicker(.screencast, { [weak self] source, wantsToSpeak in
+            guard let self else { return }
+            if isMuted == wantsToSpeak { toggleMute() }
+            source.deliver { [weak self] in self?.capture($0.deviceIdKey(), isScreen: true) }
+        }, devicesContext, isMuted, accountContext)
+    }
+
+    public func disableVideo() { disableVideo(clearScreenCaptureSource: false) }
+
+    private func disableVideo(clearScreenCaptureSource: Bool) {
+        if videoCapturer != nil {
+            (videoCapturer, videoIsForceDisabled) = (nil, true)
+            ongoingContext?.disableVideo()
+        }
+        (isScreenCapture, isOutgoingVideoPaused) = (false, true)
+        if clearScreenCaptureSource { screenCaptureSource = nil }
+        refreshSessionState()
+    }
+
+    @discardableResult public func hangUpCurrentCall(_: Bool = false) -> Signal<Bool, NoError> {
+        hangUpRequested = true
+        screenPicker?.orderOut()
+        onStopLiveCaptions?()
+        let removable = hangUpMakesCallRemovable(sessionState?.state, isOutgoing: sessionState?.isOutgoing ?? false, hasCallContext: callContextState != nil)
+        drop(.hangUp)
+        if removable { setToRemovableState() }
         return canBeRemovedPromise.get()
     }
-    
+
     public func setToRemovableState() {
-        if !self.didSetCanBeRemoved {
-            self.didSetCanBeRemoved = true
-        }
-        self.canBeRemovedPromise.set(.single(true))
+        didSetCanBeRemoved = true
+        canBeRemovedPromise.set(.single(true))
     }
-    
-    private func discardCurrentCallWithReason(_ reason: CallSessionTerminationReason) {
-        
-        let dropReason:DropCallReason?
-        
-        switch reason {
-        case .ended(let ended):
-            switch ended {
-            case .busy, .missed:
-                dropReason = .busy
-            case .hungUp:
-                dropReason = .hangUp
-            case .switchedToConference:
-                dropReason = nil
-            }
-        case .error:
-            dropReason = .disconnect
-        }
-        if let dropReason {
-            drop(dropReason)
-        }
+
+    private func playTone(_ tone: CallTone) {
+        guard let sound = tone.sound, let path = Bundle.main.path(forResource: sound.name, ofType: sound.type), player?.path != path else { return }
+        player = (path, Platform.current.sounds.repeatingSound(contentsOf: URL(fileURLWithPath: path), repeats: sound.repeats))
+        player?.sound?.play()
     }
-    
-    
-    private func pathForTone(_ tone:CallTone) -> URL?
-    {
-        let path:String?
-        switch tone
-        {
-        case .busy:
-            path = Bundle.main.path(forResource: "voip_busy", ofType:"caf")
-        case .ringback:
-            path = Bundle.main.path(forResource: "voip_ringback", ofType:"caf")
-        case .connecting:
-            path = Bundle.main.path(forResource: "voip_connecting", ofType:"mp3")
-        case .failed:
-            path = Bundle.main.path(forResource: "voip_fail", ofType:"caf")
-        case .ended:
-            path = Bundle.main.path(forResource: "voip_end", ofType:"caf")
-        case .ringing:
-            path = Bundle.main.path(forResource: "opening", ofType:"m4a")
-        default:
-            path = nil;
-        }
-        if let path = path {
-            return URL(fileURLWithPath: path)
-        } else {
-            return nil
-        }
-    }
-    
-    private func loopsForTone(_ tone:CallTone) -> Int {
-        switch tone {
-        case .busy:
-            return 3;
-        case .ringback:
-            return -1
-        case .connecting:
-            return -1
-        case .failed:
-            return 1
-        case .ended:
-            return 1
-        case .ringing:
-            return -1
-        default:
-            return 0
-        }
-    }
-    
-    private func playTone(_ tone:URL, loops:Int, completion:(()->Void)? = nil) {
-        if self.player?.tone.path != tone.path {
-            self.player = CallAudioPlayer(tone, loops: loops, completion: completion)
-            self.player?.play()
-        }
-    }
-    
-    private func playTone(_ tone:CallTone) {
-        if let url = pathForTone(tone) {
-            playTone(url, loops: loopsForTone(tone))
-        }
-    }
-    
-    private func stopTone() {
-        player?.stop()
-        player = nil
-    }
-    
-    public func makeIncomingVideoView(completion: @escaping (OngoingCallContextPresentationCallVideoView?) -> Void) {
-        if let ongoingContext = self.ongoingContext {
-            ongoingContext.makeIncomingVideoView(completion: completion)
-        } else {
-            completion(nil)
-        }
-    }
-    
-    public func makeOutgoingVideoView(completion: @escaping (OngoingCallContextPresentationCallVideoView?) -> Void) {
-        if let videoCapturer = self.videoCapturer {
-            videoCapturer.makeOutgoingVideoView(completion: completion)
-        } else {
-            completion(nil)
-        }
-    }
-    
-    public func makeVideo(isIncoming: Bool) -> Signal<OngoingGroupCallContext.VideoFrameData, NoError>? {
-        if isIncoming {
-            return self.ongoingContext?.video(isIncoming: isIncoming)
-        } else {
-            return self.videoCapturer?.video()
-        }
-    }
-    
+
+    private func stopTone() { player?.sound?.stop(); player = nil }
+
+    public func makeVideo(isIncoming: Bool) -> Signal<CallPicture, NoError>? { isIncoming ? ongoingContext?.incomingVideo : videoCapturer?.pictures }
+
     public func upgradeToConference(invitePeerIds: [EnginePeer.Id], completion: @escaping (PresentationGroupCall) -> Void) -> Disposable {
-        if let conferenceCall = self.conferenceCall {
-            completion(conferenceCall)
-            return EmptyDisposable
-        }
-        
-        self.pendingInviteToConferencePeerIds = invitePeerIds
-        let index = self.upgradedToConferenceCompletions.add({ call in
-            completion(call)
-        })
-        
-        self.conferenceStateValue = .preparing
-        self.callSessionManager.createConferenceIfNecessary(internalId: self.internalId)
-        
+        if let conferenceCall { completion(conferenceCall); return EmptyDisposable }
+        pendingInviteToConferencePeerIds = invitePeerIds
+        let index = upgradedToConferenceCompletions.add(completion)
+        conferenceStateValue = .preparing
+        callSessionManager.createConferenceIfNecessary(internalId: internalId)
         return ActionDisposable { [weak self] in
-            Queue.mainQueue().async {
-                guard let self else {
-                    return
-                }
-                self.upgradedToConferenceCompletions.remove(index)
-            }
+            Queue.mainQueue().async { self?.upgradedToConferenceCompletions.remove(index) }
         }
     }
-    
 }

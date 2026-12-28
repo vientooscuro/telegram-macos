@@ -1,11 +1,9 @@
 import LottiePlayer
 import Foundation
-import CoreMedia
-import AudioToolbox
+import MediaPlayerAudio
 import SwiftSignalKit
 import Postbox
 import TelegramCore
-import TelegramMediaPlayer
 import MediaDecodeXPC
 
 final class IsolatedMediaFrameSource: DecodedMediaFrameSource {
@@ -18,9 +16,8 @@ final class IsolatedMediaFrameSource: DecodedMediaFrameSource {
         var ended = false
         var requestedUntil: Double = 0
         var decodedUntil: Double = 0
-        var first = true
         var busyAttempts = 0
-        var initialFrame: MediaTrackFrame?
+        var initialFrame: DecodedMediaFrame?
 
         init(stream: MediaDecodeStream, type: MediaTrackFrameType) {
             self.stream = stream; self.type = type
@@ -49,14 +46,14 @@ final class IsolatedMediaFrameSource: DecodedMediaFrameSource {
     private var video: Track?
     private var input: IsolatedMediaResourceInput?
     private var generation: UInt64 = 0
-    private var target = CMTime.zero
+    private var target = 0.0
     private var opening = 0
     private var failed = false
     private var seekCompletion: ((Bool) -> Void)?
 
     private let filterFrames: ContentFilterVideoFrames?
 
-    init(queue: Queue, postbox: Postbox, userLocation: MediaResourceUserLocation, userContentType: MediaResourceUserContentType, resourceReference: MediaResourceReference, tempFilePath: String?, limitedFileRange: Range<Int64>?, streamable: Bool, isSeekable: Bool, video: Bool, audio: Bool = true, preferSoftwareDecoding: Bool, fetchAutomatically: Bool, resourceSize: Int64? = nil, appliesContentFilter: Bool = true) {
+    init(queue: Queue, postbox: Postbox, userLocation: MediaResourceUserLocation, userContentType: MediaResourceUserContentType, resourceReference: MediaResourceReference, streamable: Bool, video: Bool, audio: Bool = true, preferSoftwareDecoding: Bool, fetchAutomatically: Bool, resourceSize: Int64? = nil, appliesContentFilter: Bool = true) {
         self.filterFrames = appliesContentFilter ? ContentFilterVideoFrames() : nil
         self.queue = queue; self.postbox = postbox; self.location = userLocation
         self.contentType = userContentType; self.reference = resourceReference
@@ -86,6 +83,7 @@ final class IsolatedMediaFrameSource: DecodedMediaFrameSource {
     }
 
     func generateFrames(until timestamp: Double, types: [MediaTrackFrameType]) {
+        guard opening == 0 else { return }
         for type in types {
             guard let track = type == .audio ? audio : video else { continue }
             track.requestedUntil = max(track.requestedUntil, timestamp)
@@ -105,16 +103,17 @@ final class IsolatedMediaFrameSource: DecodedMediaFrameSource {
             let generation = self.generation
             let hardware = !self.preferSoftwareDecoding
             self.audio = nil; self.video = nil
-            self.target = CMTime(seconds: max(0, timestamp), preferredTimescale: 1_000_000)
+            self.target = (max(0, timestamp) * 1_000_000).rounded() / 1_000_000
             self.seekCompletion = { [weak self] success in
                 guard success else { subscriber.putError(.generic); return }
                 guard let self, self.generation == generation else { return }
                 let result = QueueLocalObject(queue: self.queue, generate: { [weak self] in
-                    guard let self else { return DecodedMediaFrameSourceSeekResult(buffers: DecodedMediaPlaybackBuffers(audioBuffer: nil, videoBuffer: nil), extraDecodedVideoFrames: [], timestamp: .zero) }
+                    guard let self else { return DecodedMediaFrameSourceSeekResult(buffers: DecodedMediaPlaybackBuffers(audioBuffer: nil, videoBuffer: nil), timestamp: 0) }
                     let buffers = DecodedMediaPlaybackBuffers(audioBuffer: self.audio.map(self.makeBuffer), videoBuffer: self.video.map(self.makeBuffer))
-                    let starts = [self.audio?.initialFrame?.position, self.video?.initialFrame?.position].compactMap { $0 }
-                    let timestamp = self.target > .zero ? self.video?.initialFrame?.position ?? starts.min() ?? self.target : starts.min() ?? self.target
-                    return DecodedMediaFrameSourceSeekResult(buffers: buffers, extraDecodedVideoFrames: [], timestamp: timestamp)
+                    let videoStart = self.video?.initialFrame.flatMap { Self.videoSeekTime(for: $0, target: self.target) }
+                    let starts = [self.audio?.initialFrame?.positionSeconds, videoStart].compactMap { $0 }
+                    let timestamp = self.target > 0 ? videoStart ?? starts.min() ?? self.target : starts.min() ?? self.target
+                    return DecodedMediaFrameSourceSeekResult(buffers: buffers, timestamp: timestamp)
                 })
                 subscriber.putNext(result)
                 subscriber.putCompletion()
@@ -183,48 +182,69 @@ final class IsolatedMediaFrameSource: DecodedMediaFrameSource {
                 case .failure: self.fail()
                 case let .success(stream):
                     let track = Track(stream: stream, type: type)
-                    if CMTimeCompare(self.target, .zero) > 0 {
-                        stream.seek(to: self.target) { [weak self] accepted in
-                            self?.queue.async { [weak self] in
-                                guard let self, self.generation == generation else { return }
-                                if accepted { self.prepare(track, generation: generation) }
+                    if type == .audio { self.audio = track } else { self.video = track }
+                    if self.target > 0 {
+                        stream.seek(toSeconds: self.target, preferredTimescale: 1_000_000) { [weak self, weak track] accepted in
+                            self?.queue.async { [weak self, weak track] in
+                                guard let self, let track, self.generation == generation else { return }
+                                if accepted { self.readFrame(track, generation: generation, preparing: true) }
                                 else { self.fail() }
                             }
                         }
                     } else {
-                        self.prepare(track, generation: generation)
+                        self.readFrame(track, generation: generation, preparing: true)
                     }
                 }
             }
         }
     }
 
-    private func prepare(_ track: Track, generation: UInt64, busyAttempt: Int = 0) {
-        track.stream.read { [weak self] result in
-            self?.queue.justDispatch { [weak self] in
-                guard let self, self.generation == generation else { return }
+    static func videoSeekTime(for frame: DecodedMediaFrame, target: Double) -> Double? {
+        let start = frame.positionSeconds
+        if target <= 0 || !(start < target) { return start }
+        let end = frame.endSeconds
+        return end.isFinite && end > target ? target : nil
+    }
+
+    private func readFrame(_ track: Track, generation: UInt64, preparing: Bool) {
+        track.stream.read { [weak self, weak track] result in
+            self?.queue.justDispatch { [weak self, weak track] in
+                guard let self, let track, self.generation == generation else { return }
                 switch result {
                 case .failure(.busy):
-                    self.queue.after(isolatedReadBusyDelay(busyAttempt)) { [weak self] in
-                        guard let self, self.generation == generation else { return }
-                        self.prepare(track, generation: generation, busyAttempt: busyAttempt + 1)
+                    let delay = isolatedReadBusyDelay(track.busyAttempts)
+                    track.busyAttempts += 1
+                    self.queue.after(delay) { [weak self, weak track] in
+                        guard let self, let track, self.generation == generation else { return }
+                        track.pending = false
+                        if preparing { self.readFrame(track, generation: generation, preparing: true) }
+                        else { self.pump(track) }
                     }
                 case let .success(output?):
-                    let frame: MediaTrackFrame?
+                    track.pending = false
+                    track.busyAttempts = 0
+                    let frame: DecodedMediaFrame?
                     switch output {
                     case let .video(value): frame = isolatedMediaTrackFrame(value, filterFrames: self.filterFrames)
-                    case let .audio(value): frame = isolatedMediaAudioTrackFrame(value, reset: true)
+                    case let .audio(value): frame = isolatedMediaAudioChunk(value)
                     }
                     guard let frame, frame.type == track.type else { self.fail(); return }
-                    if self.target > .zero && (track.type == .video ? frame.position < self.target : CMTimeAdd(frame.position, frame.duration) <= self.target) {
-                        self.prepare(track, generation: generation)
-                        return
+                    if preparing {
+                        let expired = track.type == .video
+                            ? Self.videoSeekTime(for: frame, target: self.target) == nil
+                            : self.target > 0 && frame.endSeconds <= self.target
+                        if expired { self.readFrame(track, generation: generation, preparing: true); return }
+                        track.initialFrame = frame
+                        self.opened(track, generation: generation)
+                    } else {
+                        let end = frame.endSeconds
+                        if !(end <= self.target) { self.deliver(frame, endTime: end, to: track) }
+                        self.pump(track)
                     }
-                    track.initialFrame = frame
-                    self.opened(track, generation: generation)
                 case .success(nil):
-                    track.ended = true
-                    self.opened(track, generation: generation)
+                    track.pending = false
+                    if preparing { track.ended = true; self.opened(track, generation: generation) }
+                    else { self.finish(track) }
                 case .failure:
                     self.fail()
                 }
@@ -235,9 +255,8 @@ final class IsolatedMediaFrameSource: DecodedMediaFrameSource {
     private func opened(_ track: Track?, generation: UInt64) {
         guard self.generation == generation else { return }
         if let track {
-            track.requestedUntil = target.seconds
-            track.decodedUntil = target.seconds
-            if track.type == .audio { audio = track } else { video = track }
+            track.requestedUntil = target
+            track.decodedUntil = target
             track.stream.setStateHandler { [weak self, weak track] state in
                 self?.queue.async { [weak self, weak track] in
                     guard let self, let track, self.generation == generation else { return }
@@ -255,7 +274,7 @@ final class IsolatedMediaFrameSource: DecodedMediaFrameSource {
     private func makeBuffer(_ track: Track) -> DecodedMediaTrackFrameBuffer {
         let info = track.stream.info
         let aspect = track.type == .video && info.height > 0 ? Double(info.width) / Double(info.height) : 1
-        return DecodedMediaTrackFrameBuffer(decodedFrameSource: self, type: track.type, startTime: .zero, duration: info.duration, rotationAngle: info.rotationRadians, aspect: aspect, maximumDecodedFrames: track.capacity, consumed: { [weak self, weak track] in
+        return DecodedMediaTrackFrameBuffer(decodedFrameSource: self, type: track.type, duration: info.durationSeconds, rotationAngle: info.rotationRadians, aspect: aspect, maximumDecodedFrames: track.capacity, consumed: { [weak self, weak track] in
             guard let self, let track else { return }
             track.credits = min(track.capacity, track.credits + 1)
             self.pump(track)
@@ -286,53 +305,22 @@ final class IsolatedMediaFrameSource: DecodedMediaFrameSource {
         emit(.decodedEndOfStream(track.type))
     }
 
+    private func deliver(_ frame: DecodedMediaFrame, endTime: Double, to track: Track) {
+        track.decodedUntil = max(track.decodedUntil, endTime)
+        track.credits -= 1
+        emit(.decodedFrame(frame, endTime: endTime))
+    }
+
     private func pump(_ track: Track) {
         guard !track.pending, !track.ended, track.credits > 0, track.decodedUntil < track.requestedUntil else { return }
         if let frame = track.initialFrame {
             track.initialFrame = nil
-            track.first = false
-            track.decodedUntil = max(track.decodedUntil, CMTimeAdd(frame.position, frame.duration).seconds)
-            track.credits -= 1
-            emit(.decodedFrames([frame]))
+            deliver(frame, endTime: frame.endSeconds, to: track)
             pump(track)
             return
         }
         track.pending = true
-        let generation = self.generation
-        track.stream.read { [weak self, weak track] result in
-            guard let self else { return }
-            self.queue.justDispatch { [weak self, weak track] in
-                guard let self, let track, self.generation == generation else { return }
-                track.pending = false
-                switch result {
-                case .success(nil): self.finish(track)
-                case .failure(.busy):
-                    let delay = isolatedReadBusyDelay(track.busyAttempts)
-                    track.busyAttempts += 1
-                    self.queue.after(delay) { [weak self, weak track] in
-                        guard let self, let track, self.generation == generation else { return }
-                        self.pump(track)
-                    }
-                case .failure: self.fail()
-                case let .success(output?):
-                    track.busyAttempts = 0
-                    let frame: MediaTrackFrame?
-                    switch output {
-                    case let .video(value): frame = isolatedMediaTrackFrame(value, filterFrames: self.filterFrames)
-                    case let .audio(value): frame = isolatedMediaAudioTrackFrame(value, reset: track.first)
-                    }
-                    guard let frame, frame.type == track.type else { self.fail(); return }
-                    let end = CMTimeAdd(frame.position, frame.duration)
-                    if CMTimeCompare(end, self.target) > 0 {
-                        track.first = false
-                        track.decodedUntil = max(track.decodedUntil, end.seconds)
-                        track.credits -= 1
-                        self.emit(.decodedFrames([frame]))
-                    }
-                    self.pump(track)
-                }
-            }
-        }
+        readFrame(track, generation: self.generation, preparing: false)
     }
 }
 
@@ -340,17 +328,8 @@ private func isolatedReadBusyDelay(_ attempt: Int) -> Double {
     min(0.032, 0.002 * pow(2, Double(min(max(0, attempt), 4)))) * Double.random(in: 0.75 ... 1.25)
 }
 
-public func isolatedMediaAudioTrackFrame(_ frame: MediaDecodeAudioFrame, reset: Bool) -> MediaTrackFrame? {
-    guard frame.sampleRate == 44100, frame.channels == 2 else { return nil }
-    var description = AudioStreamBasicDescription(mSampleRate: Double(frame.sampleRate), mFormatID: kAudioFormatLinearPCM, mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked, mBytesPerPacket: UInt32(frame.channels * 2), mFramesPerPacket: 1, mBytesPerFrame: UInt32(frame.channels * 2), mChannelsPerFrame: UInt32(frame.channels), mBitsPerChannel: 16, mReserved: 0)
-    var format: CMAudioFormatDescription?
-    guard CMAudioFormatDescriptionCreate(allocator: nil, asbd: &description, layoutSize: 0, layout: nil, magicCookieSize: 0, magicCookie: nil, extensions: nil, formatDescriptionOut: &format) == noErr, let format else { return nil }
-    var block: CMBlockBuffer?
-    guard CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: frame.data.count, blockAllocator: nil, customBlockSource: nil, offsetToData: 0, dataLength: frame.data.count, flags: 0, blockBufferOut: &block) == noErr, let block else { return nil }
-    let status = frame.data.withUnsafeBytes { bytes in
-        CMBlockBufferReplaceDataBytes(with: bytes.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: bytes.count)
-    }
-    var sample: CMSampleBuffer?
-    guard status == noErr, CMAudioSampleBufferCreateReadyWithPacketDescriptions(allocator: nil, dataBuffer: block, formatDescription: format, sampleCount: frame.sampleCount, presentationTimeStamp: frame.pts, packetDescriptions: nil, sampleBufferOut: &sample) == noErr, let sample else { return nil }
-    return MediaTrackFrame(type: .audio, sampleBuffer: sample, resetDecoder: reset, decoded: true)
+func isolatedMediaAudioChunk(_ frame: MediaDecodeAudioFrame) -> PCMAudioChunk? {
+    guard !frame.data.isEmpty, frame.sampleCount > 0, frame.sampleRate == PCMAudioChunk.sampleRate, frame.channels == PCMAudioChunk.channels else { return nil }
+    return PCMAudioChunk(samples: frame.data, sampleIndex: frame.presentationSampleIndex(rate: Int32(PCMAudioChunk.sampleRate)),
+                         startSeconds: frame.presentationTimeSeconds, endSeconds: frame.endTimeSeconds)
 }

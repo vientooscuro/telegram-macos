@@ -1,0 +1,140 @@
+import PlatformServices
+import Colors
+import AppKit
+import InputView
+import LoomUI
+import XCTest
+@testable import InputTextView
+
+final class EditingSessionTextEffectTests: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        UITestBootstrap.install()
+    }
+
+    private func mounted(_ text: String, width: CGFloat = 300) throws -> (InputEditingSession, NSWindow) {
+        let session = InputEditingSession(size: NSSize(width: width, height: 200))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width + 20, height: 240), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let surface = try XCTUnwrap(session.makeLoomSurface())
+        window.contentView?.addSubview(surface)
+        session.typeText(text)
+        session.ensureTextLayout()
+        return (session, window)
+    }
+
+    func testTextRectsFollowTheLayoutInEditorCoordinates() throws {
+        let (session, window) = try mounted("hello world")
+        defer { window.close() }
+        let first = try XCTUnwrap(session.textRect(forCharacterRange: NSRange(location: 0, length: 1)))
+        let second = try XCTUnwrap(session.textRect(forCharacterRange: NSRange(location: 1, length: 1)))
+        let word = try XCTUnwrap(session.textRect(forCharacterRange: NSRange(location: 0, length: 5)))
+        XCTAssertGreaterThan(first.width, 0)
+        XCTAssertGreaterThan(first.height, 0)
+        XCTAssertLessThan(first.minX, second.minX)
+        XCTAssertEqual(first.minY, second.minY, accuracy: 0.5)
+        XCTAssertTrue(word.contains(NSPoint(x: first.midX, y: first.midY)))
+        XCTAssertTrue(word.contains(NSPoint(x: second.midX, y: second.midY)))
+        XCTAssertTrue(session.hasGlyphs(forCharacterRange: NSRange(location: 0, length: 1)))
+
+        let lines = session.lineTextRects(forCharacterRange: NSRange(location: 0, length: 5))
+        XCTAssertEqual(lines.count, 1)
+        XCTAssertEqual(lines.first?.range, NSRange(location: 0, length: 5))
+        XCTAssertEqual(lines.first?.rect, word)
+    }
+
+    func testWrappedRangesSplitIntoOrderedLines() throws {
+        let text = String(repeating: "wrapping words ", count: 12)
+        let (session, window) = try mounted(text, width: 160)
+        defer { window.close() }
+        let range = NSRange(location: 0, length: (text as NSString).length)
+        let lines = session.lineTextRects(forCharacterRange: range)
+        XCTAssertGreaterThan(lines.count, 1)
+        var location = 0
+        var previousMaxY = -CGFloat.greatestFiniteMagnitude
+        for line in lines {
+            XCTAssertEqual(line.range.location, location)
+            XCTAssertGreaterThanOrEqual(line.rect.minY, previousMaxY - 0.5)
+            location = NSMaxRange(line.range)
+            previousMaxY = line.rect.maxY
+        }
+        XCTAssertEqual(location, range.length)
+        let union = lines.dropFirst().reduce(lines[0].rect) { $0.union($1.rect) }
+        let whole = try XCTUnwrap(session.textRect(forCharacterRange: range))
+        XCTAssertEqual(union.minY, whole.minY, accuracy: 0.5)
+        XCTAssertEqual(union.maxY, whole.maxY, accuracy: 0.5)
+    }
+
+    func testCharacterIndexAndVisibleRangeRoundTrip() throws {
+        let (session, window) = try mounted("abcdef")
+        defer { window.close() }
+        for index in 0 ..< 6 {
+            let rect = try XCTUnwrap(session.textRect(forCharacterRange: NSRange(location: index, length: 1)))
+            XCTAssertEqual(session.inputView.characterIndex(at: NSPoint(x: rect.minX + 1, y: rect.midY)), index)
+        }
+        let visible = try XCTUnwrap(session.characterRange(intersecting: session.visibleEditorRect))
+        XCTAssertEqual(visible, NSRange(location: 0, length: 6))
+        let point = NSPoint(x: 12, y: 7)
+        XCTAssertEqual(session.editorPoint(fromWindow: session.windowPoint(fromEditor: point)), point)
+    }
+
+    func testEffectColorsCaretAndHostLayer() throws {
+        let (session, window) = try mounted("colour")
+        defer { window.close() }
+        let range = NSRange(location: 1, length: 3)
+        session.setEffectColor(PlatformColor(0xff0000), forCharacterRange: range)
+        let layout = try XCTUnwrap(session.inputView.layoutManager)
+        XCTAssertEqual(layout.temporaryAttribute(.foregroundColor, atCharacterIndex: 2, effectiveRange: nil) as? NSColor, .red)
+        XCTAssertNil(layout.temporaryAttribute(.foregroundColor, atCharacterIndex: 0, effectiveRange: nil))
+        session.clearEffectColor(forCharacterRange: range)
+        XCTAssertNil(layout.temporaryAttribute(.foregroundColor, atCharacterIndex: 2, effectiveRange: nil))
+
+        let caret = session.caretColor
+        session.caretColor = .clear
+        XCTAssertEqual(session.caretColor, .clear)
+        XCTAssertEqual(session.inputView.caretColor.alphaComponent, 0)
+        session.caretColor = caret
+        let hidden = EditorHiddenCaretIndicators()
+        session.hideCaretIndicators(into: hidden)
+        hidden.restore()
+
+        XCTAssertEqual(session.view.editorMount.view.isFlipped, session.inputView.native.view.isFlipped)
+        XCTAssertEqual(session.textFont(at: 0), session.inputView.font)
+        session.textStorage.addAttribute(.foregroundColor, value: NSColor.red, range: range)
+        XCTAssertEqual(session.textColor(at: 1), PlatformColor(NSColor.red))
+    }
+
+    func testGhostPaintsTheRangeAndLeavesTheHostWhenReleased() throws {
+        let (session, window) = try mounted("ink")
+        defer { window.close() }
+        let rect = try XCTUnwrap(session.textRect(forCharacterRange: NSRange(location: 0, length: 3))).insetBy(dx: -2, dy: -2).integral
+        func paintedPixels(_ ghost: LoomTextGhost?) throws -> Int {
+            let data = try XCTUnwrap(ghost?.image?.dataProvider?.data as Data?)
+            return stride(from: 3, to: data.count, by: 4).filter { data[$0] > 0 }.count
+        }
+        XCTAssertGreaterThan(try paintedPixels(session.ghost(of: NSRange(location: 0, length: 3), in: rect)), 0)
+        XCTAssertGreaterThan(try paintedPixels(session.ghost(in: rect)), 0)
+        XCTAssertEqual(try paintedPixels(session.ghost(of: NSRange(location: 0, length: 0), in: rect)), 0)
+
+        let host = try XCTUnwrap(session.view.editorMount.view.layer)
+        let layers = host.sublayers?.count ?? 0
+        var ghost = session.ghost(in: rect, tint: .accent, blurs: true)
+        ghost.map { session.attach($0) }
+        XCTAssertEqual(ghost?.frame, rect)
+        XCTAssertEqual(host.sublayers?.count, layers + 1)
+        ghost = nil
+        XCTAssertEqual(host.sublayers?.count ?? 0, layers)
+    }
+
+    func testTextChangeObservation() throws {
+        let (session, window) = try mounted("")
+        defer { window.close() }
+        var changes = 0
+        let token = session.observeTextChanges { changes += 1 }
+        defer { token.cancel() }
+        NotificationCenter.default.post(name: Platform.textDidChange, object: session.inputView)
+        XCTAssertEqual(changes, 1)
+        NotificationCenter.default.post(name: Platform.textDidChange, object: nil)
+        XCTAssertEqual(changes, 1)
+    }
+}

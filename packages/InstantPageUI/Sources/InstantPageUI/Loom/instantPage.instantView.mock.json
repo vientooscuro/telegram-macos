@@ -1,0 +1,31 @@
+{
+  "width": 900,
+  "height": 500,
+  "state": {
+    "width": 900,
+    "height": 500,
+    "windowed": true,
+    "stack": [{"key": "p1", "websiteName": "Telegram"}, {"key": "p2", "websiteName": "Telegram Blog"}],
+    "scrolled": {"p2": true},
+    "progress": {"p2": 0.5},
+    "pages": [{"key": "p2", "side": 0}],
+    "findOpen": true,
+    "findQuery": "update",
+    "found": {"status": "complete", "count": 4},
+    "findIndex": 1
+  },
+  "scenarios": {
+    "fullscreen": {
+      "state": {
+        "width": 700,
+        "height": 500,
+        "windowed": false,
+        "stack": [{"key": "p1", "websiteName": "Telegram Blog"}],
+        "pages": [{"key": "p1", "side": 0}],
+        "findOpen": true,
+        "findQuery": "none",
+        "found": {"status": "complete", "count": 0}
+      }
+    }
+  }
+}

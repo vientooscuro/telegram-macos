@@ -4,17 +4,17 @@ import PackageDescription
 
 let deps: [(String, String)] = [
     ("SharedCore", "../SharedCore"),
-    ("TelegramTheme", "../TelegramTheme"),
+    ("LoomTelegramAPI", "../LoomTelegramAPI"),
     ("TelegramContext", "../TelegramContext"),
     ("TelegramUtils", "../TelegramUtils"),
     ("ChatModeTypes", "../ChatModeTypes"),
-    ("ShortPeerRow", "../ShortPeerRow"),
     ("InputDataUI", "../InputDataUI"),
     ("FeatureNavigation", "../FeatureNavigation"),
-    ("HiddenChatHooks", "../HiddenChatHooks"),
-    ("BasicAlerts", "../BasicAlerts"),
     ("InlineStickerLayer", "../InlineStickerLayer"),
     ("AppAnalytics", "../AppAnalytics"),
+    ("InputTextView", "../InputTextView"),
+    ("LocalAnimations", "../LocalAnimations"),
+    ("TelegramMediaImages", "../TelegramMediaImages"),
 ]
 
 let package = Package(
@@ -24,6 +24,8 @@ let package = Package(
         .library(name: "ChannelSettingsUI", targets: ["ChannelSettingsUI"]),
     ],
     dependencies: [
+        .package(name: "TelegramCoreBackend", path: "../TelegramCoreBackend"),
+        .package(name: "PlatformServices", path: "../PlatformServices"),
         .package(name: "Loom", path: "../Loom"),
         .package(name: "LoomTelegram", path: "../LoomTelegram"),
     ] + deps.map { .package(name: $0.0, path: $0.1) },
@@ -31,9 +33,11 @@ let package = Package(
         .target(
             name: "ChannelSettingsUI",
             dependencies: [
+                .product(name: "TelegramEngineBackend", package: "TelegramCoreBackend"),
                 .product(name: "LoomCore", package: "Loom"),
+                .product(name: "LoomGeometry", package: "Loom"),
                 .product(name: "LoomUI", package: "Loom"),
-                .product(name: "LoomTelegram", package: "LoomTelegram"),
+                .product(name: "LoomTelegram", package: "LoomTelegram"), .product(name: "PlatformServices", package: "PlatformServices"),
             ] + deps.map { .product(name: $0.0, package: $0.0, condition: nil) },
             path: "Sources/ChannelSettingsUI",
             exclude: ["Loom"], plugins: [.plugin(name: "LoomScreensPlugin", package: "LoomTelegram")]),

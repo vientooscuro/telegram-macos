@@ -30,15 +30,11 @@ public final class TelegramMockConfirmer: TelegramWriteConfirmer {
         authority: TelegramWriteHostAuthority,
         completion: @escaping (TelegramWriteConfirmationReceipt?) -> Void
     ) {
-        lock.lock()
-        proposals.append(proposal)
-        let decide = decision
-        lock.unlock()
-        if decide(proposal) {
-            completion(proposal.approve(hostAuthority: authority))
-        } else {
-            completion(nil)
+        let decide: (TelegramWriteProposal) -> Bool = lock.withLock {
+            proposals.append(proposal)
+            return decision
         }
+        completion(decide(proposal) ? proposal.approve(hostAuthority: authority) : nil)
     }
 }
 
@@ -91,16 +87,16 @@ public final class TelegramMockEngine: TelegramIncrementalBackend, TelegramWrite
         public var timestamp: Int
         public var isIncoming: Bool
         public var isRead: Bool
-        public var isEdited: Bool
-        public var editedAt: Int?
-        public var isPinned: Bool
-        public var replyToMessageId: String?
-        public var threadId: String?
-        public var reactions: [String: (count: Int, selected: Bool)]
-        public var mediaKinds: [String]
-        public var linkUrl: String?
-        public var linkTitle: String?
-        public var linkSite: String?
+        public var isEdited: Bool = false
+        public var editedAt: Int? = nil
+        public var isPinned: Bool = false
+        public var replyToMessageId: String? = nil
+        public var threadId: String? = nil
+        public var reactions: [String: (count: Int, selected: Bool)] = [:]
+        public var mediaKinds: [String] = []
+        public var linkUrl: String? = nil
+        public var linkTitle: String? = nil
+        public var linkSite: String? = nil
         public var replyToAuthorId: String? = nil
         public var entities: [Value] = []
 
@@ -156,6 +152,11 @@ public final class TelegramMockEngine: TelegramIncrementalBackend, TelegramWrite
                 replyToAuthorId: replyToAuthorId.map(Value.string) ?? .null
             )
         }
+
+        fileprivate func patch(_ names: [String], at index: Int) -> LoomListOp {
+            guard case let .record(record) = value else { return .update(key: .string(id), record: value, at: index) }
+            return .patch(key: .string(id), fields: Dictionary(uniqueKeysWithValues: names.map { ($0, record[$0] ?? .null) }), at: index)
+        }
     }
 
     private final class IncrementalSlot {
@@ -192,6 +193,7 @@ public final class TelegramMockEngine: TelegramIncrementalBackend, TelegramWrite
     public var topics: [String: [String: (title: String, isClosed: Bool)]] = [:]
     public private(set) var generatedWrites: [(operation: TelegramWriteOperation, arguments: [Value])] = []
 
+    private static let writeTimestamp = 1_795_400_000
     private let lock = NSRecursiveLock()
     private let fallbackMock: TelegramReadMockBackend
     private var visibility: TelegramReadVisibility
@@ -217,22 +219,16 @@ public final class TelegramMockEngine: TelegramIncrementalBackend, TelegramWrite
     }
 
     public func updateVisibility(_ visibility: TelegramReadVisibility) {
-        lock.lock()
-        self.visibility = visibility
-        lock.unlock()
+        lock.withLock { self.visibility = visibility }
         eventBus.updateVisibility(visibility)
     }
 
     public func currentVisibility() -> TelegramReadVisibility {
-        lock.lock()
-        defer { lock.unlock() }
-        return visibility
+        lock.withLock { visibility }
     }
 
     public func messages(in peerId: String) -> [StoredMessage] {
-        lock.lock()
-        defer { lock.unlock() }
-        return messagesByPeer[peerId] ?? []
+        lock.withLock { messagesByPeer[peerId] ?? [] }
     }
 
     public func makeLibraries(
@@ -284,10 +280,10 @@ public final class TelegramMockEngine: TelegramIncrementalBackend, TelegramWrite
         emitDelta: @escaping (TelegramListDelta) -> Void,
         complete: @escaping () -> Void
     ) -> () -> Void {
-        lock.lock()
-        upstreamStartCount += 1
-        let vis = visibility
-        lock.unlock()
+        let vis: TelegramReadVisibility = lock.withLock {
+            upstreamStartCount += 1
+            return visibility
+        }
 
         return vis.start(source, arguments: arguments, emit: emitSnapshot, complete: complete) { filteredArgs, emit, done in
             self.startVisible(source, arguments: filteredArgs, emitSnapshot: emit, emitDelta: emitDelta, complete: done)
@@ -336,16 +332,12 @@ public final class TelegramMockEngine: TelegramIncrementalBackend, TelegramWrite
                 )
             }
             lock.unlock()
-            let cancelled = CancelledFlag()
-            TelegramMessageAnalyticsEngine.computeAsync(
-                peerId: peerId, samples: samples, from: from, to: to,
-                maxMessages: maxMessages, topWordsLimit: topWords
-            ) { result in
-                guard !cancelled.isCancelled else { return }
-                emitSnapshot(result)
-                complete()
+            return runAsync(emitSnapshot: emitSnapshot, complete: complete) { deliver in
+                TelegramMessageAnalyticsEngine.computeAsync(
+                    peerId: peerId, samples: samples, from: from, to: to,
+                    maxMessages: maxMessages, topWordsLimit: topWords, completion: deliver
+                )
             }
-            return { cancelled.cancel() }
 
         case .searchRanked:
             let query = arguments.string(0) ?? ""
@@ -355,31 +347,26 @@ public final class TelegramMockEngine: TelegramIncrementalBackend, TelegramWrite
             let maxDate = arguments.int32(4).map(Int.init)
             let count = arguments.integer(5) ?? 30
             let offset = arguments.string(6).flatMap { $0.hasPrefix("r:") ? Int($0.dropFirst(2)) : nil } ?? 0
-            lock.lock()
-            let vis = visibility
-            var docs: [TelegramSearchDocument] = []
-            for (peer, list) in messagesByPeer {
-                if vis.hidesPeer(peer) { continue }
-                let title = peerTitles[peer] ?? peer
-                for msg in list {
-                    docs.append(TelegramSearchDocument(
-                        peerId: peer, chatTitle: title, messageId: msg.id, text: msg.text,
-                        timestamp: msg.timestamp, mediaKinds: msg.mediaKinds, hasLink: msg.linkUrl != nil,
-                        messageValue: msg.value
-                    ))
+            let docs: [TelegramSearchDocument] = lock.withLock {
+                var result: [TelegramSearchDocument] = []
+                for (peer, list) in messagesByPeer where !visibility.hidesPeer(peer) {
+                    let title = peerTitles[peer] ?? peer
+                    for msg in list {
+                        result.append(TelegramSearchDocument(
+                            peerId: peer, chatTitle: title, messageId: msg.id, text: msg.text,
+                            timestamp: msg.timestamp, mediaKinds: msg.mediaKinds, hasLink: msg.linkUrl != nil,
+                            messageValue: msg.value
+                        ))
+                    }
                 }
+                return result
             }
-            lock.unlock()
-            let cancelled = CancelledFlag()
-            TelegramRankedSearchEngine.searchAsync(
-                query: query, documents: docs, peerIds: peerIds, filter: filter,
-                minDate: minDate, maxDate: maxDate, count: count, offset: offset
-            ) { result in
-                guard !cancelled.isCancelled else { return }
-                emitSnapshot(result)
-                complete()
+            return runAsync(emitSnapshot: emitSnapshot, complete: complete) { deliver in
+                TelegramRankedSearchEngine.searchAsync(
+                    query: query, documents: docs, peerIds: peerIds, filter: filter,
+                    minDate: minDate, maxDate: maxDate, count: count, offset: offset, completion: deliver
+                )
             }
-            return { cancelled.cancel() }
 
         case .messagesContext:
             let peerId = arguments.peerId(0)?.string ?? "peer:2:42"
@@ -435,9 +422,7 @@ public final class TelegramMockEngine: TelegramIncrementalBackend, TelegramWrite
             let count = arguments.integer(2) ?? 50
             let cursor = arguments.messageCursor(3)
             let direction = arguments.string(4) ?? "around"
-            lock.lock()
-            let all = messagesByPeer[peerId] ?? []
-            lock.unlock()
+            let all = messages(in: peerId)
             var start = 0
             if let cursor, let pos = all.firstIndex(where: { $0.id == cursor.messageId.string }) {
                 start = direction == "later" ? max(0, pos - count) : min(all.count, pos + 1)
@@ -446,17 +431,17 @@ public final class TelegramMockEngine: TelegramIncrementalBackend, TelegramWrite
             }
             let end = min(all.count, start + count)
             let slice = start < end ? Array(all[start..<end]) : []
-            let earlierCursor: String? = end < all.count ? slice.last.flatMap { msg in
-                TelegramReadMessageID(msg.id).map { TelegramReadMessageCursor(messageId: $0, timestamp: Int32(msg.timestamp)).string }
-            } : nil
-            let laterCursor: String? = start > 0 ? slice.first.flatMap { msg in
-                TelegramReadMessageID(msg.id).map { TelegramReadMessageCursor(messageId: $0, timestamp: Int32(msg.timestamp)).string }
-            } : nil
+            func cursorToken(_ message: StoredMessage?) -> String? {
+                message.flatMap { msg in
+                    TelegramReadMessageID(msg.id).map { TelegramReadMessageCursor(messageId: $0, timestamp: Int32(msg.timestamp)).string }
+                }
+            }
             emitSnapshot(TelegramPowerQueryRecords.paginationWindowPage(
                 peerId: peerId, anchorId: anchorId, items: slice.map(\.value),
                 windowStart: start, windowEnd: end, totalKnown: all.count,
                 hasEarlier: end < all.count, hasLater: start > 0,
-                earlierCursor: earlierCursor, laterCursor: laterCursor
+                earlierCursor: end < all.count ? cursorToken(slice.last) : nil,
+                laterCursor: start > 0 ? cursorToken(slice.first) : nil
             ))
             return {}
 
@@ -482,9 +467,7 @@ public final class TelegramMockEngine: TelegramIncrementalBackend, TelegramWrite
         case .messagesUnseenReplies:
             let peerId = arguments.peerId(0)?.string ?? "peer:2:42"
             let count = arguments.integer(1) ?? 30
-            lock.lock()
-            let all = messagesByPeer[peerId] ?? []
-            lock.unlock()
+            let all = messages(in: peerId)
             let replies = all.filter { $0.isIncoming && !$0.isRead && $0.replyToMessageId != nil }
             let chosen = replies.isEmpty ? all.filter { $0.replyToMessageId != nil } : replies
             emitSnapshot(TelegramReadRecords.page(items: .list(Array(chosen.prefix(count)).map(\.value)), hasEarlier: false))
@@ -496,114 +479,117 @@ public final class TelegramMockEngine: TelegramIncrementalBackend, TelegramWrite
     }
 
     public func pushIncrementalInsert(peerId: String, message: StoredMessage, at index: Int = 0) {
-        lock.lock()
-        var list = messagesByPeer[peerId] ?? []
-        let clamped = max(0, min(list.count, index))
-        list.insert(message, at: clamped)
-        messagesByPeer[peerId] = list
-        let targets = slots.filter { $0.active && $0.source == .chatsLastMessages && $0.peerId == peerId }
-        lock.unlock()
-        let delta = TelegramListDelta(field: nil, ops: [.insert(at: clamped, record: message.value)], fallbackSnapshot: {
-            .list(self.messages(in: peerId).map(\.value))
-        })
-        for slot in targets {
-            slot.emitDelta(delta)
+        pushIncremental(peerId: peerId) { list in
+            let clamped = max(0, min(list.count, index))
+            list.insert(message, at: clamped)
+            return [.insert(at: clamped, record: message.value)]
         }
     }
 
     public func pushIncrementalPatch(peerId: String, messageId: String, fields: [String: Value]) {
-        lock.lock()
-        guard var list = messagesByPeer[peerId], let idx = list.firstIndex(where: { $0.id == messageId }) else {
-            lock.unlock()
-            return
-        }
-        if let text = fields["text"]?.asString { list[idx].text = text }
-        if case let .bool(edited)? = fields["isEdited"] { list[idx].isEdited = edited }
-        if let editedAt = fields["editedAt"]?.asInt { list[idx].editedAt = editedAt }
-        if case let .bool(isRead)? = fields["isRead"] { list[idx].isRead = isRead }
-        if case let .bool(isPinned)? = fields["isPinned"] { list[idx].isPinned = isPinned }
-        messagesByPeer[peerId] = list
-        let targets = slots.filter { $0.active && $0.source == .chatsLastMessages && $0.peerId == peerId }
-        lock.unlock()
-        let delta = TelegramListDelta(field: nil, ops: [.patch(key: .string(messageId), fields: fields, at: idx)], fallbackSnapshot: {
-            .list(self.messages(in: peerId).map(\.value))
-        })
-        for slot in targets {
-            slot.emitDelta(delta)
+        pushIncremental(peerId: peerId) { list in
+            guard let idx = list.firstIndex(where: { $0.id == messageId }) else { return [] }
+            if let text = fields["text"]?.asString { list[idx].text = text }
+            if case let .bool(edited)? = fields["isEdited"] { list[idx].isEdited = edited }
+            if let editedAt = fields["editedAt"]?.asInt { list[idx].editedAt = editedAt }
+            if case let .bool(isRead)? = fields["isRead"] { list[idx].isRead = isRead }
+            if case let .bool(isPinned)? = fields["isPinned"] { list[idx].isPinned = isPinned }
+            return [.patch(key: .string(messageId), fields: fields, at: idx)]
         }
     }
 
     public func pushIncrementalRemove(peerId: String, messageId: String) {
-        lock.lock()
-        guard var list = messagesByPeer[peerId], let idx = list.firstIndex(where: { $0.id == messageId }) else {
-            lock.unlock()
-            return
-        }
-        list.remove(at: idx)
-        messagesByPeer[peerId] = list
-        let targets = slots.filter { $0.active && $0.source == .chatsLastMessages && $0.peerId == peerId }
-        lock.unlock()
-        let delta = TelegramListDelta(field: nil, ops: [.remove(key: .string(messageId), at: idx)], fallbackSnapshot: {
-            .list(self.messages(in: peerId).map(\.value))
-        })
-        for slot in targets {
-            slot.emitDelta(delta)
+        pushIncremental(peerId: peerId) { list in
+            guard let idx = list.firstIndex(where: { $0.id == messageId }) else { return [] }
+            list.remove(at: idx)
+            return [.remove(key: .string(messageId), at: idx)]
         }
     }
 
     public func pushIncrementalMove(peerId: String, messageId: String, to destination: Int) {
-        lock.lock()
-        guard var list = messagesByPeer[peerId], let src = list.firstIndex(where: { $0.id == messageId }), list.count > 1 else {
-            lock.unlock()
-            return
+        pushIncremental(peerId: peerId) { list in
+            guard let src = list.firstIndex(where: { $0.id == messageId }), list.count > 1 else { return [] }
+            let dst = max(0, min(list.count - 1, destination))
+            list.insert(list.remove(at: src), at: dst)
+            return [.move(key: .string(messageId), to: dst, from: src)]
         }
-        let dst = max(0, min(list.count - 1, destination))
-        let moved = list.remove(at: src)
-        list.insert(moved, at: dst)
-        messagesByPeer[peerId] = list
-        let targets = slots.filter { $0.active && $0.source == .chatsLastMessages && $0.peerId == peerId }
-        lock.unlock()
-        let delta = TelegramListDelta(field: nil, ops: [.move(key: .string(messageId), to: dst, from: src)], fallbackSnapshot: {
+    }
+
+    private func runAsync(
+        emitSnapshot: @escaping (Value) -> Void, complete: @escaping () -> Void,
+        _ start: (@escaping (Value) -> Void) -> Void
+    ) -> () -> Void {
+        let cancelled = CancelledFlag()
+        start { result in
+            guard !cancelled.isCancelled else { return }
+            emitSnapshot(result)
+            complete()
+        }
+        return { cancelled.cancel() }
+    }
+
+    private func pushIncremental(peerId: String, _ change: (inout [StoredMessage]) -> [LoomListOp]) {
+        let targets: (ops: [LoomListOp], slots: [IncrementalSlot])? = lock.withLock {
+            var list = messagesByPeer[peerId] ?? []
+            let ops = change(&list)
+            guard !ops.isEmpty else { return nil }
+            messagesByPeer[peerId] = list
+            return (ops, slots.filter { $0.active && $0.source == .chatsLastMessages && $0.peerId == peerId })
+        }
+        guard let targets else { return }
+        let delta = TelegramListDelta(field: nil, ops: targets.ops, fallbackSnapshot: {
             .list(self.messages(in: peerId).map(\.value))
         })
-        for slot in targets {
-            slot.emitDelta(delta)
+        for slot in targets.slots { slot.emitDelta(delta) }
+    }
+
+    private func patchMatching(peerId: String, fields: [String], where predicate: (StoredMessage) -> Bool, mutate: (inout StoredMessage) -> Void) {
+        pushIncremental(peerId: peerId) { list in
+            list.indices.compactMap { index in
+                guard predicate(list[index]) else { return nil }
+                mutate(&list[index])
+                return list[index].patch(fields, at: index)
+            }
+        }
+    }
+
+    private func removeMessages(_ ids: Set<String>, peerId: String) {
+        pushIncremental(peerId: peerId) { list in
+            list.indices.reversed().filter { ids.contains(list[$0].id) }.map { index in
+                .remove(key: .string(list.remove(at: index).id), at: index)
+            }
         }
     }
 
     public func resolvePeerTitle(_ peerId: TelegramReadPeerID) -> String? {
-        lock.lock()
-        defer { lock.unlock() }
-        return peerTitles[peerId.string]
+        lock.withLock { peerTitles[peerId.string] }
     }
 
     public func canPinMessages(in peerId: TelegramReadPeerID) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return adminPeers.contains(peerId.string)
+        lock.withLock { adminPeers.contains(peerId.string) }
     }
 
     public func hasAdminRight(_ right: TelegramWriteAdminRight, in peerId: TelegramReadPeerID) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return adminPeers.contains(peerId.string)
+        canPinMessages(in: peerId)
     }
 
     public func ownMessageTexts(_ ids: [TelegramReadMessageID]) -> [String]? {
-        lock.lock()
-        defer { lock.unlock() }
-        let texts = ids.compactMap { id -> String? in
-            guard let message = messagesByPeer[id.peer.string]?.first(where: { $0.id == id.string }), !message.isIncoming else { return nil }
-            return message.text
-        }
-        return texts.count == ids.count ? texts : nil
+        messageTexts(ids, ownOnly: true)
     }
 
     public func forwardPreview(_ ids: [TelegramReadMessageID]) -> [String]? {
-        lock.lock()
-        defer { lock.unlock() }
-        let texts = ids.compactMap { id in messagesByPeer[id.peer.string]?.first { $0.id == id.string }?.text }
-        return texts.count == ids.count ? texts : nil
+        messageTexts(ids, ownOnly: false)
+    }
+
+    private func messageTexts(_ ids: [TelegramReadMessageID], ownOnly: Bool) -> [String]? {
+        lock.withLock {
+            let texts = ids.compactMap { id -> String? in
+                guard let message = messagesByPeer[id.peer.string]?.first(where: { $0.id == id.string }),
+                      !ownOnly || !message.isIncoming else { return nil }
+                return message.text
+            }
+            return texts.count == ids.count ? texts : nil
+        }
     }
 
     public func executeWrite(
@@ -611,228 +597,177 @@ public final class TelegramMockEngine: TelegramIncrementalBackend, TelegramWrite
         arguments: TelegramReadArguments,
         completion: @escaping (Result<TelegramWriteExecutionResult, TelegramAPIError>) -> Void
     ) {
-        lock.lock()
-        defer { lock.unlock() }
-        let ts = 1_795_400_000
+        let result: Result<TelegramWriteExecutionResult, TelegramAPIError>
+        if operation == .undo {
+            result = .failure(TelegramAPIError(.undoUnavailable, operation: operation.rawValue))
+        } else if let writeResult = performWrite(operation, arguments: arguments) {
+            result = .success(writeResult)
+        } else {
+            result = .failure(TelegramAPIError(.invalidArguments, operation: operation.rawValue))
+        }
+        completion(result)
+    }
 
+    private func ownMessage(in peer: TelegramReadPeerID, namespace: Int32 = 0, text: String, timestamp: Int = writeTimestamp,
+                            replyTo: String? = nil, threadId: Int64? = nil, mediaKinds: [String] = []) -> StoredMessage {
+        let id: Int32 = lock.withLock {
+            nextMessageNumericId += 1
+            return nextMessageNumericId
+        }
+        return StoredMessage(
+            id: TelegramReadMessageID(peer: peer, namespace: namespace, id: id).string, peerId: peer.string, authorId: "peer:0:1",
+            author: TelegramReadRecords.peer(id: "peer:0:1", kind: "user", title: "Demo Account"),
+            text: text, timestamp: timestamp, isIncoming: false, isRead: false,
+            replyToMessageId: replyTo, threadId: threadId.map(String.init), mediaKinds: mediaKinds
+        )
+    }
+
+    private func performWrite(_ operation: TelegramWriteOperation, arguments: TelegramReadArguments) -> TelegramWriteExecutionResult? {
         switch operation {
         case .sendText:
-            guard let peer = arguments.peerId(0), let text = arguments.string(1) else {
-                completion(.failure(TelegramAPIError(.invalidArguments, operation: operation.rawValue)))
-                return
-            }
-            nextMessageNumericId += 1
-            let msgId = TelegramReadMessageID(peer: peer, namespace: 0, id: nextMessageNumericId).string
-            let stored = StoredMessage(
-                id: msgId, peerId: peer.string, authorId: "peer:0:1",
-                author: TelegramReadRecords.peer(id: "peer:0:1", kind: "user", title: "Demo Account"),
-                text: text, timestamp: ts, isIncoming: false, isRead: false, isEdited: false,
-                editedAt: nil, isPinned: false, replyToMessageId: arguments.messageId(2)?.string,
-                threadId: arguments.int64(3).map(String.init), reactions: [:], mediaKinds: [],
-                linkUrl: nil, linkTitle: nil, linkSite: nil
+            guard let peer = arguments.peerId(0), let text = arguments.string(1) else { return nil }
+            let stored = ownMessage(in: peer, text: text, replyTo: arguments.messageId(2)?.string, threadId: arguments.int64(3))
+            pushIncrementalInsert(peerId: peer.string, message: stored)
+            return TelegramWriteExecutionResult(
+                result: .record(["messageId": .string(stored.id), "peerId": .string(peer.string), "text": .string(text)]),
+                undoPayload: .record(["peerId": .string(peer.string), "messageIds": .list([.string(stored.id)])])
             )
-            messagesByPeer[peer.string, default: []].insert(stored, at: 0)
-            completion(.success(TelegramWriteExecutionResult(
-                result: .record(["messageId": .string(msgId), "peerId": .string(peer.string), "text": .string(text)]),
-                undoPayload: .record(["peerId": .string(peer.string), "messageIds": .list([.string(msgId)])])
-            )))
 
         case .reply:
-            guard let peer = arguments.peerId(0), let replyTo = arguments.messageId(1), let text = arguments.string(2) else {
-                completion(.failure(TelegramAPIError(.invalidArguments, operation: operation.rawValue)))
-                return
-            }
-            nextMessageNumericId += 1
-            let msgId = TelegramReadMessageID(peer: peer, namespace: 0, id: nextMessageNumericId).string
-            let stored = StoredMessage(
-                id: msgId, peerId: peer.string, authorId: "peer:0:1",
-                author: TelegramReadRecords.peer(id: "peer:0:1", kind: "user", title: "Demo Account"),
-                text: text, timestamp: ts, isIncoming: false, isRead: false, isEdited: false,
-                editedAt: nil, isPinned: false, replyToMessageId: replyTo.string,
-                threadId: arguments.int64(3).map(String.init), reactions: [:], mediaKinds: [],
-                linkUrl: nil, linkTitle: nil, linkSite: nil
+            guard let peer = arguments.peerId(0), let replyTo = arguments.messageId(1), let text = arguments.string(2) else { return nil }
+            let stored = ownMessage(in: peer, text: text, replyTo: replyTo.string, threadId: arguments.int64(3))
+            pushIncrementalInsert(peerId: peer.string, message: stored)
+            return TelegramWriteExecutionResult(
+                result: .record(["messageId": .string(stored.id), "peerId": .string(peer.string), "replyToMessageId": .string(replyTo.string)]),
+                undoPayload: .record(["peerId": .string(peer.string), "messageIds": .list([.string(stored.id)])])
             )
-            messagesByPeer[peer.string, default: []].insert(stored, at: 0)
-            completion(.success(TelegramWriteExecutionResult(
-                result: .record(["messageId": .string(msgId), "peerId": .string(peer.string), "replyToMessageId": .string(replyTo.string)]),
-                undoPayload: .record(["peerId": .string(peer.string), "messageIds": .list([.string(msgId)])])
-            )))
 
         case .forward:
-            guard let fromPeer = arguments.peerId(0), let ids = arguments.messageIds(1), let toPeer = arguments.peerId(2) else {
-                completion(.failure(TelegramAPIError(.invalidArguments, operation: operation.rawValue)))
-                return
+            guard let fromPeer = arguments.peerId(0), let ids = arguments.messageIds(1), let toPeer = arguments.peerId(2) else { return nil }
+            let storedMessages = ids.map { sourceId -> StoredMessage in
+                let originalText = messages(in: fromPeer.string).first(where: { $0.id == sourceId.string })?.text ?? "Forwarded message"
+                return ownMessage(in: toPeer, text: originalText)
             }
-            var createdIds: [String] = []
-            for sourceId in ids {
-                nextMessageNumericId += 1
-                let newId = TelegramReadMessageID(peer: toPeer, namespace: 0, id: nextMessageNumericId).string
-                let originalText = messagesByPeer[fromPeer.string]?.first(where: { $0.id == sourceId.string })?.text ?? "Forwarded message"
-                let stored = StoredMessage(
-                    id: newId, peerId: toPeer.string, authorId: "peer:0:1",
-                    author: TelegramReadRecords.peer(id: "peer:0:1", kind: "user", title: "Demo Account"),
-                    text: originalText, timestamp: ts, isIncoming: false, isRead: false, isEdited: false,
-                    editedAt: nil, isPinned: false, replyToMessageId: nil, threadId: nil,
-                    reactions: [:], mediaKinds: [], linkUrl: nil, linkTitle: nil, linkSite: nil
-                )
-                messagesByPeer[toPeer.string, default: []].insert(stored, at: 0)
-                createdIds.append(newId)
+            let createdIds = storedMessages.map(\.id)
+            pushIncremental(peerId: toPeer.string) { list in
+                for stored in storedMessages {
+                    list.insert(stored, at: 0)
+                }
+                return storedMessages.map { .insert(at: 0, record: $0.value) }
             }
-            completion(.success(TelegramWriteExecutionResult(
+            return TelegramWriteExecutionResult(
                 result: .record(["peerId": .string(toPeer.string), "forwardedMessageIds": .list(createdIds.map(Value.string))]),
                 undoPayload: .record(["peerId": .string(toPeer.string), "messageIds": .list(createdIds.map(Value.string))])
-            )))
+            )
 
         case .react:
-            guard let msgId = arguments.messageId(0), let reaction = arguments.string(1) else {
-                completion(.failure(TelegramAPIError(.invalidArguments, operation: operation.rawValue)))
-                return
-            }
+            guard let msgId = arguments.messageId(0), let reaction = arguments.string(1) else { return nil }
             let remove = arguments.bool(2) == true
-            var list = messagesByPeer[msgId.peer.string] ?? []
             var hadSelected = false
-            if let idx = list.firstIndex(where: { $0.id == msgId.string }) {
+            pushIncremental(peerId: msgId.peer.string) { list in
+                guard let idx = list.firstIndex(where: { $0.id == msgId.string }) else { return [] }
                 let prev = list[idx].reactions[reaction] ?? (0, false)
                 hadSelected = prev.selected
-                if remove {
-                    list[idx].reactions[reaction] = (max(0, prev.count - (prev.selected ? 1 : 0)), false)
-                } else {
-                    list[idx].reactions[reaction] = (prev.count + (prev.selected ? 0 : 1), true)
-                }
-                messagesByPeer[msgId.peer.string] = list
+                guard prev.selected == remove else { return [] }
+                list[idx].reactions[reaction] = (max(0, prev.count + (remove ? -1 : 1)), !remove)
+                return [list[idx].patch(["reactions"], at: idx)]
             }
-            completion(.success(TelegramWriteExecutionResult(
+            return TelegramWriteExecutionResult(
                 result: .record(["messageId": .string(msgId.string), "reaction": .string(reaction), "removed": .bool(remove)]),
                 undoPayload: .record(["messageId": .string(msgId.string), "reaction": .string(reaction), "restoreSelected": .bool(hadSelected)])
-            )))
+            )
 
         case .markRead:
-            guard let peer = arguments.peerId(0) else {
-                completion(.failure(TelegramAPIError(.invalidArguments, operation: operation.rawValue)))
-                return
-            }
-            if var list = messagesByPeer[peer.string] {
-                for i in list.indices { list[i].isRead = true }
-                messagesByPeer[peer.string] = list
-            }
-            completion(.success(TelegramWriteExecutionResult(
+            guard let peer = arguments.peerId(0) else { return nil }
+            patchMatching(peerId: peer.string, fields: ["isRead"], where: { !$0.isRead }, mutate: { $0.isRead = true })
+            return TelegramWriteExecutionResult(
                 result: .record(["peerId": .string(peer.string), "markedRead": .bool(true)]),
                 undoPayload: nil
-            )))
+            )
 
         case .saveDraft:
-            guard let peer = arguments.peerId(0), let text = arguments.string(1) else {
-                completion(.failure(TelegramAPIError(.invalidArguments, operation: operation.rawValue)))
-                return
+            guard let peer = arguments.peerId(0), let text = arguments.string(1) else { return nil }
+            let previous: String = lock.withLock {
+                defer { drafts[peer.string] = text }
+                return drafts[peer.string] ?? ""
             }
-            let previous = drafts[peer.string] ?? ""
-            drafts[peer.string] = text
-            completion(.success(TelegramWriteExecutionResult(
+            return TelegramWriteExecutionResult(
                 result: .record(["peerId": .string(peer.string), "text": .string(text)]),
                 undoPayload: .record(["peerId": .string(peer.string), "previousDraft": .string(previous)])
-            )))
+            )
 
         case .pin, .unpin:
-            guard let peer = arguments.peerId(0), let msgId = arguments.messageId(1) else {
-                completion(.failure(TelegramAPIError(.invalidArguments, operation: operation.rawValue)))
-                return
-            }
+            guard let peer = arguments.peerId(0), let msgId = arguments.messageId(1) else { return nil }
             let pinState = operation == .pin
             var previousPin = !pinState
-            if var list = messagesByPeer[peer.string], let idx = list.firstIndex(where: { $0.id == msgId.string }) {
+            pushIncremental(peerId: peer.string) { list in
+                guard let idx = list.firstIndex(where: { $0.id == msgId.string }) else { return [] }
                 previousPin = list[idx].isPinned
+                guard previousPin != pinState else { return [] }
                 list[idx].isPinned = pinState
-                messagesByPeer[peer.string] = list
+                return [list[idx].patch(["isPinned"], at: idx)]
             }
-            completion(.success(TelegramWriteExecutionResult(
+            return TelegramWriteExecutionResult(
                 result: .record(["peerId": .string(peer.string), "messageId": .string(msgId.string), "isPinned": .bool(pinState)]),
                 undoPayload: .record(["peerId": .string(peer.string), "messageId": .string(msgId.string), "previousPinned": .bool(previousPin)])
-            )))
+            )
 
         case .addToFolder:
-            guard let folderId = arguments.int32(0), let peer = arguments.peerId(1) else {
-                completion(.failure(TelegramAPIError(.invalidArguments, operation: operation.rawValue)))
-                return
+            guard let folderId = arguments.int32(0), let peer = arguments.peerId(1) else { return nil }
+            let already: Bool = lock.withLock {
+                defer { folderPeers[folderId, default: []].insert(peer.string) }
+                return folderPeers[folderId]?.contains(peer.string) == true
             }
-            let already = folderPeers[folderId]?.contains(peer.string) == true
-            folderPeers[folderId, default: []].insert(peer.string)
-            completion(.success(TelegramWriteExecutionResult(
+            return TelegramWriteExecutionResult(
                 result: .record(["folderId": .int(Int(folderId)), "peerId": .string(peer.string)]),
                 undoPayload: .record(["folderId": .int(Int(folderId)), "peerId": .string(peer.string), "wasPresent": .bool(already)])
-            )))
+            )
 
         case .mute, .unmute:
-            guard let peer = arguments.peerId(0) else {
-                completion(.failure(TelegramAPIError(.invalidArguments, operation: operation.rawValue)))
-                return
+            guard let peer = arguments.peerId(0) else { return nil }
+            let prev: Int? = lock.withLock {
+                let previous = mutedUntil[peer.string] ?? nil
+                if operation == .mute {
+                    let dur = arguments.integer(1) ?? Int(Int32.max)
+                    mutedUntil[peer.string] = dur == 0 ? nil : (Self.writeTimestamp + dur)
+                } else {
+                    mutedUntil[peer.string] = nil
+                }
+                return previous
             }
-            let prev = mutedUntil[peer.string] ?? nil
-            if operation == .mute {
-                let dur = arguments.integer(1) ?? Int(Int32.max)
-                mutedUntil[peer.string] = dur == 0 ? nil : (ts + dur)
-            } else {
-                mutedUntil[peer.string] = nil
-            }
-            completion(.success(TelegramWriteExecutionResult(
+            return TelegramWriteExecutionResult(
                 result: .record(["peerId": .string(peer.string), "isMuted": .bool(operation == .mute)]),
                 undoPayload: .record(["peerId": .string(peer.string), "previousMutedUntil": prev.map(Value.int) ?? .null])
-            )))
+            )
 
         case .scheduleMessage:
-            guard let peer = arguments.peerId(0), let text = arguments.string(1), let scheduleAt = arguments.integer(2) else {
-                completion(.failure(TelegramAPIError(.invalidArguments, operation: operation.rawValue)))
-                return
-            }
-            nextMessageNumericId += 1
-            let msgId = TelegramReadMessageID(peer: peer, namespace: 4, id: nextMessageNumericId).string
-            let stored = StoredMessage(
-                id: msgId, peerId: peer.string, authorId: "peer:0:1",
-                author: TelegramReadRecords.peer(id: "peer:0:1", kind: "user", title: "Demo Account"),
-                text: text, timestamp: scheduleAt, isIncoming: false, isRead: false, isEdited: false,
-                editedAt: nil, isPinned: false, replyToMessageId: arguments.messageId(3)?.string,
-                threadId: arguments.int64(4).map(String.init), reactions: [:], mediaKinds: [],
-                linkUrl: nil, linkTitle: nil, linkSite: nil
+            guard let peer = arguments.peerId(0), let text = arguments.string(1), let scheduleAt = arguments.integer(2) else { return nil }
+            let stored = ownMessage(in: peer, namespace: 4, text: text, timestamp: scheduleAt, replyTo: arguments.messageId(3)?.string, threadId: arguments.int64(4))
+            lock.withLock { scheduledMessages[peer.string, default: []].append(stored) }
+            return TelegramWriteExecutionResult(
+                result: .record(["messageId": .string(stored.id), "peerId": .string(peer.string), "scheduleAt": .int(scheduleAt)]),
+                undoPayload: .record(["peerId": .string(peer.string), "messageId": .string(stored.id)])
             )
-            scheduledMessages[peer.string, default: []].append(stored)
-            completion(.success(TelegramWriteExecutionResult(
-                result: .record(["messageId": .string(msgId), "peerId": .string(peer.string), "scheduleAt": .int(scheduleAt)]),
-                undoPayload: .record(["peerId": .string(peer.string), "messageId": .string(msgId)])
-            )))
 
         case .createPoll:
-            guard let peer = arguments.peerId(0), let question = arguments.string(1), let options = arguments.strings(2) else {
-                completion(.failure(TelegramAPIError(.invalidArguments, operation: operation.rawValue)))
-                return
-            }
-            nextMessageNumericId += 1
-            let msgId = TelegramReadMessageID(peer: peer, namespace: 0, id: nextMessageNumericId).string
-            let stored = StoredMessage(
-                id: msgId, peerId: peer.string, authorId: "peer:0:1",
-                author: TelegramReadRecords.peer(id: "peer:0:1", kind: "user", title: "Demo Account"),
-                text: question, timestamp: ts, isIncoming: false, isRead: false, isEdited: false,
-                editedAt: nil, isPinned: false, replyToMessageId: nil,
-                threadId: arguments.int64(6).map(String.init), reactions: [:], mediaKinds: ["poll"],
-                linkUrl: nil, linkTitle: nil, linkSite: nil
+            guard let peer = arguments.peerId(0), let question = arguments.string(1), let options = arguments.strings(2) else { return nil }
+            let stored = ownMessage(in: peer, text: question, threadId: arguments.int64(6), mediaKinds: ["poll"])
+            pushIncrementalInsert(peerId: peer.string, message: stored)
+            return TelegramWriteExecutionResult(
+                result: .record(["messageId": .string(stored.id), "peerId": .string(peer.string), "question": .string(question), "optionCount": .int(options.count)]),
+                undoPayload: .record(["peerId": .string(peer.string), "messageIds": .list([.string(stored.id)])])
             )
-            messagesByPeer[peer.string, default: []].insert(stored, at: 0)
-            completion(.success(TelegramWriteExecutionResult(
-                result: .record(["messageId": .string(msgId), "peerId": .string(peer.string), "question": .string(question), "optionCount": .int(options.count)]),
-                undoPayload: .record(["peerId": .string(peer.string), "messageIds": .list([.string(msgId)])])
-            )))
-
-        case .undo:
-            completion(.failure(TelegramAPIError(.undoUnavailable, operation: operation.rawValue)))
 
         default:
-            generatedWrites.append((operation, arguments.rawValues))
+            lock.withLock { generatedWrites.append((operation, arguments.rawValues)) }
             let outcome = applyGeneratedWrite(operation, arguments: arguments)
             let undo = operation.isUndoable
                 ? TelegramWriteUndoPayload.make(operation, arguments: arguments, previous: outcome.previous)
                 : nil
-            completion(.success(TelegramWriteExecutionResult(
+            return TelegramWriteExecutionResult(
                 result: TelegramWriteUndoPayload.result(operation, arguments: arguments, extra: outcome.extra),
                 undoPayload: undo
-            )))
+            )
         }
     }
 
@@ -847,57 +782,74 @@ public final class TelegramMockEngine: TelegramIncrementalBackend, TelegramWrite
         switch operation {
         case .editMessage:
             guard let id = arguments.messageId(0), let text = arguments.string(1),
-                  var list = messagesByPeer[id.peer.string], let index = list.firstIndex(where: { $0.id == id.string }) else { return (.null, [:]) }
-            let previous = list[index].text
-            list[index].text = text
-            list[index].isEdited = true
-            messagesByPeer[id.peer.string] = list
+                  let message = messages(in: id.peer.string).first(where: { $0.id == id.string }) else { return (.null, [:]) }
+            let previous = message.text
+            pushIncremental(peerId: id.peer.string) { list in
+                guard let index = list.firstIndex(where: { $0.id == id.string }), list[index].text != text || !list[index].isEdited else { return [] }
+                list[index].text = text
+                list[index].isEdited = true
+                return [list[index].patch(["text", "isEdited", "entities", "webPage"], at: index)]
+            }
             return (.string(previous), [:])
         case .deleteMessages:
             let ids = Set((arguments.messageIds(1) ?? []).map(\.string))
-            messagesByPeer[peer]?.removeAll { ids.contains($0.id) }
+            removeMessages(ids, peerId: peer)
             return (.null, [:])
         case .closePoll:
-            if let id = arguments.messageId(0) { closedPolls.insert(id.string) }
+            lock.withLock { if let id = arguments.messageId(0) { closedPolls.insert(id.string) } }
             return (.null, [:])
-        case .archiveChat:
-            return (toggle(&archivedPeers, peer, true), [:])
-        case .unarchiveChat:
-            return (toggle(&archivedPeers, peer, false), [:])
-        case .pinChat:
-            return (toggle(&pinnedChats, peer, true), [:])
-        case .unpinChat:
-            return (toggle(&pinnedChats, peer, false), [:])
+        case .unpinAllMessages:
+            let threadId = arguments.int64(1).map(String.init)
+            patchMatching(peerId: peer, fields: ["isPinned"], where: { $0.isPinned && (threadId == nil || $0.threadId == threadId) }, mutate: { $0.isPinned = false })
+            return (.null, [:])
+        case .markTopicRead:
+            let threadId = arguments.int64(1).map(String.init) ?? ""
+            patchMatching(peerId: peer, fields: ["isRead"], where: { $0.threadId == threadId && !$0.isRead }, mutate: { $0.isRead = true })
+            return (.null, [:])
+        case .archiveChat, .unarchiveChat:
+            return (lock.withLock { toggle(&archivedPeers, peer, operation == .archiveChat) }, [:])
+        case .pinChat, .unpinChat:
+            return (lock.withLock { toggle(&pinnedChats, peer, operation == .pinChat) }, [:])
         case .markChatUnread:
-            return (toggle(&unreadMarkedPeers, peer, true), [:])
+            return (lock.withLock { toggle(&unreadMarkedPeers, peer, true) }, [:])
         case .removeFromFolder:
-            let target = arguments.peerId(1)?.string ?? ""
-            let folder = arguments.int32(0) ?? 0
-            let previous = folderPeers[folder]?.remove(target) != nil
-            return (.bool(previous), [:])
+            let target = arguments.peerId(1)?.string ?? "", folder = arguments.int32(0) ?? 0
+            return (.bool(lock.withLock { folderPeers[folder]?.remove(target) != nil }), [:])
         case .setChatTitle:
-            let previous = chatTitles[peer] ?? peerTitles[peer] ?? ""
-            chatTitles[peer] = arguments.string(1)
+            let previous: String = lock.withLock {
+                defer { chatTitles[peer] = arguments.string(1) }
+                return chatTitles[peer] ?? peerTitles[peer] ?? ""
+            }
             return (.string(previous), [:])
         case .setChatDescription:
-            let previous = chatDescriptions[peer].map(Value.string) ?? .null
-            chatDescriptions[peer] = arguments.string(1)
+            let previous: Value = lock.withLock {
+                defer { chatDescriptions[peer] = arguments.string(1) }
+                return chatDescriptions[peer].map(Value.string) ?? .null
+            }
             return (previous, [:])
         case .createTopic:
-            nextMessageNumericId += 1
-            let threadId = String(nextMessageNumericId)
-            topics[peer, default: [:]][threadId] = (arguments.string(1) ?? "", false)
+            let threadId: String = lock.withLock {
+                nextMessageNumericId += 1
+                let id = String(nextMessageNumericId)
+                topics[peer, default: [:]][id] = (arguments.string(1) ?? "", false)
+                return id
+            }
             return (.string(threadId), ["threadId": .string(threadId)])
         case .closeTopic, .reopenTopic:
             let threadId = arguments.int64(1).map(String.init) ?? ""
-            if let topic = topics[peer]?[threadId] {
-                topics[peer]?[threadId] = (topic.title, operation == .closeTopic)
+            lock.withLock {
+                if let topic = topics[peer]?[threadId] {
+                    topics[peer]?[threadId] = (topic.title, operation == .closeTopic)
+                }
             }
             return (.null, [:])
         case .addContact:
-            let previous = contacts[peer].map(Value.string) ?? .null
-            let name = [arguments.string(1) ?? "", arguments.string(2) ?? ""].filter { !$0.isEmpty }.joined(separator: " ")
-            contacts[peer] = name
+            let previous: Value = lock.withLock {
+                defer {
+                    contacts[peer] = [arguments.string(1) ?? "", arguments.string(2) ?? ""].filter { !$0.isEmpty }.joined(separator: " ")
+                }
+                return contacts[peer].map(Value.string) ?? .null
+            }
             return (previous, [:])
         default:
             return (.null, [:])
@@ -907,11 +859,6 @@ public final class TelegramMockEngine: TelegramIncrementalBackend, TelegramWrite
     private func revertGeneratedWrite(_ operation: TelegramWriteOperation, arguments: TelegramReadArguments, previous: Value) -> Bool {
         let peer = arguments.peerId(0)?.string ?? ""
         switch operation {
-        case .editMessage:
-            guard let id = arguments.messageId(0), var list = messagesByPeer[id.peer.string],
-                  let index = list.firstIndex(where: { $0.id == id.string }), let text = previous.asString else { return false }
-            list[index].text = text
-            messagesByPeer[id.peer.string] = list
         case .archiveChat, .unarchiveChat:
             _ = toggle(&archivedPeers, peer, operation == .unarchiveChat)
         case .pinChat, .unpinChat:
@@ -947,89 +894,101 @@ public final class TelegramMockEngine: TelegramIncrementalBackend, TelegramWrite
         undoPayload: Value,
         completion: @escaping (Result<Value, TelegramAPIError>) -> Void
     ) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard case let .record(payload) = undoPayload else {
+        if revertMessages(originalOperation, undoPayload: undoPayload) ?? lock.withLock({ revertWrite(originalOperation, undoPayload: undoPayload) }) {
+            completion(.success(.record(["reverted": .string(originalOperation.rawValue)])))
+        } else {
             completion(.failure(TelegramAPIError(.undoUnavailable, operation: TelegramWriteOperation.undo.rawValue)))
-            return
         }
-        if originalOperation.isGenerated {
-            guard let restored = TelegramWriteUndoPayload.restore(originalOperation, from: undoPayload),
-                  revertGeneratedWrite(originalOperation, arguments: restored.arguments, previous: restored.previous) else {
-                completion(.failure(TelegramAPIError(.undoUnavailable, operation: TelegramWriteOperation.undo.rawValue)))
-                return
+    }
+
+    private func revertMessages(_ operation: TelegramWriteOperation, undoPayload: Value) -> Bool? {
+        guard case let .record(payload) = undoPayload else { return nil }
+        func revert(_ id: TelegramReadMessageID, _ names: [String], _ change: (inout StoredMessage) -> Bool) -> Bool {
+            var isFound = false
+            pushIncremental(peerId: id.peer.string) { list in
+                guard let index = list.firstIndex(where: { $0.id == id.string }) else { return [] }
+                isFound = true
+                return change(&list[index]) ? [list[index].patch(names, at: index)] : []
             }
-            completion(.success(.record(["reverted": .string(originalOperation.rawValue)])))
-            return
+            return isFound
         }
-        switch originalOperation {
+        switch operation {
         case .sendText, .reply, .forward, .createPoll:
-            if let peer = payload["peerId"]?.asString, case let .list(ids)? = payload["messageIds"] {
-                let idSet = Set(ids.compactMap(\.asString))
-                messagesByPeer[peer]?.removeAll { idSet.contains($0.id) }
-            }
-            completion(.success(.record(["reverted": .string(originalOperation.rawValue)])))
+            guard let peer = payload["peerId"]?.asString, case let .list(ids)? = payload["messageIds"] else { return true }
+            removeMessages(Set(ids.compactMap(\.asString)), peerId: peer)
+            return true
         case .react:
-            if let msgId = payload["messageId"]?.asString,
-               let parsed = TelegramReadMessageID(msgId),
-               let reaction = payload["reaction"]?.asString,
-               case let .bool(restore)? = payload["restoreSelected"],
-               var list = messagesByPeer[parsed.peer.string],
-               let idx = list.firstIndex(where: { $0.id == msgId }) {
-                let prev = list[idx].reactions[reaction] ?? (0, false)
-                if prev.selected != restore {
-                    let nextCount = max(0, prev.count + (restore ? 1 : -1))
-                    list[idx].reactions[reaction] = (nextCount, restore)
-                    messagesByPeer[parsed.peer.string] = list
-                }
+            guard let id = payload["messageId"]?.asString.flatMap(TelegramReadMessageID.init), let reaction = payload["reaction"]?.asString,
+                  case let .bool(restore)? = payload["restoreSelected"] else { return true }
+            _ = revert(id, ["reactions"]) { message in
+                let previous = message.reactions[reaction] ?? (0, false)
+                guard previous.selected != restore else { return false }
+                message.reactions[reaction] = (max(0, previous.count + (restore ? 1 : -1)), restore)
+                return true
             }
-            completion(.success(.record(["reverted": .string(originalOperation.rawValue)])))
+            return true
+        case .pin, .unpin:
+            guard let id = payload["messageId"]?.asString.flatMap(TelegramReadMessageID.init), case let .bool(isPinned)? = payload["previousPinned"] else { return true }
+            _ = revert(id, ["isPinned"]) { message in
+                defer { message.isPinned = isPinned }
+                return message.isPinned != isPinned
+            }
+            return true
+        case .editMessage:
+            guard let (arguments, previous) = TelegramWriteUndoPayload.restore(operation, from: undoPayload),
+                  let id = arguments.messageId(0), let text = previous.asString else { return false }
+            return revert(id, ["text", "entities", "webPage"]) { message in
+                defer { message.text = text }
+                return message.text != text
+            }
+        default:
+            return nil
+        }
+    }
+
+    private func revertWrite(_ operation: TelegramWriteOperation, undoPayload: Value) -> Bool {
+        guard case let .record(payload) = undoPayload else { return false }
+        if operation.isGenerated {
+            guard let restored = TelegramWriteUndoPayload.restore(operation, from: undoPayload) else { return false }
+            return revertGeneratedWrite(operation, arguments: restored.arguments, previous: restored.previous)
+        }
+        switch operation {
         case .saveDraft:
             if let peer = payload["peerId"]?.asString {
                 drafts[peer] = payload["previousDraft"]?.asString ?? ""
             }
-            completion(.success(.record(["reverted": .string(originalOperation.rawValue)])))
-        case .pin, .unpin:
-            if let peer = payload["peerId"]?.asString,
-               let msgId = payload["messageId"]?.asString,
-               case let .bool(prev)? = payload["previousPinned"],
-               var list = messagesByPeer[peer],
-               let idx = list.firstIndex(where: { $0.id == msgId }) {
-                list[idx].isPinned = prev
-                messagesByPeer[peer] = list
-            }
-            completion(.success(.record(["reverted": .string(originalOperation.rawValue)])))
         case .addToFolder:
             if let folderId = payload["folderId"]?.asInt,
                let peer = payload["peerId"]?.asString,
                payload["wasPresent"] != .bool(true) {
                 folderPeers[Int32(folderId)]?.remove(peer)
             }
-            completion(.success(.record(["reverted": .string(originalOperation.rawValue)])))
         case .mute, .unmute:
             if let peer = payload["peerId"]?.asString {
                 mutedUntil[peer] = payload["previousMutedUntil"]?.asInt
             }
-            completion(.success(.record(["reverted": .string(originalOperation.rawValue)])))
         case .scheduleMessage:
             if let peer = payload["peerId"]?.asString, let msgId = payload["messageId"]?.asString {
                 scheduledMessages[peer]?.removeAll { $0.id == msgId }
             }
-            completion(.success(.record(["reverted": .string(originalOperation.rawValue)])))
         default:
-            completion(.failure(TelegramAPIError(.undoUnavailable, operation: TelegramWriteOperation.undo.rawValue)))
+            return false
         }
+        return true
     }
 
     private func removeSlot(_ slot: IncrementalSlot) -> () -> Void {
-        return { [weak self, weak slot] in
+        { [weak self, weak slot] in
             guard let self, let slot else { return }
-            self.lock.lock()
-            slot.active = false
-            self.slots.removeAll { !$0.active }
-            self.lock.unlock()
+            self.lock.withLock {
+                slot.active = false
+                self.slots.removeAll { !$0.active }
+            }
         }
     }
+
+    private static let averyPeer = TelegramReadRecords.peer(id: "peer:0:9", kind: "user", title: "Avery Chen", username: .string("avery"))
+    private static let samPeer = TelegramReadRecords.peer(id: "peer:0:12", kind: "user", title: "Sam Patel", username: .string("sampatel"))
 
     private func seedStandard() {
         peerTitles = [
@@ -1039,22 +998,18 @@ public final class TelegramMockEngine: TelegramIncrementalBackend, TelegramWrite
             "peer:0:12": "Sam Patel",
             "peer:0:500": "Loom Helper Bot",
         ]
-        let avery = TelegramReadRecords.peer(id: "peer:0:9", kind: "user", title: "Avery Chen", username: .string("avery"))
-        let sam = TelegramReadRecords.peer(id: "peer:0:12", kind: "user", title: "Sam Patel", username: .string("sampatel"))
+        let avery = Self.averyPeer, sam = Self.samPeer
         messagesByPeer["peer:2:42"] = [
             StoredMessage(
                 id: "message:2:42:0:9", peerId: "peer:2:42", authorId: "peer:0:12", author: sam,
                 text: "Confirmed write sheets render in the host app so plugins never auto-confirm.",
-                timestamp: 1_795_346_400, isIncoming: true, isRead: true, isEdited: false, editedAt: nil,
-                isPinned: false, replyToMessageId: "message:2:42:0:8", threadId: "7",
-                reactions: ["🔥": (2, false)], mediaKinds: [], linkUrl: nil, linkTitle: nil, linkSite: nil,
-                replyToAuthorId: "peer:0:9"
+                timestamp: 1_795_346_400, isIncoming: true, isRead: true, replyToMessageId: "message:2:42:0:8", threadId: "7",
+                reactions: ["🔥": (2, false)], replyToAuthorId: "peer:0:9"
             ),
             StoredMessage(
                 id: "message:2:42:0:8", peerId: "peer:2:42", authorId: "peer:0:9", author: avery,
                 text: "Follow-up on Loom incremental keyed list ops benchmark https://telegram.org/blog/loom",
-                timestamp: 1_795_344_600, isIncoming: true, isRead: true, isEdited: false, editedAt: nil,
-                isPinned: false, replyToMessageId: "message:2:42:0:7", threadId: "7",
+                timestamp: 1_795_344_600, isIncoming: true, isRead: true, replyToMessageId: "message:2:42:0:7", threadId: "7",
                 reactions: ["👍": (4, true)], mediaKinds: ["photo"],
                 linkUrl: "https://telegram.org/blog/loom", linkTitle: "Loom Declarative UI Engine", linkSite: "Telegram Blog"
             ),
@@ -1062,23 +1017,20 @@ public final class TelegramMockEngine: TelegramIncrementalBackend, TelegramWrite
                 id: "message:2:42:0:7", peerId: "peer:2:42", authorId: "peer:0:9", author: avery,
                 text: "Shipped the Loom TelegramEngine Round 3 release with events, power queries, and confirmed writes.",
                 timestamp: 1_795_342_800, isIncoming: true, isRead: true, isEdited: true, editedAt: 1_795_343_100,
-                isPinned: true, replyToMessageId: nil, threadId: "7",
+                isPinned: true, threadId: "7",
                 reactions: ["🔥": (5, true), "⭐": (3, false)], mediaKinds: ["photo"],
                 linkUrl: "https://t.me/loom_releases/7", linkTitle: "Loom Releases #7", linkSite: "Telegram"
             ),
             StoredMessage(
                 id: "message:2:42:0:6", peerId: "peer:2:42", authorId: "peer:0:12", author: sam,
                 text: "Verified 0 px diff on PieChart and LazyGrid release notes.",
-                timestamp: 1_795_339_200, isIncoming: false, isRead: true, isEdited: false, editedAt: nil,
-                isPinned: false, replyToMessageId: "message:2:42:0:7", threadId: "7",
-                reactions: ["⭐": (3, false)], mediaKinds: ["file"], linkUrl: nil, linkTitle: nil, linkSite: nil
+                timestamp: 1_795_339_200, isIncoming: false, isRead: true, replyToMessageId: "message:2:42:0:7", threadId: "7",
+                reactions: ["⭐": (3, false)], mediaKinds: ["file"]
             ),
             StoredMessage(
                 id: "message:2:42:0:5", peerId: "peer:2:42", authorId: "peer:0:9", author: avery,
                 text: "Kickoff notes and cursor pagination checklist #loom #swift",
-                timestamp: 1_795_252_800, isIncoming: true, isRead: true, isEdited: false, editedAt: nil,
-                isPinned: false, replyToMessageId: nil, threadId: nil,
-                reactions: [:], mediaKinds: [], linkUrl: nil, linkTitle: nil, linkSite: nil
+                timestamp: 1_795_252_800, isIncoming: true, isRead: true
             ),
         ]
         messagesByPeer["peer:2:88"] = [
@@ -1086,8 +1038,7 @@ public final class TelegramMockEngine: TelegramIncrementalBackend, TelegramWrite
                 id: "message:2:88:0:22", peerId: "peer:2:88", authorId: "peer:2:88",
                 author: TelegramReadRecords.peer(id: "peer:2:88", kind: "channel", title: "Loom Releases", username: .string("loom_releases")),
                 text: "Loom 3.0 release candidate: ranked search across chats and off-main analytics.",
-                timestamp: 1_795_335_000, isIncoming: true, isRead: false, isEdited: false, editedAt: nil,
-                isPinned: true, replyToMessageId: nil, threadId: nil,
+                timestamp: 1_795_335_000, isIncoming: true, isRead: false, isPinned: true,
                 reactions: ["🔥": (12, false)], mediaKinds: ["video"],
                 linkUrl: "https://t.me/loom_releases/22", linkTitle: "Loom 3.0 Release Candidate", linkSite: "Telegram"
             ),
@@ -1096,8 +1047,7 @@ public final class TelegramMockEngine: TelegramIncrementalBackend, TelegramWrite
 
     private func seedHighVolume(count: Int) {
         seedStandard()
-        let avery = TelegramReadRecords.peer(id: "peer:0:9", kind: "user", title: "Avery Chen", username: .string("avery"))
-        let sam = TelegramReadRecords.peer(id: "peer:0:12", kind: "user", title: "Sam Patel", username: .string("sampatel"))
+        let avery = Self.averyPeer, sam = Self.samPeer
         var list: [StoredMessage] = []
         list.reserveCapacity(count)
         for i in 0..<count {
@@ -1112,16 +1062,8 @@ public final class TelegramMockEngine: TelegramIncrementalBackend, TelegramWrite
                 timestamp: 1_795_000_000 + num * 10,
                 isIncoming: isAvery,
                 isRead: true,
-                isEdited: false,
-                editedAt: nil,
-                isPinned: false,
-                replyToMessageId: nil,
-                threadId: nil,
-                reactions: [:],
                 mediaKinds: num % 7 == 0 ? ["photo"] : (num % 11 == 0 ? ["file"] : []),
-                linkUrl: num % 23 == 0 ? "https://t.me/design_loom/\(num)" : nil,
-                linkTitle: nil,
-                linkSite: nil
+                linkUrl: num % 23 == 0 ? "https://t.me/design_loom/\(num)" : nil
             ))
         }
         messagesByPeer["peer:2:42"] = list
@@ -1131,16 +1073,7 @@ public final class TelegramMockEngine: TelegramIncrementalBackend, TelegramWrite
         private let lock = NSLock()
         private var cancelled = false
 
-        var isCancelled: Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            return cancelled
-        }
-
-        func cancel() {
-            lock.lock()
-            cancelled = true
-            lock.unlock()
-        }
+        var isCancelled: Bool { lock.withLock { cancelled } }
+        func cancel() { lock.withLock { cancelled = true } }
     }
 }

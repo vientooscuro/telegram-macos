@@ -11,6 +11,43 @@ Rules that apply to every entry:
 - Memory never goes up unless the owner approves a specific exception.
 - "Within noise" means within run-to-run spread at a load below 15.
 
+## Done: shared document preparation (2026-12-15)
+
+Every new wallet card recompiled the card document's expressions: its two large expressions (3,265 and 6,566 kernel instructions) were interpreted 16 times and compiled again in each `WalletCardView`. The landed form is on the performance page ("Shared document preparation"): the init prop scan and the compiled kernels are cached per decoded document, and app-trust runtimes adopt a cached kernel at an expression's first evaluation.
+
+Document-only work in a later view, Release `loom-bench --doc-open`, 6 views per document, 5 alternating runs with `LOOMBENCH_DOCSHARE=0` and `1` on one binary, M main-thread instructions (median of the later views):
+
+| Document | Off | On | What the cache removed |
+|---|---:|---:|---|
+| `wallet.card` | 238.9 | 127.5 (−47%) | 16 interpretations and the compile of the two big expressions |
+| `chat.input` | 1.733 | 1.554 (−10%) | the init walk over every prop |
+| `chat.header.stack` | 0.854 | 0.777 (−9%) | the same walk |
+| `chat.input.sendcluster` | 0.758 | 0.745 (−1.7%) | the same walk |
+| `share.modal`, reopened | 13.55 | 13.55 | nothing: no compiled kernels, few props |
+
+The other composer parts (`.glass`, `.iconbutton`, `.fieldbuttons`, `.accessory`) moved within ±0.5%, and the first view of every document within ±1.3%.
+
+Variants:
+- Sharing only the compile, with the kernel still adopted at the 16th evaluation: `wallet.card` 239 → 184 M. Adopting at the first evaluation: 127.5 M. It's limited to app trust so untrusted and user documents keep their warm-up and step metering (`DocumentCacheTests` compares `stats.evaluations`).
+- Not cached: FastTrees, prop plans, static styles and expression fusion. With the cache on they are about 1% of the samples in a card's `LoomView.init` (`buildPropPlan` 4 and `fuse` 3 of 717). Loop and in-place kernels depend on runtime values.
+
+Proof: 304 wallet card frames (`WalletCardRenderBaselineTests`, every case) are identical with the cache off and on. `DocumentCacheTests` compares nodes, values, styles, frames and state after events against an unshared runtime.
+
+Memory: the card's two kernels are 395 KB by the estimate. Purging the cache with no view left frees 392 to 492 KB of malloc (5 runs; the floor matches the estimate).
+
+Not done: keeping the wallet card view alive between opens. Rounds of show, detach and keep, then release, measured by process footprint:
+- A detached card costs about 0 MiB more than a released one (+0.14, 0, −0.02, 0 MiB in 4 rounds). A shown one costs about 77 MiB.
+- The card is still 40–50% of a warm wallet open after this change.
+
+It isn't done for three reasons:
+- Reusing a card carries per-open state into the next open: the intro animation, the selection and cursor, sticker players bound to the account, the collectibles stage and tip callbacks, and about 96 Loom state slots.
+- No reset path is proven against the frame baseline.
+- `WalletCard.swift` is changing in the wallet-open landing.
+
+What would reopen it: after wallet-open lands, a pool of one card per account with a reset path, proved with the render baseline on a reopened card.
+
+Found, not fixed: every card created and released leaves about 5.5 MiB more footprint (4 rounds: 131.1 → 136.6 → 142.1 → 147.6 MiB after release), the same with the cache off. Keeping one card alive would also stop that growth.
+
 ## Done: shared static styles, S1 (2026-11-28)
 
 The Mac mini Codex experiment (`vmimpl` `4bec0cad64`, `TG_LOOM_STYLE_INTERN=1`) shared one appearance box for nodes whose props started with constant `tint`, `border*` or `shadow`, looked up in a 128-entry table on every instantiation. It cost peermedia2000 scroll +0.03 to +0.04 M instructions per screen. The landed form (performance page, "Shared static styles") is default on with no flag. Each repeated node keeps its whole leading constant prefix as one prebuilt `Style` on its prop plan, built the second time the node is instantiated. Later instances copy it instead of applying those props. There is no table lookup per instance, and nodes without a prefix skip one plan check.
@@ -53,7 +90,7 @@ The baseline measured core-animation commits and raster uploads at about 60% of 
 | 1 · Route host deliveries through `LoomFrameCommit`: `ImageLayer` and inline-emoji images that a host source hands over after `loadImage` returned apply in the next scroll frame, and `LoomView.performOnScrollFrame(_:)` queues other host layer changes | An in-process trace (swizzled `CATransaction` and `CALayer` setters, run-loop observer) found the extra commits in chatlist5000 and members10k were avatar deliveries from `ImageDecodeMainDelivery` turns, each setting `contents` in its own implicit transaction. screen-lab `--wheel-scroll` at 2400 / 16k pt/s: chatlist5000 1.14 → 0.94 / 1.87 → 0.95, members10k 1.05 → 0.92 / 1.85 → 0.93 commits per frame; main instructions per frame 0–4% lower; footprint within spread; settled and mid-fling frames match pixel for pixel | Done (see performance.md) |
 | 1 · Draw live text (`LiveTextLayer`) inside the frame's transaction with `displayIfNeeded()`, so Core Animation has nothing to display during the commit | The drawn history's leftover 0.86 commits per frame at 16k pt/s are a retried `CA::Context::commit_transaction` inside the frame's one `CA::Transaction::commit`, only in frames that display live text during the commit. Drawing it in the frame moved the display out of the commit, but the retry stayed (1.86 → 1.77, one traced run). chatlist5000 displays live text during the commit too, without a retry | Reverted. The retry came from the bubble masks the same frames freed (next row) |
 | 1 · Pool bubble masks: a recycled row hands its `LoomSlicedImageMask` to `Renderer.slicedMasks` (up to 64) instead of dropping it, and the next bubble mask comes from there | An lldb trace with watchpoints on the transaction's pending lists found every retry was `CA::Layer::destroy` → `add_deleted_id` from inside the commit, for masks whose last reference was the transaction's (119 of 119 freed layers at 16k pt/s). screen-lab `--wheel-scroll` at 2400 / 16k pt/s: drawn history 1.23 → 0.94 / 1.87 → 0.95 commits per frame, main instructions per frame −1% / −2%; other scenes unchanged; footprint within spread; settled and 17 of 20 mid-fling frames match pixel for pixel, the other 3 differ as much as two base runs | Done (see performance.md) |
-| 1 · history1000: AppKit frees a hosted view's content layer inside the commit | Same retry, 0.2 commits per frame at 16k pt/s: legacy `TableRowView`s hosted in that history draw during the commit, and `NSViewBackingLayerContents` replaces and drops its `ContentLayer` there | Not done: the views are legacy TGUIKit rows. Drawing them before the commit would not help either, since the transaction still holds the last reference to the dropped layer |
+| 1 · history1000: AppKit frees a hosted view's content layer inside the commit | Same retry, 0.2 commits per frame at 16k pt/s: legacy `TableRowView`s hosted in that history draw during the commit, and `NSViewBackingLayerContents` replaces and drops its `ContentLayer` there | Not done: the views are legacy rows. Drawing them before the commit would not help either, since the transaction still holds the last reference to the dropped layer |
 | 1 · Run prefetch continuation passes in the same frame | Not needed: with one pass per frame, loom-bench idle passes per step fell 0.16–0.19 → 0.13–0.16, and steps took the list window more often (history1000: 99 → 134 of 400) | Not done |
 | 2 · Static layer tree: attach rows ahead by velocity and batch detaches until the scroll ends | The tree already changes in only 3–15 of 325 display frames (0.02–0.05 layers attached, 0–0.02 detached per frame, loom-bench `--wheel`). With idea 1, the steps that change it fall from 45–74 to 35–62 of 400 at 37 pt per step. peermedia2000, a grid, is the busiest: 15% of steps. Velocity-ahead prefetch was rejected on `bb00c70ad6`, and `keepMargin` caps how far ahead layers can exist. A step costs 0.07–0.10 M instructions. The rest of the frame is prefetch, deliveries and the commit | Not done. Reopen if a scene shows tree changes in more than about 10% of frames |
 ## Rejected by measurement (2026-11-23)

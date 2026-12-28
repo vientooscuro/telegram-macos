@@ -1,3 +1,5 @@
+import sys
+import hashlib
 import os
 from pathlib import Path
 import plistlib
@@ -8,7 +10,8 @@ import unittest
 
 
 BUILDBOX = Path(__file__).resolve().parent
-SHAREDCORE = Path("Build/Intermediates.noindex/ArchiveIntermediates/Release/IntermediateBuildFilesPath/SharedCore.build/Release/SharedCore-product-t.build/Objects-normal")
+ARCHIVE_INTERMEDIATES = Path("Build/Intermediates.noindex/ArchiveIntermediates/Release")
+SHAREDCORE = ARCHIVE_INTERMEDIATES / "IntermediateBuildFilesPath/SharedCore.build/Release/SharedCore-product-t.build/Objects-normal"
 
 
 class ArchiveLinkRecordTests(unittest.TestCase):
@@ -19,6 +22,11 @@ class ArchiveLinkRecordTests(unittest.TestCase):
         self.project = self.root / "checkout"
         (self.project / "buildbox").mkdir(parents=True)
         (self.project / "scripts").mkdir()
+        self.loom_manifest = self.project / "packages/Loom/Package.swift"
+        self.loom_manifest.parent.mkdir(parents=True)
+        self.loom_manifest.write_text('let packageName = "Loom"\n')
+        self.prelink_wrapper = self.project / "buildbox/prelink-ld.sh"
+        shutil.copyfile(BUILDBOX / "prelink-ld.sh", self.prelink_wrapper)
         script = (BUILDBOX / "archive-release.sh").read_text().replace("$HOME", "$TEST_HOME")
         (self.project / "buildbox/archive-release.sh").write_text(script)
         shutil.copyfile(BUILDBOX / "cache-paths.sh", self.project / "buildbox/cache-paths.sh")
@@ -32,7 +40,13 @@ class ArchiveLinkRecordTests(unittest.TestCase):
         self.env.update(CI="true", TELEGRAM_CACHE_ROOT=str(self.cache), TEST_HOME=str(self.root / "home"),
                         TEST_ARCHIVE_ARGUMENTS=str(self.arguments))
 
+    def stamp_archive(self, derived_data):
+        stamp = derived_data / ARCHIVE_INTERMEDIATES / ".untracked-inputs.sha256"
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.write_text(hashlib.sha256(self.loom_manifest.read_bytes() + self.prelink_wrapper.read_bytes()).hexdigest() + "\n")
+
     def binary(self, derived_data, arch, record=None, record_time=101):
+        self.stamp_archive(derived_data)
         binary = derived_data / SHAREDCORE / arch / "Binary/SharedCore"
         binary.parent.mkdir(parents=True)
         binary.write_bytes(b"binary")
@@ -93,6 +107,31 @@ class ArchiveLinkRecordTests(unittest.TestCase):
     def test_empty_cache_and_unmatched_default_glob_do_not_block_archive(self):
         self.archive()
 
+    def test_untracked_inputs_refresh_only_the_release_archive(self):
+        archive = self.default / ARCHIVE_INTERMEDIATES
+        stale_module = archive / "BuildProductsPath/Release/LoomGeometry.swiftmodule/arm64-apple-macos.swiftmodule"
+        module_cache = self.default / "ModuleCache.noindex/keep"
+        for path in (stale_module, module_cache):
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"cached")
+
+        self.archive()
+        self.assertFalse(stale_module.exists())
+        self.assertTrue(module_cache.exists())
+
+        stale_module.parent.mkdir(parents=True)
+        stale_module.write_bytes(b"cached")
+        self.archive()
+        self.assertTrue(stale_module.exists())
+
+        for changed_input in (self.loom_manifest, self.prelink_wrapper):
+            stale_module.parent.mkdir(parents=True, exist_ok=True)
+            stale_module.write_bytes(b"cached")
+            changed_input.write_text(changed_input.read_text() + "\n")
+            self.archive()
+            self.assertFalse(stale_module.exists())
+            self.assertTrue(module_cache.exists())
+
     def test_job_variables_do_not_reach_xcodebuild(self):
         self.archive(CI_JOB_ID="18586980969", GITLAB_USER_LOGIN="runner", BETA_NOTES_SINCE="7c8d0e0c55",
                      BUILD_TIMING_LOG=str(self.root / "timings.tsv"), TELEGRAM_BUILD_LOCK_HELD="1")
@@ -106,6 +145,7 @@ class ArchiveLinkRecordTests(unittest.TestCase):
 
     def test_xcode_26_product_folder_is_checked_for_link_records(self):
         configured = self.root / "selected cache"
+        self.stamp_archive(configured)
         binary = configured / str(SHAREDCORE).replace("SharedCore-product-t.build", "SharedCore product.build") / "arm64/Binary/SharedCore"
         binary.parent.mkdir(parents=True)
         binary.write_bytes(b"binary")
@@ -113,7 +153,8 @@ class ArchiveLinkRecordTests(unittest.TestCase):
         self.assertFalse(binary.exists())
 
     def test_incremental_install_recreates_stripped_dsym_inputs(self):
-        intermediates = self.default / "Build/Intermediates.noindex/ArchiveIntermediates/Release"
+        self.stamp_archive(self.default)
+        intermediates = self.default / ARCHIVE_INTERMEDIATES
         stripped = [
             intermediates / "InstallationBuildProductsLocation/Applications/Telegram.app/Contents/MacOS/Telegram",
             intermediates / "IntermediateBuildFilesPath/UninstalledProducts/macosx/TelegramShare.appex/Contents/MacOS/TelegramShare",
@@ -134,9 +175,11 @@ class ArchiveLinkRecordTests(unittest.TestCase):
         for binary in linked:
             self.assertEqual(binary.read_bytes(), b"binary")
 
+    @unittest.skipUnless(sys.platform == "darwin", "archive-release.sh copies the products with ditto")
     def test_installed_products_and_their_symbols_form_the_archive(self):
         configured = self.root / "selected cache"
-        intermediates = configured / "Build/Intermediates.noindex/ArchiveIntermediates/Release"
+        self.stamp_archive(configured)
+        intermediates = configured / ARCHIVE_INTERMEDIATES
         contents = intermediates / "InstallationBuildProductsLocation/Applications/Telegram.app/Contents"
         (contents / "Frameworks/SharedCore.framework/Versions/A").mkdir(parents=True)
         (contents / "Frameworks/SharedCore.framework/SharedCore").symlink_to("Versions/A/SharedCore")

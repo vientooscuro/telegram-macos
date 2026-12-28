@@ -1,145 +1,143 @@
-#if canImport(AppKit)
-import AppKit
+import Colors; import Foundation; import LoomCore; import LoomTelegram; import LoomUI; import PlatformServices
 import RichTextEditorCore
 
-/// Identifies a hidden spoiler run by its region's STABLE block identity + its index among that
-/// region's spoiler runs, so a dust view survives a re-scan even when an earlier edit shifts the
-/// region's absolute position (keying on the region's `globalStart` re-keyed on every such shift,
-/// dissolving+recreating a persisting run's dust — a flicker).
 @available(macOS 12, *)
-struct SpoilerKey: Hashable { let blockID: BlockID; let runIndex: Int }
+struct SpoilerKey: Hashable {
+    enum Region: Hashable {
+        case body(BlockID)
+        case author(BlockID)
+        case language(BlockID)
+    }
 
-@available(macOS 12, *)
-extension LeafTextRegion {
-    /// The owning block's stable identity (unique per paragraph / caption / table cell), used as the
-    /// position-independent dust key. `TextNodeRef` is `Equatable` but not `Hashable`, so we unwrap the
-    /// `BlockID` it carries (which is `Hashable`).
-    var stableBlockID: BlockID {
+    let region: Region
+    let runIndex: Int
+
+    init(ref: TextNodeRef, runIndex: Int) {
         switch ref {
-        case let .paragraph(id): return id
-        case let .caption(id): return id
-        case let .code(id): return id
-        case let .codeLanguage(id): return id
-        case let .pullQuote(id): return id
-        case let .quoteAuthor(id): return id
-        case let .detailsTitle(id): return id
+        case let .paragraph(id), let .caption(id), let .code(id), let .pullQuote(id), let .detailsTitle(id):
+            region = .body(id)
+        case let .codeLanguage(id):
+            region = .language(id)
+        case let .quoteAuthor(id):
+            region = .author(id)
         }
+        self.runIndex = runIndex
     }
 }
 
-/// One scanned spoiler run: its global range, the per-line canvas rects it covers, and whether it is
-/// currently HIDDEN (the selection/caret is not inside it).
-@available(macOS 12, *)
-struct SpoilerRun {
-    let key: SpoilerKey
-    let regionStart: Int
-    let globalRange: Range<Int>
-    let canvasLineRects: [CGRect]
-    var hidden: Bool
-}
-
-/// A live dust view hosted over a hidden run, plus the canvas frame it was last positioned/sized at
-/// (so we only re-feed geometry to the effect when it actually moves).
 @available(macOS 12, *)
 final class HostedSpoilerDust {
     let effect: SpoilerEffect
-    var canvasFrame: CGRect
-    var lastUpdatedFrame: CGRect = .null
-    init(effect: SpoilerEffect, canvasFrame: CGRect) { self.effect = effect; self.canvasFrame = canvasFrame }
+    var canvasFrame: CGRect = .null
+    var lines: [CGRect] = []
+    var color: LoomColor?
+
+    init(effect: SpoilerEffect) {
+        self.effect = effect
+    }
 }
 
 @available(macOS 12, *)
-extension DocumentCanvasView {
-    /// Tightens the dust cover slightly inside each glyph line rect so the cover hugs the text.
-    private static let spoilerRectInset: CGFloat = 1
+extension DocumentCanvasSession {
+    private struct SpoilerRange: LoomEncodableRecord {
+        let start: Int
+        let end: Int
+    }
 
-    /// Fast-path gate: scans every leaf region once for any `.rtSpoiler` run. Recomputed ONLY on
-    /// model-mutating paths (setBlocks / end of `editing { }`), never per caret-move — `syncSpoilers`
-    /// reads this flag to skip all work in spoiler-free documents (which keeps the existing suite
-    /// completely unaffected).
-    func recomputeDocumentHasSpoilers() {
-        documentHasSpoilers = allLeafRegions().contains { region in
-            let attr = region.layout.attributedString
-            var found = false
-            attr.enumerateAttribute(.rtSpoiler, in: NSRange(location: 0, length: attr.length), options: []) { v, _, stop in
-                if (v as? Bool) == true { found = true; stop.pointee = true }
-            }
-            return found
+    private struct SpoilerCoverage: LoomArgument {
+        let hidden: [Bool]
+        let selection: SpoilerSelection
+        let inset: CGFloat
+
+        init?(loomArgument value: Value) {
+            guard case let .record(fields) = value, let hidden = fields["hidden"].flatMap([Bool].init(loomArgument:)),
+                  let lower = fields["lower"]?.asInt, let upper = fields["upper"]?.asInt, lower <= upper else { return nil }
+            self.hidden = hidden
+            selection = fields["caret"]?.isTruthy == true ? .caret(lower...upper) : .range
+            inset = CGFloat(fields["inset"]?.asDouble ?? 0)
         }
     }
 
-    /// A run is revealed when the caret/selection lands in it: a collapsed caret anywhere inside
-    /// `[gStart, gEnd]`, or a non-empty selection that overlaps the run.
-    private func isSpoilerRevealed(gStart: Int, gEnd: Int) -> Bool {
-        // Only a collapsed caret INSIDE the spoiler reveals it (to edit the hidden text). A RANGE selection
-        // covering it does NOT reveal — so applying spoiler to a selection shows the dust immediately, and
-        // selecting spoilered text keeps it hidden (matching the sent message / legacy composer).
-        guard selFrom == selTo else { return false }
-        return selFrom >= gStart && selFrom <= gEnd
+    enum SpoilerSelection {
+        case caret(ClosedRange<Int>)
+        case range
     }
 
-    /// Scans every leaf region for `.rtSpoiler` runs, computing each run's global range, its per-line
-    /// canvas rects, and whether it is hidden given the current selection.
-    func computeSpoilerRuns() -> [SpoilerRun] {
-        var result: [SpoilerRun] = []
-        for region in allLeafRegions() {
-            let attr = region.layout.attributedString
-            var idx = 0
-            attr.enumerateAttribute(.rtSpoiler, in: NSRange(location: 0, length: attr.length), options: []) { v, range, _ in
-                guard (v as? Bool) == true else { return }
-                let gStart = region.globalStart + range.location, gEnd = gStart + range.length
-                let lineRects = region.layout.selectionRects(start: range.location, end: range.location + range.length)
-                    .map { $0.offsetBy(dx: region.canvasOrigin.x, dy: region.canvasOrigin.y)
-                        .insetBy(dx: Self.spoilerRectInset, dy: Self.spoilerRectInset) }
-                result.append(SpoilerRun(key: SpoilerKey(blockID: region.stableBlockID, runIndex: idx),
-                                         regionStart: region.globalStart, globalRange: gStart..<gEnd,
-                                         canvasLineRects: lineRects, hidden: !isSpoilerRevealed(gStart: gStart, gEnd: gEnd)))
-                idx += 1
-            }
+    func syncSpoilerSelection() {
+        switch spoilerSelection {
+        case let .caret(interval) where anchor == head && interval.contains(head):
+            return
+        case .range where anchor != head:
+            return
+        default:
+            syncSpoilers()
         }
-        return result
     }
 
-    /// Reconciles the clear-foreground hide (per region) AND the dust overlay views against the current
-    /// spoiler runs. Cheap no-op when the document has no spoilers and none are tracked — the
-    /// `documentHasSpoilers` gate is what keeps spoiler-free documents untouched.
     func syncSpoilers() {
-        guard documentHasSpoilers || !spoilerRuns.isEmpty || !spoilerDustViews.isEmpty else { return }
-        let runs = computeSpoilerRuns(); spoilerRuns = runs
-        var hideChanged = false
-        for region in allLeafRegions() {
-            let local = runs.filter { $0.hidden && $0.regionStart == region.globalStart }
-                .map { NSRange(location: $0.globalRange.lowerBound - region.globalStart, length: $0.globalRange.count) }
-            if region.layout.setSpoilerHidden(local) { hideChanged = true }
+        guard documentHasSpoilers || hasHiddenSpoilers else { return }
+        var concealed: [(layout: BlockLayout, ref: TextNodeRef, origin: CGPoint, runs: [(range: NSRange, rects: [CGRect])])] = []
+        var ranges: [SpoilerRange] = []
+        root.forEachVisibleTextLayout { layout, start, ref, origin in
+            guard layout.hasSpoilers || layout.hasSpoilerHidden else { return }
+            let runs = layout.spoilerRuns().map { ($0.range, $0.rects) }
+            concealed.append((layout, ref, origin, runs))
+            ranges += runs.map { SpoilerRange(start: start + $0.0.location, end: start + NSMaxRange($0.0)) }
         }
-        reconcileSpoilerDust(runs)
+        let coverage: SpoilerCoverage? = RichEditorLoom.evaluate("rich.editor.spoiler-coverage", "cover",
+                                                                 [ranges, anchor, head, documentSize], output: "coverage")
+        let inset = coverage?.inset ?? 0
+        var covers: [(key: SpoilerKey, canvasLineRects: [CGRect])] = []
+        var hideChanged = false
+        var hidden = (coverage?.hidden ?? ranges.map { _ in true })[...]
+        for (layout, ref, origin, runs) in concealed {
+            let flags = hidden.prefix(runs.count)
+            hidden = hidden.dropFirst(runs.count)
+            var local: [NSRange] = []
+            for ((index, run), isHidden) in zip(runs.enumerated(), flags) where isHidden {
+                local.append(run.range)
+                covers.append((SpoilerKey(ref: ref, runIndex: index), run.rects.map {
+                    $0.offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: inset, dy: inset)
+                }))
+            }
+            if layout.setSpoilerHidden(local) { hideChanged = true }
+        }
+        spoilerSelection = coverage?.selection
+        hasHiddenSpoilers = !covers.isEmpty
+        reconcileSpoilerDust(covers)
         if hideChanged { needsDisplay = true }
     }
 
-    private func reconcileSpoilerDust(_ runs: [SpoilerRun]) {
+    private func reconcileSpoilerDust(_ covers: [(key: SpoilerKey, canvasLineRects: [CGRect])]) {
         var present = Set<SpoilerKey>()
-        for run in runs where run.hidden {
+        present.reserveCapacity(covers.count)
+        var color = editorAppearance.spoilerCoverColor.cgColor
+        view.effectiveAppearance.performAsCurrentDrawingAppearance { color = editorAppearance.spoilerCoverColor.cgColor }
+        for run in covers {
             guard let first = run.canvasLineRects.first else { continue }
             let bounding = run.canvasLineRects.dropFirst().reduce(first) { $0.union($1) }
             present.insert(run.key)
             let hosted: HostedSpoilerDust
             if let h = spoilerDustViews[run.key] { hosted = h }
             else {
-                let effect = (spoilerEffectProvider?(bounding.size)) ?? DefaultSpoilerEffectView(frame: CGRect(origin: .zero, size: bounding.size))
-                let h = HostedSpoilerDust(effect: effect, canvasFrame: bounding)
-                spoilerDustViews[run.key] = h; spoilerOverlay.addSubview(effect.nsView); hosted = h
+                let effect = spoilerEffectProvider?(bounding.size) ?? DefaultSpoilerEffect(frame: CGRect(origin: .zero, size: bounding.size))
+                let h = HostedSpoilerDust(effect: effect)
+                effect.surface.allowsHitTest = { _ in false }
+                spoilerDustViews[run.key] = h; spoilerOverlay.addSubview(effect.surface); hosted = h
             }
-            hosted.canvasFrame = bounding
-            if bounding != hosted.lastUpdatedFrame {
-                let localLine = run.canvasLineRects.map { $0.offsetBy(dx: -bounding.minX, dy: -bounding.minY) }
-                hosted.effect.update(size: bounding.size, color: editorAppearance.spoilerCoverColor, lineRects: localLine, wordRects: localLine)
-                hosted.lastUpdatedFrame = bounding
+            let localLine = run.canvasLineRects.map { $0.offsetBy(dx: -bounding.minX, dy: -bounding.minY) }
+            if hosted.lines != localLine || hosted.color != color || hosted.canvasFrame.size != bounding.size {
+                hosted.effect.update(size: bounding.size, color: color, lineRects: localLine, wordRects: localLine)
+                hosted.lines = localLine
+                hosted.color = color
             }
-            hosted.effect.nsView.frame = bounding
+            if hosted.canvasFrame != bounding {
+                hosted.effect.surface.frame = bounding
+                hosted.canvasFrame = bounding
+            }
         }
         for (key, hosted) in spoilerDustViews where !present.contains(key) {
-            hosted.effect.dissolve(explodingAt: nil) {}; spoilerDustViews[key] = nil
+            hosted.effect.dissolve(); spoilerDustViews[key] = nil
         }
     }
 }
-#endif

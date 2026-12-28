@@ -143,7 +143,7 @@ public struct DocumentSocialMediaManifest: Codable, Equatable {
 public extension DocumentClient {
     @discardableResult
     func resolveSocialMedia(_ input: DocumentSocialMediaRequest, completion: @escaping (DocumentSocialMediaManifest?) -> Void) -> DocumentCancellation {
-        return parseNativeValue(data: input.encode(), kind: .socialMediaManifest, decode: { data in
+        return parseNative(data: input.encode(), kind: .socialMediaManifest, decode: { data in
             guard data.count <= DocumentSocialMediaRequest.maximumReplyBytes,
                   let result = DocumentWire.decode(DocumentSocialMediaManifest.self, data: data),
                   result.isValid(for: input.source) else { return nil }

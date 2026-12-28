@@ -1,4 +1,5 @@
 import Foundation
+import PlatformServices
 import TelegramCore
 
 public enum ForkMediaPreference: String, CaseIterable {
@@ -31,7 +32,7 @@ public enum ForkMediaPreference: String, CaseIterable {
             switch self {
             case .localPremium: return ForkLocalPremiumPreference.isEnabled
             case .bypassDownloadRestrictions: return ForkBypassPreference.isEnabled
-            default: return UserDefaults.standard.bool(forKey: key)
+            default: return UserDefaults.settings.bool(forKey: key)
             }
         }
         nonmutating set {
@@ -43,7 +44,7 @@ public enum ForkMediaPreference: String, CaseIterable {
                 ForkBypassPreference.isEnabled = newValue
                 return
             }
-            UserDefaults.standard.set(newValue, forKey: key)
+            UserDefaults.settings.set(newValue, forKey: key)
             Self.apply()
         }
     }

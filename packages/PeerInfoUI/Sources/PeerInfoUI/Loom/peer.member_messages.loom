@@ -1,23 +1,36 @@
 title "PeerInfo.MemberMessages.Title"
+requires account, peerId
 meta background = "background"
 meta analytics = "peer_info.member_messages"
 meta ready = "data"
 
 import memberMessages
 
-state data = ["ready": false, "status": "", "rows": []] from memberMessages.state()
+state peerId = ""
+state data = nil from memberMessages.state()
+
+func searchStatus(d) = d?.floodWait == true ? l10n("PeerInfo.MemberMessages.RateLimited")
+    : d?.groups == nil ? l10n("PeerInfo.MemberMessages.Loading")
+    : !d.finished ? l10n("PeerInfo.MemberMessages.Searching") + " " + str(d.searched + 1) + "/" + str(d.groups)
+    : count(d.rows) == 0 ? l10n("PeerInfo.MemberMessages.Empty")
+    : l10n("PeerInfo.MemberMessages.Found") + " " + str(count(d.rows)) + " · " + str(d.groups)
 
 on open(id) { memberMessages.open(id) }
 
-ScrollView {
-    List(spacing: 0) {
-        Text(data.status).font(.body).color(.secondary).padding(horizontal: 20, vertical: 16).fillWidth()
-        for row, i in data.rows key row.id {
-            VStack(spacing: 5, alignment: .leading) {
-                Text(row.title).font(.body).color(.secondary).lineLimit(1)
-                Text(row.text).font(.row).color(.text).lineLimit(3)
-            }.padding(horizontal: 14, vertical: 10).fillWidth().background("card")
-                .id("message:" + row.id).onTap { emit("open", row.id) }
+Screen {
+    SectionGap()
+    Header(text: searchStatus(data))
+    if count(data?.rows ?? []) > 0 {
+        Card {
+            for row, i in data.rows key row.id {
+                if i > 0 { RowSeparator() }
+                Row(id: row.id, height: 58) {
+                    VStack(spacing: 5, alignment: .leading) {
+                        Label(text: row.group + " · " + formatDate(row.time, "mediumDateTime"), role: .secondary).lineLimit(1)
+                        RowTitle(text: row.text == "" ? l10n("PeerInfo.MemberMessages.Media") : row.text).lineLimit(3)
+                    }.fillWidth().padding(v: 8)
+                }
+            }
         }
     }
-}.fillHeight()
+}

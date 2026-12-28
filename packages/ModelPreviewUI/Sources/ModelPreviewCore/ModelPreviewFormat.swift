@@ -1,12 +1,14 @@
 import Foundation
+import ModelPreviewMessages
+import PlatformServices
 
 public enum ModelPreviewFormat {
-    public static let sceneKitExtensions: Set<String> = ["usdz", "usd", "usda", "usdc"]
-    public static let modelIOExtensions: Set<String> = ["obj", "stl", "ply"]
-    public static let gltfExtensions: Set<String> = ["gltf", "glb"]
+    public static let usdExtensions: Set<String> = ["usdz", "usd", "usda", "usdc"]
+    public static let meshExtensions: Set<String> = ["obj", "stl", "ply"]
+    public static let gltfExtensions = ModelPreviewTrust.gltfFormats
 
     public static var supportedExtensions: Set<String> {
-        return sceneKitExtensions.union(modelIOExtensions)
+        return usdExtensions.union(meshExtensions)
     }
 
     public static var importExtensions: Set<String> {
@@ -29,7 +31,7 @@ public enum ModelPreviewFormat {
 
     public static func fileExtension(fileName: String?, mimeType: String?) -> String? {
         if let fileName = fileName {
-            let ext = (fileName as NSString).pathExtension.lowercased()
+            let ext = fileName.pathWithSingleSlashes.pathExtension.lowercased()
             if supportedExtensions.contains(ext) {
                 return ext
             }

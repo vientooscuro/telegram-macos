@@ -1,22 +1,18 @@
-import Foundation
 import TelegramCore
 import Postbox
-import AppKit
 import SwiftSignalKit
-import TGUIKit
 import CallVideoLayer
 import InputDataUI
 
 internal final class Arguments {
-    let toggleSecretKey: () -> Void
     let openSettings: () -> Void
-    let addMembers: () -> Void
+    let addMembers: (String) -> Void
     var loomEnvironment: () -> LoomUIEnvironment? = { nil }
-    var loomParticipantAvatars: (any PeerCallParticipantAvatars)?
     var loomCallAvatar: (any PeerCallAvatarImages)?
-    var swapVideo: (Bool) -> Void = { _ in }
-    init(toggleSecretKey: @escaping () -> Void, openSettings: @escaping () -> Void, addMembers: @escaping () -> Void) {
-        self.toggleSecretKey = toggleSecretKey
+    var performAction: (PeerCallCommand) -> Void = { _ in }
+    var setCamera: (Bool) -> Void = { _ in }
+    var openCameraSettings: () -> Void = {}
+    init(openSettings: @escaping () -> Void, addMembers: @escaping (String) -> Void) {
         self.openSettings = openSettings
         self.addMembers = addMembers
     }
@@ -26,29 +22,28 @@ public final class PeerCallArguments {
     let peerId: PeerId
     let engine: TelegramEngine
     let toggleMute: () -> Void
-    let toggleCamera: (ExternalPeerCallState) -> Void
-    let toggleScreencast: (ExternalPeerCallState) -> Void
+    let setCamera: (Bool) -> Void
+    let openCameraSettings: () -> Void
+    let toggleScreencast: () -> Void
     let endcall: (ExternalPeerCallState) -> Void
     let recall: () -> Void
     let acceptcall: () -> Void
-    let video: (Bool) -> VideoSource?
-    let nativeVideo: (Bool, @escaping (CallVideoView?) -> Void) -> Void
+    let video: (Bool) -> CallVideoPictures?
     let audioLevel: () -> Signal<Float, NoError>
-    let openSettings: (Window) -> Void
-    let upgradeToConference: (Window) -> Void
+    let openSettings: (PeerCallWindow) -> Void
+    let upgradeToConference: (PeerCallWindow, String) -> Void
     public var loomEnvironment: LoomUIEnvironment?
-    public var loomParticipantAvatars: (any PeerCallParticipantAvatars)?
-    public init(engine: TelegramEngine, peerId: PeerId, toggleMute: @escaping () -> Void, toggleCamera: @escaping (ExternalPeerCallState) -> Void, toggleScreencast: @escaping (ExternalPeerCallState) -> Void, endcall: @escaping (ExternalPeerCallState) -> Void, recall: @escaping () -> Void, acceptcall: @escaping () -> Void, video: @escaping (Bool) -> VideoSource?, nativeVideo: @escaping (Bool, @escaping (CallVideoView?) -> Void) -> Void, audioLevel: @escaping () -> Signal<Float, NoError>, openSettings: @escaping (Window) -> Void, upgradeToConference: @escaping (Window) -> Void) {
+    public init(engine: TelegramEngine, peerId: PeerId, toggleMute: @escaping () -> Void, setCamera: @escaping (Bool) -> Void, openCameraSettings: @escaping () -> Void, toggleScreencast: @escaping () -> Void, endcall: @escaping (ExternalPeerCallState) -> Void, recall: @escaping () -> Void, acceptcall: @escaping () -> Void, video: @escaping (Bool) -> CallVideoPictures?, audioLevel: @escaping () -> Signal<Float, NoError>, openSettings: @escaping (PeerCallWindow) -> Void, upgradeToConference: @escaping (PeerCallWindow, String) -> Void) {
         self.engine = engine
         self.peerId = peerId
         self.toggleMute = toggleMute
-        self.toggleCamera = toggleCamera
+        self.setCamera = setCamera
+        self.openCameraSettings = openCameraSettings
         self.toggleScreencast = toggleScreencast
         self.endcall = endcall
         self.recall = recall
         self.acceptcall = acceptcall
         self.video = video
-        self.nativeVideo = nativeVideo
         self.audioLevel = audioLevel
         self.openSettings = openSettings
         self.upgradeToConference = upgradeToConference

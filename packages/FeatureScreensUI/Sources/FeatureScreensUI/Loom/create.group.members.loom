@@ -1,0 +1,142 @@
+requires account
+meta host = "TelegramScreenBackend.PeerPickerSession"
+title "Telegram.SelectPeersController"
+meta done = "Compose.Next"
+meta doneState = "bar"
+meta titleState = "boxTitle"
+meta subtitleState = "counter"
+meta analytics = "create.group.members"
+meta ready = "list"
+meta structuralAnimation = 0
+meta measureOutsideScrollState = "measuresField"
+
+import ui
+import account
+import peers
+import usernames from "telegram:usernames"
+import "./feature.shared.loom"
+import "./select.peers.row.loom"
+
+state initData = ["ready": false, "selected": [], "limit": 0]
+state initialPeerIds = []
+state initialPeers = nil from peers.list(initialPeerIds)
+state limits = nil from account.limits()
+state list = ["ready": false, "revision": 0, "items": []]
+state query = ""
+state highlighted = ""
+state listBox = nil
+state selected = []
+state selectedMap = [:]
+state initialized = false
+state measuresField = true
+state bar = ["title": "Compose.Next", "enabled": false]
+state headerTitle = ""
+state boxTitle = ""
+state counter = ""
+
+func isSelected(peerId) = selectedMap[peerId] == true
+func selectedIds() = map(selected, s => s.peerId)
+func maxSupergroup() = limits?.maxSupergroupMembers ?? 0
+func effectiveLimit() = (limits?.maxGroupMembers ?? 0) > 0 ? limits.maxGroupMembers : initData.limit
+func barFor() = ["title": "Compose.Next", "enabled": initData.ready]
+func groupedCount(n) = formatNumber(n) ?? str(n)
+func headerFor() = maxSupergroup() > 0
+    ? l10n("Telegram.SelectPeersController") + "   " + groupedCount(count(selected)) + "/" + groupedCount(maxSupergroup())
+    : l10n("Telegram.SelectPeersController")
+func counterFor() = maxSupergroup() > 0 ? groupedCount(count(selected)) + " / " + groupedCount(maxSupergroup()) : ""
+
+on syncInit() {
+    if initData.ready {
+        if !initialized && (count(initialPeerIds) == 0 || initialPeers != nil) {
+            initialized = true
+            selected = initialSelected(initData.selected, initialPeers)
+            selectedMap = [:]
+            for s in selected { selectedMap[s.peerId] = true }
+        }
+        emit("refreshChrome")
+        boxTitle = l10n("Telegram.SelectPeersController")
+    }
+}
+
+on refreshChrome() {
+    bar = barFor()
+    headerTitle = headerFor()
+    counter = counterFor()
+}
+
+on appear() { emit("syncInit") }
+
+on change(name) {
+    if name == "list" {
+        list.items = orderedEntries(list.items)
+    }
+    if name == "initData" || name == "initialPeers" || name == "limits" { emit("syncInit") }
+}
+
+on request(args) { try { await ui.request(args) } catch _ {} }
+
+on searchChanged(text) {
+    highlighted = ""
+    query = text
+    emit("request", ["search", usernames.searched(text)])
+}
+
+on togglePeer(peerId) {
+    highlighted = ""
+    let change = togglePeerResult(list.items, selected, selectedMap, peerId, effectiveLimit())
+    if change.status == "limit" {
+        ui.info(l10n("Compose.CreateGroup.LimitError"))
+    } else if change.status != "noop" {
+        selectedMap[change.peerId] = change.status == "added"
+        selected = change.selected
+        if change.status == "added" && query != "" { emit("searchChanged", "") }
+        emit("refreshChrome")
+    }
+}
+
+on removeToken(tokenId) {
+    let next = removeTokenResult(selected, tokenId)
+    if next.peerId != nil { selectedMap[next.peerId] = false }
+    selected = next.selected
+    emit("refreshChrome")
+}
+
+on open(id) { emit("togglePeer", id) }
+on pick(id) { emit("togglePeer", id) }
+on menu(id) { emit("request", ["menu", id]) }
+on action(id, actionId) { emit("request", ["peerAction", id, actionId]) }
+
+on tapActionButton(entryId, closes) {
+    emit("request", ["action", entryId])
+    if closes { ui.done() }
+}
+
+on done() {
+    if initData.ready { emit("request", ["proceed", selectedIds()]) }
+}
+
+on key(name, modifiers, repeated) {
+    let next = pickerKey(name, modifiers, repeated, list, query, highlighted, listBox.height ?? 330)
+    if next.pass == true { ui.pass() }
+    if next.clear == true { emit("searchChanged", "") }
+    if next.confirm == true { emit("done") }
+    if next.toggle != nil { emit("togglePeer", next.toggle) }
+    if next.mark != nil {
+        highlighted = next.mark
+        ui.revealMinimal(highlighted, next.edge)
+    }
+}
+
+Surface(role: .page) {
+    MemberPickerCard(placeholder: l10n("Compose.SelectGroupUsers.Placeholder"), text: $query, tokens: pickerTokens(selected)) {
+        ZStack(alignment: .top) {
+            ScrollView {
+                PickerEntryList(items: list.ready ? list.items : [], clock: list, selectedMap: selectedMap, query: list.query, highlighted: highlighted).frame(minHeight: 330)
+            }.fillWidth().fillHeight().geometry($listBox)
+            VStack(spacing: 0) {
+                Separator()
+                Spacer()
+            }.fillWidth().fillHeight().accessibility(role: "none")
+        }.fillWidth().grow()
+    }.fillWidth().fillHeight()
+}.padding(leading: pageInset, top: 64, bottom: pageInset, trailing: pageInset).fillWidth().fillHeight()

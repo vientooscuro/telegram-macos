@@ -1,0 +1,220 @@
+import counts from "telegram:counts"
+import people from "telegram:people"
+import nameMark from "telegram:peerStatus"
+import dates from "telegram:dates"
+
+let emptySearchIcon = "theme:Icon_EmptySearchResults:secondary"
+
+func orderedEntries(items) = sortBy(items, "index")
+
+func selectedPeer(peerId, title, avatar) = ["peerId": peerId, "tokenId": parseInt(peerId), "title": title, "avatar": avatar]
+
+func compactName(p) = (p.kind == "user" || p.kind == "bot") ? people.shortName(p) : people.readyTitle(p)
+
+func pickerTokens(selected) = map(selected, s => ["id": s.tokenId, "title": s.title == "" ? l10n("Peer.DeletedUser") : s.title, "avatar": s.avatar])
+
+func initialSelected(preset, peers) = map(preset, s => selectedPeer(s.peerId, s.title, s.avatar)) + map(peers ?? [], p => selectedPeer(p.id, compactName(p), p.avatar))
+
+func togglePeerResult(items, selected, selectedMap, peerId, limit) {
+    let item = find(items, x => x.kind == "peer" && x.peerId == peerId)
+    return selectedMap[peerId] == true
+        ? ["status": "removed", "peerId": peerId, "selected": filter(selected, s => s.peerId != peerId)]
+        : item == nil || !item.enabled ? ["status": "noop"]
+        : limit > 0 && count(selected) >= limit ? ["status": "limit"]
+        : ["status": "added", "peerId": item.peerId, "selected": selected + [selectedPeer(item.peerId, item.shortTitle, item.avatar)]]
+}
+
+func removeTokenResult(selected, tokenId) {
+    let removed = find(selected, s => s.tokenId == tokenId)
+    return ["peerId": removed?.peerId, "selected": filter(selected, s => s.tokenId != tokenId)]
+}
+
+func memberStatus(n) = counts.grouped(l10n("PrivacySettings.GroupMembersCount_other", n), n)
+
+func botStatus(username) {
+    let label = lower(l10n("Presence.bot"))
+    return username == nil ? label : "@" + username + " (" + label + ")"
+}
+
+func sectionTitle(name) = name == "you" ? l10n("Premium.Gift.ContactSelection.ThisIsYou")
+    : name == "birthdayToday" ? l10n("Birthday.Separator.Today")
+    : name == "birthdayYesterday" ? l10n("Birthday.Separator.Yesterday")
+    : name == "birthdayTomorrow" ? l10n("Birthday.Separator.Tomorrow")
+    : name == "userTypes" ? l10n("SelectPeers.UserTypes")
+    : name == "chats" ? l10n("SelectPeers.Chats")
+    : name == "frequent" ? l10n("SelectPeers.Frequent")
+    : name == "contacts" ? l10n("SelectPeers.Contacts")
+    : name == "globalPeers" ? l10n("Search.Separator.GlobalPeers")
+    : name == "memberContacts" ? l10n("Channel.SelectPeers.Contacts")
+    : name == "memberGlobal" ? l10n("Channel.SelectPeers.Global")
+    : name == "groupAdmins" ? l10n("Admins.GroupAdmins")
+    : name == "groupMembers" ? l10n("Stats.GroupMembersTitle") : ""
+
+func pickerAction(name) = name == "inviteViaLink" ? ["title": l10n("PeerSelect.InviteViaLink"), "icon": "theme:Icon_InviteViaLink:accent", "closes": true]
+    : name == "createGroup" ? ["title": l10n("ChoosePeer.Requirements.Group.Create"), "icon": "theme:Icon_CreateGroup:accent", "closes": true]
+    : name == "createChannel" ? ["title": l10n("ChoosePeer.Requirements.Channel.Create"), "icon": "theme:Icon_CreateChannel:accent", "closes": true]
+    : name == "newCallLink" ? ["title": l10n("RecentCalls.NewCallLink"), "icon": "theme:Icon_InviteViaLink:accent", "closes": false]
+    : name == "addBirthday" ? ["title": l10n("Birthday.AddYourBirthday"), "icon": "theme:Icon_Calendar:accent", "closes": false]
+    : name == "chooseRandomly" ? ["title": l10n("Giveaway.Star.ChooseRandomly"), "icon": "theme:Icon_Giveaway_RandomResult:accent", "closes": false]
+    : name == "copyLink" ? ["title": l10n("VoiceChat.Invite.CopyInviteLink"), "icon": "theme:Icon_InviteViaLink:accent", "closes": true]
+    : name == "copySpeakerLink" ? ["title": l10n("VoiceChat.Invite.CopySpeakersLink"), "icon": "theme:Icon_VoiceChat_InviteSpeaker:accent", "closes": true]
+    : ["title": l10n("VoiceChat.Invite.CopyListenersLink"), "icon": "theme:Icon_VoiceChat_InviteListener:accent", "closes": true]
+
+func peerSaved(item) = item.lookSaved == true && item.account == true
+
+func peerMarks(item) = peerSaved(item) ? [:] : nameMark.row(item, item.peerId)
+
+func peerSavedStatus(item) = item.account ? item.savedStatus : nil
+
+func peerPresenceShown(item) = item.presence != nil && !item.group && !item.channel && !item.ignoreStatus && peerSavedStatus(item) == nil
+
+func fallbackStatus(item) = peerSavedStatus(item) != nil ? peerSavedStatus(item)
+    : item.ignoreStatus ? ""
+    : item.group ? (item.subscribers != nil ? memberStatus(item.subscribers) : "")
+    : item.channel ? ""
+    : item.bot ? botStatus(item.addressName)
+    : item.addressName != nil ? "@" + item.addressName : l10n("Peer.Status.recently")
+
+func fallbackAccent(item) = item.addressName != nil && peerSavedStatus(item) == nil && !item.ignoreStatus && !item.group && !item.channel
+
+func pickerStatus(item, clock) = peerPresenceShown(item) && !item.bot ? dates.userStatus(item.presence, clock.now ?? 0, clock.timeDifference ?? 0)
+    : ["text": fallbackStatus(item), "online": fallbackAccent(item)]
+
+func userRequirementLines(req) = req.isPremium == nil ? []
+    : [req.isPremium ? l10n("ChoosePeer.Requirements.User.Premium") : l10n("ChoosePeer.Requirements.User.NonPremium")]
+
+func groupRequirementLines(req) = filter([
+    req.hasUsername == nil ? "" : (req.hasUsername ? l10n("ChoosePeer.Requirements.Group.Public") : l10n("ChoosePeer.Requirements.Group.Private")),
+    req.isCreator ? l10n("ChoosePeer.Requirements.Group.Owner") : "",
+    req.isForum == nil ? "" : (req.isForum ? l10n("ChoosePeer.Requirements.Group.Forum") : l10n("ChoosePeer.Requirements.Group.NonForum")),
+    count(req.adminRights) > 0 ? l10n("ChoosePeer.Requirements.Group.AdminRights", join(req.adminRights, ", ")) : ""
+], s => s != "")
+
+func channelRequirementLines(req) = filter([
+    req.hasUsername == nil ? "" : (req.hasUsername ? l10n("ChoosePeer.Requirements.Channel.Public") : l10n("ChoosePeer.Requirements.Channel.Private")),
+    req.isCreator ? l10n("ChoosePeer.Requirements.Channel.Owner") : "",
+    count(req.adminRights) > 0 ? l10n("ChoosePeer.Requirements.Channel.AdminRights", join(req.adminRights, ", ")) : ""
+], s => s != "")
+
+func requirementLines(req) = req == nil ? []
+    : req.kind == "user" ? userRequirementLines(req)
+    : req.kind == "group" ? groupRequirementLines(req)
+    : req.kind == "channel" ? channelRequirementLines(req) : []
+
+func requirementText(req) = join(requirementLines(req), "\n")
+
+func requirementSpans(req, includeTitle) {
+    let body = requirementText(req)
+    let title = ["text": l10n("ChoosePeer.Requirements.Title"), "role": "detailStrong", "tone": "muted"]
+    return includeTitle
+        ? (body == "" ? [title] : [title, ["text": "\n", "role": "detailStrong"], ["text": body, "role": "detail", "tone": "secondary"]])
+        : (body == "" ? [] : [["text": body, "role": "detail", "tone": "secondary"]])
+}
+
+func botRequestButtonTitle(kind) = kind == "group" ? pickerAction("createGroup").title : kind == "channel" ? pickerAction("createChannel").title : ""
+
+component PickerPeerRow(item, clock, selectSide, picked, passLeft = false) {
+    let seen = pickerStatus(item, clock)
+    let mark = peerMarks(item)
+    PeerRow(
+        id: item.peerId,
+        avatar: item.avatar,
+        title: peerSaved(item) ? l10n("Peer.SavedMessages") : item.title,
+        status: seen.text,
+        statusColor: seen.online ? "accent" : "secondary",
+        badge: mark.badge ?? "",
+        mark: mark.mark ?? "",
+        markWidth: mark.markWidth ?? 16,
+        leftMark: mark.leftMark ?? "",
+        trust: mark.trust ?? "",
+        height: pickerRowHeight,
+        photo: pickerRowPhoto,
+        enabled: item.enabled,
+        select: selectSide,
+        picked: picked,
+        passLeft: passLeft,
+        inset: pickerRowInset
+    )
+}
+
+component PeerEntryRow(item, clock, selectedMap, single) {
+    let selectSide = single ? "" : (item.selectLeft == true ? "left" : "right")
+    let picked = selectedMap[item.peerId] == true
+    let passLeft = item.passLeft == true
+    VStack(spacing: 0) {
+        if count(item.actions ?? []) == 0 {
+            PickerPeerRow(item: item, clock: clock, selectSide: selectSide, picked: picked, passLeft: passLeft)
+        } else {
+            HStack(spacing: 0) {
+                ZStack { PickerPeerRow(item: item, clock: clock, selectSide: selectSide, picked: picked, passLeft: passLeft) }.grow()
+                for a in slice(item.actions, 0, 4) key a.id {
+                    HStack(spacing: 0) {
+                        IconButtonFrame(image: a.icon) {
+                            Icon(name: a.icon).frame(width: a.width, height: a.height)
+                        }.spacing(0).justify(.center).pressScale(1.03).pressOpacity(1).onTap { emit("action", item.peerId, a.id) }.accessibility(a.label)
+                    }.padding(trailing: 10)
+                }
+            }.fillWidth()
+        }
+        PickerRowDivider()
+    }.fillWidth()
+}
+
+component BotRequestEmpty(item) {
+    let reqText = requirementText(item.requirements)
+    let buttonTitle = botRequestButtonTitle(item.requirements?.kind)
+    VStack(spacing: 0, alignment: .center) {
+        Media("lottie:duck_empty").frame(width: 120, height: 120).accessibility(role: "none").id("botRequestEmptyAnimation")
+        let title = l10n("ChoosePeer.Requirements.Title")
+        VStack(spacing: 0, alignment: .center) {
+            Label(title, role: .title).textAlign(.center)
+                .padding(h: 30, top: 20).id("botRequestEmptyTitle")
+            RichLabel(spans: requirementSpans(item.requirements, false)).padding(h: 30, top: 5).id("botRequestEmptyRequirements")
+        }.pixelCenter("round").accessibility(title, role: "group", value: reqText).id("botRequestEmptySummary")
+        if buttonTitle != "" {
+            Spacer().frame(height: 20)
+            TextButtonFrame(title: buttonTitle) {
+                Surface(role: .accent, shape: .tile) {
+                    Glare(radius: 10)
+                    Label(text: buttonTitle, role: .headline, tone: .onAccent).lineLimit(1)
+                        .textAlign(.center).padding(h: 50)
+                }.frame(height: 40)
+            }.pressScale(1.03).pressOpacity(1)
+                .onTap { emit("tapActionButton", item.id, false) }.id("botRequestCreate")
+        }
+    }.padding(top: 20).fillWidth().id(item.id)
+}
+
+component PickerEntryList(items, clock, selectedMap, single = false, query = "", highlighted = "") {
+    let emptySize = imageSize(emptySearchIcon) ?? [0, 0]
+    List(spacing: 0) {
+        for item in items key item.id {
+            if item.kind == "peer" {
+                Surface(role: item.peerId == highlighted && item.enabled ? "selection" : "plain") {
+                    PeerEntryRow(item: item, clock: clock, selectedMap: selectedMap, single: single)
+                }
+            } else if item.kind == "requirements" {
+                VStack(spacing: 0, alignment: .leading) {
+                    Separator()
+                    RichLabel(spans: requirementSpans(item.requirements, true)).padding(leading: 10, trailing: 10, top: 4, bottom: 4).id(item.id + ":text")
+                }.fillWidth().id(item.id)
+            } else if item.kind == "actionButton" {
+                let face = pickerAction(item.action)
+                let size = imageSize(face.icon) ?? [0, 0]
+                PickerActionRowFace(icon: face.icon, iconWidth: size[0], iconHeight: size[1], title: face.title, color: "accent")
+                    .onTap { emit("tapActionButton", item.id, face.closes) }.id(item.id)
+            } else if item.kind == "separator" {
+                SectionTitle(variant: .picker, title: item.title ?? sectionTitle(item.section)).pixelCenter("round").id(item.id)
+            } else if item.kind == "searchEmpty" {
+                VStack(spacing: 8) {
+                    Spacer()
+                    Picture(name: emptySearchIcon).frame(width: emptySize[0], height: emptySize[1])
+                    if trim(query ?? "") != "" { SearchEmptyWords(query: query) }
+                    Spacer()
+                }.frame(minHeight: 330).fillWidth().id(item.id)
+            } else if item.kind == "botRequestEmpty" {
+                BotRequestEmpty(item: item)
+            }
+        }
+    }.fillWidth()
+}

@@ -1,0 +1,82 @@
+test "a failed import gives the button back" {
+    scenario("error")
+    expectCall("contacts.import", count: 1)
+    expect(state("button").loading == false)
+    expect(state("saving") == false)
+}
+
+test "a new contact gets a name without the spaces around it" {
+    set(firstName: " Anna ", lastName: " Kovalenko ", phone: "+380501234567", note: "", noteEntities: [])
+    handle("primary")
+    expectCall("contacts.import", args: [["firstName": "Anna", "lastName": "Kovalenko", "phone": "+380501234567", "note": "", "noteEntities": []]], count: 1)
+}
+
+test "a new contact with only a last name is saved" {
+    set(firstName: "", lastName: "Kovalenko", phone: "+380501234567", note: "", noteEntities: [])
+    handle("primary")
+    expectCall("contacts.import", args: [["firstName": "Kovalenko", "lastName": "", "phone": "+380501234567", "note": "", "noteEntities": []]], count: 1)
+}
+
+test "a number without Telegram gives the button back with the field error" {
+    scenario("notFound")
+    expect(state("button").loading == false)
+    expect(state("phoneError") == "Contacts.PhoneNumber.NotRegistred")
+}
+
+test "an imported contact opens the chat and keeps the spinner" {
+    scenario("done")
+    expect(state("button").loading == true)
+    expectCall("navigate.chat", args: ["100"], count: 1)
+    expectCall("ui.done", count: 1)
+}
+
+test "a new contact counts as unsaved until it is saved" {
+    set(firstName: "", lastName: "", phone: "", note: "")
+    expect(!hasDraft())
+    set(note: "Met at the fair")
+    expect(hasDraft())
+    set(note: "", phone: "+1555")
+    expect(hasDraft())
+    set(saving: true)
+    expect(!hasDraft())
+}
+
+test "a number typed with another keyboard's digits is kept" {
+    expect(phoneInput("+۴۴ ٧٧(०00)") == "+44 77000")
+    expect(phoneInput("abc") == "")
+}
+
+test "fields keep the imported contact while saving" {
+    scenario("done")
+    type("firstName", "Later")
+    type("lastName", "Later")
+    type("phone", "99")
+    type("note", "Late note")
+    expect(firstName == "Ada" && lastName == "Lovelace")
+    expect(phone == "+44 20 7946 0958" && note == "")
+}
+
+test "a failed import says so and gives Create back" {
+    scenario("error")
+    expect(state("button").loading == false && phoneError == "")
+    expectCall("ui.info", args: ["An error occurred, please try again later."], count: 1)
+    expectCall("ui.done", count: 0)
+}
+
+test "fields accept edits after a failed import" {
+    scenario("error")
+    type("firstName", "Again")
+    expect(firstName == "AdaAgain")
+}
+
+test "the desktop layout shows a person and a phone beside the fields" {
+    set(layout: 1)
+    expect(element("firstName").frame.x - element("nameIcon").frame.x == 73)
+    expect(element("phoneIcon").frame.x == element("nameIcon").frame.x)
+    expect(element("lastName").frame.x == element("firstName").frame.x && element("phone").frame.x == element("firstName").frame.x)
+}
+
+test "the usual layout has bare fields" {
+    set(layout: 0)
+    expect(!element("nameIcon").exists && !element("phoneIcon").exists)
+}

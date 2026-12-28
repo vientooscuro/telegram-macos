@@ -1,0 +1,30 @@
+component ScrollToBottom(kind, count = 0, label = nil) {
+    let glyph = ["scroller": "down_arrow", "mentions": "unread_mention", "reactions": "unread_reaction", "pollVotes": "unread_poll_vote"][kind]
+    ZStack(alignment: .topLeading) {
+        Rect()
+            .frame(width: 42, height: 42)
+            .background("scrollButton")
+            .hoverColor("scrollButtonHover")
+            .ripple("scrollButtonRipple")
+            .cornerRadius(21)
+            .shadow(color: "black", radius: 1.5, y: 0.5, opacity: 0.25)
+            .margin(leading: -1, top: -1)
+            .accessibility(role: "none")
+            .pressOpacity(1)
+            .focusable(false)
+            .onTap { emit("tap", kind) }
+            .onLongPress {
+                if kind == "mentions" { emit("tap", "clearMentions") }
+                if kind == "reactions" || kind == "pollVotes" { emit("tap", "clearReactions") }
+            }
+        if glyph != nil {
+            Image("td_history_" + glyph).tint("#999999|#ADB4BA").hoverTint("#8A8A8A|#DCDCDC").pressTint("#8A8A8A|#DCDCDC")
+                .frame(width: 40, height: 40).accessibility(role: "none")
+        } else {
+            ZStack { Icon("icon.chatNavigation." + kind) }.frame(width: 40, height: 40)
+        }
+        ChatScreenBadge(count: count, label: label)
+    }
+        .frame(width: 40, height: 40)
+        .transition("slideBottomFade@12/0.15/easeOut|slideBottomFade@12/0.15/easeOut")
+}

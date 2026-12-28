@@ -1,28 +1,26 @@
-#if canImport(AppKit)
-import AppKit
+import Colors
+import PlatformServices
 import XCTest
-import RichTextEditorCore
 @testable import RichTextEditorViews
+import RichTextEditorCore
 
 @available(macOS 12, *)
 final class EditorAppearanceTests: XCTestCase {
-    func testDefaultMatchesLegacyLiterals() {
-        let a = EditorAppearance.default
-        XCTAssertEqual(a.caretColor, NSColor.labelColor)
-        XCTAssertEqual(a.selectionFocused, NSColor.selectedTextBackgroundColor)
-        XCTAssertEqual(a.selectionUnfocused, NSColor.unemphasizedSelectedTextBackgroundColor)
-        XCTAssertEqual(a.background, NSColor.textBackgroundColor)
-        XCTAssertEqual(a.linkColor, NSColor.linkColor)
-        XCTAssertEqual(a.inlineCodeBackground, NSColor.systemGray.withAlphaComponent(0.15))
-        XCTAssertEqual(a.spoilerCoverColor, NSColor.secondaryLabelColor)
-    }
-
-    func testMapperUsesAppearanceLinkColor() {
-        let mapper = AttributedStringMapper(styleSheet: .default, appearance: EditorAppearance(linkColor: .red))
-        var ca = CharacterAttributes()
-        ca.link = "https://example.com"
-        let dict = mapper.attributes(for: ca, style: .body)
-        XCTAssertEqual(dict[.foregroundColor] as? NSColor, NSColor.red)
+    func test_defaultAppearanceKeepsDayAndNightButtonColors() throws {
+        try inEveryAppearance {
+            let appearance = EditorAppearance.default
+            let neutral = appearance.resolvedButtonColors(color: nil, isDisabled: false)
+            XCTAssertEqual(neutral.fill, appearance.buttonNeutralFill)
+            XCTAssertEqual(neutral.label, appearance.linkColor)
+            let block = appearance.resolvedButtonColors(color: nil, isDisabled: false, isBlockPill: true)
+            XCTAssertEqual(block.fill, appearance.buttonNeutralFill)
+            XCTAssertEqual(block.label, appearance.defaultForeground)
+            let danger = appearance.resolvedButtonColors(color: .danger, isDisabled: true)
+            XCTAssertEqual(danger.fill, appearance.buttonDanger.withAlphaComponent(0.15))
+            XCTAssertEqual(danger.label, appearance.buttonDanger.withAlphaComponent(0.4))
+            let success = appearance.resolvedButtonColors(color: .success, isDisabled: false)
+            XCTAssertEqual(success.fill, appearance.buttonSuccess.withAlphaComponent(0.15))
+            XCTAssertEqual(success.label, appearance.buttonSuccess)
+        }
     }
 }
-#endif

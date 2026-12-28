@@ -1,0 +1,14 @@
+func audioSingle(x) = x <= 0 ? 0 : x < 16777216 && x == floor(x) ? x : audioSingleRounded(x)
+
+func audioSingleRounded(x) {
+    let a = x >= 4294967296 ? 32 : x >= 1 ? 0 : -32
+    let b = a + (x >= pow(2, a + 16) ? 16 : 0)
+    let c = b + (x >= pow(2, b + 8) ? 8 : 0)
+    let d = c + (x >= pow(2, c + 4) ? 4 : 0)
+    let e = d + (x >= pow(2, d + 2) ? 2 : 0)
+    let ulp = pow(2, e + (x >= pow(2, e + 1) ? 1 : 0) - 23)
+    let scaled = x / ulp
+    let whole = floor(scaled)
+    let rest = scaled - whole
+    return (rest > 0.5 || (rest == 0.5 && whole % 2 == 1) ? whole + 1 : whole) * ulp
+}

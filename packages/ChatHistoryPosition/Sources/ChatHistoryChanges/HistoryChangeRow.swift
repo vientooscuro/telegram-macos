@@ -1,5 +1,3 @@
-import Foundation
-
 public enum HistoryRowKind: UInt8, Hashable {
     case message
     case service
@@ -44,10 +42,6 @@ public struct HistoryChangeRow<ID: Hashable> {
         self.attributeRevision = attributeRevision
         self.height = height
         self.replaces = replaces
-    }
-
-    var isContent: Bool {
-        kind != .accessory
     }
 }
 

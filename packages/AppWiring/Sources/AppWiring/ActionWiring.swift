@@ -1,0 +1,150 @@
+import CallsUI
+import ChatCore
+import ChatHistoryModel
+import ChatListUI
+import ChatModeTypes
+import ChatUI
+import DataUsageUI
+import EntertainmentUI
+import GroupCallScreenUI
+import InstantPageRendering
+import InstantPageUI
+import FeatureNavigation
+import FeatureScreensUI
+import Foundation
+import GalleryUI
+import FoundationUtils
+import HTMLBubbles
+import InputDataUI
+import InputTextView
+import Localization
+import LoomCore
+import LoomUI
+import LottiePlayer
+import NewsUI
+import PeerInfoUI
+import PlatformServices
+import Postbox
+import PreviewSenderUI
+import QrStudioUI
+import SceneEffects
+import StoriesUI
+import SwiftSignalKit
+import TelegramContext
+import TelegramCore
+import TelegramMedia
+import TelegramScreenBackend
+import TelegramTheme
+import WebAppUI
+
+public enum AppHooks {
+    public static func installChat() {
+        ChatUIHooks.install()
+        ChatUIHooks.showPreviewSender = { urls, chatInteraction, asMedia, caption, origin, journey, validate, region in
+            if AttachmentComposer.add(urls, toWindowOf: chatInteraction) { return journey?.discard() ?? () }
+            let modal = LoomScreens.modal("media.preview_sender", context: chatInteraction.context, state: ["asMedia": .bool(asMedia), "chatComposer": true],
+                native: ["urls": urls, "interaction": chatInteraction, "caption": caption as Any, "analyticsContext": origin])
+            guard let preview = AttachmentComposer.validated(modal, journey: journey, validate: validate) else { return }
+            LoomScreens.present(preview, for: chatInteraction.context.window, source: .region(region))
+        }
+        ChatUIHooks.pushPeerInfo = { source, context, peerId, thread, stories, media, album, origin in pushProfile(context, peerId, from: source, thread: thread, stories: stories, media: media, album: album, origin: origin) }
+        ChatUIHooks.showSingleStory = { StoryViewerLoomLibrary.showSingleStory(context: $0, storyId: $1, initialId: $2, emptyCallback: $3, analyticsContext: $4, waiting: ambientInlineWait($0.window)) }
+        ChatUIHooks.addForumMembers = { selectForumMembers(context: $0, peerId: $1) }
+        ChatUIHooks.makeForumSidebarRows = { makeTopicRows($0, select: $1) }
+        ChatUIHooks.createGroupDirectly = { context, selectedPeers in createGroupDirectly(with: context, selectedPeers: selectedPeers) }
+        ChatUIHooks.requestOrJoinGroupCall = { context, peerId, joinAs, initialCall, initialInfo, joinHash, reference in
+            requestOrJoinGroupCall(context: context, peerId: peerId, joinAs: joinAs, initialCall: initialCall, initialInfo: initialInfo, joinHash: joinHash, reference: reference) |> map { _ in }
+        }
+        ChatUIHooks.createVoiceChat = { createVoiceChat(context: $0, peerId: $1, canBeScheduled: $2) }
+        ChatUIHooks.getGroupCallPanelData = { getGroupCallPanelData(context: $0, peerId: $1) }
+        ChatUIHooks.restoreInlineAudioPlayer = { navigation, controller, context, attachVisible in InlineAudioPlayer(controller: controller, context: context, attachVisible: attachVisible).show(in: navigation) }
+        connectChatPages()
+        ChatNavigationHooks.openVoiceChat = openVoiceChat
+        ChatNavigationHooks.startPhoneCall = { context, peerId, isVideo in
+            (phoneCall(context: context, peerId: peerId, isVideo: isVideo) |> deliverOnMainQueue).start(next: { applyUIPCallResult(context, $0) })
+        }
+        ChatNavigationHooks.requestConferenceCall = { requestOrJoinConferenceCall(context: $0, initialInfo: $1, reference: $2) |> map { _ in } }
+        ChatNavigationHooks.selectGroupCallJoiner = { selectGroupCallJoiner(context: $0, peerId: $1, completion: $2, waiting: ambientInlineWait($0.window, bound: true)) }
+        ChatNavigationHooks.openJoinChatBotWebView = { openJoinChatBotWebView(context: $0, botId: $1, url: $2, queryId: $3, joinedPeerId: $4, analyticsContext: $5) }
+    }
+
+    public static func installMedia(_ account: @escaping () -> (any AppAccountContext)?) {
+        MediaRenderHooks.interactiveSymbolData = { account()?.diceCache.interactiveSymbolData(baseSymbol: $0, synchronous: $1) ?? .complete() }
+        MediaRenderHooks.presentStickerPreview = { QuickPreviewPlayback.present($0, window: $1, context: $2, initial: $3, tracksPress: $4) }
+    }
+
+    public static func installTexts() {
+        uiLocalizationFunc = { _NSLocalizedString($0) }
+        DateUtils.setDateLocalizationFunc { _NSLocalizedString($0) }
+        FormulaText.install()
+    }
+
+    public static func install(account: @escaping () -> (any AppAccountContext)?) {
+        TelegramThemeHooks.prepareChange = ThemeDissolve.prepare(in:animated:intoDark:bubbled:)
+        connectPeerMedia()
+        connectPeerPicker()
+        connectSharing()
+        installPages()
+        installModelPreviews()
+        installMenus(account: account)
+        installMedia(account)
+        connectHistory()
+        installArchiveLockAppActions()
+        AppActions.register(.offerFolderAfterJoin) { FolderAfterJoinCoordinator.observe(context: $0, peerId: $1) }
+        connectModeration()
+        AppActions.register(.featureShowSavedToDownloads) { _ = showSaveModal(for: $1.0, context: $0, animation: .success_saved, kind: $1.1, onReveal: $1.2, delay: 3.0).start() }
+        AppActions.register(.chatInterfaceNewsFeedEnabled) { context, _ in newsFeedEnabled(context: context) }
+        register(.linkPreview, or: nil) { context, preview in
+            context.loomAppData.linkPreview(existing: preview.existingURL) { [weak preview] url, webpage in
+                preview?.prepare(url, webpage: webpage) ?? .complete()
+            }
+        }
+        AppActions.register(.entertainmentMakeChatInteraction) { ChatInteraction(chatLocation: .peer($1), context: $0) }
+        installNews()
+        installSettings()
+        register(.chatListFilterContextMenuItems, or: []) { filterContextMenuItems($1.0, unreadCount: $1.1, includeAllMuted: $1.2, context: $0, environment: $0) }
+        AppActions.register(.monetizationAdMenuItems) { chatMenuItems(for: $1.0, entry: nil, textLayout: nil, chatInteraction: $1.1 as! ChatInteraction, fromAdPromo: true) }
+        register(.galleryCaptionLink, or: nil) { context, input in
+            let (message, type, text) = input
+            if case let .FormattedDate(format, date) = type { return ChatMessageEntities.formattedDateData(format, date: date, message: message, context: context) }
+            if case .BotCommand = type, message.peers[message.id.peerId]?.isMonoForum == true { return nil }
+            return ChatMessageEntities.linkValue(type, text: text, message: message, context: context, openInfo: { peerId, toChat, postId, action in
+                toChat ? context.pushChat(peerId, focus: .init(messageId: postId), action: action, additional: true, reuse: .focus(.CenterEmpty)) : context.openProfile(peerId)
+            }, botCommand: { commandText in
+                let input = ChatTextInputState(inputText: commandText)
+                guard let interaction = chatSession(context.bindings.rootNavigation().controller)?.chatInteraction, interaction.peerId == message.id.peerId else {
+                    _ = Sender.enqueue(input: input, context: context, peerId: message.id.peerId, replyId: nil, threadId: message.threadId, atDate: nil).start()
+                    return
+                }
+                confirmChatPaidMessages(interaction, count: chatPaidMessageTextCount(input), analyticsContext: interaction.captureAnalyticsContext(), invoke: { [weak interaction] in
+                    guard let interaction else { return }
+                    _ = Sender.enqueue(input: input, context: context, peerId: message.id.peerId, replyId: nil, threadId: message.threadId, atDate: nil, sendPaidMessageStars: interaction.presentation.sendPaidMessageStars).start()
+                })
+            }, hashtag: { hashtag in
+                context.bindings.globalSearch(hashtag, message.id.peerId, nil)
+            }, applyProxy: { server in
+                applyExternalProxy(server, accountManager: context.sharedContext.accountManager)
+            }, openBank: { _ in }, openPhoneNumber: nil, openTonAddress: nil, confirm: true)
+        }
+        AppActions.register(.featureOpenQrStudio) { showQrStudio(context: $0, peerId: $1.0, morphSource: $1.1, analyticsContext: $1.2) }
+        AppActions.register(.dataUsageClearWidgetStorage) { HTMLWidgetStorage.shared.removeAll(basePath: $0.account.basePath, peerId: $1) }
+        installPortableActions()
+        FeatureFilePanelsHooks.showSavedPathSuccess = { path in
+            guard let context = account() else { return }
+            _ = showSaveModal(for: context.window, context: context, animation: .success_saved, kind: "file", onReveal: {
+                Platform.current.workspace.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+            }, delay: 3.0).start()
+        }
+    }
+
+    static func register<Input, Output>(_ action: AppAction<Input, Output>, or unavailable: @autoclosure @escaping () -> Output, _ handler: @escaping (any AppAccountContext, Input) -> Output) {
+        AppActions.register(action) { context, input in
+            guard let context = context as? any AppAccountContext else { return unavailable() }
+            return handler(context, input)
+        }
+    }
+}
+
+private func makeTopicRows<Context: AccountContextProtocol>(_ context: Context, select: @escaping (Int64?, MessageId?) -> Void) -> any ForumSidebarRowsContent {
+    ForumSidebarRows(context: context, onSelect: select, savedMedia: { savedMediaDirectory(context: context) })
+}

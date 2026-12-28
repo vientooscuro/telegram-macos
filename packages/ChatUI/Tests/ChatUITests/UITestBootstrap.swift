@@ -1,112 +1,107 @@
-import AppKit
+#if canImport(AppKit)
+import CoreAudio
+import LoomAppKit
+#else
+import LoomNavigation
+#endif
+@_exported import UITestSupport
+import Foundation
 import InstantPageRendering
-import TGUIKit
-import ColorPalette
-import ThemeSettings
+import LoomSignalBridge; import FoundationUtils; import Colors
+import LoomCore
+import LoomUI
+import PlatformServices
+import ThemeTestSupport
+import ChatUI
+import XCTest
 import InAppSettings
-import TelegramTheme
+@testable import InputDataUI
+@testable import LockdownMode
 
 enum UITestBootstrap {
-    private static var retained: [NSImage] = []
+    static func window(size: CGSize = .zero, deferred: Bool = true) -> TestWindow { .make(size, deferred: deferred) }
+    static func pointerWindow(size: CGSize) -> TestWindow { .make(size, titled: true) }
+
+    static func keyWindow(size: CGSize) -> TestWindow {
+        #if canImport(AppKit)
+        final class KeyWindow: Window {
+            override var isKeyWindow: Bool { true }
+        }
+        let window = KeyWindow(contentRect: CGRect(origin: CGPoint(x: 40, y: 40), size: size), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        #else
+        let window = PortableWindow(size: size)
+        window.makeKeyAndOrderFront(nil)
+        #endif
+        return window
+    }
+
+    static func key(_ code: UInt16, _ modifiers: PlatformModifierFlags, characters: String = "\r", isDown: Bool = true, in window: TestWindow? = nil) -> PlatformInputEvent {
+        #if canImport(AppKit)
+        return NSEvent.keyEvent(with: isDown ? .keyDown : .keyUp, location: .zero, modifierFlags: NSEvent.ModifierFlags(rawValue: modifiers.rawValue), timestamp: 0, windowNumber: window?.windowNumber ?? 0, context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
+        #else
+        let kind = isDown ? PlatformEventKind.keyDown : .keyUp
+        return DesktopInputEvent(typeMask: kind.mask, kind: kind, hostWindow: window, characters: characters, charactersIgnoringModifiers: characters, keyPress: code, modifiers: .holding(modifiers), location: .zero)
+        #endif
+    }
+
+    private static let inputWindow = window()
+
+    static let silenced: Bool = {
+        #if canImport(CoreAudio)
+        var isAudible: UInt32 = 0
+        var property = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessIsAudible, mScope: kAudioObjectPropertyScopeGlobal, mElement: 0)
+        return AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &property, 0, nil, UInt32(MemoryLayout<UInt32>.size), &isAudible) == noErr
+        #else
+        return true
+        #endif
+    }()
 
     private static let installed: Void = {
+        precondition(silenced, "the tests would play sounds")
+        LockdownMode.defaults = UserDefaults(suiteName: "ChatUITests.lockdown") ?? .standard
+        LockdownMode.defaults.removePersistentDomain(forName: "ChatUITests.lockdown")
+        #if canImport(AppKit)
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.accessory)
-        System.updateScaleFactor(2)
-        System.liquidGlass = false
-        for name in ["Icon_SearchField", "Icon_SearchClear", "Icon_Quote", "Icon_Quote_Collapse", "Icon_Quote_Expand", "Icon_CopyCode"] {
-            let image = TestImages.named(name)
-            _ = image.setName(name)
-            retained.append(image)
-        }
-        TelegramThemeHooks.install(TelegramThemeHooks(
-            image: { TestImages.theme($0) },
-            icons: { generateIcons(from: $0, bubbled: $1) },
-            chatGroupToggleSelected: { generateChatGroupToggleSelected(foregroundColor: $0, backgroundColor: $1) },
-            chatGroupToggleUnselected: { generateChatGroupToggleUnselected(foregroundColor: $0, backgroundColor: $1) },
-            setDefaultTheme: { _ in },
-            liteMode: { .standart },
-            darkAppearance: { theme },
-            liveStreamBadgeColor: { .systemRed }))
-        InstantPageRenderHooks.install(InstantPageRenderHooks(renderMath: { _, _, _, _, _ in
-            let size = CGSize(width: 20, height: 16)
-            let image = NSImage(size: size, flipped: false) { rect in
-                NSColor.black.setFill()
-                rect.fill()
-                return true
-            }
-            return InstantPageMathRenderResult(image: image, size: size, width: size.width, ascent: 12, descent: 4)
-        }, detectLinks: { _ in }))
-        let telegramTheme = generateTheme(palette: dayClassicPalette, cloudTheme: nil, bubbled: false, fontSize: 13, wallpaper: ThemeWallpaper(), liquidGlass: false)
-        telegramUpdateTheme(telegramTheme, window: nil, animated: false)
+        #else
+        LoomPictureBackends.current = BlankInkBackend()
+        Hosts.prepare()
+        TestText.installMeasurement()
+        LoomNavigation.LoomHostMotion.onNeedsFrame = { needsFrame = true }
+        XCTestObservationCenter.shared.addTestObserver(FrameRequests())
+        #endif
+        LoomController.onReady = { $0.ready.set(.single(true)) }
+        LoomController.onKeyWindowChange = { $0.isKeyWindow.set(.single($1)) }
+        ChatUIHooks.install()
+        InputDataUIHooks.install(mainWindow: { inputWindow })
+        TestImages.installSearchAndQuote()
+        TestTheme.scaledOnce
     }()
+
+    #if !canImport(AppKit)
+    static var needsFrame = false
+
+    private final class FrameRequests: NSObject, XCTestObservation {
+        func testCaseDidFinish(_ testCase: XCTestCase) { needsFrame = false }
+    }
+    #endif
+
+    static func page() -> LoomScreenController {
+        install()
+        return try! LoomScreenController(.binary(Document(nodes: [Node(kind: .group)]).encoded()), environment: LoomUIEnvironment { LoomUIContext(theme: .light, localize: { $0 }) })
+    }
 
     static func install() {
         _ = installed
     }
 }
 
-enum TestImages {
-    static let catalog = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent()
-        .deletingLastPathComponent()
-        .deletingLastPathComponent()
-        .deletingLastPathComponent()
-        .deletingLastPathComponent()
-        .appendingPathComponent("Telegram-Mac/Assets.xcassets")
-
-    static func key(_ value: String) -> String {
-        return value.lowercased().filter { $0.isLetter || $0.isNumber }
-    }
-
-    static let index: [String: URL] = {
-        var map: [String: URL] = [:]
-        let enumerator = FileManager.default.enumerator(at: catalog, includingPropertiesForKeys: nil)
-        while let url = enumerator?.nextObject() as? URL {
-            if url.pathExtension == "imageset" {
-                map[key(url.deletingPathExtension().lastPathComponent)] = url
-            }
-        }
-        return map
-    }()
-
-    static func load(_ directory: URL) -> NSImage? {
-        guard let data = try? Data(contentsOf: directory.appendingPathComponent("Contents.json")),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let entries = json["images"] as? [[String: Any]] else {
-            return nil
-        }
-        let image = NSImage()
-        for entry in entries {
-            guard let file = entry["filename"] as? String, let rep = NSImageRep(contentsOf: directory.appendingPathComponent(file)) else {
-                continue
-            }
-            let scale = CGFloat(Double((entry["scale"] as? String ?? "1x").dropLast()) ?? 1)
-            if !(rep is NSPDFImageRep) {
-                rep.size = NSSize(width: CGFloat(rep.pixelsWide) / scale, height: CGFloat(rep.pixelsHigh) / scale)
-            }
-            image.addRepresentation(rep)
-            image.size = rep.size
-        }
-        return image.representations.isEmpty ? nil : image
-    }
-
-    static func named(_ name: String) -> NSImage {
-        return index[key(name)].flatMap(load) ?? stub(name)
-    }
-
-    static func theme(_ value: TelegramThemeImage) -> NSImage {
-        let name = key(String(describing: value))
-        return (index[name] ?? index[name + "color"]).flatMap(load) ?? stub(name)
-    }
-
-    static func stub(_ name: String) -> NSImage {
-        let hash = name.unicodeScalars.reduce(5381) { ($0 &* 33) &+ Int($1.value) }
-        let offset = CGFloat((hash & 0x7fffffff) % 12)
-        return NSImage(size: NSSize(width: 16, height: 16), flipped: false) { rect in
-            NSColor.black.setFill()
-            NSRect(x: offset, y: 0, width: 4, height: rect.height).fill()
-            return true
-        }
+extension XCTestCase {
+    func saveEffects() {
+        var mode = LiteMode.standart
+        mode.enabled = true
+        LiteMode.current = { (mode, 100) }
+        addTeardownBlock { LiteMode.current = { (.standart, 100) } }
     }
 }

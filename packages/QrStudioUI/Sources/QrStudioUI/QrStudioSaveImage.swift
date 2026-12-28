@@ -1,35 +1,24 @@
 import Foundation
 import AppAnalytics
-import AppKit
-import ImageIO
-import TGUIKit
-import FilePanelHooks
-import InputDataUI
+import LoomCore
+import LoomUI
+import PlatformServices
+import FeatureNavigation
 
-func qrStudioWriteTemporaryImage(_ image: CGImage, name: String = "qr-code.jpg") -> URL? {
-    let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(name)
-    try? FileManager.default.removeItem(at: url)
-    guard let destination = CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil) else {
-        return nil
-    }
-    let options = [kCGImageDestinationLossyCompressionQuality as String: 0.92] as CFDictionary
-    CGImageDestinationAddImage(destination, image, options)
-    guard CGImageDestinationFinalize(destination) else {
-        return nil
-    }
-    return url
+func qrStudioJPEG(_ image: LoomPixelImage) -> Data? {
+    Platform.current.jpegData(image, quality: 0.92)
 }
 
-func qrStudioSaveImage(_ image: CGImage, window: NSWindow, suggestedName: String, analyticsContext: AnalyticsContext, completion: @escaping (Bool) -> Void) {
-    guard let window = window as? Window, let url = qrStudioWriteTemporaryImage(image) else {
-        completion(false)
-        return
-    }
+func qrStudioSaveImage(_ image: LoomPixelImage, window: PlatformWindow, suggestedName: String, analyticsContext: AnalyticsContext, completion: @escaping (Bool) -> Void) {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("qr-code-\(UUID().uuidString).jpg")
+    guard let bytes = qrStudioJPEG(image), (try? bytes.write(to: url, options: .atomic)) != nil else { completion(false); return }
     let name = (suggestedName as NSString).pathExtension.isEmpty ? suggestedName + ".jpg" : suggestedName
     FeatureFilePanelsHooks.savePanel(file: url.path, ext: "jpg", for: window, defaultName: name, analyticsContext: analyticsContext, completion: { path in
-        guard let path = path else {
-            return
-        }
-        completion(FileManager.default.fileExists(atPath: path))
+        if path != url.path { try? FileManager.default.removeItem(at: url) }
+        if let path { completion(FileManager.default.fileExists(atPath: path)) }
     })
+}
+
+func qrStudioCopyImage(_ image: LoomPixelImage) {
+    Platform.current.pasteboard.write(fileURLs: [], images: [PlatformImage(image)])
 }

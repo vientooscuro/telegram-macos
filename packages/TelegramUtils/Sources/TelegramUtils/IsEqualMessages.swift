@@ -16,7 +16,7 @@ public func isEqualMessages(_ lhsMessage: Message, _ rhsMessage: Message) -> Boo
     if lhsMessage.id != rhsMessage.id {
         return false
     }
-    if lhsMessage.stableVersion != rhsMessage.stableVersion {
+    if lhsMessage.stableVersion != rhsMessage.stableVersion || lhsMessage.flags != rhsMessage.flags {
         return false
     }
 
@@ -27,83 +27,25 @@ public func isEqualMessages(_ lhsMessage: Message, _ rhsMessage: Message) -> Boo
         return false
     }
 
-    // `media` is a plain `[Media]`, indexed access is O(1).
-    if lhsMessage.media.count != rhsMessage.media.count {
-        return false
-    }
-    for i in 0 ..< lhsMessage.media.count {
-        if !lhsMessage.media[i].isEqual(to: rhsMessage.media[i]) {
-            return false
-        }
-    }
+    guard lhsMessage.media.elementsEqual(rhsMessage.media, by: { $0.isEqual(to: $1) }),
+          equalEntries(lhsMessage.associatedMessages, rhsMessage.associatedMessages, by: isEqualMessages),
+          lhsMessage.associatedStories.count == rhsMessage.associatedStories.count,
+          lhsMessage.associatedStories.allSatisfy({ id, story in
+              rhsMessage.associatedStories[id].map { $0 == story || $0.get(Stories.StoredItem.self) == story.get(Stories.StoredItem.self) } == true
+          }) else { return false }
+    return equalEntries(lhsMessage.peers, rhsMessage.peers) { $0.displayTitle == $1.displayTitle }
+}
 
-    // `associatedMessages` / `peers` are SimpleDictionary, whose subscript is
-    // a linear scan over `items`. Iterating one side and subscripting the
-    // other was O(n²); convert one side to a Swift `[K: V]` once for O(1)
-    // lookups inside the loop.
-    let lhsAssocCount = lhsMessage.associatedMessages.count
-    if lhsAssocCount != rhsMessage.associatedMessages.count {
-        return false
+private func equalEntries<Key: Hashable, Item>(_ lhs: SimpleDictionary<Key, Item>, _ rhs: SimpleDictionary<Key, Item>, by equal: (Item, Item) -> Bool) -> Bool {
+    guard lhs.count == rhs.count else { return false }
+    if lhs.count == 0 { return true }
+    var index: [Key: Item] = [:]
+    index.reserveCapacity(lhs.count)
+    for (key, value) in lhs {
+        index[key] = value
     }
-    if lhsAssocCount > 0 {
-        var lhsAssoc: [MessageId: Message] = [:]
-        lhsAssoc.reserveCapacity(lhsAssocCount)
-        for (k, v) in lhsMessage.associatedMessages {
-            lhsAssoc[k] = v
-        }
-        for (messageId, rhsAssociatedMessage) in rhsMessage.associatedMessages {
-            guard let lhsAssociatedMessage = lhsAssoc[messageId] else {
-                return false
-            }
-            if !isEqualMessages(lhsAssociatedMessage, rhsAssociatedMessage) {
-                return false
-            }
-        }
+    for (key, value) in rhs {
+        guard let other = index[key], equal(other, value) else { return false }
     }
-
-    // `associatedStories` is already a real `[StoryId: CodableEntry]`, so
-    // subscript is O(1). Keep the existing structure but skip the iteration
-    // entirely when both are empty.
-    let lhsStoriesCount = lhsMessage.associatedStories.count
-    if lhsStoriesCount != rhsMessage.associatedStories.count {
-        return false
-    }
-    if lhsStoriesCount > 0 {
-        for (storyId, lhsAssociatedStory) in lhsMessage.associatedStories {
-            guard let rhsAssociatedStory = rhsMessage.associatedStories[storyId] else {
-                return false
-            }
-            // Fast path: the underlying CodableEntry data hasn't changed.
-            if lhsAssociatedStory == rhsAssociatedStory {
-                continue
-            }
-            let lhsStory = lhsAssociatedStory.get(Stories.StoredItem.self)
-            let rhsStory = rhsAssociatedStory.get(Stories.StoredItem.self)
-            if lhsStory != rhsStory {
-                return false
-            }
-        }
-    }
-
-    let lhsPeersCount = lhsMessage.peers.count
-    if lhsPeersCount != rhsMessage.peers.count {
-        return false
-    }
-    if lhsPeersCount > 0 {
-        var lhsPeers: [PeerId: Peer] = [:]
-        lhsPeers.reserveCapacity(lhsPeersCount)
-        for (k, v) in lhsMessage.peers {
-            lhsPeers[k] = v
-        }
-        for (rhsPeerId, rhsPeer) in rhsMessage.peers {
-            guard let lhsPeer = lhsPeers[rhsPeerId] else {
-                return false
-            }
-            if lhsPeer.displayTitle != rhsPeer.displayTitle {
-                return false
-            }
-        }
-    }
-
     return true
 }

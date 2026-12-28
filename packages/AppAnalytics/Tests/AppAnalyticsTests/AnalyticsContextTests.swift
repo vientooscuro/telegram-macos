@@ -1,15 +1,15 @@
 import XCTest
 import TelegramCore
 import Postbox
-import TGUIKit
+import Foundation
+import LoomCore
+import LoomUI
+import PlatformServices; import Colors
 @testable import AppAnalytics
 
-private final class ModalPrivacyContent: ViewController {
+private final class ModalPrivacyContent: LoomScreenHost {
     var onWillAppear: (() -> Void)?
     var onDidDisappear: (() -> Void)?
-
-    override var redirectUserInterfaceCalls: Bool { true }
-
     override func viewWillAppear(_ animated: Bool) {
         onWillAppear?()
         super.viewWillAppear(animated)
@@ -21,8 +21,39 @@ private final class ModalPrivacyContent: ViewController {
     }
 }
 
-private final class ModalPrivacyNavigation: NavigationViewController {
-    override var window: Window? { nil }
+private final class ModalPrivacyNavigation: LoomNavigationHost {
+    override var hostWindow: LoomPlatformWindow? { nil }
+}
+
+private final class ModalNavigationHost: LoomScreenHost {
+    let controller: LoomNavigationHost
+    init(_ controller: LoomNavigationHost) {
+        self.controller = controller
+        super.init()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        ViewControllerLifecycleHooks.willAppear?(self)
+        controller.viewWillAppear(animated)
+        controller.controller.viewWillAppear(animated)
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        controller.viewWillDisappear(animated)
+        controller.controller.viewWillDisappear(animated)
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        ViewControllerLifecycleHooks.didAppear?(self)
+        controller.viewDidAppear(animated)
+        controller.controller.viewDidAppear(animated)
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        controller.viewDidDisappear(animated)
+        controller.controller.viewDidDisappear(animated)
+        ViewControllerLifecycleHooks.didDisappear?(self)
+    }
 }
 
 final class AnalyticsContextTests: XCTestCase {
@@ -94,11 +125,11 @@ final class AnalyticsContextTests: XCTestCase {
     func testExplicitScopeExclusionUpdatesAlreadyVisibleScreenUntilItCloses() {
         let analytics = hub()
         let origin = analytics.captureContext(owner: owner, privacy: .ordinary)
-        let controller = ViewController()
+        let controller = LoomScreenHost()
         controller.analyticsScreen = .chat
         controller.analyticsContext = origin
         analytics.screens.didAppear(controller)
-        let child = ViewController()
+        let child = LoomScreenHost()
         child.analyticsScreen = .appAlert
         child.analyticsContext = origin.restricting(peerId: peer(Namespaces.Peer.CloudUser))
         analytics.screens.didAppear(child)
@@ -185,7 +216,7 @@ final class AnalyticsContextTests: XCTestCase {
     func testSecretNamespaceExcludesBeforePeerDataAndDidAppear() {
         let analytics = hub()
         let ordinary = analytics.captureContext(owner: owner, privacy: .ordinary)
-        let controller = ViewController()
+        let controller = LoomScreenHost()
         controller.analyticsContext = analytics.privacyContext(peerId: peer(Namespaces.Peer.SecretChat))
         XCTAssertNil(controller.analyticsPeer)
         analytics.screens.willAppear(controller)
@@ -199,7 +230,7 @@ final class AnalyticsContextTests: XCTestCase {
 
     func testUnresolvedNamespaceCannotAuthorizeOrExposeActivity() {
         let analytics = hub()
-        let controller = ViewController()
+        let controller = LoomScreenHost()
         controller.analyticsContext = analytics.privacyContext(peerId: peer(.max))
         analytics.screens.willAppear(controller)
         XCTAssertTrue(controller.analyticsContext?.isExcluded == true)
@@ -211,12 +242,12 @@ final class AnalyticsContextTests: XCTestCase {
 
     func testChildRemainsExcludedAfterParentDisappears() {
         let analytics = hub()
-        let parent = ViewController()
+        let parent = LoomScreenHost()
         parent.analyticsContext = analytics.privacyContext(peerId: peer(Namespaces.Peer.SecretChat))
         analytics.screens.willAppear(parent)
         let captured = analytics.captureContext(owner: owner, privacy: .excluded)
         analytics.screens.didDisappear(parent)
-        let child = ViewController()
+        let child = LoomScreenHost()
         child.analyticsContext = captured
         child.analyticsScreen = .systemFilePicker
         analytics.screens.didAppear(child)
@@ -232,7 +263,7 @@ final class AnalyticsContextTests: XCTestCase {
     func testUnscopedChildAndStandaloneKeepPrivatePresentationExcluded() {
         let analytics = hub()
         let privatePresentation = analytics.excludedContext().beginPresentation()
-        let child = ViewController()
+        let child = LoomScreenHost()
         analytics.screens.willAppear(child)
         let panel = NSObject()
         analytics.screens.showStandalone(.systemFilePicker, owner: panel)
@@ -345,7 +376,7 @@ final class AnalyticsContextTests: XCTestCase {
 
     func testVisibleContextChangeToSecretSilentlyClearsHistory() {
         let analytics = hub()
-        let controller = ViewController()
+        let controller = LoomScreenHost()
         controller.analyticsScreen = .chat
         controller.analyticsContext = analytics.captureContext(owner: owner, privacy: .ordinary)
         analytics.screens.didAppear(controller)
@@ -360,7 +391,7 @@ final class AnalyticsContextTests: XCTestCase {
     func testValidContextCarriesScopeThroughChildVisibility() {
         let analytics = hub()
         let captured = analytics.captureContext(owner: owner, privacy: .ordinary)
-        let controller = ViewController()
+        let controller = LoomScreenHost()
         controller.analyticsContext = captured
         controller.analyticsScreen = .systemFilePicker
         analytics.screens.didAppear(controller)
@@ -375,7 +406,7 @@ final class AnalyticsContextTests: XCTestCase {
         let other = hub()
         let foreign = other.captureContext(owner: owner, privacy: .ordinary)
         XCTAssertTrue(analytics.captureContext(owner: owner, privacy: .ordinary, inherited: foreign).isExcluded)
-        let controller = ViewController()
+        let controller = LoomScreenHost()
         controller.analyticsContext = foreign
         controller.analyticsScreen = .chat
         analytics.screens.didAppear(controller)
@@ -389,12 +420,40 @@ final class AnalyticsContextTests: XCTestCase {
         let previous = ViewControllerLifecycleHooks.willAppear
         defer { ViewControllerLifecycleHooks.willAppear = previous }
         ViewControllerLifecycleHooks.willAppear = { analytics.screens.willAppear($0) }
-        let controller = ViewController()
+        let controller = LoomScreenHost()
         controller.analyticsContext = analytics.privacyContext(peerId: peer(Namespaces.Peer.SecretChat))
         controller.viewWillAppear(false)
         XCTAssertNil(analytics.captureContext(owner: owner, privacy: .ordinary).scope)
         XCTAssertTrue(sent.isEmpty)
         analytics.screens.didDeinit(ObjectIdentifier(controller))
+    }
+
+    func testInstalledHooksReportAScreenUntilItIsReleased() {
+        let analytics = Analytics.shared
+        withLifecycleHooks(hub()) {
+            AnalyticsLifecycle.install()
+            analytics.setSink({ [unowned self] type, _ in self.sent.append(type) }, owner: owner)
+            analytics.isEnabled = true
+            defer {
+                analytics.isEnabled = false
+                analytics.setSink(nil, owner: nil)
+            }
+            var screen: LoomScreenHost? = LoomScreenHost()
+            let id = screen.map { ObjectIdentifier($0) }
+            screen?.analyticsScreen = .chatList
+            screen?.analyticsContext = analytics.captureContext(owner: owner, privacy: .ordinary)
+            screen?.viewWillAppear(false)
+            XCTAssertEqual(analytics.screens.presenting.first, id)
+            XCTAssertEqual(sent, [])
+            screen?.viewDidAppear(false)
+            XCTAssertEqual(sent, ["screen.show"])
+            screen?.viewDidDisappear(false)
+            XCTAssertEqual(sent, ["screen.show", "screen.hide"])
+            screen?.viewDidAppear(false)
+            screen = nil
+            XCTAssertEqual(sent, ["screen.show", "screen.hide", "screen.show", "screen.hide"])
+            XCTAssertTrue(analytics.screens.presenting.isEmpty)
+        }
     }
 
     private func withLifecycleHooks(_ analytics: Analytics, body: () -> Void) {
@@ -425,15 +484,14 @@ final class AnalyticsContextTests: XCTestCase {
                 XCTAssertNil(analytics.captureContext(owner: self.owner, privacy: .ordinary).scope)
             }
             let navigation = ModalPrivacyNavigation(content, nil)
-            navigation.cleanupAfterDeinit = false
-            let modal = ModalController(navigation)
+            let modal = ModalNavigationHost(navigation)
             modal.analyticsContext = analytics.privacyContext(peerId: peer(Namespaces.Peer.SecretChat))
             modal.viewWillAppear(false)
             XCTAssertTrue(content.analyticsContext?.isExcluded == true)
             XCTAssertTrue(navigation.analyticsContext?.isExcluded == true)
             modal.viewDidAppear(false)
 
-            let child = ViewController()
+            let child = LoomScreenHost()
             child.viewWillAppear(false)
             modal.viewWillDisappear(false)
             modal.viewDidDisappear(false)
@@ -453,8 +511,7 @@ final class AnalyticsContextTests: XCTestCase {
         let analytics = hub()
         withLifecycleHooks(analytics) {
             let navigation = ModalPrivacyNavigation(ModalPrivacyContent(), nil)
-            navigation.cleanupAfterDeinit = false
-            let modal = ModalController(navigation)
+            let modal = ModalNavigationHost(navigation)
             modal.analyticsContext = analytics.unresolvedContext()
             modal.viewWillAppear(false)
             XCTAssertNil(analytics.captureContext(owner: owner, privacy: .ordinary).scope)
@@ -474,8 +531,7 @@ final class AnalyticsContextTests: XCTestCase {
                 XCTAssertNil(analytics.captureContext(owner: self.owner, privacy: .ordinary).scope)
             }
             let navigation = ModalPrivacyNavigation(content, nil)
-            navigation.cleanupAfterDeinit = false
-            let modal = ModalController(navigation)
+            let modal = ModalNavigationHost(navigation)
             modal.viewWillAppear(false)
             modal.viewDidAppear(false)
             XCTAssertTrue(modal.analyticsContext?.isExcluded == true)
@@ -492,8 +548,7 @@ final class AnalyticsContextTests: XCTestCase {
             let content = ModalPrivacyContent()
             content.analyticsScreen = .chat
             let navigation = ModalPrivacyNavigation(content, nil)
-            navigation.cleanupAfterDeinit = false
-            let modal = ModalController(navigation)
+            let modal = ModalNavigationHost(navigation)
             modal.analyticsContext = analytics.captureContext(owner: owner, privacy: .ordinary)
             modal.analyticsScreen = .systemFilePicker
             modal.viewWillAppear(false)
@@ -505,5 +560,86 @@ final class AnalyticsContextTests: XCTestCase {
             XCTAssertNil(content.analyticsContext)
             XCTAssertNotNil(analytics.captureContext(owner: owner, privacy: .ordinary).scope)
         }
+    }
+
+    func testWithPresentationExcludesOnlyDuringBodyAndRethrows() {
+        struct SampleError: Error {}
+        let analytics = hub()
+        let secret = analytics.privacyContext(peerId: PeerId(namespace: Namespaces.Peer.SecretChat, id: ._internalFromInt64Value(1)))
+        let returned = secret.withPresentation { () -> Int in
+            XCTAssertTrue(analytics.captureContext(owner: owner, privacy: .ordinary).isExcluded)
+            return 42
+        }
+        XCTAssertEqual(returned, 42)
+        XCTAssertFalse(analytics.captureContext(owner: owner, privacy: .ordinary).isExcluded)
+        XCTAssertThrowsError(try secret.withPresentation {
+            XCTAssertTrue(analytics.captureContext(owner: owner, privacy: .ordinary).isExcluded)
+            throw SampleError()
+        })
+        XCTAssertFalse(analytics.captureContext(owner: owner, privacy: .ordinary).isExcluded)
+    }
+
+    func testAnalyticsDecisionResolvesOnceAndReleasesExclusion() {
+        let analytics = hub()
+        let secret = analytics.privacyContext(peerId: PeerId(namespace: Namespaces.Peer.SecretChat, id: ._internalFromInt64Value(2)))
+        var runs = 0, ended = 0, dismissedCalls = 0
+        let decision = AnalyticsDecision(context: secret, onEnd: { ended += 1 })
+        XCTAssertTrue(analytics.captureContext(owner: owner, privacy: .ordinary).isExcluded)
+        decision.resolve {
+            runs += 1
+            XCTAssertTrue(analytics.captureContext(owner: owner, privacy: .ordinary).isExcluded)
+        }
+        XCTAssertEqual(runs, 1)
+        XCTAssertEqual(ended, 1)
+        XCTAssertFalse(analytics.captureContext(owner: owner, privacy: .ordinary).isExcluded)
+        decision.resolve { runs += 1 }
+        XCTAssertEqual(runs, 1)
+        let drained = expectation(description: "dismissed")
+        decision.dismissed { dismissedCalls += 1 }
+        DispatchQueue.main.async { drained.fulfill() }
+        wait(for: [drained], timeout: 5)
+        XCTAssertEqual(dismissedCalls, 0)
+        XCTAssertEqual(ended, 1)
+    }
+
+    func testAnalyticsDecisionDismissedBeforeResolveAndEndOnResolveFalse() {
+        let analytics = hub()
+        let secret = analytics.privacyContext(peerId: PeerId(namespace: Namespaces.Peer.SecretChat, id: ._internalFromInt64Value(3)))
+        var dismissedUnderExclusion = false, dismissedCount = 0, lateResolve = 0, ended = 0
+        let first = AnalyticsDecision(context: secret, onEnd: { ended += 1 })
+        let firstDone = expectation(description: "first")
+        first.dismissed {
+            dismissedCount += 1
+            dismissedUnderExclusion = analytics.captureContext(owner: self.owner, privacy: .ordinary).isExcluded
+            firstDone.fulfill()
+        }
+        first.dismissed { dismissedCount += 1 }
+        wait(for: [firstDone], timeout: 5)
+        XCTAssertEqual(dismissedCount, 1)
+        XCTAssertEqual(ended, 1)
+        XCTAssertTrue(dismissedUnderExclusion)
+        XCTAssertFalse(analytics.captureContext(owner: owner, privacy: .ordinary).isExcluded)
+        first.resolve { lateResolve += 1 }
+        XCTAssertEqual(lateResolve, 0)
+
+        var current = false, skipped = 0, heldDismiss = 0
+        let held = AnalyticsDecision(context: secret, endOnResolve: false, isCurrent: { current })
+        held.resolve { skipped += 1 }
+        XCTAssertEqual(skipped, 0)
+        XCTAssertTrue(analytics.captureContext(owner: owner, privacy: .ordinary).isExcluded)
+        let secondDone = expectation(description: "second")
+        held.dismissed { heldDismiss += 1 }
+        DispatchQueue.main.async { secondDone.fulfill() }
+        wait(for: [secondDone], timeout: 5)
+        XCTAssertEqual(heldDismiss, 0)
+        XCTAssertFalse(analytics.captureContext(owner: owner, privacy: .ordinary).isExcluded)
+
+        var nilRuns = 0, nilEnded = 0
+        let optional = AnalyticsDecision(context: nil, onEnd: { nilEnded += 1 })
+        optional.resolve { nilRuns += 1 }
+        XCTAssertEqual(nilRuns, 1)
+        XCTAssertEqual(nilEnded, 1)
+        _ = current
+        current = true
     }
 }

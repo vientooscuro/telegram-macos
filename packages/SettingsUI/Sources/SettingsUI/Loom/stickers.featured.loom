@@ -1,0 +1,27 @@
+title "Telegram.FeaturedStickerPacksController"
+meta analytics = "settings.stickers_emoji.trending"
+meta commandBackKeyPassThrough = true
+meta swipeBackUsesDistanceThreshold = true
+meta ready = "packs"
+
+import stickers
+import "./stickers.shared.loom"
+
+state packs = nil from stickers.featured()
+
+SettingsScreen {
+    if packs != nil {
+        Spacer().frame(height: sectionGap)
+        if count(packs) > 0 {
+            StickerPackListCard(items: packs) {
+                slot row(pack) {
+                    let installed = pack.installed ?? false
+                    StickerPackRow(pack: pack, actionLabel: installed ? "" : l10n("VoiceOver.Common.Add"), removeAction: false) {
+                        Icon(installed ? "icon.stickersAddedFeatured" : "icon.stickersAddFeatured").id("add-" + pack.id)
+                    }
+                }
+            }
+        }
+        Spacer().frame(height: sectionGap)
+    }
+}

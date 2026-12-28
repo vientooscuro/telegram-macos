@@ -1,21 +1,24 @@
-import Cocoa
+import Foundation
+import SwiftSignalKit
+import PlatformServices
+import ChatCore
 import HostedRows
-import TGUIKit
 import HTMLBubbles
 
-extension ChatLoomHistoryModel: HTMLTwidgetHistory {
+extension ChatLoomHistoryModel: @retroactive HTMLTwidgetHistory {
     static let installTwidgetResolver: Void = {
-        HTMLTwidgetHistories.resolve = { view in
-            view.enclosingChatHistoryModel
-        }
+        HTMLTwidgetHistories.resolve = { $0.enclosingChatHistoryModel }
     }()
 
-    var twidgetClip: NSView { clipProxy }
-    var twidgetViewport: CGRect { clipBounds }
-    var twidgetWindow: NSWindow? { container.window }
-    var twidgetDocument: NSView? { documentContainer }
-    var twidgetCount: Int { count }
-    func twidgetVisibleRows(_ inset: CGFloat) -> NSRange { visibleRows(inset) }
-    func twidgetItem(at index: Int) -> HostedRowItem { item(at: index) }
-    func twidgetRect(of item: HostedRowItem) -> CGRect { rectOf(item: item) }
+    public var twidgetViewportChanges: Signal<Void, NoError> { viewportChanges }
+    public var twidgetViewport: CGRect { clipBounds }
+    public var twidgetWindow: PlatformWindow? { container.hostWindow }
+    public func twidgetRect(for view: PlatformHost) -> CGRect? {
+        guard let document = documentCoordinates, view.hostWindow === document.view.hostWindow else { return nil }
+        return document.rect(fromView: view.rect(view.bounds, toHost: document.view))
+    }
+    public var twidgetCount: Int { count }
+    public func twidgetVisibleRows(_ inset: CGFloat) -> NSRange { visibleRows(inset) }
+    public func twidgetItem(at index: Int) -> HostedRowItem { item(at: index) }
+    public func twidgetRect(of item: HostedRowItem) -> CGRect { rectOf(item: item) }
 }

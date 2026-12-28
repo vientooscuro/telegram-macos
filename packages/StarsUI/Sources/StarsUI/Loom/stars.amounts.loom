@@ -1,0 +1,9 @@
+import amounts from "telegram:amounts"
+
+func tonDisplayText(nanotons) = amounts.ton(nanotons, 9) + " TON"
+
+func fiatEstimate(value, rate) = value > 0 ? "~$" + amounts.dollars(value * rate) : ""
+
+func currencyAmountLabel(code, value) = value == nil ? "" : code == "TON" ? tonDisplayText(value) : amounts.starsLabel(value)
+
+func currencyAmountValue(code, value) = value == nil ? "" : code == "TON" ? amounts.ton(value, 2) : amounts.stars(value, 0)

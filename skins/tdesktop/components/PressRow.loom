@@ -1,0 +1,6 @@
+component PressRow(kind = "highlight") {
+    let ink = pressRowInks[kind] ?? "highlight"
+    let masked = pressRowMasks[kind] == true
+    ZStack { content }.hoverColor(masked ? ink : kind == "highlight" ? "highlight" : "#00000000")
+        .ripple(masked || kind == "highlight" ? "track" : ink).mask(masked ? "row" : nil)
+}

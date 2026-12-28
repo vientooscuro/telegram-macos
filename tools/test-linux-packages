@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from native_bash import bridge_bash, missing_bash
+
+ROOT = Path(__file__).resolve().parents[1]
+PLATFORM = "windows" if sys.platform == "win32" else "linux"
+ALLOW_NEWER_VISUAL_STUDIO = ["-Xcxx", "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH", "--disable-index-store"] if PLATFORM == "windows" else []
+LIST = "tools/test-linux-packages.json"
+RULE = "Packages on the list keep building whole on Linux and Windows: fix the package instead of removing it. A deleted package leaves the list."
+
+
+def recorded(base):
+    git = ["git", "-C", str(ROOT)]
+    resolved = subprocess.run([*git, "rev-parse", "--verify", "--quiet", "--end-of-options", base + "^{commit}"], stdout=subprocess.PIPE, text=True)
+    if resolved.returncode:
+        raise SystemExit(f"error: {base} is not a commit in this checkout")
+    commit = resolved.stdout.strip()
+    tree = subprocess.run([*git, "ls-tree", "--full-tree", commit, "--", LIST], stdout=subprocess.PIPE)
+    if tree.returncode:
+        raise SystemExit(f"error: cannot read the tree at {base} to check {LIST}")
+    if not tree.stdout:
+        return []
+    shown = subprocess.run([*git, "show", f"{commit}:{LIST}"], stdout=subprocess.PIPE)
+    if shown.returncode:
+        raise SystemExit(f"error: cannot read {LIST} at {base}")
+    return whole(json.loads(shown.stdout))
+
+
+def whole(listed):
+    return [*listed["packages"], *listed.get("engine", [])]
+
+
+def removed(before, now):
+    return [name for name in before if name not in now and (ROOT / "packages" / name / "Package.swift").is_file()]
+
+
+def package_json(name, prefix, *operation):
+    scratch = ROOT / ".build" / f"{PLATFORM}-packages" / name
+    command = [*prefix, "swift", "package", "--manifest-cache", "none", "--package-path", str(ROOT / "packages" / name), "--scratch-path", str(scratch), *operation]
+    try:
+        shown = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if shown.returncode:
+        return None
+    try:
+        data = json.loads(shown.stdout)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def manifest_targets(name, prefix):
+    targets = (package_json(name, prefix, "dump-package") or {}).get("targets")
+    if not isinstance(targets, list):
+        return None
+    return {item["name"] for item in targets if isinstance(item, dict) and isinstance(item.get("name"), str)}
+
+
+def skipped(name, listed, prefix=()):
+    part = listed.get("partial", {}).get(name)
+    if not part:
+        return None
+    if "targets" in part:
+        required = part["targets"]
+        if not isinstance(required, list) or not required or not all(isinstance(item, str) and item.strip() for item in required):
+            return part["skips"]
+        targets = manifest_targets(name, prefix)
+        if targets is None or not set(required).issubset(targets):
+            return part["skips"]
+        if "needs" in part:
+            needs = part["needs"]
+            if not isinstance(needs, str) or not needs.strip() or not any(ROOT.glob(needs)):
+                return part["skips"]
+        return None
+    if "needs" in part:
+        needs = part["needs"]
+        return part["skips"] if not isinstance(needs, str) or not needs.strip() or not any(ROOT.glob(needs)) else None
+    return part["skips"]
+
+
+def requires_bridge(name, prefix):
+    try:
+        # describe includes executable products inferred by SwiftPM, but not test bundles.
+        description = package_json(name, prefix, "describe", "--type", "json")
+        if not any("executable" in p["type"] or p["type"].get("library") == ["dynamic"]
+                   for p in description["products"]):
+            return False
+        packages = ROOT / "packages"
+        telegram_rust = False
+        remaining = [package_json(name, prefix, "show-dependencies", "--format", "json")]
+        while remaining:
+            node = remaining.pop()
+            path = Path(node["path"])
+            if path == packages / "Loom":
+                return True
+            if path == packages / "TelegramRust":
+                telegram_rust = True
+            remaining.extend(node["dependencies"])
+        if telegram_rust:
+            # A staged engine can supply the symbols itself. Read the active Swift toolchain's manifest.
+            manifest = package_json("TelegramRust", prefix, "dump-package")
+            return any(setting["kind"].get("linkedLibrary", {}).get("_0") == "loom_bridge"
+                       for target in manifest["targets"] if target["name"] == "TelegramRust"
+                       for setting in target.get("settings", []))
+    except (KeyError, TypeError, AttributeError):
+        print(f"Could not inspect the SwiftPM products or dependencies for {name}; trying the regular build", flush=True)
+    return False
+
+
+def prepare_bridge():
+    if not (ROOT / "packages/Loom/rust/bridge/Cargo.toml").is_file():
+        print("error: the Rust bridge needs Loom; run git submodule update --init -- packages/Loom", file=sys.stderr)
+        return False
+    bash = bridge_bash()
+    if not bash:
+        print("error: " + missing_bash(), file=sys.stderr)
+        return False
+    print("Building the Rust bridge for whole packages", flush=True)
+    try:
+        return subprocess.run([bash, str(ROOT / "rust/app/build.sh")], cwd=ROOT).returncode == 0
+    except OSError as error:
+        print(f"error: cannot build the Rust bridge: {error}", file=sys.stderr)
+        return False
+
+
+def build(name, prefix, *, refresh_manifest):
+    scratch = ROOT / ".build" / f"{PLATFORM}-packages" / name
+    command = [*prefix, "swift", "build", "--package-path", str(ROOT / "packages" / name), "--scratch-path", str(scratch), *ALLOW_NEWER_VISUAL_STUDIO]
+    if refresh_manifest:
+        command.extend(["--manifest-cache", "none", "--disable-build-manifest-caching"])
+    env = None
+    if PLATFORM == "windows" and name in ("TelegramXPC", "WidgetRenderXPC"):
+        env = dict(os.environ, WIDGET_SANDBOX_DEBUG_UNOPTIMIZED="1")
+    code = subprocess.run(command, env=env).returncode
+    if code < 0 or code > 128:
+        print(f"SwiftPM crashed with exit code {code}; building {name} once more", flush=True)
+        code = subprocess.run(command, env=env).returncode
+    return code
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=f"Build whole packages on Linux or Windows, with every target of the manifest. The packages are listed in {LIST}; those under engine are built when TELEGRAM_ENGINE is set.")
+    parser.add_argument("packages", nargs="*", help="only these packages; a package that isn't listed yet is allowed")
+    parser.add_argument("--prefix", type=shlex.split, default=[], help="command that runs the toolchain, for example in a container")
+    parser.add_argument("--base", metavar="REF", help="also fail when the list at this commit has a package that the list here has lost")
+    options = parser.parse_args(argv)
+    listed = json.loads((ROOT / LIST).read_text(encoding="utf-8"))
+    engine = bool(os.environ.get("TELEGRAM_ENGINE"))
+    foreign = [name for name, platform in listed.get("only", {}).items() if platform != PLATFORM]
+    names = options.packages or [name for name in (whole(listed) if engine else listed["packages"]) if name not in foreign]
+    if unknown := [name for name in names if not (ROOT / "packages" / name / "Package.swift").is_file()]:
+        parser.error(f"no such package: {', '.join(unknown)}")
+    if lost := removed(recorded(options.base), whole(listed)) if options.base else []:
+        print(f"error: {LIST} lost {', '.join(lost)}\n{RULE}")
+        return 1
+    try:
+        version = subprocess.run([*options.prefix, "swift", "--version"], check=True, stdout=subprocess.PIPE, text=True).stdout.splitlines()[0]
+    except (OSError, subprocess.CalledProcessError) as error:
+        parser.error(f"cannot run {shlex.join([*options.prefix, 'swift', '--version'])}: {error}")
+    print(version, flush=True)
+    lines, failed = [f"## Whole packages on {PLATFORM.capitalize()}", "", f"- {version}", "", "| Package | Seconds | Result |", "| --- | --- | --- |"], []
+    skips = {name: reason for name in names if (reason := skipped(name, listed, options.prefix))}
+    bridge_ready = None
+    for name in names:
+        print(f"Building {name}", flush=True)
+        if name in skips:
+            print(f"SKIPPED in {name}: {skips[name]}", flush=True)
+        started = time.time()
+        needs_bridge = bridge_ready is not True and requires_bridge(name, options.prefix)
+        if needs_bridge and bridge_ready is None:
+            bridge_ready = prepare_bridge()
+        if (needs_bridge and not bridge_ready) or build(name, options.prefix, refresh_manifest=name in listed.get("partial", {})):
+            failed.append(name)
+        lines.append(f"| {name} | {time.time() - started:.0f} | {'failed' if name in failed else 'built in part, the rest SKIPPED' if name in skips else 'built'} |")
+    if skips:
+        lines += ["", "SKIPPED, neither built nor tested:", "", *[f"- {name}: {reason}" for name, reason in skips.items()]]
+    lines += ["", f"{len({*names} - {*failed, *skips})} of {len(names)} packages build whole.", "", "Known blockers, not built:", ""]
+    lines += [f"- {name}: {reason}" for name, reason in listed["blocked"].items() if name not in names or name in failed]
+    if foreign:
+        lines += ["", f"Not made for {PLATFORM.capitalize()}, not built:", "", f"- {', '.join(foreign)}"]
+    if not engine:
+        lines += ["", "Not built without TELEGRAM_ENGINE, the folder of tools/engine/stage.py:", "", f"- {', '.join(listed['engine'])}"]
+    lines += ["", f"Failed: {', '.join(failed)}. {RULE}"] if failed else []
+    print("\n".join(lines))
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a", encoding="utf-8") as file:
+            file.write("\n".join(lines) + "\n")
+    return int(bool(failed))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

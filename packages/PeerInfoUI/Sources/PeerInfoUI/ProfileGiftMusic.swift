@@ -1,5 +1,5 @@
-import AppKit
-import CoreAudio
+import Foundation
+import PlatformServices
 import ProfileMusicAnalysis
 import SwiftSignalKit
 import TelegramMedia
@@ -86,50 +86,10 @@ final class ProfileGiftMusic {
     }
 
     private func updateOutputLatency() {
-        var device = AudioDeviceID(0)
-        var output = AudioAddress.outputDevice
-        var size = UInt32(MemoryLayout.size(ofValue: device))
-        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &output, 0, nil, &size, &device) == noErr else {
-            outputLatency = 0
-            return
-        }
-
-        func property<T>(_ selector: AudioObjectPropertySelector, scope: AudioObjectPropertyScope, fallback: T) -> T {
-            var address = AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
-            var value = fallback
-            var size = UInt32(MemoryLayout<T>.size)
-            withUnsafeMutablePointer(to: &value) { pointer in
-                _ = AudioObjectGetPropertyData(device, &address, 0, nil, &size, UnsafeMutableRawPointer(pointer))
-            }
-            return value
-        }
-
-        let rate = property(kAudioDevicePropertyNominalSampleRate, scope: kAudioObjectPropertyScopeGlobal, fallback: 0.0)
-        let latency = property(kAudioDevicePropertyLatency, scope: kAudioObjectPropertyScopeOutput, fallback: UInt32(0))
-        let safety = property(kAudioDevicePropertySafetyOffset, scope: kAudioObjectPropertyScopeOutput, fallback: UInt32(0))
-        outputLatency = rate > 0 ? (Double(latency) + Double(safety)) / rate : 0
+        outputLatency = Platform.current.sounds.outputLatency
     }
 
     deinit {
         playback.dispose()
-    }
-}
-
-struct ProfileGiftDrag {
-    let start: CGPoint
-    var dragged = false
-    private var samples: [(point: CGPoint, time: TimeInterval)]
-
-    init(at point: CGPoint, time: TimeInterval) {
-        start = point
-        samples = [(point, time)]
-    }
-
-    mutating func record(_ point: CGPoint, at time: TimeInterval) -> CGSize {
-        samples.append((point, time))
-        samples.removeAll { time - $0.time > 0.1 }
-        guard let first = samples.first, time - first.time > 0.001 else { return .zero }
-        let duration = time - first.time
-        return CGSize(width: (point.x - first.point.x) / duration, height: (point.y - first.point.y) / duration)
     }
 }

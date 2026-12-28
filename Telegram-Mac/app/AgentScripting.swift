@@ -1,12 +1,6 @@
-import Cocoa
-import Localization
+import Foundation
 import AppIntents
 import LocalAgent
-
-private func activeAgentContext() -> AccountContext? {
-    guard let context = appDelegate?.currentContext, context.sharedContext.canExposeAccountOutsideApp(context.account.id) else { return nil }
-    return context
-}
 
 @available(macOS 13.0, *)
 struct AgentIntentError: Error, CustomLocalizedStringResourceConvertible {
@@ -20,17 +14,12 @@ struct AgentIntentError: Error, CustomLocalizedStringResourceConvertible {
 @available(macOS 13.0, *)
 @MainActor
 private func performAgentAction(_ action: String, params: [String: Any]) async throws -> Any {
-    guard let context = activeAgentContext() else {
+    guard let context = appDelegate?.currentContext, context.sharedContext.canExposeAccountOutsideApp(context.account.id) else {
         throw AgentIntentError(message: L.agent.scriptingLogInToTelegramFirst)
     }
     return try await withCheckedThrowingContinuation { continuation in
         LocalAgentScripting.perform(context: context, action: action, params: params) { result in
-            switch result {
-            case let .success(value):
-                continuation.resume(returning: value)
-            case let .failure(error):
-                continuation.resume(throwing: AgentIntentError(message: error.text))
-            }
+            continuation.resume(with: result.mapError { AgentIntentError(message: $0.text) })
         }
     }
 }
@@ -49,13 +38,12 @@ struct AskTelegramAgentIntent: AppIntent {
         }
         let reply: String = try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.main.async {
+                guard let context = appDelegate?.currentContext, context.sharedContext.canExposeAccountOutsideApp(context.account.id) else {
+                    continuation.resume(throwing: AgentIntentError(message: L.agent.scriptingLogInToTelegramFirst))
+                    return
+                }
                 LocalAgentScripting.ask(question) { result in
-                    switch result {
-                    case let .success(reply):
-                        continuation.resume(returning: reply)
-                    case let .failure(error):
-                        continuation.resume(throwing: AgentIntentError(message: error.text))
-                    }
+                    continuation.resume(with: result.mapError { AgentIntentError(message: $0.text) })
                 }
             }
         }
@@ -70,10 +58,13 @@ struct OpenTelegramChatIntent: AppIntent {
     static var openAppWhenRun: Bool = true
 
     @Parameter(title: "Chat") //TODOLANG
-    var chat: String
+    var chat: String?
 
     @MainActor
     func perform() async throws -> some IntentResult {
+        guard let chat else {
+            throw $chat.needsValueError()
+        }
         _ = try await performAgentAction("open_chat", params: ["chat": chat])
         return .result()
     }
@@ -86,13 +77,19 @@ struct DraftTelegramMessageIntent: AppIntent {
     static var openAppWhenRun: Bool = true
 
     @Parameter(title: "Chat") //TODOLANG
-    var chat: String
+    var chat: String?
 
     @Parameter(title: "Text") //TODOLANG
-    var text: String
+    var text: String?
 
     @MainActor
     func perform() async throws -> some IntentResult {
+        guard let chat else {
+            throw $chat.needsValueError()
+        }
+        guard let text else {
+            throw $text.needsValueError()
+        }
         _ = try await performAgentAction("draft_message", params: ["chat": chat, "text": text])
         return .result()
     }
@@ -131,13 +128,19 @@ struct SendTelegramMessageIntent: AppIntent {
     static var openAppWhenRun: Bool = true
 
     @Parameter(title: "Chat") //TODOLANG
-    var chat: String
+    var chat: String?
 
     @Parameter(title: "Text") //TODOLANG
-    var text: String
+    var text: String?
 
     @MainActor
     func perform() async throws -> some IntentResult {
+        guard let chat else {
+            throw $chat.needsValueError()
+        }
+        guard let text else {
+            throw $text.needsValueError()
+        }
         _ = try await performAgentAction("send_message", params: ["chat": chat, "text": text])
         return .result()
     }

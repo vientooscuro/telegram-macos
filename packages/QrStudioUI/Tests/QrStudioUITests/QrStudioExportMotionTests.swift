@@ -2,55 +2,28 @@ import XCTest
 @testable import QrStudioUI
 
 final class QrStudioExportMotionTests: XCTestCase {
-    func testCycles() {
-        XCTAssertEqual(QrStudioExportMotion.loopCycles(period: 3.0), 2)
-        XCTAssertEqual(QrStudioExportMotion.loopCycles(period: 1.0), 5)
-        XCTAssertEqual(QrStudioExportMotion.loopCycles(period: 9.0), 1)
-        for period in stride(from: 0.5, through: 2.8, by: 0.05) {
-            let rate = Double(QrStudioExportMotion.loopCycles(period: period)) * period / QrStudioExportMotion.loop
-            XCTAssertTrue((0.8 ... 1.2).contains(rate), "period \(period) rate \(rate)")
+    private func sticker(count: Int, period: Double) throws -> QrStudioExportSticker {
+        QrStudioExportSticker(frames: try (0 ..< count).map { try XCTUnwrap(qrStudioDrawing(width: $0 + 1, height: 1).image()) }, period: period)
+    }
+
+    func testExportFramesFollowTheMotionDocumentClock() throws {
+        let sticker = try sticker(count: 12, period: 3.0)
+        for (group, time, frame) in [(0, 0.0, 0), (1, 0.0, 2), (3, 0.0, 6), (5, 0.0, 10), (0, 1.5, 6), (3, 1.5, 0), (0, 3.0, 0), (1, 3.125, 2)] {
+            XCTAssertEqual(sticker.image(group: group, at: time, motion: qrStudioMotion)?.width, frame + 1, "group \(group) at \(time)")
         }
     }
 
-    func testFrameIndexLoopsAndStaysInRange() {
-        for period in [1.0, 2.5, 3.0, 4.2] {
-            for phase in [0.0, 0.33, 0.83] {
-                let count = Int(period * 60.0)
-                let first = QrStudioExportMotion.frameIndex(frameCount: count, period: period, phase: phase, at: 0.0)
-                let last = QrStudioExportMotion.frameIndex(frameCount: count, period: period, phase: phase, at: QrStudioExportMotion.loop)
-                XCTAssertEqual(first, last)
-                for i in 0 ..< QrStudioExportMotion.frameCount {
-                    let index = QrStudioExportMotion.frameIndex(frameCount: count, period: period, phase: phase, at: Double(i) / 30.0)
-                    XCTAssertTrue((0 ..< count).contains(index))
-                }
-            }
-        }
+    func testSingleFrameAndMissingStickers() throws {
+        XCTAssertEqual(try sticker(count: 1, period: 0.0).image(group: 3, at: 3.0, motion: qrStudioMotion)?.width, 1)
+        XCTAssertNil(try sticker(count: 0, period: 0.0).image(group: 3, at: 3.0, motion: qrStudioMotion))
     }
 
-    func testFrameStepKeepsThirtyFramesPerSecond() {
-        XCTAssertEqual(QrStudioExportMotion.frameStep(frameDuration: 1.0 / 60.0), 2)
-        XCTAssertEqual(QrStudioExportMotion.frameStep(frameDuration: 1.0 / 30.0), 1)
-        XCTAssertEqual(QrStudioExportMotion.frameStep(frameDuration: 1.0 / 24.0), 1)
-        XCTAssertEqual(QrStudioExportMotion.frameStep(frameDuration: 1.0 / 120.0), 4)
-        XCTAssertEqual(QrStudioExportMotion.frameStep(frameDuration: 0.0), 1)
-    }
-
-    func testWobbleStartsAtTheSnapshotAndLoops() {
-        for hash in stride(from: 0.0, to: 1.0, by: 0.09) {
-            let start = QrStudioExportMotion.wobble(hash: hash, at: 0.0)
-            XCTAssertEqual(start.dx, 0.0, accuracy: 0.0001)
-            XCTAssertEqual(start.dy, 0.0, accuracy: 0.0001)
-            XCTAssertEqual(start.degrees, 0.0, accuracy: 0.0001)
-            let end = QrStudioExportMotion.wobble(hash: hash, at: QrStudioExportMotion.loop)
-            XCTAssertEqual(end.dx, 0.0, accuracy: 0.0001)
-            XCTAssertEqual(end.dy, 0.0, accuracy: 0.0001)
-            XCTAssertEqual(end.degrees, 0.0, accuracy: 0.0001)
-            let middle = QrStudioExportMotion.wobble(hash: hash, at: 2.0)
-            XCTAssertGreaterThan(abs(middle.dx) + abs(middle.dy), 0.1)
-        }
-    }
-
-    func testSingleFrameStickerIsAlwaysZero() {
-        XCTAssertEqual(QrStudioExportMotion.frameIndex(frameCount: 1, period: 0.0, phase: 0.5, at: 3.0), 0)
+    func testCanonicalEmojiPatternIsTheSameEveryTime() {
+        let size = CGSize(width: 402.0, height: 874.0)
+        let a = QrStudioEmojiPatternView.canonicalExportItems(size: size, fileCount: 3)
+        let b = QrStudioEmojiPatternView.canonicalExportItems(size: size, fileCount: 3)
+        XCTAssertFalse(a.isEmpty)
+        XCTAssertEqual(a.map { $0.point }, b.map { $0.point })
+        XCTAssertEqual(a.map { $0.content }, b.map { $0.content })
     }
 }

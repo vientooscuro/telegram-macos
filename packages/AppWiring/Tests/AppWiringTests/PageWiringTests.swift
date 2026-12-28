@@ -1,0 +1,877 @@
+import AccountTestSupport
+import AppWiring
+import ChatCore
+import ChatListUI
+import ChatModeTypes
+import ColorPalette
+import Colors
+import EntertainmentUI
+import FeatureNavigation
+@testable import FeatureScreensUI
+import Foundation
+import GroupCallScreenUI
+import HiddenChats
+import InlineStickerLayer
+@testable import InlineStickers
+@testable import InputDataUI
+import InstantPageRendering
+import InstantPageUI
+import LocalAnimations
+import Localization
+import LockdownDialogs
+import LoomCompiler
+import LoomCore
+import LoomNavigation
+import LoomTelegramAPI
+import LoomUI
+import LottiePlayer
+import NetworkPrimitives
+import PlatformServices
+import PollResultsUI
+import Postbox
+@testable import SceneEffects
+import SwiftSignalKit
+import TelegramApi
+import TelegramContext
+import TelegramCore
+import TelegramEngineBackend
+import TelegramHelpers
+import TelegramMedia
+import TelegramMediaResources
+import TelegramScreenBackend
+import TelegramTheme
+import TelegramUtils
+import ThemeSettings
+import XCTest
+
+final class PageWiringTests: WiringTestCase {
+    override func setUp() {
+        super.setUp()
+        AppHooks.install { nil }
+    }
+
+    func testStatisticsAndPermissionsStayWithTheOpeningPageAndAccount() throws {
+        let first = try account(), other = PortableWindow(size: CGSize(width: 900, height: 640))
+        let second = WiredAccount(try OfflineAccount.open(at: folder().path), window: other, environment: environment, navigation: LoomNavigationHost(LoomScreenHost(frame: .zero), other))
+        defer { second.cleanup() }
+        let peer = Value.peerKey(PeerId(72)), post = Value.string("message:\(peer.text):0:7")
+        let state = ["peerId": peer, "revenuePeerId": peer, "postId": post]
+        let call = LoomCall(trust: .app) { _, _ in }
+        var pending = 0
+        let hooks = LoomAppDataAccountHooks(visibility: Signal { _ in
+            pending += 1
+            return ActionDisposable { pending -= 1 }
+        })
+        let backend = LoomAppDataAccountBackend(engine: first.engine, hooks: hooks)
+        for (name, read) in [("channel.statistics", LoomAppDataRead.channelStats), ("statistics.groups", .groupStats), ("statistics.message", .postStats),
+                             ("peer.permissions", .moderation), ("channel.booststats", .channelBoosts), ("monetization.stars", .starMonetization), ("monetization.revenue", .monetizationRevenue),
+                             ("monetization.revenue", .monetizationAdControls), ("monetization.withdraw", .starsRevenue)] {
+            func page() throws -> any LoomScreenLibrary & LoomPageBackend {
+                try XCTUnwrap(LoomScreens.configuration(name, account: first, state: state)?.hosts.first as? any LoomScreenLibrary & LoomPageBackend, name)
+            }
+            XCTAssertEqual(read.route, .native, name)
+            let request = try XCTUnwrap(LoomReadRequest(read, [read == .postStats ? post : peer]))
+            let original = try page(), reopened = try page()
+            XCTAssertFalse(original === reopened, name)
+            XCTAssertNil(original.observe(request, call, second.loomAppData) { _ in XCTFail(name) })
+            let stop = try XCTUnwrap(original.observe(request, call, backend) { _ in }, name)
+            reopened.close()
+            if read != .postStats { XCTAssertEqual(pending, 1, name) }
+            original.close()
+            XCTAssertEqual(pending, 0, name)
+            stop()
+        }
+    }
+
+    func testAdsSwitchReplacesTheInFlightRequest() throws {
+        let server = PendingPageServer("channels.restrictSponsoredMessages"), id = PeerId(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(2))
+        let context = try channelAccount(id, server: server)
+        let backend = context.loomAppData
+        backend.setStatisticsAdsRestricted(true, for: id)
+        waitUntil("The first ads request reached the server") { server.requestCount == 1 }
+        backend.setStatisticsAdsRestricted(false, for: id)
+        waitUntil("The second ads request replaced the first") { server.requestCount == 2 && server.cancellations.with { $0 } == 1 }
+    }
+
+    func testPrivacyChangesAreLaidOverWhatTheServerHas() throws {
+        let server = PendingPageServer("rivacy", "TTL"), context = try channelAccount(PeerId(2), server: server), backend = context.loomAppData
+        defer { context.cleanup() }
+        var sending: Value?, archive: LoomRecord?
+        let stops = [backend.start(try XCTUnwrap(LoomReadRequest(.privacySending, []))) { sending = $0.value }, backend.start(try XCTUnwrap(LoomReadRequest(.archiveSettings, []))) { if case let .record(value) = $0.value { archive = value } }]
+        defer { stops.forEach { $0() } }
+        func settings(_ flags: Int32) -> Api.GlobalPrivacySettings { .globalPrivacySettings(.init(flags: flags, noncontactPeersPaidStars: 0, disallowedGifts: .disallowedGiftsSettings(.init(flags: 0)))) }
+        func answer(_ flags: Int32) {
+            for request in server.pending.swap([]) {
+                let name = request.shortMetadata.description, days = Api.AccountDaysTTL.accountDaysTTL(.init(days: 365)), period = Api.DefaultHistoryTTL.defaultHistoryTTL(.init(period: 0)), rules = Api.account.PrivacyRules.privacyRules(.init(rules: [], chats: [], users: []))
+                let result: [Any] = name.contains("lobalPrivacy") ? [settings(flags)] : name.contains("AccountTTL") ? [days] : name.contains("TTL") ? [period] : [rules]
+                request.completed(.success(NetworkEngineResponse(result: BoxedMessage(result[0]), info: NetworkEngineResponseInfo(timestamp: 0, networkType: 0, duration: 0))))
+            }
+        }
+        backend.perform(try XCTUnwrap(LoomActionRequest(.setArchiveField, ["keepArchivedUnmuted", false])), LoomCall(trust: .app) { _, _ in })
+        backend.privacyChanges.edit("presence") { $0.hideReadTime = true }
+        waitUntil("Both are shown, and the server is asked") { sending == ["keepArchivedUnmuted", "presence"] && archive?["keepArchivedUnmuted"] == false && server.requestCount > 30 }
+        answer(0b1100011)
+        waitUntil("One request has both and what another device changed") { server.pending.with { $0.map(\.payload) } == [Api.functions.account.setGlobalPrivacySettings(settings: settings(0b1101001)).1.makeData()] }
+        answer(0b1101001)
+        waitUntil("The server has both") { sending == [] }
+    }
+
+    private func channelAccount(_ id: PeerId, server: OfflineServer, defaults: TelegramChatBannedRights? = nil) throws -> WiredAccount {
+        let offline = try OfflineAccount.open(at: folder().path, server: server) { transaction in
+            transaction.updatePeersInternal([wiringUser(OfflineAccount.ownId, "Owner", "One"), TelegramChannel(id: id, accessHash: .genericPublic(1), title: "Channel", username: nil, photo: [], creationDate: 0, version: 0, participationStatus: .member, info: .broadcast(.init(flags: [])), flags: [.isCreator], restrictionInfo: nil, adminRights: nil, bannedRights: nil, defaultBannedRights: defaults, usernames: [], storiesHidden: nil, nameColor: nil, backgroundEmojiId: nil, profileColor: nil, profileBackgroundEmojiId: nil, emojiStatus: nil, approximateBoostLevel: nil, subscriptionUntilDate: nil, verificationIconFileId: nil, sendPaidMessageStars: nil, linkedMonoforumId: nil)]) { $1 }
+            if defaults != nil { transaction.updatePeerCachedData(peerIds: [id]) { _, _ in CachedChannelData() } }
+        }
+        let opened = WiredAccount(offline, window: window, environment: environment, navigation: navigation)
+        addTeardownBlock { opened.cleanup() }
+        return opened
+    }
+
+    func testARefusedSettingOfAGroupIsNotShownAsSaved() throws {
+        let server = PendingPageServer("toggleJoinRequest", "toggleJoinToSend", "editChatDefaultBannedRights", "setHistoryTTL"), id = PeerId(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(2)), context = try channelAccount(id, server: server), key = Value.peerKey(id)
+        for (name, screen, write, args, reason) in [("approve new members", "channel.visibility", .setVisibility, [key, ["approve": true]], "generic"), ("who can send", "channel.visibility", .setVisibility, [key, ["joinToSend": "members"]], "generic"),
+                                                    ("the auto-delete timer", "settings.chatautodelete", .setAutoremove, [key, 86400], "failed"),
+                                                    ("a permission", "peer.permissions", .setDefaultRights, [key, 2], "failed")] as [(String, String, LoomAppDataWrite, [Value], Value)] {
+            let page = LoomScreens.configuration(screen, account: context, state: ["peerId": key])?.hosts.first as? any LoomPageBackend
+            var failure: Value?
+            let request = try XCTUnwrap(LoomWriteRequest(write, args)), call = LoomCall(trust: .app, token: .init { if case let .failure(error) = $0 { failure = error.value } }) { _, _ in }
+            if page?.write(request, call, context.loomAppData) != true { context.loomAppData.write(request, call) }
+            waitUntil("\(name) asks the server") { server.requestCount == 1 }
+            server.refuse("CHAT_ADMIN_REQUIRED")
+            waitUntil("\(name) is reported as not saved") { failure == reason }
+        }
+    }
+
+    func testTheSettingsOfAHiddenChannelStayClosed() throws {
+        let id = PeerId(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(2)), key = Value.peerKey(id), context = try channelAccount(id, server: PendingPageServer(""), defaults: TelegramChatBannedRights(flags: [.banSendMedia], untilDate: .max))
+        var shown: [Value] = [.null, .null, .null], errors: [Int: Value] = [:], stops: [() -> Void] = []
+        let writes: [(String, LoomAppDataWrite, [Value])] = [("channel.visibility", .setVisibility, [key, ["approve": true]]), ("channel.discussion", .setDiscussionLink, [key, "", false]),
+                                                             ("peer.permissions", .setSlowMode, [key, 10]), ("peer.permissions", .setMemberRights, [key, Value.peerKey(context.peerId), 0, 0]),
+                                                             ("channel.reactions", .setReactions, [key, ["allowed": "all"]]), ("forum.topic", .createForumTopic, [key, "Plans", .null, .null])]
+        let pages = try writes.map { try XCTUnwrap(LoomScreens.configuration($0.0, account: context, state: ["peerId": key, "peer": key, "threadId": "1"])?.hosts.first as? any LoomPageBackend, $0.0) }
+        for (index, read) in [LoomAppDataRead.visibility, .discussionLink, .moderation].enumerated() {
+            stops.append(try XCTUnwrap(pages[index].observe(try XCTUnwrap(LoomReadRequest(read, [key])), LoomCall(trust: .app) { _, _ in }, context.loomAppData) { shown[index] = $0.value }))
+        }
+        waitUntil("All three pages show the channel") {
+            (try? LoomRecordFields(shown[2]))?["defaultFlags"] == .integer(TelegramChatBannedRightsFlags.banSendMedia.rawValue) &&
+            (try? LoomRecordFields(shown[0]))?["kind"] == "broadcast" && (try? LoomRecordFields(shown[1]))?["mainCanPin"] == true
+        }
+        _ = HiddenChatsStorage.update(postbox: context.account.postbox, userId: context.peerId) { $0.adding([id]) }.start()
+        waitUntil("A hidden channel shows nothing") { shown == [.null, .null, .null] }
+        for (index, write) in writes.enumerated() {
+            let token = LoomCallToken { if case let .failure(error) = $0 { errors[index] = error.value } }
+            XCTAssertTrue(pages[index].write(try XCTUnwrap(LoomWriteRequest(write.1, write.2)), LoomCall(trust: .app, token: token) { _, _ in }, context.loomAppData), write.0)
+        }
+        waitUntil("A hidden channel can't be changed") { errors == [0: "hidden", 1: "hidden", 2: "failed", 3: "failed", 4: "hidden", 5: "hidden"] }
+        stops.forEach { $0() }
+    }
+
+    private let sam = TelegramUser(id: PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(77)), accessHash: .genericPublic(1), firstName: "Sam", lastName: "", username: nil, phone: nil, photo: [], botInfo: nil, restrictionInfo: nil, flags: [], emojiStatus: nil, usernames: [], storiesHidden: nil, nameColor: nil, backgroundEmojiId: nil, profileColor: nil, profileBackgroundEmojiId: nil, subscriberCount: nil, verificationIconFileId: nil)
+
+    func testThePagesThatCreateAChatSayWhyTheServerRefused() throws {
+        let server = PendingPageServer("create"), context = try channelAccount(PeerId(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(2)), server: server)
+        _ = context.account.postbox.transaction { [sam] in $0.updatePeersInternal([sam]) { $1 } }.start()
+        for (name, write, args, refusal, reason) in [
+            ("channel.create", LoomAppDataWrite.createChannel, ["News", "", ""], "CHANNELS_TOO_MUCH", "limit"), ("group.create", .createGroup, ["Plans", [], .null, "", false, true], "CHANNELS_TOO_MUCH", "limit"),
+            ("group.create", .createGroup, ["Team", ["77"], .null, "", false, false], "USERS_TOO_FEW", "privacy"), ("compose.createbot", .createBot, ["77", "Help", "HelpBot", false], "USERNAME_OCCUPIED", "taken"),
+            ("peerinfo.agentpicker", .configureAgent, ["p", "model", "m"], "", "invalidProvider"), ("peerinfo.agentprovider.key", .connectAgent, ["p", "key"], "", "failed"),
+        ] as [(String, LoomAppDataWrite, [Value], String, Value)] {
+            let page = try XCTUnwrap(LoomScreens.configuration(name, account: context, state: [:])?.hosts.first as? any LoomPageBackend, name)
+            var failure: Value?
+            let token = LoomCallToken { if case let .failure(error) = $0 { failure = error.value } }
+            XCTAssertTrue(page.write(try XCTUnwrap(LoomWriteRequest(write, args), name), LoomCall(trust: .app, token: token) { _, _ in }, context.loomAppData), name)
+            if !refusal.isEmpty {
+                waitUntil("\(name) asks the server") { server.requestCount == 1 }
+                server.refuse(refusal)
+            }
+            waitUntil("\(name) says \(reason.text)") { failure == reason }
+        }
+    }
+
+    func testANewGroupNamesThePeopleTheServerLeftOut() throws {
+        AppData.install(libraries, backend: AppData.backend { nil })
+        LoomInterfaceActions.install(libraries, host: LoomInterfaceHost(window: { [window] _ in window }, account: { _ in nil }, menu: { [environment] _ in (environment.context, nil) }))
+        watch("invite.privacyLimited", asModal: true)
+        let server = PendingPageServer("create", "getParticipant", "inviteToChannel"), channel = PeerId(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(2)), context = try channelAccount(channel, server: server)
+        let group = TelegramGroup(id: PeerId(namespace: Namespaces.Peer.CloudGroup, id: ._internalFromInt64Value(5)), title: "Team", photo: [], participantCount: 1, role: .creator(rank: nil), membership: .Member, flags: [], defaultBannedRights: nil, migrationReference: nil, creationDate: 0, version: 0)
+        var openedBeforeTheChat: [Int] = []
+        AppActions.register(.chatOpen) { _, _ in openedBeforeTheChat.append(OpenedScreen.opened.count) }
+        defer { AppActions.unregister(.chatOpen) }
+        _ = context.account.postbox.transaction { [sam] in $0.updatePeersInternal([sam, group]) { $1 } }.start()
+        func made(_ peer: Api.Peer) -> Api.Updates { .updateShort(.init(update: .updateNewMessage(.init(message: .messageEmpty(.init(flags: 1, id: 1, peerId: peer)), pts: 0, ptsCount: 0)), date: 0)) }
+        func create(_ requires: CreateGroupRequires) throws {
+            let last = navigation.controller
+            createGroupDirectly(with: context, selectedPeers: [sam.id], requires: requires)
+            waitUntil("The page opens") { navigation.controller !== last }
+            let page = try XCTUnwrap(navigation.controller as? LoomScreenController)
+            page.libraries = page.libraries.map(libraries.merged) ?? libraries
+            page.set("name", "Team")
+            waitUntil("The page can create the group") { page.handle("done") && server.requestCount == 1 }
+        }
+        for missing in [[], [Api.MissingInvitee.missingInvitee(.init(flags: 1, userId: 77))]] {
+            try create([])
+            try server.reply { Api.messages.InvitedUsers.invitedUsers(.init(updates: made(.peerChat(.init(chatId: 5))), missingInvitees: missing)).serialize($0, true) }
+            waitUntil("The group opens") { openedBeforeTheChat.count == missing.count + 1 }
+        }
+        try create(.forum)
+        try server.reply { made(.peerChannel(.init(channelId: 2))).serialize($0, true) }
+        for refusal in ["USER_NOT_PARTICIPANT", "USER_PRIVACY_RESTRICTED"] {
+            waitUntil("The supergroup adds its member") { server.requestCount == 1 }
+            server.refuse(refusal)
+        }
+        waitUntil("The supergroup names the person") { OpenedScreen.opened.count == 2 }
+        XCTAssertEqual(openedBeforeTheChat, [0, 0, 1])
+        XCTAssertEqual(OpenedScreen.opened.map { [$0.state["peerId"], $0.state["ids"]] }, [group.id, channel].map { [.int(Int($0.toInt64())), [77]] })
+        XCTAssertEqual(OpenedScreen.opened.map { $0.native("forbidden") }, [[TelegramForbiddenInvitePeer(peer: EnginePeer(sam), canInviteWithPremium: true, premiumRequiredToContact: false)], []])
+    }
+
+    func testARefusedPublicLinkOpensThePageWhereItIsChosen() throws {
+        watch("channel.visibility")
+        let provider = LoomAsk.presentProvider
+        defer { LoomAsk.presentProvider = provider }
+        var said = 0
+        LoomAsk.presentProvider = { _, _, _, _, _, _, _, reply in
+            said += 1
+            reply(.record(LoomRecord(["button": .string("ok"), "ok": .bool(true)])))
+        }
+        let server = PendingPageServer("create", "updateUsername"), id = PeerId(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(2)), context = try channelAccount(id, server: server)
+        let made = Api.Updates.updateShort(.init(update: .updateNewMessage(.init(message: .messageEmpty(.init(flags: 1, id: 1, peerId: .peerChannel(.init(channelId: 2)))), pts: 0, ptsCount: 0)), date: 0))
+        for (name, write, args, isChannel) in [("channel.create", LoomAppDataWrite.createChannel, ["News", "", "lake"], true), ("group.create", .createGroup, ["Plans", [], .null, "lake", false, true], false)] as [(String, LoomAppDataWrite, [Value], Bool)] {
+            let page = try XCTUnwrap(LoomScreens.configuration(name, account: context, state: [:])?.hosts.first as? any LoomPageBackend, name)
+            OpenedScreen.opened = []
+            XCTAssertTrue(page.write(try XCTUnwrap(LoomWriteRequest(write, args)), LoomCall(trust: .app) { _, _ in }, context.loomAppData), name)
+            waitUntil("\(name) asks the server") { server.requestCount == 1 }
+            try server.reply { made.serialize($0, true) }
+            waitUntil("\(name) asks for the link") { server.requestCount == 1 }
+            server.refuse("USERNAME_OCCUPIED")
+            waitUntil("\(name) shows where the link is chosen") { OpenedScreen.opened.count == 1 }
+            XCTAssertEqual(said, isChannel ? 1 : 2, name)
+            XCTAssertEqual(OpenedScreen.opened.first?.state["isChannel"], .bool(isChannel), name)
+        }
+    }
+
+    func testOnlyPeopleWhoCouldNotBeAddedAreOfferedTheLink() throws {
+        let context = try account(), group = PeerId(5), limited = TelegramForbiddenInvitePeer(peer: EnginePeer(sam), canInviteWithPremium: true, premiumRequiredToContact: false)
+        watch("invite.privacyLimited", asModal: true)
+        let bot: (PeerId, AddChannelMemberError) = (PeerId(1), .bot(PeerId(11))), ignored: (PeerId, AddChannelMemberError) = (PeerId(2), .botDoesntSupportGroups)
+        for silent in [[], [ignored, (PeerId(4), .tooMuchBots)]] { XCTAssertNil(context.openPrivacyLimited(group, silent)) }
+        XCTAssertEqual(context.openPrivacyLimited(group, [ignored, bot, (PeerId(3), .bot(PeerId(12)))]), PeerId(11))
+        XCTAssertEqual(OpenedScreen.opened.count, 0)
+        XCTAssertNil(context.openPrivacyLimited(group, [bot, (PeerId(4), .restricted(nil)), ignored, (PeerId(5), .limitExceeded), (PeerId(6), .restricted(limited)), (PeerId(7), .notMutualContact), (PeerId(8), .tooMuchJoined), (PeerId(9), .generic), (PeerId(10), .kicked)]))
+        XCTAssertEqual(OpenedScreen.opened.map { $0.state["ids"] }, [.list((4 ... 10).map(Value.int))])
+        XCTAssertEqual(OpenedScreen.opened.first?.native("forbidden"), [limited])
+    }
+
+    func testChannelReactionsShowsTheRequiredBoostLevel() throws {
+        let server = PendingPageServer("premium.getBoostsStatus")
+        let id = PeerId(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(2))
+        let context = try channelAccount(id, server: server), peer = Value.peerKey(id)
+        AppData.install(libraries, backend: AppData.backend { nil })
+        XCTAssertNil(LoomScreens.controller("channel.reactions", context: context))
+        func load(_ page: LoomScreenController) -> LoomScreenController {
+            page.libraries = page.libraries.map(libraries.merged) ?? libraries
+            page.loadViewIfNeeded(CGRect(x: 0, y: 0, width: 380, height: 520))
+            return page
+        }
+        let profile = load(try XCTUnwrap(LoomScreens.controller("peerinfo.reactions", context: context, state: ["peer": peer]) as? LoomScreenController))
+        defer { profile.didRemovedFromStack() }
+        settle()
+        XCTAssertEqual(server.requestCount, 0)
+        func openPage() throws -> LoomScreenController {
+            load(try XCTUnwrap(LoomScreens.modal("channel.reactions", context: context, state: ["peerId": peer])).screen)
+        }
+        let page = try openPage()
+        waitUntil("The Reactions page requests the channel boost level") { server.requestCount == 1 }
+        let closing = try openPage()
+        waitUntil("A second page has its own request") { server.requestCount == 2 }
+        closing.didRemovedFromStack()
+        waitUntil("Closing one page cancels only its request") { server.cancellations.with { $0 } == 1 }
+        try server.reply {
+            Api.premium.BoostsStatus.boostsStatus(.init(flags: 0, level: 1, currentLevelBoosts: 0, boosts: 1, giftBoosts: nil, nextLevelBoosts: nil, premiumAudience: nil, boostUrl: "", prepaidGiveaways: nil, myBoostSlots: nil)).serialize($0, true)
+        }
+        waitUntil("The reaction field receives the channel's boost level") {
+            guard case let .record(fields)? = page.loomView?.element(id: "emojies")?.style.rich else { return false }
+            return fields["level"] == .int(1)
+        }
+        page.set("entities", [["type": "customEmoji", "fileId": "101"], ["type": "customEmoji", "fileId": "102"]])
+        waitUntil("Two custom reactions require boost level two") {
+            page.loomView?.elements(where: { $0.style.text == "ChannelReactions.LevelRequired" || $0.style.text == "2 Boost Level Required" }).isEmpty == false
+        }
+    }
+
+    func testDoneOnAFolderLinkKeepsWhatAnotherDeviceChanged() throws {
+        let server = PendingPageServer("ExportedInvite"), context = try account(server: server)
+        let groups = (1 ... 4).map { TelegramGroup(id: PeerId(namespace: Namespaces.Peer.CloudGroup, id: ._internalFromInt64Value($0)), title: "Group", photo: [], participantCount: 1, role: .creator(rank: nil), membership: .Member, flags: [], defaultBannedRights: nil, migrationReference: nil, creationDate: 0, version: 0) }
+        _ = context.account.postbox.transaction { $0.updatePeersInternal(groups) { $1 } }.start()
+        var included = ChatListFilterIncludePeers(), replies: [Value?] = []
+        included.setPeers(groups.map(\.id))
+        let filter = ChatListFilter.filter(id: 2, title: ChatFolderTitle(text: "Team", entities: [], enableAnimations: false), emoticon: nil, data: ChatListFilterData(isShared: true, hasSharedLinks: true, categories: [], excludeMuted: false, excludeRead: false, excludeArchived: false, includePeers: included, excludePeers: [], color: nil))
+        let link = ExportedChatFolderLink(title: "Friends", link: "https://t.me/addlist/team", peerIds: groups.prefix(2).map(\.id), isRevoked: false), updated: (ExportedChatFolderLink, ExportedChatFolderLink?) -> Void = { _, _ in }
+        let page = try XCTUnwrap(FolderLinkBinding(LoomScreenArguments(account: context, native: ["filter": filter, "link": link, "updated": updated])))
+        func done(_ invites: [Api.ExportedChatlistInvite]) throws {
+            page.write(try XCTUnwrap(LoomWriteRequest(.editLink, ["Friends", .list([0, 2].map { .peerKey(groups[$0].id) })])), call: try call(from: context, token: LoomCallToken { replies.append(try? $0.get()) }))
+            waitUntil("The current link is asked for") { server.requestCount == 1 }
+            try server.reply { Api.chatlists.ExportedInvites.exportedInvites(.init(invites: invites, chats: [], users: [])).serialize($0, true) }
+        }
+        try done([.exportedChatlistInvite(.init(flags: 0, title: "Work", url: link.link, peers: [1, 2, 4].map { .peerChat(.init(chatId: $0)) }))])
+        let expected = Api.functions.chatlists.editExportedInvite(flags: 4, chatlist: .inputChatlistDialogFilter(.init(filterId: 2)), slug: "team", title: nil, peers: [1, 4, 3].map { .inputPeerChat(.init(chatId: $0)) }).1.makeData()
+        waitUntil("Only the own changes are laid over it") { server.pending.with { $0.map(\.payload) } == [expected] }
+        server.refuse("INVITE_SLUG_EXPIRED")
+        try done([])
+        waitUntil("A refusal and a link that is gone are told") { replies == [nil, nil] && server.requestCount == 0 }
+    }
+
+    func testEmptyPageSurvivesSwitchingToHiddenChats() throws {
+        for hidden in [false, true] {
+            let page = try LoomScreenController(.screen(id: "widget.emptychat", bundled: "Rect()"), environment: environment, state: ["hiddenSpace": .bool(hidden)])
+            XCTAssertTrue(HiddenChatsCoordinator.isEmptyPage(page))
+        }
+        XCTAssertFalse(HiddenChatsCoordinator.isEmptyPage(try LoomScreenController(.screen(id: "chat", bundled: "Rect()"), environment: environment)))
+        XCTAssertFalse(HiddenChatsCoordinator.isEmptyPage(LoomScreenHost()))
+    }
+
+    func testTheChatOpensItsPagesByName() throws {
+        let context = try account(), chat = ChatInteraction(chatLocation: .peer(context.peerId), context: context)
+        var sent: [Media] = []
+        chat.sendMedias = { media, _, _, _, _, _, _, _, _ in sent += media }
+        XCTAssertNotNil(LoomScreens.modal("poll.new", context: context, native: ["interaction": chat, "source": ChatPollSource.new]))
+        let quiz = try XCTUnwrap(LoomScreens.modal("poll.new", context: context, native: ["interaction": chat, "source": ChatPollSource.setup(isQuiz: true), "isChannel": true]))
+        XCTAssertEqual(quiz.screen.slotValue("preset"), ["isChannel": true, "isQuiz": true])
+        quiz.screen.loadViewIfNeeded(CGRect(x: 0, y: 0, width: 340, height: 720))
+        let call = LoomCall(origin: try XCTUnwrap(quiz.screen.loomView), trust: .app) { _, _ in }
+        var attachments: Value?
+        let stop = context.loomAppData.startScoped(try XCTUnwrap(LoomReadRequest(.pollAttachments, [])), for: call) { attachments = $0.value }
+        XCTAssertEqual(attachments, [:])
+        stop()
+        let draft: Value = ["question": "Best color?", "mode": "quiz", "options": [["id": "opt_1", "text": "Red", "selected": true], ["id": "opt_2", "text": "Blue"]]]
+        context.loomAppData.perform(try XCTUnwrap(LoomActionRequest(.sendPoll, [draft])), call)
+        let poll = try XCTUnwrap(sent.popLast() as? TelegramMediaPoll)
+        XCTAssertEqual([poll.text] + poll.options.map(\.text), ["Best color?", "Red", "Blue"])
+        let checklist = try XCTUnwrap(LoomScreens.modal("poll.newtodo", context: context, native: ["interaction": chat, "source": ChatTodoSource.create]))
+        checklist.screen.onPublish?(["send": true, "title": "Trip", "tasks": [["text": "Pack"]], "othersCanAdd": true])
+        let todo = try XCTUnwrap(sent.first as? TelegramMediaTodo)
+        XCTAssertEqual([todo.text] + todo.items.map(\.text), ["Trip", "Pack"])
+        XCTAssertEqual(todo.flags, .othersCanAppend)
+        XCTAssertNotNil(LoomScreens.modal("chat.export", context: context, native: ["peer": wiringUser(context.peerId, "Anna")]))
+        let invoice = TelegramMediaInvoice(title: "Shoes", description: "", photo: nil, receiptMessageId: nil, currency: "USD", totalAmount: 1, startParam: "", extendedMedia: nil, subscriptionPeriod: nil, flags: [], version: 0)
+        let receipt = try XCTUnwrap(LoomScreens.modal("payments.receipt", context: context, native: ["peerId": context.peerId, "invoice": invoice]))
+        XCTAssertEqual(receipt.screen.slotValue("invoiceTitle"), "Shoes")
+    }
+
+    private struct SavedSongs: Codable { let files: [TelegramMediaFile], count: Int32 }
+
+    func testAPollAChecklistSongsAndAStakeAskForTheirPriceWhileTheirWindowStays() throws {
+        AppHooks.install { nil }
+        let context = try account(), group = PeerId(namespace: Namespaces.Peer.CloudGroup, id: ._internalFromInt64Value(5)), chat = ChatInteraction(chatLocation: .peer(group), context: context), key = ValueBoxKey(length: 8)
+        let songs = (1 ... 2).map { TelegramMediaFile(fileId: MediaId(namespace: 1, id: $0), partialReference: nil, resource: LocalFileMediaResource(fileId: $0), previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: "audio/mpeg", size: 1, attributes: [], alternativeRepresentations: []) }
+        key.setInt64(0, value: context.peerId.toInt64())
+        let saved = ItemCacheEntryId(collectionId: Namespaces.CachedItemCollection.cachedProfileSavedMusic, key: key), entry = try XCTUnwrap(CodableEntry(SavedSongs(files: songs, count: 2)))
+        _ = context.account.postbox.transaction { $0.putItemCacheEntry(id: saved, entry: entry) }.start()
+        var sent: [Int] = [], answer: ((Value) -> Void)?, found: Value?
+        chat.sendMedias = { media, _, _, _, _, _, _, _, _ in sent.append(media.count) }
+        chat.update { $0.withUpdatedSendPaidMessageStars(StarsAmount(value: 10, nanos: 0)) }
+        LoomAsk.presentProvider = { _, _, _, _, _, _, _, reply in answer = reply }
+        func check(_ name: String, _ native: [String: Any] = [:], count: Int = 1, _ send: (LoomScreenController, LoomCall) throws -> Void) throws {
+            let screen = try XCTUnwrap(LoomScreens.modal(name, context: context, native: native.merging(["interaction": chat, "chatInteraction": chat]) { $1 })).screen
+            screen.loadViewIfNeeded(CGRect(x: 0, y: 0, width: 340, height: 720))
+            var closed = false
+            screen.onResult = { _ in closed = true }
+            for (button, expected, membership) in [("refused", [count], .Removed), ("cancel", [], .Member), ("ok", [count], .Member)] as [(String, [Int], TelegramGroupMembership)] {
+                chat.update { $0.updatingHeader { $0.peer = TelegramGroup(id: group, title: "Group", photo: [], participantCount: 3, role: .member, membership: membership, flags: [], defaultBannedRights: nil, migrationReference: nil, creationDate: 0, version: 0) } }
+                (sent, answer) = ([], nil)
+                try send(screen, LoomCall(origin: XCTUnwrap(screen.loomView), trust: .app) { _, _ in })
+                XCTAssertEqual(answer == nil, membership == .Removed, name)
+                XCTAssertEqual(sent, membership == .Removed ? expected : [], name)
+                answer?(LoomAsk.answer(button: button, checked: false))
+                XCTAssertEqual(sent, expected, name)
+                XCTAssertEqual(closed, button == "ok" && name != "chat.dice.stake", name)
+            }
+        }
+        try check("poll.new", ["source": ChatPollSource.new]) { context.loomAppData.perform(try XCTUnwrap(LoomActionRequest(.sendPoll, [["question": "Where?", "options": [["id": "opt_1", "text": "Here"], ["id": "opt_2", "text": "There"]]]])), $1) }
+        try check("poll.newtodo", ["source": ChatTodoSource.create]) { screen, _ in screen.onPublish?(["send": true, "title": "Trip", "tasks": [["text": "Pack"]]]) }
+        try check("chat.dice.stake") { screen, _ in screen.onEvent?("send", [.int(1)]) }
+        try check("peermedia.sendaudio", count: 2) { screen, call in
+            let stop = context.loomAppData.startScoped(try XCTUnwrap(LoomReadRequest(.audioTracks, ["audio"])), for: call) { found = $0.value }
+            defer { stop() }
+            func ids() -> [Value] {
+                guard case let .record(tracks)? = found else { return [] }
+                return tracks["saved"]?.asList?.compactMap { if case let .record(track) = $0 { track["id"] } else { nil } } ?? []
+            }
+            waitUntil("The saved songs are listed") { ids().count == 2 }
+            screen.onPublish?(["tracks": .list(ids())])
+        }
+    }
+
+    func testASavedGifCanBeSentAfterItsPanelWasClosedForLong() throws {
+        let context = try account(), chat = ChatInteraction(chatLocation: .peer(context.peerId), context: context)
+        let picker = StickersPanelChat(), interactions = EntertainmentInteractions(.gifs, peerId: context.peerId)
+        let gif = TelegramMediaFile(fileId: MediaId(namespace: 1, id: 7), partialReference: nil, resource: LocalFileMediaResource(fileId: 7), previewRepresentations: [], videoThumbnails: [],
+                                    immediateThumbnailData: nil, mimeType: "video/mp4", size: 1, attributes: [.Animated], alternativeRepresentations: [])
+        let saved = OrderedItemListEntry(id: RecentMediaItemId(gif.fileId).rawValue, contents: try XCTUnwrap(CodableEntry(RecentMediaItem(gif))))
+        var sent: [MediaId] = []
+        interactions.sendGIF = { file, _, _ in sent.append(file.fileId) }
+        picker.update(interactions: interactions, chatInteraction: chat)
+        AppData.install(libraries, backend: AppData.backend { nil })
+        let page = try XCTUnwrap(LoomScreens.controller("entertainment.gifs", context: context, native: ["chat": picker, "releaseDelay": 0.01]) as? LoomScreenController)
+        page.libraries = page.libraries.map(libraries.merged) ?? libraries
+        page.loadViewIfNeeded(CGRect(x: 0, y: 0, width: 350, height: 350))
+        waitUntil("Trending GIFs are shown as long as none is saved") { page.slotValue("tab") == "trending" }
+        _ = context.account.postbox.transaction { $0.replaceOrderedItemListItems(collectionId: Namespaces.OrderedItemList.CloudRecentGifs, items: [saved]) }.start()
+        for count in 1 ... 2 {
+            page.handle("willAppear")
+            waitUntil("The saved GIF is shown") { ![Value.null, ["items": []]].contains(page.slotValue("saved") ?? .null) }
+            page.handle("send", ["1_7", false, false])
+            XCTAssertEqual(sent, Array(repeating: gif.fileId, count: count))
+            page.handle("willDisappear")
+            waitUntil("The page lets its GIFs go") { page.slotValue("live") == false }
+        }
+    }
+
+    func testAGroupIsGivenOnlyAPackOfTheKindItsPageIsFor() throws {
+        let kinds = [(Namespaces.ItemCollection.CloudStickerPacks, "stickers"), (Namespaces.ItemCollection.CloudMaskPacks, "masks"), (Namespaces.ItemCollection.CloudEmojiPacks, "emoji")]
+        let id = PeerId(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(2)), server = PendingPageServer("channels.setStickers"), context = try channelAccount(id, server: server)
+        defer { context.cleanup() }
+        _ = context.account.postbox.transaction { [file = makeMediaFile(id: 7, resource: LocalFileMediaResource(fileId: 7))] transaction in
+            for (namespace, name) in kinds {
+                let pack = ItemCollectionId(namespace: namespace, id: Int64(namespace) + 10)
+                transaction.replaceItemCollectionInfos(namespace: namespace, itemCollectionInfos: [(pack, StickerPackCollectionInfo(id: pack, flags: [], accessHash: 1, title: name, shortName: name, thumbnail: nil, thumbnailFileId: nil, immediateThumbnailData: nil, hash: 0, count: 1))])
+                transaction.replaceItemCollectionItems(collectionId: pack, items: [StickerPackItem(index: ItemCollectionItemIndex(index: 0, id: 7), file: file, indexKeys: [])])
+            }
+        }.start()
+        let hooks = context.hooks
+        var previews: [StickerPackReference] = [], found: [String: Value] = [:], errors: [String: Value] = [:]
+        let backend = LoomAppDataAccountBackend(engine: context.engine, hooks: hooks)
+        for (namespace, name) in kinds {
+            let rawId = Int64(namespace) + 10, pack = Value.string(String(rawId)), token = LoomCallToken { if case let .failure(error) = $0 { errors[name] = error.value } }
+            let stop = backend.start(try XCTUnwrap(LoomReadRequest(.resolveStickerPack, [.string(name)]))) { found[name] = try? LoomRecordFields(LoomRecordFields($0.value)["pack"])["kind"] }
+            defer { stop() }
+            waitUntil("The pack is found by its name") { found[name] == .string(name) }
+            if let entry = backend.emojiPackInfo(rawId) { previews.append(.id(id: entry.info.id.id, accessHash: entry.info.accessHash)) }
+            backend.write(try XCTUnwrap(LoomWriteRequest(.setGroupStickerPack, [Value.peerKey(id), pack])), LoomCall(trust: .app, token: token) { _, _ in })
+        }
+        waitUntil("Only the sticker pack is sent") { errors == ["masks": "invalid", "emoji": "invalid"] && server.requestCount == 1 }
+        XCTAssertEqual(previews, [.id(id: Int64(Namespaces.ItemCollection.CloudEmojiPacks) + 10, accessHash: 1)])
+    }
+
+    private func webPage(_ url: String, _ blocks: [InstantPageBlock]) -> TelegramMediaWebpage {
+        let article = InstantPage(blocks: blocks, media: [:], isComplete: true, rtl: false, url: url, views: nil)
+        let content = TelegramMediaWebpageLoadedContent(url: url, displayUrl: url, hash: 1, type: "article", websiteName: "Lake Station", title: "Lake", text: nil, embedUrl: nil, embedType: nil, embedSize: nil,
+            duration: nil, author: nil, isMediaLargeByDefault: nil, imageIsVideoCover: false, image: nil, file: nil, story: nil, attributes: [], instantPage: article)
+        return TelegramMediaWebpage(webpageId: MediaId(namespace: Namespaces.Media.CloudWebpage, id: 5), content: .Loaded(content))
+    }
+
+    func testTheInstantViewAnswersForTheArticleThatItShows() throws {
+        let context = try account(), call = LoomCall(trust: .app) { _, _ in }, url = "https://example.com/lake"
+        let session = try XCTUnwrap(InstantViewBrowserSession(context: context, webPage: webPage(url, [.title(.plain("Lake")), .paragraph(.plain("Open"))]), url: url, anchor: nil))
+        let page = try XCTUnwrap(session.currentArticle), font = try XCTUnwrap(LoomScreens.configuration("instantPage.instantView", account: context)?.hosts.first as? any LoomPageBackend)
+        var shown: [LoomAppDataRead: Value] = [:]
+        let stops = try [(page as any LoomPageBackend, LoomAppDataRead.articleDocument, []), (page, .articleTables, [[]]), (page, .articleMedia, []), (page, .articleAudio, []), (font, .articleSerif, [])].map { host, read, args in
+            try XCTUnwrap(host.observe(XCTUnwrap(LoomReadRequest(read, args), read.rawValue), call, context.loomAppData) { shown[read] = $0.value }, read.rawValue)
+        }
+        defer { stops.forEach { $0() } }
+        func document() -> LoomRecordFields? { try? LoomRecordFields(shown[.articleDocument]) }
+        waitUntil("The article is shown in the usual font") { document()?["pageUrl"] == .string(url) && shown[.articleSerif] == false }
+        let usual = document()?["fonts"]
+        XCTAssertTrue(font.perform(try XCTUnwrap(LoomActionRequest(.setArticleSerif, [true])), call, context.loomAppData))
+        waitUntil("The article follows the font of the account") { shown[.articleSerif] == true && document()?["fonts"] != usual }
+    }
+
+    func testTheArticleOpensWhereItWasLeft() throws {
+        let context = try account(), url = "https://example.com/shore", lines = (1 ... 80).map { InstantPageBlock.paragraph(.plain("Line \($0)")) }
+        let article = webPage(url, [.details(title: .plain("More"), blocks: Array(lines[..<9]), expanded: false)] + lines)
+        var asked: [[Value]] = [], articles: [InstantPageArticle] = []
+        defer { articles = [] }
+        AppData.install(libraries, backend: AppData.backend { nil })
+        LoomInterfaceActions.install(libraries, host: LoomInterfaceHost(window: { [window] _ in window }, account: { _ in nil }, menu: { [environment] _ in (environment.context, nil) }))
+        libraries.implementAction("scroll.to") { args, _ in asked.append(args) }
+        func open() throws -> (page: LoomScreenController, view: LoomView) {
+            articles.append(InstantPageArticle(context: context, url: url, webPage: article))
+            let page = try XCTUnwrap(LoomScreens.controller("instantPage.article", context: context, native: ["title": "", "article": try XCTUnwrap(articles.last)]) as? LoomScreenController)
+            page.libraries = page.libraries.map(libraries.merged) ?? libraries
+            page.loadViewIfNeeded(CGRect(x: 0, y: 0, width: 400, height: 300))
+            let view = try XCTUnwrap(page.loomView)
+            waitUntil("The article is shown") { view.updateNow(); return view.scrollPosition() != nil }
+            return (page, view)
+        }
+        let first = try open()
+        first.page.handle("toggleDetails", [0, false])
+        first.view.setScrollPosition(.init(key: "block_30", offset: -5))
+        XCTAssertEqual(first.view.scrollPosition(), .init(key: "block_30", offset: -5))
+        first.page.viewWillDisappear(false)
+        XCTAssertEqual(asked, [])
+        let again = try open()
+        waitUntil("The article opens where it was left") { asked == [["block_30", "top", false, 5.0]] && again.page.slotValue("expanded") == ["0": true] }
+    }
+
+    func testThePremiumPagesAnswerForTheOfferAndTheLimitTheyWereOpenedWith() throws {
+        let context = try account(), call = LoomCall(trust: .app) { _, _ in }, me = context.peerId, friend = PeerId(77)
+        let year = PremiumPromoConfiguration.PremiumProductOption(isCurrent: false, months: 12, currency: "USD", amount: 3588, botUrl: "", transactionId: nil, availableForUpgrade: false, storeProductId: nil)
+        var promo = PremiumPromoConfiguration.defaultValue
+        promo.premiumProductOptions = [year]
+        _ = context.account.postbox.transaction { [promo] transaction in
+            transaction.setPreferencesEntry(key: PreferencesKeys.premiumPromo, value: PreferencesEntry(promo))
+            transaction.setPinnedItemIds(groupId: .root, itemIds: [.peer(me), .peer(friend)])
+        }.start()
+        func answer(_ name: String, _ read: LoomAppDataRead, _ args: [Value] = [], source: PremiumLogEventsSource = .settings) throws -> LoomRecordFields {
+            let page = try XCTUnwrap(LoomScreens.configuration(name, account: context, state: [:], native: ["source": source])?.hosts.first as? any LoomPageBackend, name)
+            var value: Value?
+            let stop = try XCTUnwrap(page.observe(XCTUnwrap(LoomReadRequest(read, args)), call, context.loomAppData) { value = $0.value }, name)
+            defer { stop() }
+            waitUntil("\(name) answers") { value != nil }
+            return try LoomRecordFields(value)
+        }
+        for (source, kind, sent) in [(.settings, "settings", nil), (.deeplink("ad"), "other", nil), (.gift(from: me, to: friend, months: 30, slug: nil, unclaimed: false), "gift", true),
+                                     (.gift(from: friend, to: me, months: 30, slug: "code", unclaimed: true), "gift", false)] as [(PremiumLogEventsSource, Value, Value?)] {
+            let shown = try answer("premium.boarding", .premiumBoarding, source: source)
+            XCTAssertEqual([shown["source"], shown["periods"]], [kind, [["months": 12, "amount": 3588, "currency": "USD"]]])
+            XCTAssertEqual((try? LoomRecordFields(shown["gift"]))?["sent"], sent)
+        }
+        for (kind, count) in [("pinned", 2), ("favedStickers", 0), ("none", .null)] as [(Value, Value)] {
+            XCTAssertEqual(try answer("premium.limit", .limitUsage, [kind]).record, ["kind": kind, "count": count])
+        }
+    }
+
+    func testTheTextsOfTheEngineFollowTheLanguageOfTheApp() {
+        func speak(_ code: String, _ texts: [String: String]) {
+            applyUILocalization(.init(primaryComponent: .init(languageCode: code, localizedName: code, localization: .init(version: 1, entries: texts.map { .string(key: $0, value: $1) }), customPluralizationCode: nil), secondaryComponent: nil))
+        }
+        defer { speak("en", [:]) }
+        AppHooks.installTexts()
+        speak("ru", ["Modal.Cancel": "Отмена", "VoiceOver.Common.BackTo": "Назад: %1$@"])
+        XCTAssertEqual(localizedString("Modal.Cancel"), "Отмена")
+        XCTAssertEqual(String(format: localizedString("VoiceOver.Common.BackTo"), "Чаты"), "Назад: Чаты")
+        speak("en", [:])
+        XCTAssertEqual(localizedString("Modal.Cancel"), "Cancel")
+    }
+
+    func testGroupCallsAndFeaturesAreConnectedForEveryApp() {
+        XCTAssertTrue(AppActions.isRegistered(.featureShowSavedToDownloads))
+        XCTAssertTrue(GroupCallRoom.self is any LoomPageBackend.Type && GroupCallSettingsInput.self is any LoomPageBackend.Type)
+        XCTAssertNil(GroupCallScreenUIHooks.findRichInput(LoomHostView(frame: .zero), "missing"))
+        XCTAssertFalse(FeatureNavigationHooks.hasFeatureModal(.previewSender, nil))
+    }
+
+    func testANewThemeUncoversTheWindowFromTheOldColorsInEveryApp() {
+        window.makeKeyAndOrderFront(nil)
+        let themes = [dayClassicPalette, nightAccentPalette].map { generateTheme(palette: $0, cloudTheme: nil, bubbled: false, fontSize: 13, wallpaper: .init()) }
+        telegramUpdateTheme(themes[0], window: window, animated: false)
+        let views = window.root.subviews.count
+        LoomAppearance.change {
+            telegramUpdateTheme(themes[1], window: window, animated: true)
+            XCTAssertEqual(window.root.subviews.count, views)
+        }
+        XCTAssertEqual(window.root.subviews.count, views + 1)
+        XCTAssertEqual(window.root.background, nightAccentPalette.background.cgColor)
+    }
+
+    func testMiniAppsAndArticlesOpenInEveryApp() throws {
+        AppActions.unregister(.featureOpenMainMiniApp)
+        AppActions.unregister(.featureHasOpenMiniApps)
+        InstantPageInlineHooks.makeSurface = { _ in nil }
+        AppHooks.install { nil }
+        XCTAssertTrue(AppActions.isRegistered(.featureOpenInstantView) && AppActions.isRegistered(.featureOpenAttachMenuBot) && AppActions.isRegistered(.featureBringMiniAppsToFront))
+        let context = try account()
+        XCTAssertNotNil(InstantPageInlineHooks.makeSurface(context))
+        var open: [Bool] = []
+        let watch = try XCTUnwrap(AppActions.perform(.featureHasOpenMiniApps, context)).start(next: { open.append($0) })
+        waitUntil("no open mini app") { open == [false] }
+        watch.dispose()
+    }
+
+    func testARowOfAMenuShowsItsIcon() {
+        XCTAssertTrue(LoomAppMenuHooks.hasIcon("menu_copy"))
+        XCTAssertFalse(LoomAppMenuHooks.hasIcon("menu_unknown"))
+        XCTAssertNotNil(LoomAppMenuHooks.media)
+        XCTAssertNotNil(LoomMediaControl.menu("lottie:menu_copy:menu"))
+    }
+
+    func testAnimatedPicturesOfAPageAreDrawnAgainWhenTheScaleChanges() throws {
+        bundle([.menu_lock: Data([1])]) { _ in RecordingLottieBridge() }
+        let (control, update) = try icon("lottie:menu_lock:once")
+        for scale in [1, 2] {
+            System.updateScaleFactor(CGFloat(scale))
+            update("lottie:menu_lock:once")
+            waitUntil("a picture at \(scale)") { control.view.layer?.sublayers?.last?.contents.map { ($0 as! LoomPixelImage).width } == 40 * scale }
+        }
+    }
+
+    func testAnIconOfAPageLoadsTheAnimationThatItTurnsInto() throws {
+        let played = Atomic(value: Data())
+        bundle([.bot_close_menu: Data([1]), .bot_menu_close: Data([2])]) { played.swap($0) == $0 ? nil : RecordingLottieBridge() }
+        let (_, update) = try icon("lottie:data:bot_close_menu:last:tint")
+        for (name, data) in [("bot_close_menu", Data([1])), ("bot_menu_close", Data([2]))] {
+            update("lottie:data:\(name):last:tint")
+            waitUntil(name) { played.with { $0 } == data }
+        }
+    }
+
+    private func bundle(_ animations: [LocalAnimatedSticker: Data], renderer make: @escaping (Data) -> LottieRendererBridge? = { _ in nil }) {
+        addTeardownBlock { [renderer = makeLottieRenderer, scale = System.backingScale] in
+            makeLottieRenderer = renderer
+            System.updateScaleFactor(scale)
+            LocalBundleResources.install(StubBundleResources([:]))
+        }
+        LocalBundleResources.install(StubBundleResources(Dictionary(uniqueKeysWithValues: animations.map { ($0.rawValue, $1) })))
+        makeLottieRenderer = { data, _, _ in make(data) }
+    }
+
+    private func icon(_ source: String) throws -> (LoomMediaControl, (String) -> Void) {
+        var shown: Element?
+        let view = LoomView(document: try LoomCompiler.compile("state source = \"\(source)\"\nMedia(source).frame(width: 40, height: 40)"), context: LoomUIContext(theme: .light, localize: { $0 }),
+                            frame: CGRect(x: 0, y: 0, width: 40, height: 40), layers: { shown = $0; return nil }, trust: .app)
+        view.updateNow()
+        let element = try XCTUnwrap(shown), control = try XCTUnwrap(LoomMediaControl.make(element, context: try account()) as? LoomMediaControl)
+        window.root.addSubview(control.view)
+        return (control, { source in
+            view.runtime.set("source", .string(source))
+            view.updateNow()
+            control.update(element, theme: .light, animated: false)
+        })
+    }
+
+    func testThePollComposerAsksTheAgentOfTheChat() throws {
+        let previous = ChatAgentHooks.transformInAccount
+        defer { ChatAgentHooks.transformInAccount = previous }
+        let peerId = PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(5))
+        ChatAgentHooks.transformInAccount = { account, peer, event, text in
+            guard case .poll = event else { return nil }
+            return .single("\(account ?? 0) \(peer == peerId) \(text)")
+        }
+        var rewritten: String?
+        _ = try XCTUnwrap(PollResultsHooks.agentRewrite?(1, peerId, "poll")).start(next: { rewritten = $0 })
+        XCTAssertEqual(rewritten, "1 true poll")
+        PollResultsHooks.agentGlow?(LoomView(frame: .zero), .zero, 10)()
+    }
+
+    func testLockdownDialogsHooksAndAnimationSlotAreInstalled() {
+        let bridge = RecordingLottieBridge()
+        var receivedData: Data?
+        bundle([.menu_lock: Data([0x1f, 0x8b, 0x08, 0x01])]) {
+            receivedData = $0
+            return bridge
+        }
+
+        let slot = LoomNativeSlots.slot("lottie.once", ("lock", Data(), CGSize(width: 24, height: 24), true))
+        XCTAssertNotNil(slot)
+
+        let frames = LockdownDialogsHooks.renderLockFrames(2)
+        XCTAssertEqual(receivedData, LocalAnimatedSticker.menu_lock.data)
+        XCTAssertEqual(frames.count, 11)
+        XCTAssertEqual(bridge.renderedFrames, Array(0...10).map(Int32.init))
+        XCTAssertEqual(bridge.coloredKeyPaths, ["**"])
+        XCTAssertEqual(bridge.colors, [.white])
+        XCTAssertTrue(frames.allSatisfy { $0?.width == 48 && $0?.height == 48 })
+
+        makeLottieRenderer = { _, _, _ in nil }
+        XCTAssertTrue(LockdownDialogsHooks.renderLockFrames(2).isEmpty)
+
+        var finished = false
+        let host = LoomHostView(frame: .zero)
+        let cancel = LockdownDialogsHooks.startRadialDust(host, host, host, .zero, host, {}, { finished = true })
+        XCTAssertTrue(finished)
+        cancel()
+    }
+
+    func testReactionWithoutAPanelPlaysOverTheIconAndLetsClicksThrough() throws {
+        let context = try account()
+        window.setFrameOrigin(CGPoint(x: 350, y: 180))
+        let icon = CGRect(x: 120, y: 80, width: 20, height: 24)
+        let center = CGPoint(x: icon.midX, y: icon.midY)
+        let hit = try XCTUnwrap(window.host(at: center))
+        let count = window.root.subviews.count
+
+        FeatureSceneEffectsHooks.playReaction(777, size: CGSize(width: 160, height: 120), over: icon, in: window, context: context)
+
+        XCTAssertEqual(window.root.subviews.count, count + 1)
+        let effect = try XCTUnwrap(window.root.subviews.last as? LoomView)
+        XCTAssertEqual(effect.frame, CGRect(x: 50, y: 32, width: 160, height: 120))
+        XCTAssertTrue(window.host(at: center) === hit)
+        effect.onEmit?("finished", [])
+        XCTAssertNil(effect.superview)
+        XCTAssertEqual(window.root.subviews.count, count)
+    }
+
+    func testSceneEffectsLoadCustomReactionDirectly() throws {
+        let fallbackBytes = Data([0x1f, 0x8b, 0x08, 0x02])
+        bundle([.custom_reaction: fallbackBytes])
+
+        XCTAssertEqual(LocalAnimatedSticker.custom_reaction.data, fallbackBytes)
+
+        let packs: [(StickerPackReference?, Bool)] = [
+            (.id(id: 773947703670341676, accessHash: 0), true), (.id(id: 2964141614563343, accessHash: 0), true),
+            (.iconStatusEmoji, true), (.id(id: 42, accessHash: 0), false), (nil, false),
+        ]
+        for (index, (pack, expected)) in packs.enumerated() {
+            XCTAssertEqual(isDefaultStatusesPackId(makeCustomEmojiFile(id: Int64(index + 1), alt: "⭐", pack: pack).emojiReference), expected)
+        }
+
+        let emojiFile = makeCustomEmojiFile(id: 777, alt: "👍", pack: nil)
+        let offline = try OfflineAccount.open(at: folder().path)
+        let reactionContext = ReactionTestContext(offline, window: window, files: [777: emojiFile])
+        addTeardownBlock { reactionContext.cleanup() }
+
+        let content = CustomReactionEffect.inlineStickerContent(context: reactionContext, fileId: 777, file: emojiFile)
+        let layer = content.make?(CGSize(width: 32, height: 32)) as? InlineStickerItemLayer
+        XCTAssertNotNil(layer)
+        XCTAssertEqual(layer?.isPlayable, true)
+
+        func loadReaction(_ id: Int64) -> (TelegramMediaFile?, LottieAnimation?)? {
+            var loaded: (TelegramMediaFile?, LottieAnimation?)?
+            let done = expectation(description: "Load custom reaction \(id)")
+            let disposable = (CustomReactionEffect.loadFileAndAnimation(context: reactionContext, fileId: id, size: CGSize(width: 32, height: 32)) |> take(1) |> deliverOnMainQueue).start(next: { value in
+                loaded = value
+                done.fulfill()
+            })
+            wait(for: [done], timeout: 5)
+            disposable.dispose()
+            return loaded
+        }
+
+        let missing = loadReaction(999)
+        XCTAssertNil(missing?.0)
+        XCTAssertNil(missing?.1)
+
+        reactionContext.reactions.installAvailable(AvailableReactions(hash: 1, reactions: []))
+        let withoutAround = loadReaction(777)
+        XCTAssertEqual(withoutAround?.0?.fileId.id, 777)
+        XCTAssertNil(withoutAround?.1)
+
+        let aroundResource = LocalFileMediaResource(fileId: 778)
+        let aroundBytes = Data([0x1f, 0x8b, 0x08, 0x03])
+        reactionContext.account.postbox.mediaBox.storeResourceData(aroundResource.id, data: aroundBytes, synchronous: true)
+        let aroundFile = makeMediaFile(id: 778, resource: aroundResource)
+        let reaction = AvailableReactions.Reaction(
+            isEnabled: true, isPremium: false, value: .builtin("👍"), title: "👍",
+            staticIcon: aroundFile, appearAnimation: aroundFile, selectAnimation: aroundFile,
+            activateAnimation: aroundFile, effectAnimation: aroundFile,
+            aroundAnimation: aroundFile, centerAnimation: nil
+        )
+        reactionContext.reactions.installAvailable(AvailableReactions(hash: 2, reactions: [reaction]))
+
+        let withAround = loadReaction(777)
+        XCTAssertEqual(withAround?.0?.fileId.id, 777)
+        XCTAssertEqual(withAround?.1?.compressed, aroundBytes)
+        XCTAssertEqual(withAround?.1?.size, CGSize(width: 32, height: 32))
+        XCTAssertEqual(withAround?.1?.playPolicy, .onceEnd)
+        XCTAssertEqual(withAround?.1?.key.key, .bundle("_status_effect_778"))
+    }
+
+    func testTheSearchForAnArtistOpensInTheAccountThatPlaysElseInTheAccountOfThePage() throws {
+        let playing = try account(), own = WiredAccount(try OfflineAccount.open(at: folder().path), window: window, environment: environment, navigation: navigation)
+        addTeardownBlock { own.cleanup() }
+        let shells = [RecordingMainShell(navigation: navigation), RecordingMainShell(navigation: navigation)]
+        for (context, shell) in zip([playing, own], shells) {
+            let host = try LoomScreenController(.source("Rect()"), environment: environment)
+            _ = host.hostObject("main.shell") { Weak<AnyObject>(shell) }
+            screens.append(host)
+            context.bindings = AccountContextBindings(rootNavigation: { [navigation] in navigation }, mainController: { host })
+        }
+        let singer = EnginePeer(TelegramUser(id: playing.peerId, accessHash: nil, firstName: "Ada", lastName: nil, username: nil, phone: nil, photo: [], botInfo: nil, restrictionInfo: nil, flags: [], emojiStatus: nil, usernames: [], storiesHidden: nil, nameColor: nil, backgroundEmojiId: nil, profileColor: nil, profileBackgroundEmojiId: nil, subscriberCount: nil, verificationIconFileId: nil))
+        let song = makeCustomEmojiFile(id: 9, alt: "", pack: nil)
+        let player = APProfileSavedController(context: playing, peer: singer, profileMusicContext: ProfileSavedMusicContext(account: playing.account, peerId: singer.id), selectedFile: song)
+        let page = try XCTUnwrap(AudioPlaylistPage(LoomScreenArguments(account: own, native: ["player": player, "profile": (singer, song)]))), call = try call(from: own)
+        func search(_ artist: String) throws { page.perform(try XCTUnwrap(LoomActionRequest(.audioPlaylistSearchArtist, [.string(artist)])), call: call) }
+
+        try search("Daft Punk")
+        playing.bindings = AccountContextBindings(rootNavigation: { [navigation] in navigation }, mainController: { LoomScreenHost() })
+        try search("Boards of Canada")
+        own.bindings = playing.bindings
+        try search("Ignored")
+        XCTAssertEqual(shells.map { $0.searches.map(\.text) }, [["Daft Punk"], ["Boards of Canada"]])
+        XCTAssertTrue(shells.allSatisfy { $0.searches.allSatisfy(\.animated) })
+    }
+
+    private func makeCustomEmojiFile(id: Int64, alt: String, pack: StickerPackReference?) -> TelegramMediaFile {
+        TelegramMediaFile(fileId: MediaId(namespace: Namespaces.Media.CloudFile, id: id), partialReference: nil, resource: LocalFileMediaResource(fileId: id), previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: "application/x-tgsticker", size: 1, attributes: [.CustomEmoji(isPremium: false, isSingleColor: false, alt: alt, packReference: pack)], alternativeRepresentations: [])
+    }
+
+    private func makeMediaFile(id: Int64, resource: TelegramMediaResource) -> TelegramMediaFile {
+        TelegramMediaFile(fileId: MediaId(namespace: Namespaces.Media.CloudFile, id: id), partialReference: nil, resource: resource, previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: "application/x-tgsticker", size: 1, attributes: [], alternativeRepresentations: [])
+    }
+}
+
+final class PendingPageServer: OfflineServer {
+    let methods: [String]
+    let pending = Atomic<[NetworkEngineRequest]>(value: [])
+    init(_ methods: String...) { self.methods = methods }
+    let cancellations = Atomic(value: 0)
+    var requestCount: Int { pending.with(\.count) }
+    override func add(_ request: NetworkEngineRequest) -> Disposable {
+        guard methods.contains(where: request.shortMetadata.description.contains) else { return EmptyDisposable }
+        _ = pending.modify { $0 + [request] }
+        return ActionDisposable { [cancellations] in _ = cancellations.modify { $0 + 1 } }
+    }
+    func refuse(_ reason: String, code: Int32 = 400) {
+        pending.swap([]).first?.completed(.failure(.init(error: MTRpcError(errorCode: code, errorDescription: reason), info: .init(timestamp: 0, networkType: 0, duration: 0))))
+    }
+    func reply(_ write: (TelegramApi.Buffer) -> Void) throws {
+        let data = TelegramApi.Buffer(), request = try XCTUnwrap(pending.swap([]).first)
+        write(data)
+        request.completed(.success(.init(result: try XCTUnwrap(request.parse(data.makeData())), info: .init(timestamp: 0, networkType: 0, duration: 0))))
+    }
+}
+
+private final class ReactionTestContext: AccountContextCore<WiredShared>, AccountContextProtocol, InlineStickersContextProviding, ReactionsContextProviding {
+    let debug = false
+    let inlinePacksContext: InlineStickersContext
+    let reactions: Reactions
+    lazy var inAppPurchaseManager: any InAppPurchaseManagerProtocol = InAppPurchaseManager(engine: engine)
+
+    init(_ offline: OfflineAccount, window: PlatformWindow, files: [Int64: TelegramMediaFile]) {
+        let engine = TelegramEngine(account: offline.account)
+        inlinePacksContext = InlineStickersContext(unusedLimit: 8) { id in .single(files[id].map { [id: $0] } ?? [:]) }
+        reactions = Reactions(engine)
+        super.init(engine: engine, sharedContext: WiredShared(accountManager: offline.manager), window: window)
+    }
+}
+
+private final class StubBundleResources: LocalBundleRemoteSource {
+    private let values: [String: Data]
+    init(_ values: [String: Data]) { self.values = values }
+    func verifiedData(name: String, ext: String) -> Data? { ext == "tgs" ? values[name] : nil }
+    func availableData(name: String, ext: String) -> Signal<Data, NoError> { verifiedData(name: name, ext: ext).map(Signal.single) ?? .complete() }
+}
+
+private final class RecordingLottieBridge: LottieRendererBridge {
+    var hasTerminalFailure: Bool { false }
+    var terminalFailureCheck: () -> Bool { { false } }
+    private(set) var renderedFrames: [Int32] = []
+    private(set) var coloredKeyPaths: [String] = []
+    private(set) var colors: [PlatformColor] = []
+
+    func renderFrameIfPossible(with index: Int32, pixels: inout [UInt8], width: Int32, height: Int32, bytesPerRow: Int32) -> Bool {
+        renderFrameWaiting(with: index, pixels: &pixels, width: width, height: height, bytesPerRow: bytesPerRow, timeout: 0)
+    }
+
+    func renderFrameWaiting(with index: Int32, pixels: inout [UInt8], width: Int32, height: Int32, bytesPerRow: Int32, timeout: TimeInterval) -> Bool {
+        renderedFrames.append(index)
+        if !pixels.isEmpty { pixels[0] = UInt8(truncatingIfNeeded: index + 1) }
+        return width > 0 && height > 0 && bytesPerRow >= width * 4
+    }
+
+    func startFrame() -> Int32 { 0 }
+    func endFrame() -> Int32 { 11 }
+    func fps() -> Int32 { 60 }
+
+    func setColor(_ color: PlatformColor, forKeyPath keyPath: String) {
+        coloredKeyPaths.append(keyPath)
+        colors.append(color)
+    }
+}
+
+private final class RecordingMainShell: MainShell {
+    let navigation: LoomNavigationHost
+    let settings = LoomScreenHost()
+    var searchField: PlatformHost? { nil }
+    private(set) var searches: [(animated: Bool, text: String?)] = []
+
+    init(navigation: LoomNavigationHost) { self.navigation = navigation }
+    func closeForum() {}
+    func focusSearch(animated: Bool, text: String?) { searches.append((animated, text)) }
+    func makeDownloadSearch() {}
+    func showCalls() {}
+    func showChatList() {}
+    func showPreferences() {}
+    func showComposeMenu() {}
+    func selectChatFilter(_ id: Int32?) {}
+    func newsChannelNavigationGuard() -> (() -> Bool)? { nil }
+}

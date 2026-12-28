@@ -1,0 +1,540 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import xml.etree.ElementTree as ElementTree
+from contextlib import ExitStack
+from pathlib import Path
+from native_bash import bridge_bash, missing_bash
+
+ROOT = Path(__file__).resolve().parents[1]
+PLATFORM = "windows" if sys.platform == "win32" else "linux"
+
+# Mark suites whose target or a linked product/tool uses rust/app's loom_bridge.
+# --submodules must know these before Swift or the package sources are available.
+SUITES = [
+    {"package": "BoundedInflate", "suite": "ContentDigestTests", "submodules": []},
+    {"package": "BoundedInflate", "suite": "BoundedInflateTests", "rust_bridge": True, "submodules": []},
+    {"package": "BoundedInflate", "suite": "PictureCompressionTests", "rust_bridge": True, "submodules": []},
+    {"package": "BoundedInflate", "suite": "ZipArchiveTests", "rust_bridge": True, "submodules": []},
+    {"package": "TelegramXPC", "suite": "LottieRenderCoreTests", "rust_bridge": True, "submodules": []},
+    {"package": "TelegramXPC", "suite": "LottieRenderProcessTests", "rust_bridge": True, "submodules": ["submodules/tlottie"], "tlottie": True},
+    {"package": "TelegramXPC", "suite": "WidgetEngineCoreTests", "rust_bridge": True, "submodules": ["packages/Loom"]},
+    {"package": "TelegramXPC", "suite": "WidgetEngineXPCTests", "rust_bridge": True, "submodules": ["packages/Loom", "third-party/widget-sandbox"], "optimized": PLATFORM != "windows"},
+    {"package": "TelegramXPC", "suite": "CodeHighlightCoreTests", "rust_bridge": True, "submodules": ["submodules/libprisma"]},
+    {"package": "TelegramXPC", "suite": "CodeHighlightXPCTests", "rust_bridge": True, "submodules": ["submodules/libprisma"]},
+    {"package": "TelegramXPC", "suite": "HighlightRecoveryTests", "rust_bridge": True, "submodules": []},
+    {"package": "TelegramXPC", "suite": "CodeHighlightFailurePolicyTests", "rust_bridge": True, "submodules": []},
+    {"package": "DocumentXPC", "suite": "DocumentRecordsTests", "rust_bridge": True, "submodules": []},
+    {"package": "DocumentXPC", "suite": "DocumentMessagesTests", "rust_bridge": True, "submodules": []},
+    {"package": "DocumentXPC", "suite": "DocumentClientCoreTests", "rust_bridge": True, "submodules": []},
+    {"package": "DocumentXPC", "suite": "DocumentTextCoreTests", "rust_bridge": True, "submodules": ["packages/Loom"]},
+    {"package": "DocumentXPC", "suite": "DocumentImportCoreTests", "rust_bridge": True, "submodules": ["packages/Loom"]},
+    {"package": "DocumentXPC", "suite": "DocumentPDFTests", "rust_bridge": True, "submodules": []},
+    {"package": "DocumentXPC", "suite": "DocumentProcessTests", "rust_bridge": True, "submodules": ["packages/Loom"]},
+    {"package": "DocumentXPC", "suite": "DocumentXPCTests", "rust_bridge": True, "submodules": ["packages/Loom"], "platform": "windows"},
+    {"package": "WidgetRenderXPC", "suite": "WidgetRenderCoreTests", "rust_bridge": True, "submodules": []},
+    {"package": "WidgetRenderXPC", "suite": "WidgetRenderProcessTests", "rust_bridge": True, "submodules": ["packages/Loom", "third-party/widget-sandbox"], "optimized": PLATFORM != "windows"},
+    {"package": "LiveCaptions", "suite": "LiveCaptionsStreamsTests", "rust_bridge": True, "submodules": []},
+    {"package": "LiveCaptions", "suite": "CaptionResamplerTests", "rust_bridge": True, "submodules": []},
+    {"package": "ImageDecodeXPC", "suite": "ImageDecodeCoreTests", "rust_bridge": True, "submodules": [], "webp": True},
+    {"package": "ImageDecodeXPC", "suite": "ImageDecodeValidationTests", "rust_bridge": True, "submodules": []},
+    {"package": "ImageDecodeXPC", "suite": "ImageDecodeTIFFTests", "rust_bridge": True, "submodules": []},
+    {"package": "ImageDecodeXPC", "suite": "ImageDecodeHEIFTests", "rust_bridge": True, "submodules": []},
+    {"package": "ImageDecodeXPC", "suite": "ImageDecodeCacheTests", "rust_bridge": True, "submodules": ["packages/Loom"]},
+    {"package": "ImageDecodeXPC", "suite": "ImageDecodeXPCTests", "rust_bridge": True, "submodules": ["packages/Loom"], "optimized": False},
+    {"package": "ImageDecodeXPC", "suite": "ImageDecodeProcessTests", "rust_bridge": True, "submodules": ["packages/Loom"], "loom_media": True},
+    {"package": "MediaDecodeXPC", "suite": "MediaCrashJournalTests", "rust_bridge": True, "submodules": []},
+    {"package": "LoomCompilerXPC", "suite": "LoomCompilerCoreTests", "rust_bridge": True, "submodules": ["packages/Loom"], "app_data": True, "optimized": False},
+    {"package": "LoomCompilerXPC", "suite": "LoomAssetHelperTests", "rust_bridge": True, "submodules": ["packages/Loom"], "optimized": False},
+    {"package": "LoomCompilerXPC", "suite": "LoomCompilerXPCTests", "rust_bridge": True, "submodules": ["packages/Loom"], "app_data": True},
+    {"package": "LoomCompilerXPC", "suite": "LoomCompilerProcessTests", "rust_bridge": True, "submodules": ["packages/Loom"], "app_data": True},
+    {"package": "TelegramXPC", "suite": "AudioDecodeHelperCoreTests", "rust_bridge": True, "submodules": ["packages/Loom"]},
+    {"package": "TelegramXPC", "suite": "AudioDecodeXPCTests", "rust_bridge": True, "submodules": ["packages/Loom"]},
+    {"package": "PlatformIsolation", "suite": "IsolatedProcessTests", "rust_bridge": True, "submodules": []},
+    {"package": "LinuxServices", "suite": "LinuxServicesTests", "rust_bridge": True, "submodules": [], "platform": "linux"},
+    {"package": "WindowsServices", "suite": "WindowsServicesTests", "rust_bridge": True, "submodules": [], "platform": "windows"},
+    {"package": "LoomPlugins", "suite": "LoomPluginsCoreTests", "rust_bridge": True, "submodules": ["packages/Loom"], "app_data": True, "through": ["LoomCompilerXPC"], "optimized": False},
+    {"package": "LoomPlugins", "suite": "LoomPluginsTests", "rust_bridge": True, "submodules": ["packages/Loom"], "app_data": True, "through": ["LoomCompilerXPC"], "optimized": False},
+    {"package": "LoomStore", "suite": "LoomDeveloperBridgeTests", "submodules": []},
+    {"package": "LoomStore", "suite": "LoomStoreTests", "rust_bridge": True, "submodules": ["packages/Loom"], "optimized": False},
+    {"package": "LoomStore", "suite": "LoomUpdatesTests", "rust_bridge": True, "submodules": ["packages/Loom"], "optimized": False},
+    {"package": "LoomApps", "suite": "LoomAppsTests", "rust_bridge": True, "submodules": ["packages/Loom"], "app_data": True, "through": ["LoomCompilerXPC"], "optimized": False},
+    {"package": "LoomWidgets", "suite": "LoomWidgetsTests", "rust_bridge": True, "submodules": ["packages/Loom"], "app_data": True, "through": ["LoomCompilerXPC"], "optimized": False},
+    {"package": "HotKey", "suite": "HotKeyTests", "submodules": []},
+    {"package": "ChatInputPanel", "suite": "ChatDictationTests", "rust_bridge": True, "submodules": []},
+    {"package": "ApiCredentials", "suite": "ApiCredentialsTests", "submodules": []},
+    {"package": "PlatformServices", "suite": "PlatformServicesTests", "rust_bridge": True, "submodules": []},
+    {"package": "PlatformServices", "suite": "PlatformLinuxTests", "rust_bridge": True, "submodules": [], "platform": "linux"},
+    {"package": "PlatformServices", "suite": "PlatformWindowsTests", "rust_bridge": True, "submodules": []},
+    {"package": "LockdownMode", "suite": "LockdownModeTests", "rust_bridge": True, "submodules": []},
+    {"package": "ChatHistoryPosition", "suite": "ChatHistoryPositionTests", "rust_bridge": True, "submodules": []},
+    {"package": "ChatHistoryPosition", "suite": "ChatHistoryChangesTests", "rust_bridge": True, "submodules": []},
+    {"package": "QrStudioUI", "suite": "QrStudioModelTests", "submodules": ["packages/Loom"]},
+    {"package": "ColorPalette", "suite": "ColorPaletteTests", "rust_bridge": True, "submodules": ["packages/Loom"]},
+    {"package": "NumberPluralization", "suite": "NumberPluralizationTests", "submodules": []},
+    {"package": "ChatModeTypes", "suite": "PreviewRangesTests", "submodules": [], "optimized": False},
+    {"package": "TelegramMediaImages", "suite": "VideoThumbnailTimingTests", "submodules": [], "optimized": False},
+    {"package": "LottiePlayer", "suite": "LottieFrameStorageTests", "rust_bridge": True, "submodules": []},
+    {"package": "ModelPreviewUI", "suite": "ModelPreviewPolicyTests", "submodules": [], "optimized": False},
+    {"package": "ModelPreviewUI", "suite": "ModelPreviewClientTests", "rust_bridge": True, "submodules": ["packages/Loom"]},
+    {"package": "ModelPreviewUI", "suite": "ModelPreviewReadersTests", "rust_bridge": True, "submodules": ["packages/Loom"]},
+    {"package": "ModelPreviewUI", "suite": "ModelPreviewMessagesTests", "rust_bridge": True, "submodules": ["packages/Loom"], "optimized": False},
+    {"package": "Strings", "suite": "ColorLiteralsTests", "rust_bridge": True, "submodules": ["packages/Loom"]},
+    {"package": "ImageCanvasUI", "suite": "CanvasMetricsTests", "rust_bridge": True, "submodules": []},
+    {"package": "ImageCanvasUI", "suite": "PhotoEditingTests", "rust_bridge": True, "submodules": []},
+    {"package": "ChatHeaderPanels", "suite": "CaptureRegionsTests", "submodules": []},
+    {"package": "ChatHeaderPanels", "suite": "CaptureExclusionTests", "rust_bridge": True, "submodules": ["packages/Loom"]},
+    {"package": "ChatListUI", "suite": "ChatListRulesTests", "submodules": []},
+    {"package": "RichTextEditorViews", "suite": "EditorButtonColorsTests", "submodules": [], "optimized": False},
+    {"package": "RichTextEditorViews", "suite": "EditorButtonLayoutTests", "submodules": [], "optimized": False},
+    {"package": "EntertainmentUI", "suite": "PickerHitTestTests", "submodules": []},
+    {"package": "EntertainmentUI", "suite": "PickerLifecycleTests", "submodules": ["packages/Loom"], "optimized": False},
+    {"package": "SettingsUI", "suite": "SettingsUIAccountResetTests", "rust_bridge": True, "submodules": ["packages/Loom"]},
+    {"package": "SettingsUI", "suite": "SettingsStateTests", "submodules": []},
+    {"package": "UniqueGiftRenderer", "suite": "UniqueGiftRendererTests", "rust_bridge": True, "submodules": []},
+    {"package": "TelegramCallsCore", "suite": "CallDeviceRoutingTests", "submodules": [], "optimized": False},
+    {"package": "CallVideoLayer", "suite": "CallVideoCoreTests", "rust_bridge": True, "submodules": []},
+    {"package": "TelegramCallsCore", "suite": "CallRulesTests", "submodules": []},
+    {"package": "ChatCore", "suite": "HistoryPointerTests", "rust_bridge": True, "submodules": []},
+    {"package": "ChatCore", "suite": "DraftSavesTests", "submodules": []},
+    {"package": "ChatCompactRows", "suite": "LinkProgressHitTests", "rust_bridge": True, "submodules": []},
+    {"package": "ChatCompactRows", "suite": "ChatDrawnRulesTests", "rust_bridge": True, "submodules": []},
+    {"package": "ChatCompactRows", "suite": "BubbleTextTests", "rust_bridge": True, "submodules": ["packages/Loom"]},
+    {"package": "ChatCompactRows", "suite": "RichMessageLayoutTests", "rust_bridge": True, "submodules": ["packages/Loom"]},
+    {"package": "ChatCompactRows", "suite": "ChatCompactRulesTests", "submodules": []},
+    {"package": "ChatCompactRows", "suite": "ReactionsLayoutTests", "rust_bridge": True, "submodules": ["packages/Loom"], "optimized": False},
+    {"package": "InputView", "suite": "InputViewTests", "rust_bridge": True, "submodules": []},
+    {"package": "NeuralActivityViews", "suite": "NeuralActivityMotionTests", "rust_bridge": True, "submodules": []},
+    {"package": "NeuralActivityViews", "suite": "NeuralActivityViewsTests", "rust_bridge": True, "submodules": ["packages/Loom"], "optimized": False},
+    {"package": "RichTextEditorViews", "suite": "EditorTextGeometryTests", "submodules": []},
+    {"package": "InstantPageUI", "suite": "InstantPageStateTests", "submodules": []},
+    {"package": "WalletUI", "suite": "WalletUITests", "submodules": []},
+    {"package": "WalletUI", "suite": "WalletRulesTests", "submodules": []},
+    {"package": "NewsUI", "suite": "NewsRulesTests", "rust_bridge": True, "submodules": []},
+    {"package": "PeerInfoUI", "suite": "PeerInfoLayoutTests", "submodules": []},
+    {"package": "PeerInfoUI", "suite": "PeerInfoHeaderActionsTests", "submodules": ["packages/Loom"], "optimized": False},
+    {"package": "PeerInfoUI", "suite": "PeerInfoRulesTests", "rust_bridge": True, "submodules": ["packages/Loom"], "optimized": False},
+    {"package": "GalleryUI", "suite": "GalleryRulesTests", "submodules": []},
+    {"package": "Strings", "suite": "StringsTests", "rust_bridge": True, "submodules": []},
+    {"package": "ChatExportUI", "suite": "ChatExportTests", "rust_bridge": True, "submodules": []},
+    {"package": "Strings", "suite": "PhoneNumbersTests", "rust_bridge": True, "submodules": []},
+    {"package": "InstantPageRendering", "suite": "InstantPageCoreTests", "rust_bridge": True, "submodules": ["packages/Loom"], "optimized": False},
+    {"package": "SwiftMath", "suite": "SwiftMathTests", "rust_bridge": True, "submodules": [], "optimized": False},
+    {"package": "HLSPlayback", "suite": "HLSPlaybackTests", "submodules": []},
+    {"package": "BroadcastPlayback", "suite": "BroadcastPlaybackTests", "submodules": []},
+    {"package": "Svg", "suite": "SvgTests", "rust_bridge": True, "submodules": []},
+    {"package": "Svg", "suite": "SvgPlaybackTests", "rust_bridge": True, "submodules": []},
+    {"package": "AIAssistantUI", "suite": "AIAssistantUITests", "rust_bridge": True, "submodules": ["packages/Loom"], "platform": "linux"},
+    {"package": "AIAssistantUI", "suite": "AssistantMotionTests", "rust_bridge": True, "submodules": []},
+    {"package": "AIAssistantUI", "suite": "AssistantRulesTests", "submodules": []},
+    {"package": "AssistantStudio", "suite": "AssistantStudioTests", "rust_bridge": True, "submodules": []},
+    {"package": "AssistantStudio", "suite": "StudioCoreTests", "rust_bridge": True, "submodules": ["packages/Loom"], "app_data": True, "optimized": False},
+    {"package": "AvatarEditorUI", "suite": "AvatarEditorUITests", "rust_bridge": True, "submodules": []},
+    {"package": "StoriesUI", "suite": "StoryViewerPolicyTests", "submodules": []},
+    {"package": "PeerModerationUI", "suite": "ModerationRulesTests", "submodules": []},
+    {"package": "PollResultsUI", "suite": "PollDraftRulesTests", "submodules": []},
+    {"package": "StoriesUI", "suite": "StoryRulesTests", "rust_bridge": True, "submodules": ["packages/Loom"], "optimized": False},
+    {"package": "DataUsageUI", "suite": "DataUsageRulesTests", "rust_bridge": True, "submodules": []},
+    {"package": "GroupCallScreenUI", "suite": "GroupCallScreenUITests", "rust_bridge": True, "submodules": []},
+    {"package": "HTMLBubbles", "suite": "HTMLBubblePolicyTests", "rust_bridge": True, "submodules": []},
+    {"package": "MediaRecorder", "suite": "VideoMessageRulesTests", "submodules": []},
+    {"package": "MediaRecorder", "suite": "VoiceRecordingTests", "rust_bridge": True, "submodules": []},
+    {"package": "Loom", "suite": "LoomAudioPayloadTests", "rust_bridge": True, "submodules": ["packages/Loom"]},
+    {"package": "Loom", "suite": "Loom3DPhysicsTests", "rust_bridge": True, "submodules": ["packages/Loom"]},
+    {"package": "TelegramMedia", "suite": "GIFTimingTests", "submodules": []},
+    {"package": "TelegramMedia", "suite": "VideoTrimCoreTests", "rust_bridge": True, "submodules": []},
+    {"package": "TelegramMedia", "suite": "MediaPlaybackControlsTests", "rust_bridge": True, "submodules": []},
+    {"package": "TelegramMedia", "suite": "AudioFeatureExtractionTests", "submodules": []},
+    {"package": "TelegramMedia", "suite": "WallpaperCacheCoreTests", "submodules": []},
+    {"package": "FoundationUtils", "suite": "FoundationUtilsTests", "rust_bridge": True, "submodules": []},
+    {"package": "ChatCore", "suite": "AlbumGeometryTests", "rust_bridge": True, "submodules": []},
+    {"package": "ChatMessageContent", "suite": "ChatWalletTransferMotionTests", "submodules": []},
+    {"package": "ChatMessageContent", "suite": "EmojiAnimationsTests", "rust_bridge": True, "submodules": []},
+    {"package": "ChatMessageContent", "suite": "LinkPreviewLayoutTests", "rust_bridge": True, "submodules": ["packages/Loom"], "optimized": False},
+    {"package": "HiddenChats", "suite": "HiddenSpaceTests", "rust_bridge": True, "submodules": []},
+    {"package": "FeatureScreensUI", "suite": "FeatureScreensUITests", "submodules": []},
+    {"package": "FeatureScreensUI", "suite": "CrashSignalMarkerTests", "submodules": []},
+    {"package": "GalleryUI", "suite": "GalleryRecognitionModelTests", "submodules": []},
+    {"package": "GalleryUI", "suite": "FilePreviewRulesTests", "rust_bridge": True, "submodules": []},
+    {"package": "LocalAnimations", "suite": "LocalAnimationsCoreTests", "rust_bridge": True, "submodules": [], "optimized": False},
+    {"package": "InputTextView", "suite": "RichTextPasteCoreTests", "rust_bridge": True, "submodules": []},
+    {"package": "InputTextView", "suite": "CaptionTextTests", "rust_bridge": True, "submodules": ["packages/Loom"]},
+    {"package": "InputTextView", "suite": "MessageSelectionTests", "rust_bridge": True, "submodules": ["packages/Loom"]},
+    {"package": "TelegramMediaImages", "suite": "ImageBoxBlurTests", "rust_bridge": True, "submodules": []},
+    {"package": "WebAppUI", "suite": "BrowserFindTests", "submodules": []},
+    {"package": "WebAppUI", "suite": "MiniAppSecurityTests", "rust_bridge": True, "submodules": []},
+    {"package": "SceneEffects", "suite": "SceneEffectsCoreTests", "rust_bridge": True, "submodules": ["packages/Loom"]},
+    {"package": "CurrencyFormat", "suite": "CurrencyFormatTests", "rust_bridge": True, "submodules": []},
+    {"package": "ChatExportUI", "suite": "ExportArchiveTests", "rust_bridge": True, "submodules": []},
+    {"package": "LoomTelegramAPI", "suite": "LoomTelegramAPITests", "rust_bridge": True, "submodules": ["packages/Loom"], "optimized": False},
+    {"package": "LoomTelegramAPI", "suite": "TextDetectionTests", "rust_bridge": True, "submodules": ["packages/Loom"]},
+    {"package": "LoomTelegram", "suite": "LoomTelegramTests", "rust_bridge": True, "submodules": ["packages/Loom"], "optimized": False},
+    {"package": "LoomTelegram", "suite": "LoomTelegramUITests", "rust_bridge": True, "submodules": ["packages/Loom"], "optimized": False},
+    {"package": "Loom", "suite": "LoomToolsPortableTests", "rust_bridge": True, "submodules": ["packages/Loom"]},
+    {"package": "Loom", "suite": "LoomUIPortableTests", "rust_bridge": True, "submodules": ["packages/Loom"]},
+    {"package": "Loom", "suite": "LoomAssetTests", "rust_bridge": True, "submodules": ["packages/Loom"]},
+    {"package": "WebAppUI", "suite": "BrowserShortcutTests", "rust_bridge": True, "submodules": ["packages/Loom"]},
+    {"package": "PreviewSenderUI", "suite": "PreviewSenderRulesTests", "rust_bridge": True, "submodules": ["packages/Loom"], "optimized": False},
+    {"package": "MediaDecodeXPC", "suite": "MediaDecodeXPCTests", "rust_bridge": True, "submodules": []},
+    {"package": "TelegramIconsTheme", "suite": "TelegramIconsThemeTests", "submodules": []},
+    {"package": "BoundedInflate", "suite": "BoundedMemoryTests", "submodules": []},
+    {"package": "EntertainmentUI", "suite": "GifPickerStateTests", "submodules": []},
+    {"package": "FoundationUtils", "suite": "AppUpdatesTests", "rust_bridge": True, "submodules": []},
+    {"package": "FoundationUtils", "suite": "FastBlurTests", "submodules": []},
+    {"package": "BoundedInflate", "suite": "UpdateDeltaTests", "rust_bridge": True, "submodules": []},
+    {"package": "BoundedInflate", "suite": "WalletBackupEnvelopesTests", "submodules": []},
+]
+
+OPTIMIZED = ["-c", "release", "-Xswiftc", "-enable-testing"]
+ONE_AT_A_TIME = ["--parallel", "--num-workers", "1"]
+ALLOW_NEWER_VISUAL_STUDIO = ["-Xcxx", "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"] if PLATFORM == "windows" else []
+
+WEBP = ROOT / "core-xprojects" / "libwebp" / "libwebp-1.6.0.tar.gz"
+WEBP_MANIFEST = """// swift-tools-version:5.6
+import PackageDescription
+
+func library(_ name: String, _ sources: [String]) -> Target {
+    return .target(name: name, path: ".", sources: sources, publicHeadersPath: "src/webp", cSettings: [.headerSearchPath("."), .define("HAVE_CONFIG_H")])
+}
+
+let package = Package(
+    name: "webp",
+    products: ["webp", "webpdemux", "sharpyuv"].map { .library(name: $0, type: .static, targets: [$0]) },
+    targets: [
+        library("webp", %(webp)s),
+        library("webpdemux", %(demux)s),
+        library("sharpyuv", %(sharpyuv)s),
+    ]
+)
+"""
+WEBP_CONFIG = """#if defined(__SSE2__)
+#define WEBP_HAVE_SSE2 1
+#elif defined(__aarch64__)
+#define WEBP_HAVE_NEON 1
+#endif
+"""
+
+APP_DATA = ROOT / "packages" / "LoomTelegramAPI"
+WITHOUT_PLUGINS = """
+package.targets.removeAll { $0.type == .plugin || $0.type == .test }
+for target in package.targets { target.plugins = nil }
+"""
+
+FILTER = """
+let portableTargets: Set<String> = %s
+let portableProducts: Set<String> = %s
+let portablePackages: Set<String> = %s
+package.products.removeAll {
+    guard let program = $0 as? Product.Executable else { return true }
+    return !portableTargets.isSuperset(of: program.targets)
+}
+package.dependencies.removeAll {
+    guard case let .fileSystem(name, path) = $0.kind else { return false }
+    return !portablePackages.contains(name ?? String(path.split(separator: "/").last ?? ""))
+}
+package.targets.removeAll { !portableTargets.contains($0.name) }
+for target in package.targets {
+    target.dependencies.removeAll {
+        switch $0 {
+        case let .productItem(name, _, _, _): return !portableProducts.contains(name)
+        case let .targetItem(name, _), let .byNameItem(name, _): return !portableTargets.contains(name) && !portableProducts.contains(name)
+        @unknown default: return false
+        }
+    }
+}
+"""
+
+
+def applies(condition, platform):
+    platforms = (condition or {}).get("platformNames") or []
+    return not platforms or platform in platforms
+
+
+def closure(manifest, suite, platform):
+    targets = {target["name"]: target for target in manifest["targets"]}
+    if targets.get(suite, {}).get("type") != "test":
+        raise SystemExit(f"{suite} is not a test target of {manifest['name']}")
+    return reachable(manifest, [suite], platform)
+
+
+def reachable(manifest, roots, platform):
+    targets = {target["name"]: target for target in manifest["targets"]}
+    found, products, packages, pending = set(), set(), set(), list(roots)
+    while pending:
+        name = pending.pop()
+        if name in found:
+            continue
+        found.add(name)
+        for dependency in targets[name]["dependencies"]:
+            kind, value = next(iter(dependency.items()))
+            if not applies(value[-1], platform):
+                continue
+            if kind == "product":
+                products.add(value[0])
+                packages.add(value[1])
+            elif value[0] in targets:
+                pending.append(value[0])
+            else:
+                products.add(value[0])
+                packages.add(value[0])
+        for usage in targets[name].get("pluginUsages", []):
+            plugin, package = usage["plugin"]
+            if plugin in targets:
+                pending.append(plugin)
+            else:
+                products.add(plugin)
+                if package:
+                    packages.add(package)
+    return sorted(found), sorted(products), sorted(packages)
+
+
+def portable_manifest(source, targets, products, packages):
+    source = re.sub(r"\A// ?swift-tools-version: ?5\.[0-5]\b", "// swift-tools-version:5.6", source)
+    return source + FILTER % tuple(json.dumps(names, ensure_ascii=False) for names in (targets, products, packages))
+
+
+def reports(report):
+    return report, report.with_name(report.stem + "-swift-testing.xml")
+
+
+def executed(report, output=()):
+    skipped = set()
+    for line in output:
+        if match := re.match(rb"Test Case '(.+)' skipped \(", line):
+            name = match[1].decode("utf-8", "replace")
+            skipped.add(name.removeprefix("-[").removesuffix("]").replace(" ", "."))
+
+    count = 0
+    for path in reports(report):
+        if not path.exists():
+            continue
+        for case in ElementTree.parse(path).iter("testcase"):
+            if case.find("skipped") is not None:
+                continue
+            suite, method = case.get("classname", ""), case.get("name", "")
+            if path == report and (f"{suite}.{method}" in skipped or f"{suite.split('.')[-1]}.{method}" in skipped):
+                continue
+            count += 1
+    return count
+
+
+def test_output(output, code):
+    output.seek(0)
+    for line in output:
+        if code or line.startswith((b"[", b"Build complete!")) or b": warning:" in line or b"Test run with " in line or b" skipped (" in line:
+            sys.stdout.buffer.write(line)
+        if line.startswith(b"Test Case '"):
+            yield line
+
+
+def sibling_keeping_relative_paths(package, cleanup):
+    copy = package.with_name(f"{package.name}.{PLATFORM}")
+    copy.mkdir()
+    cleanup.callback(shutil.rmtree, copy, ignore_errors=True)
+    return copy
+
+
+def webp_manifest(source):
+    def sources(*folders):
+        paths = (path.relative_to(source).as_posix() for folder in folders for path in (source / folder).glob("*.c"))
+        return json.dumps(sorted(path for path in paths if path != "src/utils/utils.c"))
+
+    return WEBP_MANIFEST % {
+        "webp": sources("src/dec", "src/dsp", "src/enc", "src/utils"),
+        "demux": sources("src/demux"),
+        "sharpyuv": sources("sharpyuv"),
+    }
+
+
+def windows_webp_libraries(release):
+    for name in ("webp", "webpdemux", "sharpyuv"):
+        archive, library = release / f"lib{name}.a", release / f"{name}.lib"
+        if archive.is_file() and (not library.is_file() or archive.stat().st_mtime_ns > library.stat().st_mtime_ns):
+            shutil.copy2(archive, library)
+
+
+def build_webp(scratch, prefix):
+    source, build = scratch / WEBP.name.removesuffix(".tar.gz"), scratch / "webp"
+    shutil.rmtree(source, ignore_errors=True)
+    with tarfile.open(WEBP) as archive:
+        archive.extractall(scratch, filter="data")
+    (source / "Package.swift").write_text(webp_manifest(source), encoding="utf-8")
+    (source / "src" / "webp" / "config.h").write_text(WEBP_CONFIG, encoding="utf-8")
+    command = [*prefix, "swift", "build", "-c", "release", "--package-path", str(source), "--scratch-path", str(build)]
+    subprocess.run(command, check=True)
+    release = Path(subprocess.check_output([*command, "--show-bin-path"]).decode("utf-8").strip())
+    if PLATFORM == "windows":
+        windows_webp_libraries(release)
+    return ["-Xcc", f"-I{source / 'src' / 'webp'}", "-Xswiftc", f"-L{release}"]
+
+
+def generate_app_data(cleanup):
+    copy = sibling_keeping_relative_paths(APP_DATA, cleanup)
+    shutil.copytree(APP_DATA, copy, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".build", "Plugins", "Tests"))
+    manifest = (APP_DATA / "Package.swift").read_text(encoding="utf-8")
+    (copy / "Package.swift").write_text(manifest + WITHOUT_PLUGINS, encoding="utf-8")
+    catalog = ROOT / "packages" / "LoomTelegram" / "Sources" / "LoomTelegram" / "Resources" / "TelegramLibraries.json"
+    subprocess.run([sys.executable, "-X", "utf8", "-B", str(ROOT / "tools" / "loom-bindings"), "--app-data", str(catalog), str(copy / "Sources" / "LoomTelegramAPI" / "AppData.swift")], check=True)
+    return copy
+
+
+def redirected(manifest, copies):
+    for name, copy in copies.items():
+        manifest = manifest.replace(f'"../{name}"', f'"../{copy}"')
+    return manifest
+
+
+def portable_dependency(source, manifest, wanted, platform):
+    offered = {product["name"]: product["targets"] for product in manifest["products"] if product["name"] in wanted}
+    roots = [target for targets in offered.values() for target in targets]
+    kept = json.dumps(sorted(offered), ensure_ascii=False)
+    return (portable_manifest(source + f"\nlet offeredProducts = package.products.filter {{ Set<String>({kept}).contains($0.name) }}\n", *reachable(manifest, roots, platform))
+            + "package.products = offeredProducts\n")
+
+
+def staged_app_data(entry, wanted, scratch, prefix, cleanup):
+    copies = {APP_DATA.name: generate_app_data(cleanup).name}
+    for name in entry.get("through", []):
+        package = ROOT / "packages" / name
+        copy = sibling_keeping_relative_paths(package, cleanup)
+        shutil.copytree(package, copy, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".build", "Tests"))
+        source = redirected((package / "Package.swift").read_text(encoding="utf-8"), copies)
+        (copy / "Package.swift").write_text(portable_dependency(source, described(package, scratch, prefix), wanted, PLATFORM), encoding="utf-8")
+        copies[name] = copy.name
+    return copies
+
+
+def described(package, scratch, prefix):
+    return json.loads(subprocess.run([*prefix, "swift", "package", "--manifest-cache", "none", "--package-path", str(package), "--scratch-path", str(scratch / "manifest"), "dump-package"], check=True, stdout=subprocess.PIPE).stdout)
+
+
+def build_rust_library(project):
+    bash = bridge_bash()
+    if not bash:
+        raise SystemExit("error: " + missing_bash())
+    subprocess.run([bash, str(ROOT / project / "build.sh")], check=True)
+
+
+def run(entry, scratch, prefix):
+    os.environ.pop("LOOM_PORTABLE_WEBP", None)
+    if entry.get("webp"):
+        os.environ["LOOM_PORTABLE_WEBP"] = "1"
+    if entry.get("loom_media"):
+        build_rust_library("core-xprojects/loom-media")
+    package = ROOT / "packages" / entry["package"]
+    targets, products, packages = closure(described(package, scratch, prefix), entry["suite"], PLATFORM)
+    print(f"{entry['suite']} covers {', '.join(name for name in targets if name != entry['suite'])}", flush=True)
+    libraries = build_webp(scratch, prefix) if entry.get("webp") else []
+    if "SecurityKeyFixtures" in targets:
+        libraries.extend(["-Xswiftc", "-DTEST_SECURITY_KEY_FIXTURES"])
+    if entry.get("tlottie"):
+        build_rust_library("core-xprojects/tlottie")
+    report = scratch / (entry["suite"] + ".xml")
+    for path in reports(report):
+        path.unlink(missing_ok=True)
+    with ExitStack() as cleanup:
+        copy = sibling_keeping_relative_paths(package, cleanup)
+        shutil.copytree(package, copy, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".build"), ignore_dangling_symlinks=True)
+        manifest = (package / "Package.swift").read_text(encoding="utf-8")
+        if entry.get("app_data"):
+            manifest = redirected(manifest, staged_app_data(entry, products, scratch, prefix, cleanup))
+        (copy / "Package.swift").write_text(portable_manifest(manifest, targets, products, packages), encoding="utf-8")
+        command = [*prefix, "swift", "test", "--enable-swift-testing", "--package-path", str(copy),
+                   "--scratch-path", str(scratch / entry["suite"]), *(OPTIMIZED if entry.get("optimized", True) else []),
+                   *libraries, *ALLOW_NEWER_VISUAL_STUDIO, *ONE_AT_A_TIME, "--xunit-output", str(report), "--verbose"]
+        env = None
+        if PLATFORM == "windows" and (entry.get("rust_bridge") or "WidgetSandbox" in packages):
+            env = dict(os.environ)
+            if entry.get("rust_bridge"):
+                # The Loom plugin can mistake a sibling copy for a standalone checkout.
+                env.setdefault("LOOM_RUST_LIBRARY", str(ROOT / "rust/app/build"))
+            if "WidgetSandbox" in packages:
+                env["WIDGET_SANDBOX_DEBUG_UNOPTIMIZED"] = "1"
+        with tempfile.TemporaryFile() as output:
+            code = subprocess.run(command, stdout=output, stderr=subprocess.STDOUT, env=env).returncode
+            count = executed(report, test_output(output, code))
+    result = "failed" if code else "passed" if count else "failed: no tests ran"
+    return targets, count, result
+
+
+def sandbox():
+    status = Path("/proc/self/status").read_text()
+    lsm = Path("/sys/kernel/security/lsm")
+    namespaces = subprocess.run(["unshare", "--user", "--map-root-user", "true"], capture_output=True).returncode == 0 if shutil.which("unshare") else False
+    return {
+        "bubblewrap": shutil.which("bwrap") is not None,
+        "unprivileged user namespaces": namespaces,
+        "Landlock": lsm.exists() and "landlock" in lsm.read_text().split(","),
+        "seccomp": re.search(r"^Seccomp:", status, re.M) is not None,
+    }
+
+
+def toolchain_clang():
+    swift = shutil.which("swift") if PLATFORM == "windows" else None
+    return str(Path(swift).with_name("clang.exe")) if swift else "clang"
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Build and test the portable parser targets and their sandboxed helper on Linux or Windows.")
+    parser.add_argument("suites", nargs="*", help="only these suites")
+    parser.add_argument("--prefix", type=shlex.split, default=[], help="command that runs the toolchain, for example in a container")
+    parser.add_argument("--submodules", action="store_true", help="print the submodules the suites need")
+    parser.add_argument("--shard", type=int, default=1)
+    parser.add_argument("--shards", type=int, default=1)
+    options = parser.parse_args()
+    if not 1 <= options.shard <= options.shards:
+        parser.error("--shard must be between 1 and --shards")
+    entries = [entry for entry in SUITES if entry.get("platform", PLATFORM) == PLATFORM and (not options.suites or entry["suite"] in options.suites)]
+    if unknown := set(options.suites) - {entry["suite"] for entry in entries}:
+        parser.error(f"unknown suite: {', '.join(sorted(unknown))}")
+    entries = entries[options.shard - 1::options.shards]
+    paths = {path for entry in entries for path in entry["submodules"]}
+    needs_bridge = any(entry.get("rust_bridge") for entry in entries)
+    if needs_bridge:
+        paths.add("packages/Loom")  # rust/app uses Loom's Rust workspace.
+    if options.submodules:
+        if paths:
+            print("\n".join(sorted(paths)))
+        return 0
+    missing = {path for path in paths if not any((ROOT / path).glob("*"))}
+    if needs_bridge and not (ROOT / "packages/Loom/rust/bridge/Cargo.toml").is_file():
+        missing.add("packages/Loom")
+    if missing:
+        raise SystemExit(f"error: these suites need submodules that are not checked out\nRun: git submodule update --init -- {' '.join(sorted(missing))}")
+    versions = [subprocess.run([*options.prefix, tool, "--version"], check=True, stdout=subprocess.PIPE, text=True).stdout.splitlines()[0] for tool in ("swift", toolchain_clang())]
+    lines = [f"## Isolated parsers on {PLATFORM.capitalize()}", "", *(f"- {version}" for version in versions), "", "| Suite | Targets | Tests | Seconds | Result |", "| --- | --- | --- | --- | --- |"]
+    print("\n".join(versions), flush=True)
+    scratch, failed = ROOT / ".build" / f"{PLATFORM}-parsers", False
+    scratch.mkdir(parents=True, exist_ok=True)
+    bridge_built = False
+    for entry in entries:
+        started = time.time()
+        if entry.get("rust_bridge") and not bridge_built:
+            # Like the other native libraries, build on the host. The prefixed
+            # Swift toolchain sees the archive through the shared checkout.
+            build_rust_library("rust/app")
+            bridge_built = True
+        targets, count, result = run(entry, scratch, options.prefix)
+        failed |= result != "passed"
+        lines.append(f"| {entry['suite']} | {', '.join(name for name in targets if name != entry['suite'])} | {count} | {time.time() - started:.0f} | {result} |")
+    if PLATFORM == "linux":
+        lines += ["", "Prerequisites in this job:", ""]
+        lines += [f"- {name}: {'available' if present else 'missing'}" for name, present in sandbox().items()]
+    print("\n".join(lines))
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a") as file:
+            file.write("\n".join(lines) + "\n")
+    return int(failed)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

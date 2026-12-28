@@ -1,0 +1,332 @@
+test "revoke list sorts newest first and hides when under limit or collectible" {
+    set(data: [
+        "ready": true, "kind": "broadcast", "addressName": nil, "prefix": "https://t.me/", "displayPrefix": "t.me/",
+        "isNew": false, "link": nil, "joined": [], "canOpenLink": true,
+        "admined": [
+            ["id": "10", "title": "First", "username": "first", "created": 100],
+            ["id": "20", "title": "Third", "username": "third", "created": 300],
+            ["id": "30", "title": "Second", "username": nil, "created": 200]
+        ],
+        "adminedCount": 10, "isPremium": false, "premiumIsBlocked": false, "freeLimit": 10, "premiumLimit": 20,
+        "usernames": [], "discussion": false, "joinToSend": false, "requestToJoin": false, "copyProtected": false
+    ])
+    expect(element("public-about").exists == typeOptions())
+    expect(element("private-about").exists == typeOptions())
+    tap("public")
+    expect(element("increaseLimit").exists)
+    expect(element("20").frame.y < element("30").frame.y)
+    expect(element("30").frame.y < element("10").frame.y)
+
+    set(data: [
+        "ready": true, "kind": "broadcast", "addressName": nil, "prefix": "https://t.me/", "displayPrefix": "t.me/",
+        "isNew": false, "link": nil, "joined": [], "canOpenLink": true,
+        "admined": [["id": "10", "title": "First", "username": "first", "created": 100]],
+        "adminedCount": 10, "isPremium": true, "premiumIsBlocked": false, "freeLimit": 10, "premiumLimit": 20,
+        "usernames": [], "discussion": false, "joinToSend": false, "requestToJoin": false, "copyProtected": false
+    ])
+    expect(!element("increaseLimit").exists)
+    expect(element("username").exists)
+
+    set(data: [
+        "ready": true, "kind": "broadcast", "addressName": nil, "prefix": "https://t.me/", "displayPrefix": "t.me/",
+        "isNew": false, "link": nil, "joined": [], "canOpenLink": true,
+        "admined": [["id": "10", "title": "First", "username": "first", "created": 100]],
+        "adminedCount": 20, "isPremium": false, "premiumIsBlocked": false, "freeLimit": 10, "premiumLimit": 20,
+        "usernames": [["username": "frag", "active": true, "editable": false]],
+        "discussion": false, "joinToSend": false, "requestToJoin": false, "copyProtected": false
+    ])
+    expect(!element("increaseLimit").exists)
+    expect(element("username").exists)
+}
+
+test "permanent link strips https prefix and removing the username saves nothing without a yes" {
+    set(data: [
+        "ready": true, "kind": "supergroup", "addressName": "old_group", "prefix": "https://t.me/", "displayPrefix": "t.me/",
+        "isNew": false, "link": ["url": "https://t.me/+secret", "joined": 2], "joined": ["7"], "canOpenLink": true,
+        "admined": [], "adminedCount": 0, "isPremium": false, "premiumIsBlocked": false, "freeLimit": 10, "premiumLimit": 20,
+        "usernames": [], "discussion": false, "joinToSend": false, "requestToJoin": false, "copyProtected": false
+    ])
+    tap("private")
+    expect(contains(element("link").text, "t.me/+secret"))
+    expect(!contains(element("link").text, "https://"))
+    handle("done")
+    advance(1)
+    expectCall("peers.setVisibility", count: 0)
+    expect(state("busy") == "")
+}
+
+test "legacy group saves new username and skips confirmation when staying private" {
+    set(peerId: "100", data: [
+        "ready": true, "kind": "group", "addressName": nil, "prefix": "https://t.me/", "displayPrefix": "t.me/",
+        "isNew": false, "link": nil, "joined": [], "canOpenLink": true,
+        "admined": [], "adminedCount": 0, "isPremium": false, "premiumIsBlocked": false, "freeLimit": 10, "premiumLimit": 20,
+        "usernames": [], "discussion": false, "joinToSend": false, "requestToJoin": false, "copyProtected": false
+    ])
+    handle("done")
+    expectCall("ui.confirm", count: 0)
+    expectCall("peers.setVisibility", args: ["100", ["address": nil, "forwarding": nil, "joinToSend": nil, "approve": nil]], count: 1)
+    expect(state("busy") == "")
+
+    tap("public")
+    handle("typed", args: ["fresh_group"])
+    set(validation: ["name": "fresh_group", "status": "available", "format": ""])
+    expect(element("status").exists)
+    handle("done")
+    expectCall("peers.setVisibility", args: ["100", ["address": "fresh_group", "forwarding": nil, "joinToSend": nil, "approve": nil]], count: 1)
+}
+
+test "the title names a channel or a group from the host's flag" {
+    handle("appear")
+    expect(state("titleKey") == (typeOptions() ? "PeerInfo.ChannelType" : "Telegram.ChannelVisibilityController.Channel"))
+    set(isChannel: false)
+    handle("appear")
+    expect(state("titleKey") == (typeOptions() ? "PeerInfo.GroupType" : "Telegram.ChannelVisibilityController.Group"))
+}
+
+test "a refused username activation puts the link back" {
+    scenario("toggleFails")
+    tap("username_old_loom")
+    handle("toggleUsernameConfirmed", args: [])
+    expectCall("peers.setUsernameActive", count: 1)
+    expect(count(where(items, "active", true)) == 2)
+}
+
+test "two refused switches in a row go back to the saved links, not to the first switch" {
+    scenario("refusedLater")
+    tap("username_loom")
+    handle("toggleUsernameConfirmed", args: [])
+    advance(20)
+    tap("username_old_loom")
+    handle("toggleUsernameConfirmed", args: [])
+    expect(items != data.usernames)
+    advance(100)
+    expectCall("peers.setUsernameActive", count: 2)
+    expect(items == data.usernames)
+    expectCall("ui.info", args: ["An error occurred, please try again later."], count: 2)
+}
+
+test "a refused order of the links goes back and says so" {
+    scenario("refusedLater")
+    handle("reordered", args: [0, 1])
+    expect(items[0].username == data.usernames[1].username)
+    advance(50)
+    expectCall("peers.reorderUsernames", count: 1)
+    expect(items == data.usernames)
+    expectCall("ui.info", args: ["An error occurred, please try again later."], count: 1)
+}
+
+test "two refused moves in a row go back to the saved order, not to the first move" {
+    scenario("refusedLater")
+    set(data: [...data, "usernames": [["username": "a", "active": true, "editable": false], ["username": "b", "active": true, "editable": false], ["username": "c", "active": true, "editable": false]]])
+    handle("change", args: ["data"])
+    handle("reordered", args: [0, 1])
+    advance(20)
+    handle("reordered", args: [1, 2])
+    expect(items[0].username == "b" && items[1].username == "c" && items[2].username == "a")
+    advance(100)
+    expectCall("peers.reorderUsernames", count: 2)
+    expect(items == data.usernames)
+}
+
+test "a refused move after a saved one goes back to the saved one" {
+    scenario("refusedLater")
+    set(data: [...data, "usernames": moved(data.usernames, 0, 1)])
+    handle("change", args: ["data"])
+    expect(items == data.usernames)
+    handle("reordered", args: [0, 1])
+    expect(items != data.usernames)
+    advance(50)
+    expect(items == data.usernames)
+}
+
+test "an order that came from the server during the answer stays" {
+    scenario("refusedLater")
+    handle("reordered", args: [0, 1])
+    advance(20)
+    set(data: [...data, "usernames": [data.usernames[1], [...data.usernames[0], "active": false]]])
+    handle("change", args: ["data"])
+    advance(50)
+    expect(count(items) == 2 && items == data.usernames)
+}
+
+test "a cancelled change of a link is no refusal" {
+    scenario("cancelled")
+    tap("username_old_loom")
+    handle("toggleUsernameConfirmed")
+    handle("reordered", args: [0, 1])
+    expect(items == data.usernames)
+    handle("remove", args: ["10"])
+    handle("revokePeerConfirmed")
+    expectCall("peers.setUsernameActive", count: 1)
+    expectCall("peers.reorderUsernames", count: 1)
+    expectCall("peers.revokePublicName", count: 1)
+    expect(state("revoking") == "" && !state("revoked"))
+    expectCall("ui.info", count: 0)
+}
+
+test "closing the question about a link releases nothing and says nothing" {
+    scenario("revokeFails")
+    handle("remove", args: ["10"])
+    expectCall("ui.confirm", count: 1)
+    expectCall("peers.revokePublicName", count: 0)
+    expectCall("ui.info", count: 0)
+}
+
+test "a link that couldn't be released says so" {
+    scenario("revokeFails")
+    handle("remove", args: ["10"])
+    handle("revokePeerConfirmed")
+    expectCall("peers.revokePublicName", args: ["10"], count: 1)
+    expect(state("revoking") == "" && !state("revoked"))
+    expectCall("ui.info", args: ["An error occurred, please try again later."], count: 1)
+}
+
+test "reselecting public keeps the existing address and saves the forwarding change" {
+    set(peerId: "100")
+    tap("private")
+    tap("public")
+    tap("forwarding")
+    expect(doneEnabled())
+    handle("done")
+    expectCall("peers.setVisibility", args: ["100", ["address": nil, "forwarding": false, "joinToSend": nil, "approve": nil]], count: 1)
+}
+
+test "a pasted link or name is checked as the name in it" {
+    set(data: ["ready": true, "kind": "broadcast", "addressName": "harbour", "prefix": "t.me/", "freeLimit": 10, "premiumLimit": 20, "usernames": []], selected: "public")
+    handle("typed", args: ["https://t.me/ada_news/"])
+    expect(username == "ada_news")
+    expectCall("peers.checkPublicName", args: ["ada_news", ""], count: 1)
+    handle("typed", args: [" @ada_news"])
+    expect(username == "ada_news")
+    handle("typed", args: ["https://t.me/harbour"])
+    expect(username == "harbour" && updatedAddressName() == nil && doneEnabled())
+    expectCall("ui.request", args: [["step", "edit_username"]], count: 2)
+}
+
+test "a refused link says why" {
+    expect(validationText(["name": "ada", "status": "invalid", "format": "tooShort"]) == "Usernames must have at least 5 characters.")
+    expect(validationText(["name": "ada", "status": "invalid", "format": ""]) == "This username is invalid.")
+    expect(validationText(["name": "ada", "status": "taken", "format": ""]) == "This username is already taken.")
+    expect(validationText(["name": "ada", "status": "purchaseAvailable", "format": ""]) == "This link is already taken.")
+}
+
+test "a link of a channel waits for the answer" {
+    set(peerId: "10", busy: "")
+    handle("linkAction", args: ["revoke"])
+    expectCall("ui.ask", count: 1)
+    expectCall("ui.request", args: [["revokeLink", "10"]], count: 0)
+}
+
+test "a link of a channel goes after a yes" {
+    scenario("confirmed")
+    set(peerId: "10", busy: "")
+    handle("linkAction", args: ["revoke"])
+    expectCall("ui.request", args: [["revokeLink", "10"]], count: 1)
+}
+
+test "approving new members stays on after Everyone was tried" {
+    set(peerId: "100", data: [
+        "ready": true, "kind": "supergroup", "addressName": "old_group", "prefix": "https://t.me/", "displayPrefix": "t.me/",
+        "isNew": false, "link": nil, "joined": [], "canOpenLink": true,
+        "admined": [], "adminedCount": 0, "isPremium": false, "premiumIsBlocked": false, "freeLimit": 10, "premiumLimit": 20,
+        "usernames": [], "discussion": true, "joinToSend": true, "requestToJoin": true, "copyProtected": false
+    ])
+    expect(approved())
+    handle("open", args: ["everyone"])
+    expect(!element("approve").exists)
+    handle("open", args: ["members"])
+    expect(element("approve").exists && approved())
+}
+
+test "Everyone still turns the approval off when it is saved" {
+    set(peerId: "100", data: [
+        "ready": true, "kind": "supergroup", "addressName": "old_group", "prefix": "https://t.me/", "displayPrefix": "t.me/",
+        "isNew": false, "link": nil, "joined": [], "canOpenLink": true,
+        "admined": [], "adminedCount": 0, "isPremium": false, "premiumIsBlocked": false, "freeLimit": 10, "premiumLimit": 20,
+        "usernames": [], "discussion": true, "joinToSend": true, "requestToJoin": true, "copyProtected": false
+    ])
+    handle("open", args: ["everyone"])
+    handle("done")
+    expectCall("peers.setVisibility", args: ["100", ["address": nil, "forwarding": nil, "joinToSend": "everyone", "approve": false]], count: 1)
+}
+
+test "join settings switched back are not sent again" {
+    set(peerId: "100", data: [
+        "ready": true, "kind": "supergroup", "addressName": "old_group", "prefix": "https://t.me/", "displayPrefix": "t.me/",
+        "isNew": false, "link": nil, "joined": [], "canOpenLink": true,
+        "admined": [], "adminedCount": 0, "isPremium": false, "premiumIsBlocked": false, "freeLimit": 10, "premiumLimit": 20,
+        "usernames": [], "discussion": true, "joinToSend": true, "requestToJoin": false, "copyProtected": false
+    ])
+    handle("open", args: ["everyone"])
+    handle("open", args: ["members"])
+    tap("approve")
+    tap("approve")
+    handle("done")
+    expectCall("peers.setVisibility", args: ["100", ["address": nil, "forwarding": nil, "joinToSend": nil, "approve": nil]], count: 1)
+}
+
+test "one username too many says to hide one first" {
+    scenario("toggleFails")
+    tap("username_old_loom")
+    handle("toggleUsernameConfirmed", args: [])
+    expect(count(where(items, "active", true)) == 2)
+    expectCall("ui.info", args: ["Too many usernames are shown already; hide one first."], count: 1)
+}
+
+test "revoking the invite link of a channel speaks of the channel" {
+    set(peerId: "10", busy: "", isChannel: true)
+    handle("linkAction", args: ["revoke"])
+    expectCall("ui.ask", args: [["title": "Revoke Link", "text": "Are you sure you want to revoke this link? Once this is done, nobody will be able to use it to join the channel.", "ok": "Revoke", "cancel": "Cancel", "destructive": true]])
+}
+
+test "a typed link and changed settings count as unsaved until they are saved" {
+    set(peerId: "100", data: [
+        "ready": true, "kind": "supergroup", "addressName": nil, "prefix": "https://t.me/", "displayPrefix": "t.me/",
+        "isNew": false, "link": nil, "joined": [], "canOpenLink": true,
+        "admined": [], "adminedCount": 0, "isPremium": false, "premiumIsBlocked": false, "freeLimit": 10, "premiumLimit": 20,
+        "usernames": [], "discussion": true, "joinToSend": true, "requestToJoin": true, "copyProtected": false
+    ])
+    expect(!hasDraft())
+    tap("public")
+    expect(!hasDraft())
+    handle("typed", args: ["fresh_group"])
+    expect(hasDraft())
+    expectCall("ui.unsaved", args: [true])
+    tap("private")
+    expect(!hasDraft())
+    handle("toggle", args: ["forwarding"])
+    expect(hasDraft())
+    handle("toggle", args: ["forwarding"])
+    expect(!hasDraft())
+    handle("toggle", args: ["members"])
+    expect(hasDraft())
+    handle("toggle", args: ["members"])
+    expect(!hasDraft())
+    handle("toggle", args: ["approve"])
+    expect(hasDraft())
+    handle("toggle", args: ["approve"])
+    expect(!hasDraft())
+    handle("toggle", args: ["forwarding"])
+    set(busy: "save")
+    expect(!hasDraft())
+    set(busy: "")
+    handle("done")
+    expectCall("peers.setVisibility", count: 1)
+    expect(state("busy") == "" && !hasDraft())
+}
+
+test "a removed or changed public link counts as unsaved" {
+    set(peerId: "100", data: [
+        "ready": true, "kind": "supergroup", "addressName": "old_group", "prefix": "https://t.me/", "displayPrefix": "t.me/",
+        "isNew": false, "link": nil, "joined": [], "canOpenLink": true,
+        "admined": [], "adminedCount": 0, "isPremium": false, "premiumIsBlocked": false, "freeLimit": 10, "premiumLimit": 20,
+        "usernames": [], "discussion": true, "joinToSend": true, "requestToJoin": true, "copyProtected": false
+    ])
+    handle("typed", args: ["old_group"])
+    expect(!hasDraft())
+    handle("typed", args: [""])
+    expect(hasDraft())
+    handle("typed", args: ["old_group"])
+    tap("private")
+    expect(hasDraft())
+}

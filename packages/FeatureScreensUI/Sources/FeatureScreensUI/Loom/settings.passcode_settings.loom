@@ -1,0 +1,57 @@
+title "Telegram.PasscodeSettingsViewController"
+meta analytics = "settings.privacy.passcode"
+meta ready = "data"
+meta commandBackKeyPassThrough = true
+meta swipeBackUsesDistanceThreshold = true
+requires account
+
+import app
+import "./feature.shared.loom"
+import passcodeSettings
+import ui
+import timer from "telegram:timer"
+
+let usesLockIcon = accountInfoLayout == 1
+state shortcuts = ["overrides": []] from app.shortcuts()
+state data = ["ready": false, "hasPasscode": false, "timeout": nil, "biometric": false, "useTouchId": false, "instantPasscodeLock": false, "walletAvailable": false, "walletProtection": nil, "walletBiometricsAvailable": false] from passcodeSettings.state()
+state installsForWallet = false
+
+func autoLock(t) = t == nil || t < 0 ? l10n("Passcode.AutoLock.Disabled") : l10n("Passcode.AutoLock.IfAway", timer.timerPeriod(t))
+func autoLockMenu() = [
+    ["title": l10n("Passcode.AutoLock.Disabled"), "id": -1],
+    ["title": autoLock(60), "id": 60],
+    ["title": autoLock(300), "id": 300],
+    ["title": autoLock(3600), "id": 3600],
+    ["title": autoLock(18000), "id": 18000]
+]
+func passcode(mode, enabled) {
+    ui.open("settings.passcode", ["mode": mode, "enabled": enabled, "installsForWallet": installsForWallet], "push")
+}
+func info() = passcodeInfo(shortcuts.overrides, usesLockIcon)
+func walletEditable() = data.walletProtection != nil
+func walletProtected() = data.walletProtection.enabled == true
+func walletBiometricsEnabled() = data.walletProtection.biometricsEnabled == true
+
+on timeoutPicked(seconds) { passcodeSettings.setTimeout(seconds) }
+on open(id) { if id == "autoLock" { ui.menu("timeoutPicked", autoLockMenu()) } else { passcode(["turnOn": "install", "turnOff": "disable", "change": "change"][id], false) } }
+on toggle(id) {
+    if id == "touchId" { passcodeSettings.setTouchId(!data.useTouchId) }
+    else if id == "instantPasscodeLock" { passcodeSettings.setInstantLock(data.instantPasscodeLock != true) }
+    else { passcode(id, !(id == "walletProtection" ? walletProtected() : walletBiometricsEnabled())) }
+}
+on disabled(id) { }
+
+SettingsPage(ready: data.ready, sections: [
+    ["hidden": data.hasPasscode, "tight": true, "rows": [["kind": "action", "id": "turnOn", "title": l10n("Passcode.TurnOn")]], "footer": info()],
+    ["hidden": !data.hasPasscode, "tight": true, "footer": info(), "rows": [
+        ["kind": "action", "id": "turnOff", "title": l10n("Passcode.TurnOff")],
+        ["kind": "action", "id": "change", "title": l10n("Passcode.Change")]]],
+    ["hidden": !data.hasPasscode, "tight": true, "header": l10n("Passcode.SettingsViewController.LockTelegram"), "rows": [
+        ["kind": "value", "id": "autoLock", "title": l10n("Passcode.Autolock"), "value": autoLock(data.timeout), "arrow": false],
+        ["kind": "switch", "id": "touchId", "title": l10n("Passcode.UseTouchId"), "on": data.useTouchId, "hidden": !data.biometric],
+        ["kind": "switch", "id": "instantPasscodeLock", "title": l10n("Passcode.InstantLock"), "on": data.instantPasscodeLock == true]]],
+    ["hidden": !data.hasPasscode || !data.walletAvailable, "tight": true, "header": l10n("Passcode.SettingsViewController.LockWallet"), "footer": l10n("Passcode.SettingsViewController.WalletInfo"), "rows": [
+        ["kind": "switch", "id": "walletProtection", "title": l10n("Passcode.SettingsViewController.ConfirmWithPasscode"), "on": walletProtected(), "enabled": walletEditable(), "controlled": true],
+        ["kind": "switch", "id": "walletBiometrics", "title": l10n("Passcode.SettingsViewController.ConfirmWithTouchId"), "on": walletBiometricsEnabled(), "enabled": walletEditable(), "controlled": true,
+         "hidden": !(walletProtected() && (data.walletBiometricsAvailable || walletBiometricsEnabled()))]]]
+])

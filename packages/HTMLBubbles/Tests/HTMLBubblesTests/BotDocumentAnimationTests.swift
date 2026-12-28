@@ -23,13 +23,6 @@ final class BotDocumentAnimationTests: NovaTestCase {
     </script>
     """
 
-    private func pump(_ seconds: TimeInterval, until: (() -> Bool)? = nil) {
-        let deadline = Date().addingTimeInterval(seconds)
-        while Date() < deadline && !(until?() ?? false) {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-        }
-    }
-
     private func chartHTML(_ name: String = "chart.html") throws -> String {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Corpus/bot/\(name)").standardized
         return try String(contentsOf: url, encoding: .utf8) + BotDocumentAnimationTests.probe
@@ -60,7 +53,7 @@ final class BotDocumentAnimationTests: NovaTestCase {
         window.orderFrontRegardless()
         defer { window.close() }
 
-        let state = HTMLDocumentBubbles.makeState(html: try chartHTML(name))
+        let state = HTMLBubbleState(html: try chartHTML(name), outgoing: false, engine: .twidget, selfContained: true)
         let appearance = HTMLBubbleAppearance(key: "test", css: "", dark: false, incoming: true)
         if prepare {
             let done = expectation(description: "prepare")

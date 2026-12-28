@@ -1,12 +1,13 @@
-import Cocoa
+import Foundation
 import SwiftSignalKit
-import TGUIKit
+import PlatformServices
 
 private struct MimeTables {
     let byExtension: [String: String]
     let byMimeType: [String: String]
 }
 
+private let unknownMimeType = "application/octet-stream"
 private let _mimeTypesFileURL = Atomic<URL?>(value: nil)
 private let _mimeTables = Atomic<MimeTables?>(value: nil)
 
@@ -15,28 +16,31 @@ public func setMimeTypesFileURL(_ url: URL?) {
     _ = _mimeTables.swap(nil)
 }
 
-private func resolveMimeTypesPath() -> String? {
-    if let path = Bundle.main.path(forResource: "mime-types", ofType: "txt") {
-        return path
-    }
-    return _mimeTypesFileURL.with { $0?.path }
-}
-
 private func loadMimeTables() -> MimeTables {
-    guard let path = resolveMimeTypesPath(), let content = FileManager.default.contents(atPath: path) else {
+    let path = Bundle.main.path(forResource: "mime-types", ofType: "txt") ?? _mimeTypesFileURL.with { $0?.path }
+    guard let path, let content = FileManager.default.contents(atPath: path) else {
         return MimeTables(byExtension: [:], byMimeType: [:])
     }
-    var byExtension: [String: String] = [:]
-    var byMimeType: [String: String] = [:]
-    for line in content.split(whereSeparator: { $0 >= 0x0A && $0 <= 0x0D }) {
-        let parts = line.split(separator: 0x3A, omittingEmptySubsequences: false)
-        guard parts.count == 2 else {
+    let lines = Array(content).split(whereSeparator: { $0 >= 0x0A && $0 <= 0x0D })
+    var byExtension = [String: String](minimumCapacity: lines.count)
+    var byMimeType = [String: String](minimumCapacity: lines.count)
+    for line in lines {
+        guard let separator = line.firstIndex(of: 0x3A) else {
             continue
         }
-        let fileExtension = String(decoding: parts[0], as: UTF8.self)
-        let mimeType = String(decoding: parts[1], as: UTF8.self)
-        byExtension[fileExtension] = mimeType
-        byMimeType[mimeType] = fileExtension
+        let typeBytes = line[(separator + 1)...]
+        guard !typeBytes.contains(0x3A) else {
+            continue
+        }
+        let fileExtension = String(decoding: line[..<separator], as: UTF8.self)
+        let mimeType = String(decoding: typeBytes, as: UTF8.self)
+        if byMimeType.updateValue(fileExtension, forKey: mimeType) != nil,
+           let index = byMimeType.index(forKey: mimeType),
+           byMimeType[index].key.utf8.elementsEqual(mimeType.utf8) {
+            byExtension[fileExtension] = byMimeType[index].key
+        } else {
+            byExtension[fileExtension] = mimeType
+        }
     }
     return MimeTables(byExtension: byExtension, byMimeType: byMimeType)
 }
@@ -49,63 +53,27 @@ private func mimeTables() -> MimeTables {
     return _mimeTables.modify { $0 ?? loaded } ?? loaded
 }
 
-public func resourceType(mimeType:String? = nil, orExt:String? = nil) -> Signal<String?, NoError> {
-    
-    
-    assert(mimeType != nil || orExt != nil)
-    assert((mimeType != nil && orExt == nil) || (mimeType == nil && orExt != nil))
-    
-    return Signal<String?, NoError> { (subscriber) -> Disposable in
-        
-        var result:String?
-        let tables = mimeTables()
-        
-        if let mimeType = mimeType {
-            result = tables.byMimeType[mimeType]
-        } else if let orExt = orExt {
-            result = tables.byExtension[orExt.lowercased()]
-        }
-        
-        subscriber.putNext(result)
+public func resourceType(mimeType: String) -> Signal<String?, NoError> {
+    return Signal<String?, NoError> { subscriber in
+        subscriber.putNext(fileExt(mimeType))
         subscriber.putCompletion()
-        
         return EmptyDisposable
-        
     } |> runOn(Queue.mainQueue())
 }
 
 public func MIMEType(_ path: String, isExt: Bool = false) -> String {
-    let fileExtension = isExt ? path.lowercased() : path.nsstring.pathExtension.lowercased()
-    if !fileExtension.isEmpty {
-        if let ext = mimeTables().byExtension[fileExtension] {
-            return ext
-        } else {
-            if !fileExtension.isEmpty {
-                let UTIRef = UTTypeCreatePreferredIdentifierForTag(kUTTagClassFilenameExtension, fileExtension as CFString, nil)
-                let UTI = UTIRef?.takeRetainedValue()
-                if let UTI = UTI {
-                    let MIMETypeRef = UTTypeCopyPreferredTagWithClass(UTI, kUTTagClassMIMEType)
-                    if MIMETypeRef != nil
-                    {
-                        let MIMEType = MIMETypeRef?.takeRetainedValue()
-                        return MIMEType as String? ?? "application/octet-stream"
-                    }
-                }
-                
-            }
-            return "application/octet-stream"
-        }
-    } else {
-        return !isExt && path.isDirectory ? "application/zip" : "application/octet-stream"
+    let fileExtension = isExt ? path.lowercased() : path.pathWithSingleSlashes.pathExtension.lowercased()
+    guard !fileExtension.isEmpty else {
+        return !isExt && path.isDirectory ? "application/zip" : unknownMimeType
     }
-    
+    return mimeTables().byExtension[fileExtension] ?? Platform.current.filePanels.mimeType(forExtension: fileExtension) ?? unknownMimeType
 }
 
+public var hasMimeTypes: Bool { !mimeTables().byMimeType.isEmpty }
+
 public func fileExt(_ mimeType: String) -> String? {
-    if let ext = mimeTables().byMimeType[mimeType] {
-        return ext
-    }
-    return nil
+    let type = mimeType.prefix { $0 != ";" }.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return type == unknownMimeType ? nil : mimeTables().byMimeType[type]
 }
 
 public let voiceMime = "audio/ogg"

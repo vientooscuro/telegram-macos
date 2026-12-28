@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 public enum DocumentForkUpdateResult: Equatable {
     case noReleases
@@ -20,7 +23,7 @@ public struct DocumentForkReleaseClient {
             DocumentRelayArchiveLoader.load(request, cancellation: cancellation, completion: completion)
         }
         parse = { data, completion in
-            client.parseNativeValue(data: data, kind: .forkReleases, decode: DocumentForkReleaseWire.decode, completion: completion)
+            client.parseNative(data: data, kind: .forkReleases, decode: DocumentForkReleaseWire.decode, completion: completion)
         }
     }
 

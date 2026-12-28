@@ -1,46 +1,33 @@
-#if canImport(AppKit)
-import AppKit
+import Colors
+import Foundation
+import LoomCore
+import LoomUI
+import PlatformServices
 import RichTextEditorCore
 
 @available(macOS 12, *)
-public extension RGBAColor {
-    var nsColor: NSColor { NSColor(srgbRed: red, green: green, blue: blue, alpha: alpha) }
+extension RGBAColor {
+    var platformColor: PlatformColor { PlatformColor(red: red, green: green, blue: blue, alpha: alpha) }
 }
 
-@available(macOS 12, *)
-public extension NSColor {
+extension PlatformColor {
     var rgba: RGBAColor {
-        // getRed traps on catalog/dynamic colors — normalize to sRGB first.
-        guard let c = usingColorSpace(.sRGB) else { return RGBAColor(red: 0, green: 0, blue: 0, alpha: 1) }
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        c.getRed(&r, green: &g, blue: &b, alpha: &a)
-        return RGBAColor(red: r, green: g, blue: b, alpha: a)
+        let color = sRGB
+        return RGBAColor(red: color.redComponent, green: color.greenComponent, blue: color.blueComponent, alpha: color.alphaComponent)
     }
+
+    public static func system(_ color: PlatformSystemColor) -> PlatformColor { Platform.current.application.systemColor(color, appearance: nil) }
+}
+
+extension LoomFont {
+    static let editorDefault = LoomFont.systemFont(ofSize: 16)
 }
 
 @available(macOS 12, *)
-public enum FontResolver {
-    public static func font(family: String?, size: CGFloat, bold: Bool, italic: Bool, serif: Bool = false, weight: NSFont.Weight = .regular) -> NSFont {
-        var descriptor: NSFontDescriptor
-        if let family, let custom = NSFont(name: family, size: size) {
-            descriptor = custom.fontDescriptor
-        } else if serif, let serifDesc = NSFont.systemFont(ofSize: size).fontDescriptor.withDesign(.serif) {
-            descriptor = serifDesc
-        } else {
-            descriptor = NSFont.systemFont(ofSize: size).fontDescriptor
-        }
-        var traits: NSFontDescriptor.SymbolicTraits = []
-        if bold { traits.insert(.bold) }
-        if italic { traits.insert(.italic) }
-        if !traits.isEmpty {
-            // NSFontDescriptor.withSymbolicTraits returns NON-optional (UIKit's was optional).
-            descriptor = descriptor.withSymbolicTraits(descriptor.symbolicTraits.union(traits))
-        }
-        if weight != .regular {
-            descriptor = descriptor.addingAttributes([.traits: [NSFontDescriptor.TraitKey.weight: weight]])
-        }
-        // NSFont(descriptor:size:) returns OPTIONAL (UIKit's was non-optional) — coalesce.
-        return NSFont(descriptor: descriptor, size: size) ?? NSFont.systemFont(ofSize: size)
+enum FontResolver {
+    static func font(family: String?, size: CGFloat, bold: Bool, italic: Bool, serif: Bool = false, weight: LoomFontWeight = .regular) -> LoomFont {
+        let system = LoomFont.systemFont(ofSize: size, weight: serif && !bold && !italic ? weight : .regular)
+        let base = family.flatMap { LoomFont.named($0, size: size) } ?? (serif ? system.designed("serif", size: size) : system)
+        return base.styled(bold: bold ? true : nil, italic: italic ? true : nil, weight: weight == .regular ? nil : weight)
     }
 }
-#endif

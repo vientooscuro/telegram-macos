@@ -1,3 +1,4 @@
+import ContentDigest
 import Foundation
 import LoomAssetClient
 import LoomAssetWire
@@ -40,6 +41,33 @@ public final class LoomStoreObservation {
     deinit { cancel() }
 }
 
+public struct LoomStoreReview: Equatable {
+    public let title: String?
+    public let action: String?
+    public let preview: String?
+
+    public init(title: String? = nil, action: String? = nil, preview: String? = nil) {
+        self.title = title
+        self.action = action
+        self.preview = preview
+    }
+
+    public init?(value: Value) {
+        guard case let .record(fields) = value else { return nil }
+
+        func text(_ key: String, limit: Int) -> String? {
+            guard case let .string(value)? = fields[key], !value.isEmpty, value.utf8.count <= limit else { return nil }
+            return value
+        }
+
+        let title = text("title", limit: 120)
+        let action = text("action", limit: 80)
+        let preview = text("preview", limit: 4_000)
+        guard title != nil || action != nil || preview != nil else { return nil }
+        self.init(title: title, action: action, preview: preview)
+    }
+}
+
 public protocol LoomStoreSpace: AnyObject {
     var isReady: Bool { get }
     func prepare(_ done: @escaping () -> Void)
@@ -47,27 +75,49 @@ public protocol LoomStoreSpace: AnyObject {
     func keys(prefix: String) -> [String]
     func usage() -> LoomStoreUsage
     func apply(_ ops: [LoomStoreOp], failed: @escaping (LoomStoreError, String?) -> Void)
+    func apply(_ ops: [LoomStoreOp], review: LoomStoreReview?, failed: @escaping (LoomStoreError, String?) -> Void)
     func flush(_ done: @escaping (Bool) -> Void)
     func observe(_ key: String?, _ handler: @escaping (String?) -> Void) -> LoomStoreObservation
+}
+
+public extension LoomStoreSpace {
+    func apply(_ ops: [LoomStoreOp], review: LoomStoreReview?, failed: @escaping (LoomStoreError, String?) -> Void) {
+        apply(ops, failed: failed)
+    }
 }
 
 public final class LoomStore {
     typealias Entry = (value: Value, data: Data)
 
-    private struct Space {
-        let kind: LoomStoreNamespace.Kind
-        let label: String
+    typealias LoadedEntries = (entries: [String: Entry], bytes: Int)
+
+    fileprivate typealias Overlay = [String: Entry?]
+
+    fileprivate struct Space {
         var entries: [String: Entry] = [:]
         var bytes = 0
+
+        func keys(prefix: String) -> [String] {
+            if prefix.isEmpty { return entries.keys.sorted() }
+            return entries.keys.filter { $0.hasPrefix(prefix) }.sorted()
+        }
+
+        mutating func apply(_ overlay: Overlay, cleared: Bool, bytes: Int) {
+            if cleared { entries = [:] }
+            for (key, entry) in overlay { entries[key] = entry }
+            self.bytes = bytes
+        }
     }
 
     private struct Pending {
         let ops: [LoomStoreOp]
+        let generation: Int
         let failed: (LoomStoreError, String?) -> Void
     }
 
     private struct Observer {
         let key: String?
+        let generation: Int?
         let handler: (String?) -> Void
     }
 
@@ -91,6 +141,7 @@ public final class LoomStore {
     private var removed: Set<Data> = []
     private var flushScheduled = false
     private var committing = false
+    private var applying = 0
     private var commitWaiters: [() -> Void] = []
     private var buckets: [Data: LoomStoreBucket] = [:]
     private var untrustedBucket: LoomStoreBucket?
@@ -149,49 +200,72 @@ public final class LoomStore {
         } else if let byteCount {
             NSLog("LoomStore: the registry is unreadable (%d bytes); starting from an empty one", byteCount)
         }
-        let (waiting, preload): ([() -> Void], [Data]) = locked {
+        let (waiting, preload): ([() -> Void], [LoomStoreRow]) = locked {
             for (id, row) in decoded where rows[id] == nil && !removed.contains(id) { rows[id] = row }
             registryLoaded = true
             registryLoading = false
             let w = registryWaiters
             registryWaiters = []
             var budget = configuration.preloadBytes
-            var ids: [Data] = []
+            var selected: [LoomStoreRow] = []
             for row in rows.values.sorted(by: { $0.bytes < $1.bytes }) where spaces[row.id] == nil {
                 guard row.bytes <= budget else { break }
                 budget -= row.bytes
-                ids.append(row.id)
+                selected.append(row)
             }
-            return (w, ids)
+            return (w, selected)
         }
         waiting.forEach { $0() }
-        for id in preload {
-            guard let row = locked({ rows[id] }) else { continue }
-            load(LoomStoreNamespace(kind: row.kind, label: row.label, id: id), done: nil)
+        let batchSize = 16
+        for start in stride(from: 0, to: preload.count, by: batchSize) {
+            var batch = preload[start..<min(start + batchSize, preload.count)].map {
+                LoomStoreNamespace(kind: $0.kind, label: $0.label, id: $0.id)
+            }
+            locked {
+                batch.removeAll { spaces[$0.id] != nil || waiters[$0.id] != nil || generations[$0.id] != nil }
+                for namespace in batch { waiters[namespace.id] = [] }
+            }
+            guard !batch.isEmpty else { continue }
+            backend.load(batch.map(\.id)) { [weak self, batch] blobs in
+                guard let self else { return }
+                for namespace in batch {
+                    self.decode(blobs[namespace.id], for: namespace, generation: 0)
+                }
+            }
         }
     }
 
-    public func whenRegistryLoaded(_ done: @escaping () -> Void) {
+    private func ensureRegistryLoaded(waiter: (() -> Void)? = nil) -> Bool {
         let state: (ready: Bool, start: Bool) = locked {
             if registryLoaded { return (true, false) }
-            registryWaiters.append(done)
+            if let waiter { registryWaiters.append(waiter) }
             let start = !registryLoading
             registryLoading = true
             return (false, start)
         }
-        if state.ready { done() }
         if state.start { loadRegistry() }
+        return state.ready
     }
 
-    public var namespaces: [LoomStoreRow] {
-        locked { rows.values.sorted { $0.label < $1.label } }
+    public func whenRegistryLoaded(_ done: @escaping () -> Void) {
+        if ensureRegistryLoaded(waiter: done) { done() }
     }
 
     static func encodeRegistry(_ rows: [LoomStoreRow]) -> Data {
-        let list: [Value] = rows.sorted { $0.id.lexicographicallyPrecedes($1.id) }.map {
-            .list([.string($0.id.map { String(format: "%02x", $0) }.joined()), .string($0.kind.rawValue), .string($0.label), .int($0.bytes), .int($0.keys), .int($0.updated)])
+        var ordered = rows.map { (id: SHA256Digest.hexadecimal(Array($0.id)), row: $0) }
+        ordered.sort { $0.id < $1.id }
+        var writer = LoomStoreCodec.Writer(limit: Int.max)
+        guard writer.beginList(ordered.count, depth: 0) else { return Data() }
+        for (id, row) in ordered {
+            guard writer.beginList(6, depth: 1),
+                  writer.value(.string(id), depth: 2),
+                  writer.value(.string(row.kind.rawValue), depth: 2),
+                  writer.value(.string(row.label), depth: 2),
+                  writer.value(.int(row.bytes), depth: 2),
+                  writer.value(.int(row.keys), depth: 2),
+                  writer.value(.int(row.updated), depth: 2) else { return Data() }
         }
-        return LoomStoreCodec.encode(.list(list)) ?? Data()
+        return writer.out
     }
 
     static func decodeRegistry(_ data: Data, max: Int) -> [LoomStoreRow]? {
@@ -237,32 +311,40 @@ public final class LoomStore {
             return
         }
         guard start else { return }
+        if generation != 0 {
+            didLoad(namespace, loaded: nil, byteCount: nil, generation: generation)
+            return
+        }
         backend.load([id]) { [weak self] blobs in
-            guard let self else { return }
-            let blob = blobs[id]
-            let limits = self.configuration.limits(for: namespace.kind)
-            guard let blob, let assetClient = self.assetClient else {
-                let entries = blob.flatMap { LoomStoreCodec.decodeBlob($0, limits: limits) }
-                self.didLoad(namespace, entries: entries, byteCount: blob?.count, generation: generation)
-                return
+            self?.decode(blobs[id], for: namespace, generation: generation)
+        }
+    }
+
+    private func decode(_ blob: Data?, for namespace: LoomStoreNamespace, generation: Int) {
+        let limits = self.configuration.limits(for: namespace.kind)
+        guard let blob, let assetClient = self.assetClient else {
+            let loaded = blob.flatMap { LoomStoreCodec.decodeBlob($0, limits: limits) }.map { entries in
+                (entries, entries.reduce(0) { $0 + $1.key.utf8.count + $1.value.1.count })
             }
-            self.persistenceQueue.async {
-                do {
-                    let value = try assetClient.value(blob, operation: .storeBlob)
-                    let entries = Self.canonicalEntries(value, limits: limits)
-                    self.didLoad(namespace, entries: entries, byteCount: blob.count, generation: generation)
-                } catch LoomAssetClient.Failure.malformed {
-                    self.didLoad(namespace, entries: nil, byteCount: blob.count, generation: generation)
-                } catch {
-                    self.didFailLoad(namespace)
-                }
+            self.didLoad(namespace, loaded: loaded, byteCount: blob?.count, generation: generation)
+            return
+        }
+        self.persistenceQueue.async {
+            do {
+                let value = try assetClient.value(blob, operation: .storeBlob)
+                let loaded = Self.canonicalEntries(value, limits: limits)
+                self.didLoad(namespace, loaded: loaded, byteCount: blob.count, generation: generation)
+            } catch LoomAssetClient.Failure.malformed {
+                self.didLoad(namespace, loaded: nil, byteCount: blob.count, generation: generation)
+            } catch {
+                self.didFailLoad(namespace, generation: generation)
             }
         }
     }
 
-    private static func canonicalEntries(_ value: LoomAssetValue, limits: LoomStoreLimits) -> [String: Entry]? {
+    static func canonicalEntries(_ value: LoomAssetValue, limits: LoomStoreLimits) -> LoadedEntries? {
         guard case let .record(record) = value, record.count <= limits.maxKeys else { return nil }
-        var entries: [String: Entry] = [:]
+        var entries = [String: Entry](minimumCapacity: record.count)
         var remaining = limits.maxBytes
         for (key, entry) in record {
             let keyBytes = key.utf8.count
@@ -272,29 +354,31 @@ public final class LoomStore {
             entries[key] = (value, data)
             remaining -= keyBytes + data.count
         }
-        return entries
+        return (entries, limits.maxBytes - remaining)
     }
 
-    private func didFailLoad(_ namespace: LoomStoreNamespace) {
+    private func didFailLoad(_ namespace: LoomStoreNamespace, generation: Int) {
         let (callbacks, queued): ([() -> Void], [Pending]) = locked {
             let id = namespace.id
+            guard (generations[id] ?? 0) == generation else { return ([], []) }
             return (waiters.removeValue(forKey: id) ?? [], pending.removeValue(forKey: id) ?? [])
         }
         for batch in queued { batch.failed(.unavailable, nil) }
+        flushIfAwaited()
         callbacks.forEach { $0() }
     }
 
-    private func didLoad(_ namespace: LoomStoreNamespace, entries: [String: Entry]?, byteCount: Int?, generation: Int) {
+    private func didLoad(_ namespace: LoomStoreNamespace, loaded: LoadedEntries?, byteCount: Int?, generation: Int) {
         let id = namespace.id
-        var space = Space(kind: namespace.kind, label: namespace.label)
-        if let entries {
-            space.entries = entries
-            space.bytes = entries.reduce(0) { $0 + $1.key.utf8.count + $1.value.1.count }
+        var space = Space()
+        if let loaded {
+            space.entries = loaded.entries
+            space.bytes = loaded.bytes
         } else if let byteCount {
             NSLog("LoomStore: namespace %@ is unreadable (%d bytes); it loads empty", namespace.description, byteCount)
         }
-        let (callbacks, queued): ([() -> Void], [Pending]) = locked {
-            if (generations[id] ?? 0) != generation { space = Space(kind: namespace.kind, label: namespace.label) }
+        let work: ([() -> Void], [Pending])? = locked {
+            guard (generations[id] ?? 0) == generation else { return nil }
             if spaces[id] == nil { spaces[id] = space }
             if var row = rows[id], row.bytes != space.bytes || row.keys != space.entries.count {
                 row.bytes = space.bytes
@@ -303,9 +387,15 @@ public final class LoomStore {
             }
             let c = waiters.removeValue(forKey: id) ?? []
             let p = pending.removeValue(forKey: id) ?? []
+            applying += 1
             return (c, p)
         }
-        for p in queued { apply(namespace, p.ops, failed: p.failed) }
+        guard let (callbacks, queued) = work else { return }
+        for batch in queued {
+            submit(namespace, batch.ops, generation: batch.generation, admitted: true, failed: batch.failed)
+        }
+        locked { applying -= 1 }
+        flushIfAwaited()
         callbacks.forEach { $0() }
         notify(id, keys: nil)
     }
@@ -316,14 +406,27 @@ public final class LoomStore {
         locked { spaces[namespace.id]?.entries[key]?.value }
     }
 
+    fileprivate func space(_ namespace: LoomStoreNamespace, generation: Int) -> Space? {
+        locked {
+            guard (generations[namespace.id] ?? 0) == generation else { return nil }
+            return spaces[namespace.id]
+        }
+    }
+
     public func keys(_ namespace: LoomStoreNamespace, prefix: String = "") -> [String] {
-        let all: [String] = locked { spaces[namespace.id].map { Array($0.entries.keys) } ?? [] }
-        return (prefix.isEmpty ? all : all.filter { $0.hasPrefix(prefix) }).sorted()
+        locked { spaces[namespace.id] }?.keys(prefix: prefix) ?? []
     }
 
     public func usage(_ namespace: LoomStoreNamespace) -> LoomStoreUsage {
+        usage(namespace, generation: nil)
+    }
+
+    fileprivate func usage(_ namespace: LoomStoreNamespace, generation: Int?) -> LoomStoreUsage {
         let limits = configuration.limits(for: namespace.kind)
         return locked {
+            if let generation, generation != (generations[namespace.id] ?? 0) {
+                return LoomStoreUsage(bytes: 0, keys: 0, maxBytes: limits.maxBytes, maxKeys: limits.maxKeys)
+            }
             let space = spaces[namespace.id]
             return LoomStoreUsage(bytes: space?.bytes ?? rows[namespace.id]?.bytes ?? 0, keys: space?.entries.count ?? rows[namespace.id]?.keys ?? 0, maxBytes: limits.maxBytes, maxKeys: limits.maxKeys)
         }
@@ -332,117 +435,102 @@ public final class LoomStore {
     // MARK: Writing
 
     private func registryReadyForWrites() -> Bool {
-        guard assetClient != nil else { return true }
-        let state: (ready: Bool, start: Bool) = locked {
-            if registryLoaded { return (true, false) }
-            let start = !registryLoading
-            registryLoading = true
-            return (false, start)
-        }
-        if state.start { loadRegistry() }
-        return state.ready
-    }
-
-    private enum Prepared {
-        case set(String, Entry)
-        case remove(String)
-        case clear
+        assetClient == nil || ensureRegistryLoaded()
     }
 
     @discardableResult
     public func apply(_ namespace: LoomStoreNamespace, _ ops: [LoomStoreOp], generation: Int? = nil, failed: @escaping (LoomStoreError, String?) -> Void = { _, _ in }) -> LoomStoreError? {
+        submit(namespace, ops, generation: generation, admitted: false, failed: failed)
+    }
+
+    @discardableResult
+    private func submit(_ namespace: LoomStoreNamespace, _ ops: [LoomStoreOp], generation: Int?, admitted: Bool, failed: @escaping (LoomStoreError, String?) -> Void) -> LoomStoreError? {
         guard registryReadyForWrites() else { return fail(.unavailable, nil, failed) }
         let limits = configuration.limits(for: namespace.kind)
-        var prepared: [Prepared] = []
-        prepared.reserveCapacity(ops.count)
+        var overlay: Overlay = [:]
+        var cleared = false
         for op in ops {
             switch op {
             case let .set(key, value):
                 guard LoomStoreKey.isValid(key, maxBytes: limits.maxKeyBytes) else { return fail(.key, key, failed) }
-                switch LoomStoreCodec.encodeChecked(value, limit: limits.maxBytes) {
-                case let .success(data): prepared.append(.set(key, (LoomStoreCodec.decode(data) ?? value, data)))
-                case let .failure(error): return fail(error, key, failed)
-                }
+                var writer = LoomStoreCodec.Writer(limit: limits.maxBytes)
+                guard writer.value(value, depth: 0) else { return fail(writer.error, key, failed) }
+                overlay[key] = .some((writer.canonicalValue(value) ?? value, writer.out))
             case let .remove(key):
                 guard LoomStoreKey.isValid(key, maxBytes: limits.maxKeyBytes) else { return fail(.key, key, failed) }
-                prepared.append(.remove(key))
+                overlay[key] = .some(nil)
             case .clear:
-                prepared.append(.clear)
+                cleared = true
+                overlay = [:]
             }
         }
         let id = namespace.id
-        enum Outcome { case done(Set<String>?, Bool), wait, error(LoomStoreError, String?) }
+        enum Outcome { case done(Overlay.Keys?), unchanged, wait, error(LoomStoreError, String?) }
         let outcome: Outcome = locked {
             if let generation, generation != (generations[id] ?? 0) { return .error(.unavailable, nil) }
-            let t = now()
-            var bucket = buckets[id] ?? LoomStoreBucket(rate: limits.opsPerSecond, burst: limits.opsBurst, now: t)
-            guard bucket.take(Double(max(1, ops.count)), now: t) else {
-                buckets[id] = bucket
-                return .error(.rate, nil)
-            }
-            buckets[id] = bucket
-            if namespace.isUntrusted {
-                var shared = untrustedBucket ?? LoomStoreBucket(rate: configuration.untrustedOpsPerSecond, burst: configuration.untrustedOpsBurst, now: t)
-                let ok = shared.take(Double(max(1, ops.count)), now: t)
-                untrustedBucket = shared
-                guard ok else { return .error(.rate, nil) }
-            }
-            guard var space = spaces[id] else {
-                guard (pending[id]?.count ?? 0) < configuration.maxPendingBatches else { return .error(.rate, nil) }
-                pending[id, default: []].append(Pending(ops: ops, failed: failed))
-                return .wait
-            }
-            var overlay: [String: Entry?] = [:]
-            var cleared = false
-            var changed: Set<String> = []
-            for p in prepared {
-                switch p {
-                case let .set(key, entry):
-                    overlay[key] = .some(entry)
-                    changed.insert(key)
-                case let .remove(key):
-                    overlay[key] = .some(nil)
-                    changed.insert(key)
-                case .clear:
-                    cleared = true
-                    overlay = [:]
-                    changed = []
+            if !admitted {
+                let t = now()
+                var bucket = buckets[id] ?? LoomStoreBucket(rate: limits.opsPerSecond, burst: limits.opsBurst, now: t)
+                guard bucket.take(Double(max(1, ops.count)), now: t) else {
+                    buckets[id] = bucket
+                    return .error(.rate, nil)
                 }
+                buckets[id] = bucket
+                if namespace.isUntrusted {
+                    var shared = untrustedBucket ?? LoomStoreBucket(rate: configuration.untrustedOpsPerSecond, burst: configuration.untrustedOpsBurst, now: t)
+                    let ok = shared.take(Double(max(1, ops.count)), now: t)
+                    untrustedBucket = shared
+                    guard ok else { return .error(.rate, nil) }
+                }
+            }
+            guard let space = spaces[id] else {
+                guard (pending[id]?.count ?? 0) < configuration.maxPendingBatches else { return .error(.rate, nil) }
+                pending[id, default: []].append(Pending(ops: ops, generation: generations[id] ?? 0, failed: failed))
+                return .wait
             }
             var bytes = cleared ? 0 : space.bytes
             var count = cleared ? 0 : space.entries.count
             for (key, entry) in overlay {
-                let old = cleared ? nil : space.entries[key]
-                if let old {
-                    bytes -= key.utf8.count + old.data.count
-                    count -= 1
-                }
                 if let entry {
-                    bytes += key.utf8.count + entry.data.count
-                    count += 1
+                    if !cleared, let old = space.entries[key] {
+                        bytes += entry.data.count - old.data.count
+                    } else {
+                        bytes += key.utf8.count + entry.data.count
+                        count += 1
+                    }
+                } else if !cleared, let index = space.entries.index(forKey: key) {
+                    let stored = space.entries[index]
+                    bytes -= stored.key.utf8.count + stored.value.data.count
+                    count -= 1
                 }
             }
             if bytes > limits.maxBytes { return .error(.quota, overlay.keys.sorted().first) }
             if count > limits.maxKeys { return .error(.keys, overlay.keys.sorted().first) }
             let isNew = rows[id] == nil
             if isNew, bytes > 0, rows.count >= configuration.accountMaxNamespaces { return .error(.account, nil) }
-            let otherBytes = rows.reduce(0) { $0 + ($1.key == id ? 0 : $1.value.bytes) }
-            if bytes > space.bytes, otherBytes + bytes > configuration.accountMaxBytes { return .error(.account, nil) }
-            if namespace.isUntrusted {
-                let untrusted = rows.values.filter { $0.id != id && ($0.kind == .widget || $0.kind == .document) }
-                if isNew, bytes > 0, untrusted.count >= configuration.untrustedMaxNamespaces { return .error(.account, nil) }
-                if bytes > space.bytes, untrusted.reduce(0, { $0 + $1.bytes }) + bytes > configuration.untrustedMaxBytes { return .error(.account, nil) }
+            let growing = bytes > space.bytes
+            let addingUntrusted = namespace.isUntrusted && isNew && bytes > 0
+            if growing || addingUntrusted {
+                var total = bytes
+                var untrustedBytes = bytes
+                var untrustedCount = 0
+                for row in rows.values where row.id != id {
+                    total += row.bytes
+                    if namespace.isUntrusted && (row.kind == .widget || row.kind == .document) {
+                        untrustedCount += 1
+                        untrustedBytes += row.bytes
+                    }
+                }
+                if growing, total > configuration.accountMaxBytes { return .error(.account, nil) }
+                if addingUntrusted, untrustedCount >= configuration.untrustedMaxNamespaces { return .error(.account, nil) }
+                if growing, namespace.isUntrusted, untrustedBytes > configuration.untrustedMaxBytes { return .error(.account, nil) }
             }
-            let clearedKeys = cleared ? Set(space.entries.keys) : []
-            if cleared { space.entries = [:] }
-            for (key, entry) in overlay { space.entries[key] = entry }
-            space.bytes = bytes
-            spaces[id] = space
-            if isNew && count == 0 { return .done([], false) }
+            spaces[id]?.apply(overlay, cleared: cleared, bytes: bytes)
+            if isNew && count == 0 { return .unchanged }
             rows[id] = LoomStoreRow(id: id, kind: namespace.kind, label: namespace.label, bytes: bytes, keys: count, updated: Int(Date().timeIntervalSince1970))
             removed.remove(id)
             dirty.insert(id)
-            return .done(cleared ? nil : changed.union(clearedKeys), true)
+            return .done(cleared ? nil : overlay.keys)
         }
         switch outcome {
         case .wait:
@@ -450,8 +538,10 @@ public final class LoomStore {
             return nil
         case let .error(error, key):
             return fail(error, key, failed)
-        case let .done(changed, wrote):
-            if wrote { scheduleFlush(namespace.isUntrusted ? configuration.untrustedFlushDelay : configuration.flushDelay) }
+        case .unchanged:
+            return nil
+        case let .done(changed):
+            scheduleFlush(namespace.isUntrusted ? configuration.untrustedFlushDelay : configuration.flushDelay)
             if let changed {
                 if !changed.isEmpty { notify(id, keys: changed) }
             } else {
@@ -476,28 +566,30 @@ public final class LoomStore {
 
     private func remove(ids: [Data]) {
         guard !ids.isEmpty else { return }
-        locked {
+        var discarded: [[Pending]] = []
+        var callbacks: [() -> Void] = []
+        let lastToken = locked {
             for id in ids {
                 spaces[id] = nil
                 rows[id] = nil
-                pending[id] = nil
+                if let waiting = waiters.removeValue(forKey: id) {
+                    callbacks.append(contentsOf: waiting)
+                }
+                if let batches = pending.removeValue(forKey: id) {
+                    discarded.append(batches)
+                }
                 buckets[id] = nil
                 dirty.remove(id)
                 removed.insert(id)
                 generations[id, default: 0] += 1
             }
+            return nextToken
         }
-        for id in ids { notify(id, keys: nil) }
+        discarded.removeAll()
+        callbacks.forEach { $0() }
+        for id in ids { notify(id, keys: nil, through: lastToken) }
         scheduleFlush(configuration.flushDelay)
-    }
-
-    public func sweep(kinds: Set<LoomStoreNamespace.Kind>, keeping: Set<LoomStoreNamespace>) {
-        whenRegistryLoaded { [weak self] in
-            guard let self else { return }
-            let keep = Set(keeping.map { $0.id })
-            let ids: [Data] = self.locked { self.rows.values.filter { kinds.contains($0.kind) && !keep.contains($0.id) }.map { $0.id } }
-            self.remove(ids: ids)
-        }
+        flushIfAwaited()
     }
 
     // MARK: Flushing
@@ -516,25 +608,35 @@ public final class LoomStore {
         whenRegistryLoaded { [weak self] in self?.queue.async { self?.commit() } }
     }
 
+    private func flushIfAwaited() {
+        if locked({ !commitWaiters.isEmpty }) { flush() }
+    }
+
+    static func encodeEntries(_ entries: [String: Entry], bytes: Int) -> Data {
+        var encoded = entries.map { ($0.key, $0.value.data) }
+        encoded.sort { $0.0 < $1.0 }
+        return LoomStoreCodec.encodeBlob(encoded, capacity: bytes + encoded.count + LoomStoreCodec.blobMagic.count + 1)
+    }
+
     private func commit() {
-        let work: (blobs: [Data: Data?], registry: Data)? = locked {
+        let work: (writes: [(Data, Space)], deletes: Set<Data>, rows: [LoomStoreRow])? = locked {
             flushScheduled = false
             guard !committing, !dirty.isEmpty || !removed.isEmpty else { return nil }
             committing = true
-            var blobs: [Data: Data?] = [:]
-            for id in removed { blobs[id] = .some(nil) }
+            var writes: [(Data, Space)] = []
+            writes.reserveCapacity(dirty.count)
             for id in dirty {
                 guard let space = spaces[id] else { continue }
-                let entries = space.entries.sorted { $0.key < $1.key }.map { ($0.key, $0.value.data) }
-                blobs[id] = entries.isEmpty ? .some(nil) : .some(LoomStoreCodec.encodeBlob(entries))
+                writes.append((id, space))
             }
+            let deletes = removed
             dirty = []
             removed = []
-            return (blobs, LoomStore.encodeRegistry(Array(rows.values)))
+            return (writes, deletes, Array(rows.values))
         }
         guard let work else {
             let waiting: [() -> Void] = locked {
-                if committing { return [] }
+                if committing || applying > 0 || !pending.isEmpty { return [] }
                 let w = commitWaiters
                 commitWaiters = []
                 return w
@@ -542,7 +644,12 @@ public final class LoomStore {
             waiting.forEach { $0() }
             return
         }
-        backend.commit(work.blobs, registry: work.registry) { [weak self] in
+        var blobs = [Data: Data?](minimumCapacity: work.writes.count + work.deletes.count)
+        for id in work.deletes { blobs[id] = .some(nil) }
+        for (id, space) in work.writes {
+            blobs[id] = space.entries.isEmpty ? .some(nil) : .some(Self.encodeEntries(space.entries, bytes: space.bytes))
+        }
+        backend.commit(blobs, registry: Self.encodeRegistry(work.rows)) { [weak self] in
             guard let self else { return }
             self.locked { self.committing = false }
             self.queue.async { self.commit() }
@@ -563,33 +670,61 @@ public final class LoomStore {
 
     // MARK: Observing
 
+    var observedNamespaceCount: Int { locked { observers.count } }
+
     public func observe(_ namespace: LoomStoreNamespace, key: String?, _ handler: @escaping (String?) -> Void) -> LoomStoreObservation {
+        observe(namespace, key: key, generation: nil, handler)
+    }
+
+    fileprivate func observe(_ namespace: LoomStoreNamespace, key: String?, generation: Int?, _ handler: @escaping (String?) -> Void) -> LoomStoreObservation {
         let id = namespace.id
-        let token: Int = locked {
+        let token: Int? = locked {
+            if let generation, generation != (generations[id] ?? 0) { return nil }
             nextToken += 1
-            observers[id, default: [:]][nextToken] = Observer(key: key, handler: handler)
+            observers[id, default: [:]][nextToken] = Observer(key: key, generation: generation, handler: handler)
             return nextToken
         }
+        guard let token else { return LoomStoreObservation {} }
         return LoomStoreObservation { [weak self] in
-            self?.locked { _ = self?.observers[id]?.removeValue(forKey: token) }
+            guard let self else { return }
+            let removed = self.locked { self.removeObserver(id, token) }
+            withExtendedLifetime(removed) {}
         }
     }
 
-    private func notify(_ id: Data, keys: Set<String>?) {
-        let targets: [(Observer, String?)] = locked {
-            guard let list = observers[id]?.values else { return [] }
-            var out: [(Observer, String?)] = []
-            for o in list {
-                if let key = o.key {
-                    if keys == nil || keys!.contains(key) { out.append((o, key)) }
-                } else {
-                    out.append((o, nil))
-                }
+    private func removeObserver(_ id: Data, _ token: Int) -> Observer? {
+        guard let index = observers.index(forKey: id) else { return nil }
+        let observer = observers.values[index].removeValue(forKey: token)
+        if observers.values[index].isEmpty { observers.remove(at: index) }
+        return observer
+    }
+
+    private func notify(_ id: Data, keys: Overlay.Keys?, through lastToken: Int = .max) {
+        let tokens: [Int] = locked {
+            guard let list = observers[id] else { return [] }
+            var tokens: [Int] = []
+            for (token, observer) in list {
+                guard token <= lastToken else { continue }
+                if let keys, let key = observer.key, !keys.contains(key) { continue }
+                if tokens.isEmpty { tokens.reserveCapacity(min(64, list.count)) }
+                tokens.append(token)
             }
-            return out
+            return tokens
         }
-        guard !targets.isEmpty else { return }
-        DispatchQueue.main.async { for (o, key) in targets { o.handler(key) } }
+        guard !tokens.isEmpty else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            for token in tokens {
+                let observer: Observer? = self.locked {
+                    guard let observer = self.observers[id]?[token] else { return nil }
+                    if let generation = observer.generation, generation != (self.generations[id] ?? 0) {
+                        return self.removeObserver(id, token)
+                    }
+                    return observer
+                }
+                if let observer { observer.handler(observer.key) }
+            }
+        }
     }
 }
 
@@ -607,11 +742,25 @@ public final class LoomStoreSession: LoomStoreSpace {
 
     public var isRevoked: Bool { store.generation(namespace) != generation }
 
-    public var isReady: Bool { store.isLoaded(namespace) }
-    public func prepare(_ done: @escaping () -> Void) { store.prepare(namespace, done) }
-    public func get(_ key: String) -> Value? { isRevoked ? nil : store.get(namespace, key) }
-    public func keys(prefix: String) -> [String] { store.keys(namespace, prefix: prefix) }
-    public func usage() -> LoomStoreUsage { store.usage(namespace) }
+    private var space: LoomStore.Space? { store.space(namespace, generation: generation) }
+
+    public var isReady: Bool { space != nil }
+    public func prepare(_ done: @escaping () -> Void) {
+        guard !isRevoked else { return done() }
+        store.prepare(namespace, done)
+    }
+    public func get(_ key: String) -> Value? { space?.entries[key]?.value }
+    public func keys(prefix: String) -> [String] { space?.keys(prefix: prefix) ?? [] }
+    public func usage() -> LoomStoreUsage { store.usage(namespace, generation: generation) }
+
+    func snapshot() -> (usage: LoomStoreUsage, entries: [(String, Value)])? {
+        guard let space else { return nil }
+        let limits = store.configuration.limits(for: namespace.kind)
+        let usage = LoomStoreUsage(bytes: space.bytes, keys: space.entries.count, maxBytes: limits.maxBytes, maxKeys: limits.maxKeys)
+        let entries = space.entries.map { ($0.key, $0.value.value) }.sorted { $0.0 < $1.0 }
+        return (usage, entries)
+    }
+
     public func apply(_ ops: [LoomStoreOp], failed: @escaping (LoomStoreError, String?) -> Void) { store.apply(namespace, ops, generation: generation, failed: failed) }
     public func flush(_ done: @escaping (Bool) -> Void) {
         guard !isRevoked else { return done(false) }
@@ -619,20 +768,29 @@ public final class LoomStoreSession: LoomStoreSpace {
             done(self.map { !$0.isRevoked } ?? false)
         }
     }
-    public func observe(_ key: String?, _ handler: @escaping (String?) -> Void) -> LoomStoreObservation { store.observe(namespace, key: key, handler) }
+    public func observe(_ key: String?, _ handler: @escaping (String?) -> Void) -> LoomStoreObservation {
+        store.observe(namespace, key: key, generation: generation, handler)
+    }
 }
 
 extension Data {
     init?(hex: String) {
-        guard hex.utf8.count % 2 == 0 else { return nil }
-        var out = Data(capacity: hex.utf8.count / 2)
-        var index = hex.startIndex
-        while index < hex.endIndex {
-            let next = hex.index(index, offsetBy: 2)
-            guard let byte = UInt8(hex[index..<next], radix: 16) else { return nil }
-            out.append(byte)
-            index = next
+        func digit(_ byte: UInt8) -> UInt8? {
+            switch byte {
+            case 48...57: return byte - 48
+            case 65...70: return byte - 55
+            case 97...102: return byte - 87
+            default: return nil
+            }
         }
-        self = out
+        guard hex.utf8.count % 2 == 0 else { return nil }
+        var bytes = hex.utf8.makeIterator()
+        var out: [UInt8] = []
+        out.reserveCapacity(hex.utf8.count / 2)
+        while let first = bytes.next() {
+            guard let second = bytes.next(), let high = digit(first), let low = digit(second) else { return nil }
+            out.append(high << 4 | low)
+        }
+        self = Data(out)
     }
 }

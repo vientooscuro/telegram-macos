@@ -1,34 +1,36 @@
-import Cocoa
-import TGUIKit
+import InputDataUI; import Foundation
+import LoomCore; import LoomUI; import PlatformServices
 
-final class SettingsSearchKeyboard: NSObject {
-    private weak var window: Window?
-    private weak var input: NSTextView?
+final class SettingsSearchKeyboard {
+    private weak var window: HandlerWindow?
+    private weak var input: LoomFocusTarget?
+    private var generation = 0
 
-    func activate(in window: Window, input: NSTextView, dismiss: @escaping () -> Void) {
+    func activate(in window: HandlerWindow, input: LoomFocusTarget?, submit: @escaping () -> KeyHandlerResult = { .invokeNext }, dismiss: @escaping () -> Void) {
         guard self.window !== window || self.input !== input else { return }
         deactivate()
         self.window = window
         self.input = input
-        let activeInput = { [weak self, weak window, weak input] () -> NSTextView? in
-            guard let self, let input, self.window === window, self.input === input,
-                  window?.firstResponder === input else { return nil }
-            return input
+        let activeInput = { [weak self, generation] () -> LoomFocusTarget? in
+            guard let self, self.generation == generation, let input = self.input else { return nil }
+            return self.window?.focusTarget === input ? input : nil
         }
-        window.set(escape: { _ in
-            guard activeInput() != nil else { return .rejected }
-            dismiss()
-            return .invoked
-        }, with: self, priority: .modal)
-        let routeArrow: (NSEvent) -> KeyHandlerResult = { _ in activeInput() == nil ? .rejected : .invokeNext }
-        window.set(handler: routeArrow, with: self, for: .LeftArrow, priority: .modal)
-        window.set(handler: routeArrow, with: self, for: .RightArrow, priority: .modal)
-        window.set(responder: activeInput, with: self, priority: .modal)
+        for key in SettingsSearchKeyRoute.keys {
+            window.set(key, nil, with: self, priority: .modal) { _ in
+                switch SettingsSearchKeyRoute(key, isFocused: activeInput() != nil) {
+                case .dismiss: dismiss(); return .invoked
+                case .submit: return submit()
+                case .editor: return .invokeNext
+                case .rejected: return .rejected
+                }
+            }
+        }
+        window.set(responder: activeInput, with: self, priority: .modal, ignoreKeys: [])
     }
 
     func deactivate() {
+        generation &+= 1
         window?.removeAllHandlers(for: self)
-        window?.removeObserver(for: self)
         window = nil
         input = nil
     }

@@ -1,25 +1,18 @@
-import Cocoa
 import Postbox
 import SwiftSignalKit
 import TelegramCore
-import IdentifiedEquatable
 
 
-public struct AdditionalSettings: Codable, ValueEquatable {
-    public let useTouchId: Bool
-    public let previewChats: Bool
-    public let alwaysDarkMode: Bool?
+public struct AdditionalSettings: Codable, SettingsRecord, Equatable {
+    public var useTouchId: Bool
+    public var previewChats: Bool
+    public var alwaysDarkMode: Bool?
     public static var defaultSettings: AdditionalSettings {
         return AdditionalSettings(useTouchId: false, previewChats: false, alwaysDarkMode: false)
     }
-    
-    public init(useTouchId: Bool, previewChats: Bool, alwaysDarkMode: Bool?) {
-        self.useTouchId = useTouchId
-        self.previewChats = previewChats
-        self.alwaysDarkMode = alwaysDarkMode
-    }
-    
-    
+}
+
+extension AdditionalSettings {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: StringCodingKey.self)
         self.useTouchId = try container.decode(Bool.self, forKey: "ti")
@@ -33,40 +26,13 @@ public struct AdditionalSettings: Codable, ValueEquatable {
         try container.encode(self.previewChats, forKey: "pc")
         try container.encodeIfPresent(self.alwaysDarkMode, forKey: "adm")
     }
-    
-    
-    public func isValueEqual(to rhs: AdditionalSettings) -> Bool {
-    
-    
-        let lhs = self
-        return lhs.useTouchId == rhs.useTouchId && lhs.previewChats == rhs.previewChats && lhs.alwaysDarkMode == rhs.alwaysDarkMode
-    }
-    
-    public func withUpdatedTouchId(_ useTouchId: Bool) -> AdditionalSettings {
-        return AdditionalSettings(useTouchId: useTouchId, previewChats: previewChats, alwaysDarkMode: alwaysDarkMode)
-    }
-    public func withUpdatedPreviewChats(_ previewChats: Bool) -> AdditionalSettings {
-        return AdditionalSettings(useTouchId: useTouchId, previewChats: previewChats, alwaysDarkMode: alwaysDarkMode)
-    }
 }
 
 public func updateAdditionalSettingsInteractively(accountManager: AccountManager<TelegramAccountManagerTypes>, _ f: @escaping (AdditionalSettings) -> AdditionalSettings) -> Signal<Void, NoError> {
-    return accountManager.transaction { transaction -> Void in
-        transaction.updateSharedData(ApplicationSharedPreferencesKeys.additionalSettings, { entry in
-            let currentSettings: AdditionalSettings
-            if let entry = entry?.get(AdditionalSettings.self) {
-                currentSettings = entry
-            } else {
-                currentSettings = AdditionalSettings.defaultSettings
-            }
-            return PreferencesEntry(f(currentSettings))
-        })
-    }
+    return accountManager.updateSetting(ApplicationSharedPreferencesKeys.additionalSettings, default: .defaultSettings, f)
 }
 
 public func additionalSettings(accountManager: AccountManager<TelegramAccountManagerTypes>) -> Signal<AdditionalSettings, NoError> {
-    return accountManager.sharedData(keys: [ApplicationSharedPreferencesKeys.additionalSettings]) |> map { view in
-        return view.entries[ApplicationSharedPreferencesKeys.additionalSettings]?.get(AdditionalSettings.self) ?? AdditionalSettings.defaultSettings
-    }
+    return accountManager.observeSetting(ApplicationSharedPreferencesKeys.additionalSettings, default: AdditionalSettings.defaultSettings)
 }
 

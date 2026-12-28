@@ -1,0 +1,132 @@
+import LoomUI
+import Metal
+import PlatformMac
+
+public final class LoomSnapshotPipeline {
+    public static func blended(library: MTLLibrary, vertex: String, fragment: String,
+                               destinationAlpha: MTLBlendFactor = .oneMinusSourceAlpha) -> MTLRenderPipelineState? {
+        guard let vertices = library.makeFunction(name: vertex), let fragments = library.makeFunction(name: fragment) else { return nil }
+        let descriptor = MTLRenderPipelineDescriptor()
+        descriptor.vertexFunction = vertices
+        descriptor.fragmentFunction = fragments
+        let color = descriptor.colorAttachments[0]!
+        color.pixelFormat = .bgra8Unorm
+        color.isBlendingEnabled = true
+        color.sourceRGBBlendFactor = .one
+        color.sourceAlphaBlendFactor = .one
+        color.destinationRGBBlendFactor = .oneMinusSourceAlpha
+        color.destinationAlphaBlendFactor = destinationAlpha
+        return try? library.device.makeRenderPipelineState(descriptor: descriptor)
+    }
+}
+
+public final class LoomHostedSpritePipeline {
+    public typealias Uniforms = (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)
+
+    public struct Mask {
+        let texture: MTLTexture
+        public let rect: CGRect
+    }
+
+    let queue: MTLCommandQueue
+    private let fill: MTLRenderPipelineState
+    private let sprites: MTLRenderPipelineState
+    let empty: Mask
+
+    public convenience init?(name: String) {
+        guard let library = MTLCreateSystemDefaultDevice()?.makeDefaultLibrary() else { return nil }
+        self.init(library: library, name: name)
+    }
+
+    init?(library: MTLLibrary, name: String) {
+        let device = library.device
+        guard let queue = device.makeCommandQueue(),
+              let fill = LoomSnapshotPipeline.blended(library: library, vertex: name + "FillVertex", fragment: name + "FillFragment"),
+              let sprites = LoomSnapshotPipeline.blended(library: library, vertex: name + "SpriteVertex", fragment: name + "SpriteFragment"),
+              let texture = device.makeTexture(descriptor: .texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false)) else { return nil }
+        (self.queue, self.fill, self.sprites) = (queue, fill, sprites)
+        var clear: UInt32 = 0
+        texture.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &clear, bytesPerRow: 4)
+        empty = Mask(texture: texture, rect: .zero)
+    }
+
+    public func mask(rect: CGRect, scale: CGFloat, draw: (CGContext) -> Void) -> Mask? {
+        guard scale > 0, scale.isFinite, !rect.isEmpty, !rect.isInfinite else { return nil }
+        let pixels = CGSize(width: ceil(rect.width * scale), height: ceil(rect.height * scale))
+        let limit: ClosedRange<CGFloat> = 1...8192
+        guard limit.contains(pixels.width), limit.contains(pixels.height) else { return nil }
+        guard let image = LoomRaster.image(in: CGRect(origin: .zero, size: rect.size), scale: scale, flipped: false, draw: draw),
+              let bytes = image.dataProvider?.data as Data?,
+              let texture = queue.device.makeTexture(descriptor: .texture2DDescriptor(pixelFormat: .bgra8Unorm, width: image.width, height: image.height, mipmapped: false)) else { return nil }
+        texture.replace(region: MTLRegionMake2D(0, 0, image.width, image.height), mipmapLevel: 0, withBytes: [UInt8](bytes), bytesPerRow: image.bytesPerRow)
+        return Mask(texture: texture, rect: rect)
+    }
+
+    public func present(on background: LoomHostedMetalLayer, overlay: LoomHostedMetalLayer, mask: Mask?,
+                        values: [SIMD4<Float>], instances: [Float], uniforms: Uniforms, overlayUniforms: () -> Uniforms) -> (() -> CGImage?)? {
+        guard let command = queue.makeCommandBuffer(), let target = background.present(command: command, encode: { texture in
+            encode(.fill(values, mask), uniforms: uniforms, target: texture, command: command)
+        }) else { return nil }
+        _ = overlay.present(command: command) { texture in
+            encode(.sprites(instances), uniforms: overlayUniforms(), target: texture, command: command)
+        }
+        command.commit()
+        return { self.snapshot(target) }
+    }
+
+    enum Pass {
+        case fill([SIMD4<Float>], Mask?)
+        case sprites([Float])
+    }
+
+    func encode(_ pass: Pass, uniforms: Uniforms, target: MTLTexture, command: MTLCommandBuffer) {
+        let descriptor = MTLRenderPassDescriptor()
+        let color = descriptor.colorAttachments[0]!
+        color.texture = target
+        color.loadAction = .clear
+        color.storeAction = .store
+        color.clearColor = MTLClearColorMake(0, 0, 0, 0)
+        guard let encoder = command.makeRenderCommandEncoder(descriptor: descriptor) else { return }
+        defer { encoder.endEncoding() }
+        var uniforms = uniforms
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 0)
+        encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 0)
+        switch pass {
+        case let .fill(values, mask):
+            let stride = MemoryLayout<SIMD4<Float>>.stride
+            guard (1...4096 / stride).contains(values.count) else { return }
+            encoder.setRenderPipelineState(fill)
+            encoder.setFragmentBytes(values, length: values.count * stride, index: 1)
+            encoder.setFragmentTexture((mask ?? empty).texture, index: 0)
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        case let .sprites(data):
+            guard !data.isEmpty, data.count.isMultiple(of: 8),
+                  let buffer = queue.device.makeBuffer(bytes: data, length: data.count * MemoryLayout<Float>.stride, options: .storageModeShared) else { return }
+            encoder.setRenderPipelineState(sprites)
+            encoder.setVertexBuffer(buffer, offset: 0, index: 2)
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: data.count / 8)
+        }
+    }
+
+    private func snapshot(_ source: MTLTexture) -> CGImage? {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: source.pixelFormat, width: source.width, height: source.height, mipmapped: false)
+        descriptor.storageMode = .shared
+        guard let texture = queue.device.makeTexture(descriptor: descriptor), let command = queue.makeCommandBuffer(), let blit = command.makeBlitCommandEncoder() else { return nil }
+        blit.copy(from: source, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0), sourceSize: MTLSize(width: source.width, height: source.height, depth: 1), to: texture, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+        blit.endEncoding()
+        command.commit()
+        command.waitUntilCompleted()
+        guard command.status == .completed else { return nil }
+        let row = texture.width * 4
+        var bytes = [UInt8](repeating: 0, count: row * texture.height)
+        texture.getBytes(&bytes, bytesPerRow: row, from: MTLRegionMake2D(0, 0, texture.width, texture.height), mipmapLevel: 0)
+        guard let provider = CGDataProvider(data: Data(bytes) as CFData) else { return nil }
+        return CGImage(width: texture.width, height: texture.height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: row, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue).union(.byteOrder32Little), provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+    }
+}
+
+public extension LoomHostedMetalLayer {
+    convenience init(sprites: LoomHostedSpritePipeline?, framebufferOnly: Bool = true, hasBackdrop: Bool = false, onResize: @escaping (CGSize) -> Void) {
+        self.init(device: sprites?.queue.device, framebufferOnly: framebufferOnly, hasBackdrop: hasBackdrop, onResize: onResize)
+    }
+}

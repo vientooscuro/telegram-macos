@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 @testable import FoundationUtils
 
@@ -5,6 +6,7 @@ final class UpdateDownloadsSweepTests: XCTestCase {
     private var scratch: URL!
     private var root: URL!
     private let fileManager = FileManager.default
+    private var created: [String: Date] = [:]
 
     override func setUpWithError() throws {
         scratch = fileManager.temporaryDirectory.appendingPathComponent("UpdateDownloadsSweepTests-\(UUID().uuidString)", isDirectory: true)
@@ -21,7 +23,7 @@ final class UpdateDownloadsSweepTests: XCTestCase {
         let folder = root.appendingPathComponent(name, isDirectory: true)
         try fileManager.createDirectory(at: folder.appendingPathComponent("Telegram", isDirectory: true), withIntermediateDirectories: true)
         try Data(count: 1024).write(to: folder.appendingPathComponent("Telegram/Telegram.zip"))
-        try fileManager.setAttributes([.creationDate: Date(timeIntervalSinceNow: -seconds)], ofItemAtPath: folder.path)
+        created[name] = Date(timeIntervalSinceNow: -seconds)
         return folder
     }
 
@@ -47,7 +49,7 @@ final class UpdateDownloadsSweepTests: XCTestCase {
     func testDownloadsCreatedAfterTheCutoffStay() throws {
         try download("OLD", createdAgo: 7200)
         try download("CURRENT", createdAgo: 10)
-        UpdateDownloadsSweep.sweep(root, createdBefore: Date(timeIntervalSinceNow: -60), keepingNewest: false)
+        UpdateDownloadsSweep.sweep(root, createdBefore: Date(timeIntervalSinceNow: -60), keepingNewest: false) { created[$0.lastPathComponent] }
         XCTAssertEqual(remaining(), ["CURRENT"])
     }
 
@@ -55,7 +57,7 @@ final class UpdateDownloadsSweepTests: XCTestCase {
         try download("FIRST", createdAgo: 7200)
         try download("READY", createdAgo: 3600)
         try download("STAGED", createdAgo: 5)
-        UpdateDownloadsSweep.sweep(root, createdBefore: Date(), keepingNewest: true)
+        UpdateDownloadsSweep.sweep(root, createdBefore: Date(), keepingNewest: true) { created[$0.lastPathComponent] }
         XCTAssertEqual(remaining(), ["STAGED"])
         XCTAssertTrue(fileManager.fileExists(atPath: root.appendingPathComponent("STAGED/Telegram/Telegram.zip").path))
     }
@@ -72,7 +74,27 @@ final class UpdateDownloadsSweepTests: XCTestCase {
         let outside = scratch.appendingPathComponent("outside", isDirectory: true)
         try fileManager.createDirectory(at: outside, withIntermediateDirectories: true)
         try Data(count: 8).write(to: outside.appendingPathComponent("keep.txt"))
+        #if os(Windows)
+        var linkPath = root.appendingPathComponent("link").path
+        if linkPath.hasPrefix("/"), linkPath.count >= 3, linkPath[linkPath.index(linkPath.startIndex, offsetBy: 2)] == ":" {
+            linkPath.removeFirst()
+        }
+        var outsidePath = outside.path
+        if outsidePath.hasPrefix("/"), outsidePath.count >= 3, outsidePath[outsidePath.index(outsidePath.startIndex, offsetBy: 2)] == ":" {
+            outsidePath.removeFirst()
+        }
+        let mklink = Process()
+        mklink.executableURL = URL(fileURLWithPath: "C:\\Windows\\System32\\cmd.exe")
+        mklink.arguments = ["/c", "mklink", "/J", linkPath.replacingOccurrences(of: "/", with: "\\"), outsidePath.replacingOccurrences(of: "/", with: "\\")]
+        mklink.standardOutput = Pipe()
+        mklink.standardError = Pipe()
+        try mklink.run()
+        mklink.waitUntilExit()
+        XCTAssertEqual(mklink.terminationStatus, 0)
+        _ = try? fileManager.createSymbolicLink(at: root.appendingPathComponent("symlink"), withDestinationURL: outside)
+        #else
         try fileManager.createSymbolicLink(at: root.appendingPathComponent("link"), withDestinationURL: outside)
+        #endif
         try download("OLD", createdAgo: 7200)
 
         UpdateDownloadsSweep.sweep(root, createdBefore: Date(timeIntervalSinceNow: 60), keepingNewest: false)

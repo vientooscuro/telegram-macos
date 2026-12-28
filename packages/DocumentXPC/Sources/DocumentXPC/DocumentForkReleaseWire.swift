@@ -1,3 +1,4 @@
+import DocumentMessages
 import Foundation
 
 public struct DocumentForkRelease: Equatable {
@@ -48,8 +49,8 @@ public enum DocumentForkReleaseWire {
 
     static func decode(_ data: Data) -> DocumentForkReleases? {
         guard data.starts(with: magic), data.count <= 500_000 else { return nil }
-        return try? data.withUnsafeBytes { bytes in
-            var reader = DocumentWireReader(data: data, bytes: bytes)
+        do {
+            var reader = DocumentWireReader(data: data)
             let eligible = try reader.integer()
             let count = try reader.integer()
             guard eligible <= 1, count <= 100 else { throw DocumentWireError.invalid }
@@ -66,7 +67,7 @@ public enum DocumentForkReleaseWire {
             }
             guard reader.offset == data.count, eligible == 1 || releases.isEmpty else { throw DocumentWireError.invalid }
             return DocumentForkReleases(releases: releases, hadEligibleReleases: eligible == 1)
-        }
+        } catch { return nil }
     }
 
     private static func valid(_ release: DocumentForkRelease) -> Bool {

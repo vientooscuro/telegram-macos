@@ -1,6 +1,9 @@
-import Cocoa
+@_exported import ColorLiterals
+@_exported import IdentifiedEquatable
 import Foundation
-import CoreText
+import PlatformServices
+
+private let plainTypeface = Platform.current.fonts.typeface(named: "Helvetica", size: 12)
 
 public extension String {
     
@@ -53,24 +56,13 @@ public extension String {
     }
 
     
-    var transformKeyboard:[String] {
-        let russianQwerty = "йцукенгшщзфывапролдячсмить".map { String($0) }
-        let englishQwerty = "qwertyuiopasdfghjklzxcvbnm".map { String($0) }
-
-        
-        let value = self.lowercased()
-        
-        var _: [String] = value.map { String($0) }
-        var english: [String] = value.map { String($0) }
-        
-        for (i, char) in value.enumerated() {
-            if let index = russianQwerty.firstIndex(of: String(char)) {
-                english[i] = englishQwerty[index]
-            }
-        }
-        return [english.joined()]
+    var typedSpellings: [String] {
+        let typed = lowercased(), latin = String(typed.map { Self.latinKeys[$0] ?? $0 })
+        return latin == typed ? [typed] : [typed, latin]
     }
-    
+
+    private static let latinKeys = Dictionary(uniqueKeysWithValues: zip("йцукенгшщзфывапролдячсмить", "qwertyuiopasdfghjklzxcvbnm"))
+
     static func durationTransformed(elapsed:Int) -> String {
         let h = elapsed / 3600
         let m = (elapsed / 60) % 60
@@ -84,25 +76,12 @@ public extension String {
     }
     
     static func durationTransformed(elapsed: Double) -> String {
-        let elapsed = Int(elapsed)
-        let h = elapsed / 3600
-        let m = (elapsed / 60) % 60
-        let s = elapsed % 60
-        
-        if h > 0 {
-            return String.init(format: "%d:%02d:%02d", h, m, s)
-        } else {
-            return String.init(format: "%02d:%02d", m, s)
-        }
+        durationTransformed(elapsed: elapsed.wholeSeconds)
     }
 }
 
 
 public extension String {
-    var emojiSkinToneModifiers: [String] {
-        return [ "🏻", "🏼", "🏽", "🏾", "🏿" ]
-    }
-    
     var emojiUnmodified: String {
         return String(String.UnicodeScalarView(unicodeScalars.filter {
             $0 != "\u{fe0f}" && !$0.properties.isEmojiModifier
@@ -110,95 +89,34 @@ public extension String {
     }
     
     func emojiWithSkinModifier(_ modifier: String) -> String {
-        var string = ""
-        var installed: Bool = false
-        for scalar in self.unicodeScalars {
-            if scalar == UnicodeScalar.ZeroWidthJoiner {
-                string.append(modifier)
-                installed = true
-            }
-            string.unicodeScalars.append(scalar)
-        }
-        if !installed {
-            string.append(modifier)
-        }
-        return string
+        let parts = unicodeScalars.split(separator: .ZeroWidthJoiner).map(String.init)
+        if parts.count > 1, ["👦", "👧", "🧒"].contains(parts.last) { return self }
+        return parts.enumerated().map { index, part in
+            index == 0 || index == parts.count - 1 && ["👨", "👩", "🧑"].contains(part) ? part + modifier : part
+        }.joined(separator: "\u{200d}")
     }
     
     var basicEmoji: (String, String?) {
-        let fitzCodes: [UInt32] = [
-            0x1f3fb,
-            0x1f3fc,
-            0x1f3fd,
-            0x1f3fe,
-            0x1f3ff
-        ]
-        
-        var string = ""
-        var fitzModifier: String?
-        for scalar in self.unicodeScalars {
-            if fitzCodes.contains(scalar.value) {
-                fitzModifier = String(scalar)
-                continue
-            }
-            string.unicodeScalars.append(scalar)
-            if scalar.value == 0x2764, self.unicodeScalars.count > 1, self.emojis.count == 1 {
-                break
-            }
-        }
-        return (string, fitzModifier)
+        let base = unicodeScalars.filter { !$0.properties.isEmojiModifier }
+        let modifier = unicodeScalars.last { $0.properties.isEmojiModifier }
+        let isPlainHeart = base.first == "\u{2764}" && base.dropFirst().allSatisfy { $0.properties.isVariationSelector }
+        return (isPlainHeart ? "\u{2764}" : String(base), modifier.map(String.init))
     }
-    
 
-    
-    var canHaveSkinToneModifier: Bool {
-        if self.isEmpty {
-            return false
-        }
-        return self.emojiWithSkinModifier(self.emojiSkinToneModifiers[0]).glyphCount == 1
-    }
-    
     var glyphCount: Int {
-        
-        let richText = NSAttributedString(string: self)
-        let line = CTLineCreateWithAttributedString(richText)
-        return CTLineGetGlyphCount(line)
+        return plainTypeface.glyphCount(in: self)
     }
     
     var isSingleEmoji: Bool {
-        return glyphCount == 1 && containsEmoji
+        return containsEmoji && glyphCount == 1
     }
     
     var containsEmoji: Bool {
         return unicodeScalars.first(where: { $0.isEmoji }) != nil
     }
-    
-    var containsOnlyEmoji: Bool {
-        guard !self.isEmpty else {
-            return false
-        }
-        var nextShouldBeVariationSelector = false
-        for scalar in self.unicodeScalars {
-            if nextShouldBeVariationSelector {
-                if scalar == UnicodeScalar.VariationSelector {
-                    nextShouldBeVariationSelector = false
-                    continue
-                } else {
-                    return false
-                }
-            }
-            if !scalar.isEmoji && scalar.maybeEmoji {
-                nextShouldBeVariationSelector = true
-            }
-            else if !scalar.isEmoji && scalar != UnicodeScalar.ZeroWidthJoiner {
-                return false
-            }
-        }
-        return !nextShouldBeVariationSelector
-    }
-    
 
     var emojis: [String] {
+        guard containsEmoji else { return [] }
         var emojis: [String] = []
         self.enumerateSubstrings(in: self.startIndex ..< self.endIndex, options: .byComposedCharacterSequences) { substring, _, _, _ in
             if let substring = substring, substring.isSingleEmoji {
@@ -231,24 +149,34 @@ public extension String {
 
     
     var strippedEmoji: (String) {
-        var string = ""
-        for scalar in self.unicodeScalars {
-            if scalar.value != 0xfe0f {
-                string.unicodeScalars.append(scalar)
-            }
-        }
-        return string
+        return String(String.UnicodeScalarView(unicodeScalars.filter { $0 != "\u{fe0f}" }))
     }
 
+}
+
+public extension Sequence where Element == UnicodeScalar {
+    var isOnlyEmoji: Bool {
+        var isEmpty = true
+        var needsVariationSelector = false
+        for scalar in self {
+            isEmpty = false
+            if needsVariationSelector {
+                guard scalar == UnicodeScalar.VariationSelector else { return false }
+                needsVariationSelector = false
+            } else if !scalar.isEmoji, scalar != UnicodeScalar.ZeroWidthJoiner {
+                guard scalar.maybeEmoji else { return false }
+                needsVariationSelector = true
+            }
+        }
+        return !isEmpty && !needsVariationSelector
+    }
 }
 
 public extension UnicodeScalar {
     var isEmoji: Bool {
         
-        if #available(macOS 10.12.2, *) {
-            if self.properties.isEmoji && self.properties.isEmojiPresentation {
-                return true
-            }
+        if self.properties.isEmoji && self.properties.isEmojiPresentation {
+            return true
         }
         
         

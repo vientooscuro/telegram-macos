@@ -1,207 +1,41 @@
 import Foundation
-
-private final class CurrencyFormatterEntry {
-    let symbol: String
-    let thousandsSeparator: String
-    let decimalSeparator: String
-    let symbolOnLeft: Bool
-    let spaceBetweenAmountAndSymbol: Bool
-    let decimalDigits: Int
-    
-    init(symbol: String, thousandsSeparator: String, decimalSeparator: String, symbolOnLeft: Bool, spaceBetweenAmountAndSymbol: Bool, decimalDigits: Int) {
-        self.symbol = symbol
-        self.thousandsSeparator = thousandsSeparator
-        self.decimalSeparator = decimalSeparator
-        self.symbolOnLeft = symbolOnLeft
-        self.spaceBetweenAmountAndSymbol = spaceBetweenAmountAndSymbol
-        self.decimalDigits = decimalDigits
-    }
-}
-
-private func loadCurrencyFormatterEntries() -> [String: CurrencyFormatterEntry] {
-    guard let filePath = Bundle.main.path(forResource: "currencies", ofType: "json") else {
-        return [:]
-    }
-    guard let data = try? Data(contentsOf: URL(fileURLWithPath: filePath)) else {
-        return [:]
-    }
-    
-    guard let object = try? JSONSerialization.jsonObject(with: data, options: []), let dict = object as? [String: AnyObject] else {
-        return [:]
-    }
-    
-    var result: [String: CurrencyFormatterEntry] = [:]
-    
-    for (code, contents) in dict {
-        if let contentsDict = contents as? [String: AnyObject] {
-            let entry = CurrencyFormatterEntry(symbol: contentsDict["symbol"] as! String, thousandsSeparator: contentsDict["thousandsSeparator"] as! String, decimalSeparator: contentsDict["decimalSeparator"] as! String, symbolOnLeft: (contentsDict["symbolOnLeft"] as! NSNumber).boolValue, spaceBetweenAmountAndSymbol: (contentsDict["spaceBetweenAmountAndSymbol"] as! NSNumber).boolValue, decimalDigits: (contentsDict["decimalDigits"] as! NSNumber).intValue)
-            result[code] = entry
-            result[code.lowercased()] = entry
-        }
-    }
-    
-    result["TON"] = .init(symbol: "", thousandsSeparator: ",", decimalSeparator: ".", symbolOnLeft: true, spaceBetweenAmountAndSymbol: false, decimalDigits: 9)
-    result["XTR"] = .init(symbol: "", thousandsSeparator: ",", decimalSeparator: ".", symbolOnLeft: true, spaceBetweenAmountAndSymbol: false, decimalDigits: 0)
-
-    return result
-}
-
-private let currencyFormatterEntries = loadCurrencyFormatterEntries()
+import TelegramRust
 
 public func currencyDecimalDigits(_ currency: String) -> Int {
-    return (currencyFormatterEntries[currency] ?? currencyFormatterEntries["USD"])?.decimalDigits ?? 2
-}
-
-public func setupCurrencyNumberFormatter(currency: String) -> NumberFormatter {
-    guard let entry = currencyFormatterEntries[currency] ?? currencyFormatterEntries["USD"] else {
-        preconditionFailure()
-    }
-
-    var result = ""
-    if entry.symbolOnLeft {
-        result.append("¤")
-        if entry.spaceBetweenAmountAndSymbol {
-            result.append(" ")
-        }
-    }
-
-    result.append("#")
-
-    if entry.decimalDigits > 0 {
-        result.append(entry.decimalSeparator)
-    }
-
-    for _ in 0 ..< entry.decimalDigits {
-        result.append("#")
-    }
-    if entry.decimalDigits != 0 {
-        result.append("0")
-    }
-
-    if !entry.symbolOnLeft {
-        if entry.spaceBetweenAmountAndSymbol {
-            result.append(" ")
-        }
-        if entry.decimalDigits > 0 {
-            result.append("¤")
-        }
-    }
-
-    let numberFormatter = NumberFormatter()
-
-    numberFormatter.numberStyle = .currency
-
-    numberFormatter.positiveFormat = result
-    numberFormatter.negativeFormat = "-\(result)"
-
-    numberFormatter.currencySymbol = entry.symbol
-    numberFormatter.currencyDecimalSeparator = entry.decimalSeparator
-    numberFormatter.currencyGroupingSeparator = entry.thousandsSeparator
-
-    numberFormatter.locale = Locale.current
-    
-    numberFormatter.minimumFractionDigits = entry.decimalDigits
-    numberFormatter.maximumFractionDigits = entry.decimalDigits
-    numberFormatter.minimumIntegerDigits = 1
-
-    return numberFormatter
+    var digits: [UInt8] = [2]
+    _ = telegram_currency_digits(0, currency, currency.utf8.count, &digits, 1)
+    return Int(digits[0])
 }
 
 public func fractionalToCurrencyAmount(value: Double, currency: String) -> Int64? {
-    guard let entry = currencyFormatterEntries[currency] ?? currencyFormatterEntries["USD"] else {
-        return nil
+    return currencyMinorUnits(value: value, decimalDigits: currencyDecimalDigits(currency))
+}
+
+func currencyMinorUnits(value: Double, decimalDigits: Int) -> Int64? {
+    let factor = pow(10.0, Double(decimalDigits))
+    return Int64(exactly: (value * factor).rounded())
+}
+
+func appendGroupedUnsignedInteger(_ value: UInt64, _ groupingSeparator: String, to result: inout String) {
+    let digits = String(value)
+    let count = digits.utf8.count
+    guard !groupingSeparator.isEmpty, count > 3 else {
+        result.append(digits)
+        return
     }
-    var factor: Double = 1.0
-    for _ in 0 ..< entry.decimalDigits {
-        factor *= 10.0
-    }
-    if value > Double(Int64.max) / factor {
-        return nil
-    } else {
-        return Int64(value * factor)
+    var end = digits.index(digits.startIndex, offsetBy: (count - 1) % 3 + 1)
+    result.append(contentsOf: digits[..<end])
+    while end != digits.endIndex {
+        result.append(groupingSeparator)
+        let next = digits.index(end, offsetBy: 3)
+        result.append(contentsOf: digits[end..<next])
+        end = next
     }
 }
 
-public func currencyToFractionalAmount(value: Double, currency: String) -> Double? {
-    guard let entry = currencyFormatterEntries[currency] ?? currencyFormatterEntries["USD"] else {
-        return nil
-    }
-    var factor: Double = 1.0
-    for _ in 0 ..< entry.decimalDigits {
-        factor *= 10.0
-    }
-    return Double(value) / factor
-}
-
-public func formatCurrencyAmount(_ amount: Int64, currency: String) -> String {
-    if let entry = currencyFormatterEntries[currency] ?? currencyFormatterEntries["USD"] {
-        var result = ""
-        if amount < 0 {
-            result.append("-")
-        }
-        if entry.symbolOnLeft {
-            result.append(entry.symbol)
-            if entry.spaceBetweenAmountAndSymbol {
-                result.append(" ")
-            }
-        }
-        
-        if currency == "TON" {
-            var pb = 0
-            pb += 1;
-        }
-        
-        // Handle integer part with thousands separator
-        var integerPart = abs(amount)
-        var fractional: [Character] = []
-        
-        // Extract fractional digits
-        for _ in 0 ..< entry.decimalDigits {
-            let part = integerPart % 10
-            integerPart /= 10
-            if let scalar = UnicodeScalar(UInt32(part + 48)) {
-                fractional.append(Character(scalar))
-            }
-        }
-        
-        // Format integer part with thousands separator
-        let integerString = "\(integerPart)"
-        var formattedInteger = ""
-        var count = 0
-        
-        // Add thousands separators from right to left
-        for digit in integerString.reversed() {
-            if count > 0 && count % 3 == 0 {
-                formattedInteger = String(entry.thousandsSeparator) + formattedInteger
-            }
-            formattedInteger = String(digit) + formattedInteger
-            count += 1
-        }
-        
-        result.append(formattedInteger)
-        
-        // Add fractional part if exists
-        if !fractional.isEmpty {
-            result.append(entry.decimalSeparator)
-        }
-        for i in 0 ..< fractional.count {
-            result.append(fractional[fractional.count - i - 1])
-        }
-        
-        if !entry.symbolOnLeft {
-            if entry.spaceBetweenAmountAndSymbol {
-                result.append(" ")
-            }
-            result.append(entry.symbol)
-        }
-        
-        return result
-    } else {
-        assertionFailure()
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .currency
-        formatter.currencyCode = currency
-        formatter.negativeFormat = "-¤#,##0.00"
-        return formatter.string(from: (Float(amount) * 0.01) as NSNumber) ?? ""
-    }
+public func formatCurrencyAmount(_ amount: Int64, currency: String, trimZeros: Bool = false) -> String {
+    let write = trimZeros ? telegram_currency_short_price : telegram_currency_price
+    var text = [UInt8](repeating: 0, count: currency.utf8.count + 65)
+    guard write(UInt64(bitPattern: amount), currency, currency.utf8.count, &text, text.count) == TELEGRAM_RUST_DONE else { return currency }
+    return String(decoding: text[Int(text[0])...], as: UTF8.self)
 }

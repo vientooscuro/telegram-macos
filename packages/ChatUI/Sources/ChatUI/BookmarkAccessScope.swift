@@ -31,7 +31,7 @@ final class BookmarkAccessScope {
     init(context: any AccountContextProtocol) {
         let hidden = HiddenChatsContext.context(for: context.account)
         let visibility = hidden.visibilityWhenLoaded
-        let locked = ChatUIHooks.shared.appIsLocked() ?? .single(true)
+        let locked = context.sharedContext.lockStates |> map(\.isLocked) |> distinctUntilChanged
         let selected = context.sharedContext.activeAccounts |> map { $0.primary?.id } |> distinctUntilChanged
         let archive = AppActions.perform(.archiveLockSession, context)
         let changes: Signal<ArchiveLockSession.State?, NoError> = archive.map { $0.changes |> map(Optional.some) } ?? .single(nil)

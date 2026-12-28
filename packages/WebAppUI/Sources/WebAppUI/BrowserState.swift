@@ -1,211 +1,175 @@
-import Cocoa
-import AppAnalytics
+import InlineStickerLayer; import PlatformServices
+import HiddenChats
 import Foundation
-import IdentifiedEquatable
-import WebKit
+import AppAnalytics
+import Strings
 import LockdownMode
-import TGUIKit
+import LoomCore
+import LoomUI
 import TelegramCore
 import Postbox
 import SwiftSignalKit
-import Localization
-import ColorPalette
 import InAppSettings
-import FoundationUtils
-import ObjcUtils
-import KeyboardKey
-import TelegramIconsTheme
-import TelegramTheme
 import TelegramContext
 import TelegramUtils
-import InputDataUI
-import ModalAlerts
 import LockdownDialogs
-import Svg
-import LocalAuthentication
+import InputDataUI
 
 extension BrowserTabData.Data {
     var lockdownInformation: String {
         switch self {
-        case let .tonsite(url), let .instantView(url, _, _), let .game(url, _, _):
-            return url
-        default:
-            return peer.map { L.browser.stateOpenMiniAppInfo($0._asPeer().displayTitle) } ?? ""
+        case let .tonsite(url), let .instantView(url, _, _), let .game(url, _, _): return url
+        default: return peer.map { L.browser.stateOpenMiniAppInfo($0._asPeer().displayTitle) } ?? ""
         }
     }
 
     var lockdownScope: LockdownMode.Scope {
         switch self {
-        case .tonsite, .instantView:
-            return .extended
-        default:
-            return .baseline
+        case .tonsite, .instantView: return .extended
+        default: return .baseline
         }
     }
 
     var lockdownCategory: LockdownMode.Category {
         switch self {
-        case .mainapp, .webapp, .simple, .straight, .game:
-            return .miniApps
-        case .tonsite, .instantView:
-            return .links
+        case .mainapp, .webapp, .simple, .straight, .game: return .miniApps
+        case .tonsite, .instantView: return .links
         }
     }
 }
 
-
-public class WebappRecentlyUsed : ValueEquatable {
-    public func isValueEqual(to rhs: WebappRecentlyUsed) -> Bool {
-        return self === rhs
-    }
-    public var tabdata: BrowserTabData
-    
-    public init(tabdata: BrowserTabData) {
-        self.tabdata = tabdata
-    }
-}
-
-public struct WebappsState : Equatable {
-    public var recentlyUsed: [WebappRecentlyUsed] = []
-    
-    
-    public var isEmpty: Bool {
-        return recentlyUsed.isEmpty
-    }
-    public init(recentlyUsed: [WebappRecentlyUsed] = []) {
-        self.recentlyUsed = recentlyUsed
-    }
-}
-
-private let accountHolder: Atomic<[AccountRecordId : BrowserStateContext]> = .init(value: [:])
-
-
+let accountHolder = Atomic<[AccountRecordId: BrowserStateContext]>(value: [:])
 
 public final class BrowserStateContext {
-    
-    private init(context: (any AccountContextProtocol)) {
+    public static func termsHeader(context: any AccountContextProtocol, peer: EnginePeer, onInfo: @escaping () -> Void) -> ModalAlertData.Header {
+        let rawPeer = peer._asPeer()
+        let avatars = LoomPeerAvatars.make(account: context.account, fallback: (context as? LoomUIContextProviding)?.loomImages, placeholderFont: { _ in .avatar(18) })
+        avatars.update([rawPeer])
+        let layers: LoomHostedLayerFactory = { element in
+            LoomEmojiStatusLayer.make(element, avatars: avatars as? any LoomPeerLookup, context: context)
+        }
+
+        let title = rawPeer.displayTitle
+        let statusSize = PremiumStatusControl.controlSize(rawPeer, false, left: false)
+
+        var state: [String: Value] = [
+            "title": .string(title),
+            "avatar": .string(LoomPeerAvatars.name(peer.id)),
+        ]
+        if let statusSize {
+            state["mark"] = .string("peerStatus:\(peer.id.toInt64())")
+            state["markWidth"] = .int(Int(statusSize.width))
+            state["markHeight"] = .int(Int(statusSize.height))
+        }
+
+        let source = LoomScreenSource.bundled(id: "webapp.terms_header", bundle: .module)
+        let content: Value = .record(["title": .string(title), "markWidth": state["markWidth"] ?? .null,
+                                      "info": LoomParsedSpans(LoomRichMarkdown.parse(L.bot.moreAbout)).asValueList()])
+        let region = ModalAlertData.LoomRegion(
+            source: source,
+            state: state,
+            height: ModalAlertData.LoomRegion.measuredHeight(source: source, content: content),
+            account: context,
+            images: avatars,
+            layers: layers,
+            onEvent: { name, _ in if name == "info" { onInfo() } }
+        )
+        return ModalAlertData.Header(id: "header", loom: region)
+    }
+
+    init(context: any AccountContextProtocol) {
         self.context = context
+        keys = Platform.current.input.monitorLocal([.keyDown]) { [weak self] in self?.takes($0) == true ? nil : $0 }
     }
-    
-    public static func get(_ context: (any AccountContextProtocol)) -> BrowserStateContext {
+
+    public static func get(_ context: any AccountContextProtocol) -> BrowserStateContext {
         let holder = accountHolder.with { $0[context.account.id] }
-        if let holder, holder.context === context {
-            return holder
-        } else {
-            if holder != nil {
-                cleanup(context.account.id)
-            }
-            return accountHolder.modify { value in
-                var value = value
-                value[context.account.id] = .init(context: context)
-                return value
-            }[context.account.id]!
-        }
+        if let holder, holder.context === context { return holder }
+        if holder != nil { cleanup(context.account.id) }
+        return accountHolder.modify {
+            var value = $0
+            value[context.account.id] = .init(context: context)
+            return value
+        }[context.account.id]!
     }
-    
-    public static func focusedWindow(for context: any AccountContextProtocol) -> Window? {
-        let holder = accountHolder.with { $0[context.account.id] }
-        guard let holder, holder.context === context, let window = holder.browser?.window,
-              window.isKeyWindow, window.isVisible else {
-            return nil
-        }
+
+    public static func focusedWindow(for context: any AccountContextProtocol) -> PageWindow? {
+        guard let holder = accountHolder.with({ $0[context.account.id] }), holder.context === context,
+              let window = holder.browser?.window, window.isKeyWindow, window.isVisible else { return nil }
         return window
     }
 
     public static func cleanup(_ accountId: AccountRecordId) {
-        let holder = accountHolder.with { $0[accountId] }
-        holder?.hide(close: true)
-        
-        _ = accountHolder.modify { value in
-            var value = value
-            value.removeValue(forKey: accountId)
-            return value
-        }
+        accountHolder.with { $0[accountId] }?.hide(close: true)
+        _ = accountHolder.modify { var value = $0; value.removeValue(forKey: accountId); return value }
     }
-    
-    public static func hide(_ accountId: AccountRecordId) {
-        accountHolder.with { $0[accountId] }?.hide(close: false)
-    }
-    
-    public static func focus(_ active: [AccountRecordId]) -> Void {
+
+    public static func focus(_ active: [AccountRecordId]) {
         for accountId in active {
-            let holder = accountHolder.with { $0[accountId] }
-            if let browser = holder?.browser {
-                holder?.show(browser)
+            if let holder = accountHolder.with({ $0[accountId] }), let browser = holder.browser {
+                holder.show(browser)
             }
         }
-        
-        let holders = accountHolder.with { $0 }
-        for (key, holder) in holders {
-            if !active.contains(key) {
-                holder.hide(close: false)
-                if holder.browser == nil {
-                    _ = accountHolder.modify { value in
-                        var value = value
-                        if value[key] === holder {
-                            value.removeValue(forKey: key)
-                        }
-                        return value
-                    }
-                }
+        for (key, holder) in accountHolder.with({ $0 }) where !active.contains(key) {
+            holder.hide(close: false)
+            if holder.browser == nil {
+                _ = accountHolder.modify { var value = $0; if value[key] === holder { value.removeValue(forKey: key) }; return value }
             }
         }
     }
-    
+
+    public static func hide(_ id: AccountRecordId) {
+        accountHolder.with { $0[id] }?.hide(close: false)
+    }
+
+    public static func hideAll() -> () -> Void {
+        isCovered = true
+        for holder in accountHolder.with({ $0.values }) where holder.browser?.isHidden == false {
+            holder.hide(close: false)
+            holder.showsLater = true
+        }
+        return {
+            isCovered = false
+            for holder in accountHolder.with({ $0.values }) where holder.showsLater { holder.browser.map(holder.show) }
+        }
+    }
+
     public static func checkActive(_ active: [AccountRecordId]) {
-        let holders = accountHolder.with { $0 }
-        for (key, _) in holders {
-            if !active.contains(key) {
-                cleanup(key)
-            }
+        for key in accountHolder.with({ $0.keys }) where !active.contains(key) {
+            cleanup(key)
         }
     }
-    
-    public static func checkKey(_ event: NSEvent) -> NSEvent? {
-        if event.modifierFlags.contains(.command) {
-            let list = accountHolder.with { $0.values }
-            var invoked: Bool = false
-            for value in list {
-                if value.browser?.window == event.window {
-                    if event.keyCode == KeyboardKey.W.rawValue {
-                        value.browser?.closeTab()
-                        invoked = true
-                    } else {
-                        let keyCodes: [KeyboardKey] = [.Escape, .Zero, .One, .Two, .Three, .Four, .Five, .Six, .Seven, .Eight, .Nine]
-                        if keyCodes.contains(where: { $0.rawValue == event.keyCode }) {
-                            event.window?.sendEvent(event)
-                            invoked = true
-                        }
-                    }
-                               
-                }
-            }
-            if invoked {
-                return nil
-            }
+
+    private func takes(_ event: PlatformInputEvent) -> Bool {
+        guard let browser, let window = browser.window, window === event.hostWindow, let shortcut = BrowserShortcut(event) else { return false }
+        switch shortcut {
+        case .closeTab: browser.closeTab()
+        case .forwardToWindow:
+            guard let event = event as? LoomInputEvent else { return false }
+            window.deliver(event)
         }
-        return event
+        return true
     }
-    
+
     public private(set) var browser: WebappBrowserController? = nil
-    private let context: (any AccountContextProtocol)
-    
+    private static var isCovered = false
+    private var showsLater = false
+    private let context: any AccountContextProtocol
     private let browserState: Promise<[BrowserTabData]> = Promise([])
     private var joinChatOperations: [BrowserTabData.Unique: JoinChatWebViewOperation] = [:]
-    
+    private var keys: PlatformObservation?
+
     public func show(_ browser: WebappBrowserController) {
         guard !browser.markAsDeinit else { return }
         self.browser = browser
+        showsLater = Self.isCovered
+        guard !showsLater else { return }
         browser.show()
-        
         browserState.set(browser.publicState)
     }
-    
-    public func hide(close: Bool = true) {
-        hide(close: close, cancelJoinOperations: true)
-    }
 
-    func hide(close: Bool, cancelJoinOperations: Bool) {
+    func hide(close: Bool = true, cancelJoinOperations: Bool = true) {
+        showsLater = false
         if close, cancelJoinOperations { cancelJoinChatOperations() }
         let browser = self.browser
         browser?.hide({ [weak self, weak browser] in
@@ -216,154 +180,34 @@ public final class BrowserStateContext {
             browserState.set(.single([]))
         }
     }
-    
-    
-    
-    private let statePromise = ValuePromise<WebappsState>(.init(), ignoreRepeated: true)
-    private let stateValue = Atomic<WebappsState>(value: .init())
-    
-    public var state: Signal<WebappsState, NoError> {
-        return statePromise.get()
-    }
-    
-    public struct FullState : Equatable {
-        
-        public struct ResolvedRecently : Equatable {
-            public let tab: BrowserTabData
-            public init(tab: BrowserTabData) {
-                self.tab = tab
-            }
-        }
-        
-        public let opened: [BrowserTabData]
-        
-        public let state: WebappsState
-        public let recentlyMenu: [ResolvedRecently]
-        
-        public struct Recommended : Equatable {
-            public let peer: EnginePeer
-            public init(peer: EnginePeer) {
-                self.peer = peer
-            }
-        }
-        
-        public var isEmpty: Bool {
-            return recentlyMenu.isEmpty && opened.isEmpty
-        }
-        
-        public let recommended:[Recommended]
-        public let recentUsedApps: [Recommended]
-        public init(opened: [BrowserTabData], state: WebappsState, recentlyMenu: [ResolvedRecently], recommended: [Recommended], recentUsedApps: [Recommended]) {
-            self.opened = opened
-            self.state = state
-            self.recentlyMenu = recentlyMenu
-            self.recommended = recommended
-            self.recentUsedApps = recentUsedApps
-        }
-    }
-    
+
+    public typealias FullState = BrowserAppsState
+    private let recentApps = BrowserRecentApps()
+
     public func fullState() -> Signal<FullState, NoError> {
         let context = self.context
-        return combineLatest(statePromise.get(), browserState.get()) |> mapToSignal { value, browserState in
-            let recommendedList:(Signal<[EnginePeer.Id]?, NoError>) -> Signal<[FullState.Recommended], NoError> = { signal in
-                return signal |> mapToSignal { appIds in
-                    if let appIds {
-                        return context.engine.data.subscribe(
-                            EngineDataMap(
-                                appIds.map { peerId -> TelegramEngine.EngineData.Item.Peer.Peer in
-                                    return TelegramEngine.EngineData.Item.Peer.Peer(id: peerId)
-                                }
-                            )) |> map  { peers in
-                                var result: [FullState.Recommended] = []
-                                for id in appIds {
-                                    if let peer = peers[id] as? EnginePeer  {
-                                        result.append(FullState.Recommended(peer: peer))
-                                    }
-                                }
-                                return Array(result)
-                            }
-                    } else {
-                        return .single(Array<FullState.Recommended>())
-                    }
-                }
-            }
-            
-            let recommendedApps: Signal<[FullState.Recommended], NoError> = recommendedList(context.engine.peers.recommendedAppPeerIds())
-            let recentUsedApps: Signal<[FullState.Recommended], NoError> = combineLatest(recommendedList(context.engine.peers.recentApps() |> map(Optional.init)), BrowserHooks.shared.hiddenChatsActivityFilter(context.account)) |> map { apps, allowsActivity in Array(apps.filter { $0.peer._asPeer().botInfo?.flags.contains(.hasWebApp) == true && allowsActivity($0.peer.id) }.prefix(10)) }
-            
-            
-            let combinedRecentApps: [FullState.ResolvedRecently] = value.recentlyUsed.compactMap { recent in
-                if !browserState.contains(where: { $0.unique == recent.tabdata.unique }) {
-                    return .init(tab: recent.tabdata)
-                }
-                return nil
-            }
-            
-                        
-            return combineLatest(recommendedApps, recentUsedApps) |> map { (recommendedApps, recentUsedApps) in
-                let recommended = recommendedApps.filter { value in
-                    return !recentUsedApps.contains(where: { $0.peer.id == value.peer.id })
-                }
-                return FullState(opened: browserState, state: value, recentlyMenu: combinedRecentApps, recommended: recommended, recentUsedApps: recentUsedApps)
-            }
-        }
-    }
-    
-    private func updateState(_ f:(WebappsState) -> WebappsState) {
-        self.statePromise.set(stateValue.modify(f))
+        return recentApps.fullState(opened: browserState.get(), sources: BrowserAppSources(
+            recommended: { context.engine.peers.recommendedAppPeerIds() },
+            recent: { context.engine.peers.recentApps() },
+            peers: { ids in
+                context.engine.data.subscribe(EngineDataMap(ids.map(TelegramEngine.EngineData.Item.Peer.Peer.init))) |> map { $0.compactMapValues { $0 } }
+            },
+            allowsActivity: { HiddenChatsContext.context(for: context.account).visibility |> map { visibility in { visibility.allowsActivity(from: $0) } } }
+        ))
     }
 
-    
     public func add(_ recently: WebappRecentlyUsed) {
-        if recently.tabdata.peer?.addressName != context.appConfiguration.getStringValue("verify_age_bot_username", orElse: "") {
-            if recently.tabdata.data.canBeRecent {
-                updateState { current in
-                    var current = current
-                    if let index = current.recentlyUsed.firstIndex(where: { $0.tabdata.unique == recently.tabdata.unique }) {
-                        current.recentlyUsed.move(at: index, to: 0)
-                        current.recentlyUsed[0] = recently
-                    } else {
-                        current.recentlyUsed.insert(recently, at: 0)
-                    }
-                    return current
-                }
-            }
-        }
-    }
-    public func setExternalState(_ unique: BrowserTabData.Unique, external: WebpageModalState) {
-        updateState { current in
-            var current = current
-            if let index = current.recentlyUsed.firstIndex(where: { $0.tabdata.unique == unique }) {
-                var tabdata = current.recentlyUsed[index].tabdata
-                tabdata.external = external
-                current.recentlyUsed[index] = WebappRecentlyUsed(tabdata: tabdata)
-            }
-            return current
-        }
-    }
-    
-    public func getExternal(_ unique: BrowserTabData.Unique) -> WebpageModalState? {
-        return self.stateValue.with {
-            $0.recentlyUsed.first(where: { $0.tabdata.unique == unique })?.tabdata.external
-        }
-    }
-    
-    public func closeAll() {
-        hide()
+        recentApps.add(recently, verifyAgeBot: context.appConfiguration.getStringValue("verify_age_bot_username", orElse: ""))
     }
 
-    public func closeTab(uniqueId: BrowserTabData.Unique) {
-        self.browser?.closeTab(uniqueId)
+    public func setExternalState(_ unique: BrowserTabData.Unique, external: WebpageModalState) {
+        recentApps.setExternalState(unique, external: external)
     }
-    
-    public func clearRecent() {
-        updateState { current in
-            var current = current
-            current.recentlyUsed.removeAll()
-            return current
-        }
+
+    public func getExternal(_ unique: BrowserTabData.Unique) -> WebpageModalState? {
+        recentApps.getExternal(unique)
     }
-    
+
     func openJoinChatWebView(botId: PeerId, url: String?, queryId: Int64, peerId: PeerId?, analyticsContext: AnalyticsContext?) {
         let uniqueId: BrowserTabData.Unique = .webapp(queryId)
         joinChatOperations.removeValue(forKey: uniqueId)?.cancel(closeTab: true)
@@ -385,15 +229,9 @@ public final class BrowserStateContext {
         for operation in operations { operation.cancel(closeTab: false) }
     }
 
-    func closeJoinChatTab(uniqueId: BrowserTabData.Unique) {
-        browser?.removeTab(uniqueId)
-    }
+    func closeJoinChatTab(uniqueId: BrowserTabData.Unique) { browser?.removeTab(uniqueId) }
 
-    public func open(tab: BrowserTabData.Data, uniqueId: BrowserTabData.Unique? = nil, scope: LockdownMode.Scope? = nil) {
-        open(tab: tab, uniqueId: uniqueId, analyticsContext: nil, scope: scope)
-    }
-
-    public func open(tab: BrowserTabData.Data, uniqueId: BrowserTabData.Unique? = nil, analyticsContext: AnalyticsContext?, scope: LockdownMode.Scope? = nil) {
+    public func open(tab: BrowserTabData.Data, uniqueId: BrowserTabData.Unique? = nil, analyticsContext: AnalyticsContext? = nil, scope: LockdownMode.Scope? = nil) {
         _ = openCancellable(tab: tab, uniqueId: uniqueId, analyticsContext: analyticsContext, scope: scope)
     }
 
@@ -410,22 +248,22 @@ public final class BrowserStateContext {
         }
         let context = self.context
         let origin = BrowserAnalyticsOrigin(account: context, data: tab, inherited: analyticsContext)
-        let request = BrowserDecision(origin: origin)
+        let request = AnalyticsDecision(context: origin.context, onEnd: origin.end)
         let invoke: (Bool) -> Void = { [weak self] confirmed in
             request.resolve {
                 guard !cancelled.with({ $0 }), let self else { complete(false); return }
                 guard LockdownMode.effectiveRule(for: tab.lockdownCategory, scope: scope) != .never else {
                     let information = tab.lockdownCategory == .miniApps ? L.lockdown.blockedMiniApps : L.lockdown.blockedLinks
-                    showModalText(for: self.browser?.window ?? context.window, text: information)
+                    LoomAppUI.toast(information, for: self.browser?.window ?? context.hostWindow)
                     complete(false)
                     return
                 }
-                if confirmed, let peer = tab.peer { FastSettings.markWebAppAsConfirmed(peer.id) }
+                if confirmed, let peer = tab.peer { FastSettings.markWebAppAsConfirmed(peer.id, accountId: context.peerId) }
                 if let browser = self.browser, !browser.markAsDeinit {
                     browser.addConfirmed(tab, uniqueId: uniqueId, analyticsContext: origin.context)
                     browser.makeKeyAndOrderFront()
                 } else {
-                    guard let controller = WebappBrowserController(context: context, initialTab: tab, initialUniqueId: uniqueId, analyticsContext: origin.context) else {
+                    guard let controller = WebappBrowserController(context: context, account: WebappBrowserAccount(context), initialTab: tab, initialUniqueId: uniqueId, analyticsContext: origin.context) else {
                         complete(false)
                         return
                     }
@@ -437,36 +275,29 @@ public final class BrowserStateContext {
         let verifyAgeBot = context.appConfiguration.getStringValue("verify_age_bot_username", orElse: "")
         let category = tab.lockdownCategory
         if LockdownMode.effectiveRule(for: category, scope: scope) != .allow {
-            let window = (browser?.markAsDeinit == false ? browser?.window : nil) ?? context.window
+            let window = (browser?.markAsDeinit == false ? browser?.window : nil) ?? context.hostWindow
             let title = category == .miniApps ? L.lockdown.confirmOpenMiniAppTitle : L.inApp.linksOpenLinkTitle
-            let information = tab.lockdownInformation
             let blocked = category == .miniApps ? L.lockdown.blockedMiniApps : L.lockdown.blockedLinks
             presented = true
-            confirmLockdownCategory(for: window, category: category, scope: scope, title: title, information: information, action: L.lockdown.confirmOpen, blockedInformation: blocked, useLoomCaption: true) { confirmed in
-                if confirmed {
-                    invoke(false)
-                } else {
-                    request.resolve { complete(false) }
-                }
+            confirmLockdownCategory(for: window, category: category, scope: scope, title: title, information: tab.lockdownInformation, action: L.lockdown.confirmOpen, blockedInformation: blocked) { confirmed in
+                if confirmed { invoke(false) } else { request.resolve { complete(false) } }
             }
-        } else if let peer = tab.peer, FastSettings.shouldConfirmWebApp(peer.id), peer.addressName != verifyAgeBot {
+        } else if let peer = tab.peer, FastSettings.shouldConfirmWebApp(peer.id, accountId: context.peerId), peer.addressName != verifyAgeBot {
             let signal = context.engine.data.get(TelegramEngine.EngineData.Item.Peer.BotPrivacyPolicyUrl(id: peer.id)) |> take(1) |> deliverOnMainQueue
             policyDisposable.set(origin.preserving(signal).start(next: { [weak self] privacyUrl in
                 guard !cancelled.with({ $0 }), let self else { return }
-                let window = self.browser?.markAsDeinit == false ? self.browser?.window : context.window
+                let window = self.browser?.markAsDeinit == false ? self.browser?.window : context.hostWindow
                 guard let window else { return }
-                let data = ModalAlertData(title: nil, info: L.webApp.firstOpenTerms(privacyUrl ?? L.botInfo.launchInfoPrivacyUrl), description: nil, ok: L.bot.launchApp, options: [], mode: .confirm(text: L.modal.cancel, isThird: false), header: WebAppTermsHeaderLoomLibrary.header(context: context, peer: peer, onInfo: {
+                let data = ModalAlertData(title: nil, info: L.webApp.firstOpenTerms(privacyUrl ?? L.botInfo.launchInfoPrivacyUrl), description: nil, ok: L.bot.launchApp, options: [], mode: .confirm(text: L.modal.cancel, isThird: false), header: BrowserStateContext.termsHeader(context: context, peer: peer, onInfo: {
                     guard !cancelled.with({ $0 }) else { return }
                     request.resolve {
                         BrowserAppActions.openChatObserved(context, peer.id, analyticsContext: origin.context)
-                        closeAllModals(window: window)
+                        LoomModals.closeAll(in: window)
                         complete(false)
                     }
                 }))
                 presented = true
-                showModalAlert(for: window, data: data, completion: { _ in
-                    invoke(true)
-                }, cancel: {
+                showModalAlert(for: window, data: data, completion: { _ in invoke(true) }, cancel: {
                     request.resolve { complete(false) }
                 }, onDeinit: {
                     request.dismissed()
@@ -485,17 +316,7 @@ public final class BrowserStateContext {
                 if !presented { request.resolve {} }
                 complete(false)
             }
-            if Queue.mainQueue().isCurrent() {
-                cleanup()
-            } else {
-                Queue.mainQueue().async(cleanup)
-            }
+            if Queue.mainQueue().isCurrent() { cleanup() } else { Queue.mainQueue().async(cleanup) }
         }
     }
-
 }
-
-
-/*
-
- */

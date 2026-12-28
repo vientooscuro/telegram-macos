@@ -3,12 +3,17 @@ meta presentation = "modal"
 meta button = "EncryptedExport.Done"
 meta closeButton = true
 meta closable = false
-meta ready = "data"
+meta ready = "secret"
 
-import encryptedExport
+meta sensitive = true
+
+import "./export.progress.format.loom"
 import ui
 
-state data = ["ready": false, "copied": false, "viewerName": "", "dataFolderName": ""] from encryptedExport.state()
+state saved = false
+state secret = nil
+state viewerName = ""
+state dataFolderName = ""
 state closing = false
 
 on primary() { emit("requestClose") }
@@ -17,54 +22,39 @@ on closeButton() { emit("requestClose") }
 on requestClose() {
     if !closing {
         closing = true
-        if data.copied {
+        if saved {
             ui.done()
         } else {
-            encryptedExport.confirmClose("closeChoice", l10n("EncryptedExport.SaveThePassword"), l10n("EncryptedExport.UncopiedPasswordWarning"), l10n("EncryptedExport.CopyPassword"), l10n("EncryptedExport.CloseAnyway"))
+            let answer = await ui.ask(["title": l10n("EncryptedExport.SaveThePassword"), "text": l10n("EncryptedExport.UncopiedPasswordWarning"), "ok": l10n("EncryptedExport.CopyPassword"), "third": l10n("EncryptedExport.CloseAnyway")])
+            if answer.button == "ok" {
+                emit("copyPassword")
+                ui.done()
+            } else if answer.button == "third" {
+                ui.done()
+            } else {
+                closing = false
+            }
         }
-    }
-}
-
-on closeChoice(choice) {
-    if choice == "copy" {
-        emit("copyPassword")
-        ui.done()
-    } else if choice == "close" {
-        ui.done()
-    } else {
-        closing = false
     }
 }
 
 on copyPassword() {
-    encryptedExport.copyPassword()
+    ui.publish("copy")
+    saved = true
     ui.toast(l10n("EncryptedExport.PasswordCopiedToClipboard"))
 }
 
 on open(id) {
-    if id == "export_open_browser" { encryptedExport.openInBrowser() }
-    if id == "export_reveal" { encryptedExport.showInFinder() }
+    if id == "export_open_browser" { ui.publish("open") }
+    if id == "export_reveal" { ui.publish("reveal") }
 }
 
-Screen {
-    if data.ready {
-        SectionGap().frame(height: 10)
-        Header(text: l10n("EncryptedExport.PasswordForThisExport"))
-        Card(trailing: 0) {
-            HStack(spacing: 16) {
-                Media("export:password").frame(height: 50).grow().id("export_password")
-                ImageButton(image: "icon.fastCopyLink", width: 30, height: 30, scale: 1.03)
-                    .id("export_copy_password").accessibility(l10n("EncryptedExport.CopyPassword"))
-                    .onTap { emit("copyPassword") }
-            }.pixelCenter("round").padding(leading: 14, trailing: 8).frame(height: 50).fillWidth()
-        }
-        Footer(text: l10n(data.copied ? "EncryptedExport.PasswordCopiedAdvice" : "EncryptedExport.SavePasswordReminder")).color(.text)
-        SectionGap()
-        Card {
-            ActionRow(title: l10n("EncryptedExport.OpenInBrowser"), id: "export_open_browser", color: "accent")
-            RowSeparator()
-            ActionRow(title: l10n("EncryptedExport.ShowInFinder"), id: "export_reveal", color: "accent")
-        }
-        Footer(text: l10n("EncryptedExport.BrowserInstructions", data.viewerName, data.dataFolderName))
-    }
+FormPage(ready: secret != nil, sections: [
+    ["header": l10n("EncryptedExport.PasswordForThisExport"), "trailing": 0, "footerColor": "text",
+     "footer": l10n(saved ? "EncryptedExport.PasswordCopiedAdvice" : "EncryptedExport.SavePasswordReminder"), "rows": [["kind": "password", "id": "export_password"]]],
+    ["footer": l10n("EncryptedExport.BrowserInstructions", viewerName, dataFolderName), "rows": [
+        ["kind": "action", "id": "export_open_browser", "title": l10n("EncryptedExport.OpenInBrowser")],
+        ["kind": "action", "id": "export_reveal", "title": l10n("EncryptedExport.ShowInFinder")]]]
+]) {
+    slot row(r) { ExportPasswordRow(id: r.id, secret: secret) }
 }

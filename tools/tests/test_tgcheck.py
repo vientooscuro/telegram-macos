@@ -1,0 +1,340 @@
+import ntpath
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from io import StringIO
+from pathlib import Path
+from unittest.mock import ANY, Mock, patch
+
+tgcheck = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tgcheck"))
+changed_files = tgcheck["changed_files"]
+
+
+def git(root, *args):
+    return subprocess.check_output([
+        "git", "-C", str(root), "-c", "user.name=Test", "-c", "user.email=test@example.org",
+        "-c", "commit.gpgSign=false", *args
+    ], text=True).strip()
+
+
+class OptionTests(unittest.TestCase):
+    def test_equals_options_reach_layout_and_target_checks(self):
+        main = tgcheck["main"]
+        target = {"path": "packages/Demo"}
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run, \
+                patch.dict(main.__globals__, changed_files=lambda base: ["Demo.swift"],
+                           resolve=lambda arg, get_targets: ([target], None) if arg == "Demo.swift" else ([], "missing"),
+                           typecheck=lambda target, dd, *args: (0 if dd == "build=a" else 2, [])):
+            self.assertEqual(main(["--changed", "--base=origin/loom", "--dd=build=a"]), 0)
+            self.assertEqual(run.call_args.args[0][-2:], ["--base", "origin/loom"])
+
+    def test_other_drive_reports_the_argument_and_continues(self):
+        main = tgcheck["main"]
+        resolve = Mock(return_value=([], None))
+        with patch.dict(main.__globals__, ROOT=r"C:\repo", resolve=resolve), patch("os.path", ntpath):
+            with patch("sys.stderr", new_callable=StringIO) as errors:
+                self.assertEqual(main([r"Z:\Other.swift", "Demo"]), 2)
+                self.assertIn(r"Z:\Other.swift", errors.getvalue())
+        resolve.assert_called_once_with("Demo", ANY)
+
+    def test_missing_values_stop_before_changed_checks(self):
+        main = tgcheck["main"]
+        with patch.object(subprocess, "run") as run, patch("sys.stderr", new_callable=StringIO) as errors:
+            for option in ("--base", "--dd", "--flavour", "--flavor"):
+                for suffix in ([], ["--verbose"], [""]):
+                    with self.subTest(option=option, suffix=suffix):
+                        errors.seek(0)
+                        errors.truncate()
+                        self.assertEqual(main(["--changed", option, *suffix]), 2)
+                        self.assertIn(option, errors.getvalue())
+            for option in ("--base=", "--dd=", "--flavour=", "--flavor=", "--bsae=HEAD"):
+                self.assertEqual(main(["--changed", option]), 2)
+            run.assert_not_called()
+
+
+class ToolchainTests(unittest.TestCase):
+    def test_unavailable_sdk_stops_before_invoking_swiftc(self):
+        check = tgcheck["typecheck"]
+        target = {"name": "Demo", "package_identity": "demo"}
+        with tempfile.TemporaryDirectory() as root, patch.dict(check.__globals__, sources=lambda _: ["Demo.swift"],
+                                                               pick_dd=lambda *_: (root, [])):
+            for reply in [FileNotFoundError("xcrun"), subprocess.CompletedProcess([], 1, b"partial", b"missing SDK"),
+                          subprocess.CompletedProcess([], 0, b"\n", b"")]:
+                with self.subTest(reply=reply), patch.object(subprocess, "run", side_effect=[reply]) as run:
+                    code, lines = check(target, root, False, False, root)
+                    self.assertEqual(code, 2)
+                    self.assertIn("xcrun", lines[0])
+                    self.assertIn("Demo", lines[0])
+                    run.assert_called_once()
+
+    def test_1013_reports_a_missing_xcrun(self):
+        with patch.object(subprocess, "run", side_effect=FileNotFoundError("xcrun")), patch("sys.stdout", new_callable=StringIO) as out:
+            self.assertEqual(tgcheck["check_1013"](["packages/HLSPlayback"], "scratch"), 2)
+            self.assertIn("cannot run xcrun", out.getvalue())
+
+
+class SourceTests(unittest.TestCase):
+
+    def test_each_invocation_reads_a_package_once_and_sees_manifest_changes(self):
+        main = tgcheck["main"]
+        targets = Mock(wraps=tgcheck["targets_of"])
+        check = Mock(return_value=(0, []))
+        with tempfile.TemporaryDirectory() as root, patch("sys.stdout", new_callable=StringIO), \
+                patch.dict(main.__globals__, ROOT=root, targets_of=targets, typecheck=check):
+            package = Path(root, "packages/Demo")
+            (package / "Sources").mkdir(parents=True)
+            files = [package / "Sources" / name for name in ("One.swift", "Two.swift")]
+            for file in files:
+                file.touch()
+            arguments = [str(file) for file in files] + ["Demo"]
+            for name in ("First", "Second"):
+                (package / "Package.swift").write_text(
+                    f'let package = Package(name: "Demo", targets: [.target(name: "{name}", path: "Sources")])')
+                targets.reset_mock()
+                self.assertEqual(main(arguments), 0)
+                targets.assert_called_once_with(str(package))
+                self.assertEqual(check.call_args.args[0]["name"], name)
+            targets.reset_mock()
+            with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"")) as run:
+                self.assertEqual(main(["--1013", *arguments]), 0)
+                targets.assert_called_once_with(str(package))
+                run.assert_called_once()
+                self.assertIn("Second", run.call_args.args[0])
+
+    def test_macos_checks_only_the_active_manifest_target_and_its_flags(self):
+        with tempfile.TemporaryDirectory() as directory:
+            package = Path(directory, "packages/Gallery")
+            for part in ("Sources/Full/Captions", "Sources/Full/Docs"):
+                (package / part).mkdir(parents=True, exist_ok=True)
+            (package / "Package.swift").write_text(
+                '#if os(macOS)\n'
+                'let package = Package(name: "Gallery", targets: [\n'
+                '  .target(name: "Gallery", path: "Sources/Full", exclude: ["Docs"], '
+                'swiftSettings: [.define("MAC_HOST")])])\n'
+                '#else\n'
+                'let package = Package(name: "Gallery", targets: [\n'
+                '  .target(name: "Gallery", path: "Sources/Full/Captions", '
+                'swiftSettings: [.define("PORTABLE")])])\n'
+                '#endif\n'
+            )
+            file = package / "Sources/Full/Captions/Caption.swift"
+            file.touch()
+            resolve = tgcheck["resolve"]
+            with patch.dict(resolve.__globals__, ROOT=directory):
+                for argument in ("Gallery", str(file)):
+                    with self.subTest(argument=argument):
+                        targets, problem = resolve(argument)
+                        self.assertIsNone(problem)
+                        self.assertEqual([(t["path"], t["exclude"], t["defines"]) for t in targets],
+                                         [("packages/Gallery/Sources/Full", ["Docs"], ["MAC_HOST"])])
+
+    def test_unhandled_compiler_condition_keeps_best_effort_discovery(self):
+        with tempfile.TemporaryDirectory() as directory:
+            package = Path(directory, "packages/Demo")
+            package.mkdir(parents=True)
+            (package / "Package.swift").write_text(
+                'let package = Package(name: "Demo", targets: [.target(name: "Demo")])\n'
+                '#if swift(>=6.0)\nlet extra = true\n#endif\n'
+            )
+            resolve = tgcheck["resolve"]
+            with patch.dict(resolve.__globals__, ROOT=directory):
+                targets, problem = resolve("Demo")
+                self.assertIsNone(problem)
+                self.assertEqual([t["name"] for t in targets], ["Demo"])
+
+    def test_package_lookup_stops_at_the_checkout_boundary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "repo"
+            root.mkdir()
+            lookup = tgcheck["package_dir_of"]
+            with patch.dict(lookup.__globals__, ROOT=str(root)):
+                for package in (root / "Demo", root.with_name("repo-copy") / "Demo"):
+                    package.mkdir(parents=True)
+                    (package / "Package.swift").touch()
+                    source = package / "File.swift"
+                    source.touch()
+                    expected = str(package) if package.parent == root else None
+                    self.assertEqual(lookup(str(source)), expected)
+
+    def test_package_root_target_does_not_typecheck_its_manifest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = root / "packages/Demo"
+            package.mkdir(parents=True)
+            (package / "Package.swift").write_text(
+                'let package = Package(name: "Demo", targets: [.target(name: "Demo", path: ".")])'
+            )
+            (package / "Demo.c").touch()
+            resolve = tgcheck["resolve"]
+            with patch.dict(resolve.__globals__, ROOT=directory):
+                targets, problem = resolve("packages/Demo")
+                self.assertIsNone(problem)
+                self.assertEqual(tgcheck["sources"](targets[0]), [])
+                self.assertEqual(tgcheck["typecheck"](targets[0], None, False, False, directory), (0, ["Demo has no Swift sources"]))
+                nested = package / "Models/Package.swift"
+                nested.parent.mkdir()
+                nested.touch()
+                self.assertEqual(tgcheck["sources"](targets[0]), [str(nested)])
+
+    def test_slash_delimited_target_excludes_files_and_directories(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = {"path": "packages/Demo/Sources/Demo", "exclude": ["Skip.swift", "Icons"]}
+            top = Path(directory) / target["path"]
+            (top / "Icons").mkdir(parents=True)
+            (top / "Keep.swift").touch()
+            (top / "Skip.swift").touch()
+            (top / "Icons" / "Generated.swift").touch()
+            sources = tgcheck["sources"]
+            with patch.dict(sources.__globals__, ROOT=directory):
+                self.assertEqual(sources(target), [str(top / "Keep.swift")])
+
+
+class ChangedFilesTests(unittest.TestCase):
+    def test_moves_keep_the_source_target_even_when_the_destination_is_not_swift(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            nested = root / "tools/agent-harness"
+            nested.mkdir(parents=True)
+            git(root, "init", "-q")
+            git(nested, "init", "-q")
+            expected = []
+            for repo, folder in [(nested, "Packages"), (root, "packages")]:
+                source = repo / folder / "First" / "Model.swift"
+                source.parent.mkdir(parents=True)
+                source.write_text("struct Model {}\n")
+                git(repo, "config", "diff.renames", "true")
+                git(repo, "add", folder)
+                git(repo, "commit", "-qm", "Base")
+                if repo == nested:
+                    git(root, "update-index", "--add", "--cacheinfo",
+                        "160000", git(nested, "rev-parse", "HEAD"), "tools/agent-harness")
+                destination = repo / folder / "Second" / ("Model.txt" if repo == nested else "Model.swift")
+                destination.parent.mkdir()
+                git(repo, "mv", source.relative_to(repo), destination.relative_to(repo))
+                expected.append(source.relative_to(root).as_posix())
+            expected.append("packages/Second/Model.swift")
+            with patch.dict(changed_files.__globals__, ROOT=directory):
+                self.assertEqual(changed_files("HEAD"), sorted(expected))
+
+    def test_missing_harness_commit_is_not_a_clean_diff(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            nested = root / "tools/agent-harness"
+            nested.mkdir(parents=True)
+            git(root, "init", "-q")
+            git(nested, "init", "-q")
+            git(root, "commit", "--allow-empty", "-qm", "Before harness")
+            pin = git(root, "rev-parse", "HEAD")
+            git(root, "update-index", "--add", "--cacheinfo", "160000", pin, "tools/agent-harness")
+            git(root, "commit", "-qm", "Pin unavailable commit")
+            tools = Path(__file__).resolve().parents[1]
+            (root / "tools/loom").mkdir()
+            for path in ("tgcheck", "native_bash.py", "loom/layout_gate.py"):
+                shutil.copyfile(tools / path, root / "tools" / path)
+            command = [sys.executable, "-B", "tools/tgcheck", "--changed", "--base"]
+            before = subprocess.run(command + ["HEAD~"], cwd=root, capture_output=True)
+            self.assertEqual(before.returncode, 0, before.stderr)
+            result = subprocess.run(command + ["HEAD"], cwd=root, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"cannot list changed Swift files", result.stderr)
+            self.assertNotIn(b"no changed Swift files", result.stdout)
+
+    def test_changed_swift_paths_in_checkout_and_dictator(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            nested = root / "tools/agent-harness"
+            nested.mkdir(parents=True)
+            git(root, "init", "-q")
+            git(nested, "init", "-q")
+            expected = []
+            for repo, folder in [(nested, "Packages"), (root, "packages")]:
+                sources = repo / folder
+                sources.mkdir()
+                tracked = sources / "Экран.swift"
+                tracked.touch()
+                git(repo, "add", folder)
+                git(repo, "commit", "-qm", "Base")
+                if repo == nested:
+                    git(root, "update-index", "--add", "--cacheinfo",
+                        "160000", git(nested, "rev-parse", "HEAD"), "tools/agent-harness")
+                tracked.write_text("let value = 1\n")
+                added = sources / "Меню 1.swift"
+                added.touch()
+                (sources / "Текст.txt").touch()
+                expected.extend(path.relative_to(root).as_posix() for path in (tracked, added))
+
+            (nested / "Outside.swift").touch()
+            with patch.dict(changed_files.__globals__, ROOT=directory):
+                for quoted in ("true", "false"):
+                    with self.subTest(quotePath=quoted):
+                        for repo in (root, nested):
+                            git(repo, "config", "core.quotePath", quoted)
+                        self.assertEqual(changed_files("HEAD"), sorted(expected))
+
+    def test_sources_respects_explicit_manifest_sources(self):
+        targets_of = tgcheck["targets_of"]
+        sources = tgcheck["sources"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pkg = root / "packages/Demo"
+            (pkg / "Sources/Mix/Sub").mkdir(parents=True)
+            (pkg / "Sources/Mix/Keep.swift").write_text("let a = 1\n")
+            (pkg / "Sources/Mix/Other.swift").write_text("let b = 2\n")
+            (pkg / "Sources/Mix/Sub/InSub.swift").write_text("let c = 3\n")
+            (pkg / "Sources/Mix/Sub/Skip.swift").write_text("let d = 4\n")
+            (pkg / "Sources/Mix/Native.mm").write_text("int f() { return 0; }\n")
+            (pkg / "Sources/Default").mkdir(parents=True)
+            (pkg / "Sources/Default/All.swift").write_text("let e = 5\n")
+            (pkg / "Package.swift").write_text(
+                '// swift-tools-version:5.9\n'
+                'import PackageDescription\n'
+                'let package = Package(\n'
+                '    name: "Demo",\n'
+                '    targets: [\n'
+                '        .target(name: "Filtered", path: "Sources/Mix", exclude: ["Sub/Skip.swift"], sources: ["Keep.swift", "Sub"]),\n'
+                '        .target(name: "NativeOnly", path: "Sources/Mix", sources: ["Native.mm"]),\n'
+                '        .target(name: "Default", path: "Sources/Default"),\n'
+                '    ]\n'
+                ')\n'
+            )
+            with patch.dict(targets_of.__globals__, ROOT=directory):
+                by_name = {t["name"]: t for t in targets_of(str(pkg))}
+                self.assertEqual(
+                    [Path(p).relative_to(pkg).as_posix() for p in sources(by_name["Filtered"])],
+                    ["Sources/Mix/Keep.swift", "Sources/Mix/Sub/InSub.swift"],
+                )
+                self.assertEqual(sources(by_name["NativeOnly"]), [])
+                self.assertEqual(
+                    [Path(p).relative_to(pkg).as_posix() for p in sources(by_name["Default"])],
+                    ["Sources/Default/All.swift"],
+                )
+
+    def test_calls_media_isolation_native_target_collects_no_swift_sources(self):
+        targets_of = tgcheck["targets_of"]
+        sources = tgcheck["sources"]
+        repo = Path(__file__).resolve().parents[2]
+        by_name = {t["name"]: t for t in targets_of(str(repo / "packages/CallsMediaIsolation"))}
+        self.assertEqual(sources(by_name["CallsRemoteVideoClient"]), [])
+
+    def test_app_arguments_strips_separated_channel_define(self):
+        args, _ = tgcheck["app_arguments"](["swiftc", "-D", "DEBUG", "-D", "CUSTOM"], "stable", "/unused")
+        self.assertNotIn("DEBUG", args)
+        self.assertIn("CUSTOM", args)
+        self.assertIn("STABLE", args)
+
+    def test_app_arguments_consumes_separated_job_count(self):
+        args, _ = tgcheck["app_arguments"](["swiftc", "-j", "8"], "stable", "/unused")
+        self.assertNotIn("8", args)
+
+    def test_diagnostics_accepts_unknown_without_line_number(self):
+        self.assertEqual(
+            tgcheck["diagnostics"]("<unknown>: error: no such module Foo", False),
+            ["<unknown>: error: no such module Foo"],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

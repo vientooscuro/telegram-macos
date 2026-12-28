@@ -1,0 +1,22 @@
+meta sensitive = true
+meta background = "clear"
+meta pixelSnap = false
+
+state facts = ["regions": [], "positions": [:], "from": 0, "to": 0, "focused": false]
+
+func covered(position) = position != nil && facts.from <= position && position < facts.to
+
+func highlights(region) =
+    covered(facts.positions[region.block]) || (region.tile != nil && facts.group == region.block && facts.tile == region.tile)
+
+on pointerDown(key) {
+    let target = first(facts.regions, region => region.key == key)
+    if target != nil { emit("select", target.block, target.tile) }
+}
+
+ZStack(alignment: .topLeading) {
+    for region in slice(filter(facts.regions, item => highlights(item)), 0, 4096) key region.key {
+        EditorMediaSelection(focused: facts.focused)
+            .frame(width: region.ink.width, height: region.ink.height).offset(x: region.ink.x, y: region.ink.y).id("ink:" + region.key).aboveNatives().hitThrough()
+    }
+}.fillWidth().fillHeight().layoutDirection(.leftToRight)

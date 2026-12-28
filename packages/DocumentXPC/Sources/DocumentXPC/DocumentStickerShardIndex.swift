@@ -80,7 +80,7 @@ public extension DocumentClient {
             completion(nil)
             return nil
         }
-        return parseNativeValue(data: request, kind: .stickerShardPart, decode: { data in
+        return parseNative(data: request, kind: .stickerShardPart, decode: { data in
             guard let part = DocumentWire.decode(DocumentStickerShardPart.self, data: data), part.isValid, part.position == position else { return nil }
             return part
         }, completion: completion)
@@ -92,7 +92,7 @@ public extension DocumentClient {
             completion(nil)
             return nil
         }
-        return parseNativeValue(data: request, kind: .stickerShardIndex, decode: { data in
+        return parseNative(data: request, kind: .stickerShardIndex, decode: { data in
             guard let index = DocumentWire.decode(DocumentStickerShardIndex.self, data: data), index.isValid else { return nil }
             return index
         }, completion: completion)

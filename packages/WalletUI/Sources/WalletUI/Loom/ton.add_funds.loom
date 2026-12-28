@@ -1,0 +1,26 @@
+title "Fragment.Ton.AddFunds.Title"
+meta presentation = "modal"
+meta button = "Fragment.Ton.AddFunds.Action"
+meta closeButton = true
+meta returnKey = "primary"
+meta analytics = "ton.add_funds"
+
+import amounts from "telegram:amounts"
+import navigate
+import ui
+
+state tonAmount = 0
+state submitted = false
+
+on primary() {
+    if !submitted {
+        submitted = true
+        navigate.link(l10n("Fragment.Ton.AddFunds.Link"))
+        ui.done()
+    }
+}
+
+InfoSheet(blocks: [
+    ["kind": "sticker", "source": "lottie:diamond", "size": 120, "gap": 10],
+    ["kind": "heading", "id": "funding-header", "title": l10n("Fragment.Ton.AddFunds.Header.Amount", amounts.ton(tonAmount, 2)), "text": l10n("Fragment.Ton.AddFunds.Header.Info"), "split": "\n\n", "size": 18, "color": "text", "top": 10, "bottom": 10]
+])

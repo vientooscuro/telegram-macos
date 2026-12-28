@@ -1,0 +1,55 @@
+test "The host spring is Core Animation's TGUIKit spring: critically damped, half a second of its clock played over the duration" {
+    expect(springProgress(0, 0.35) == 0)
+    expect(abs(springProgress(0.035, 0.35) - 0.2323) < 0.0001)
+    expect(abs(springProgress(0.0875, 0.35) - 0.6651) < 0.0001)
+    expect(abs(springProgress(0.35, 0.35) - 0.9989) < 0.0001)
+    expect(abs(springProgress(1, 0.35) - 0.9989) < 0.0001)
+}
+
+test "The menu side bounce settles on its last frame" {
+    expect(bounceProgress(0, 0.28) == 0)
+    expect(abs(bounceProgress(0.084, 0.28) - 1.0299 / 0.7 + 0.3 / 0.7) < 0.001)
+    expect(abs(bounceProgress(0.28, 0.28) - 1) < 0.002)
+}
+
+test "A push slides the new page in from two thirds and the old one a third out" {
+    handle("pagePush", args: [300, false])
+    expect(element("page.incoming").exists && element("page.outgoing").exists)
+    expect(pageIncoming(state("page")).x[0] == 200)
+    expect(pageOutgoing(state("page")).x[0] == 0)
+    expect(abs(pageOutgoing(state("page")).x[60] + 100 * 0.9989) < 0.01)
+}
+
+test "A morph pop fades the page out over a fifth of a second while the scale spring runs on its own clock" {
+    handle("pagePop", args: [300, true])
+    expect(pageOutgoing(state("page")).duration == 0.2 && pageOutgoing(state("page")).opacity[0] == 1 && pageOutgoing(state("page")).opacity[60] == 0)
+    expect(pageOutgoing(state("page")).scale[0] == 1 && abs(pageOutgoing(state("page")).scale[60] - (1 - 0.06 * 0.9832)) < 0.0001)
+}
+
+test "Morphing pages stay where they are in the window while the box moves by its own curve" {
+    handle("pagePush", args: [340, true, -20, 10, 0.2])
+    expect(pageIncoming(state("page")).x[0] == -20 && pageIncoming(state("page")).y[0] == 10)
+    expect(pageIncoming(state("page")).x[60] == 0 && pageIncoming(state("page")).y[60] == 0)
+    expect(pageOutgoing(state("page")).x[0] == 0 && pageOutgoing(state("page")).x[60] == 20 && pageOutgoing(state("page")).y[60] == -10)
+    expect(abs(pageOutgoing(state("page")).x[30] - 20 * boxProgress(0.1, 0.2)) < 0.0001)
+}
+
+test "A pop slides the closed page out by its whole width" {
+    handle("pagePop", args: [300, false])
+    expect(pageOutgoing(state("page")).duration == 0.35 && pageOutgoing(state("page")).x[0] == -300)
+    expect(abs(pageOutgoing(state("page")).x[60] + 300 * 0.0011) < 0.05)
+}
+
+test "The menu side grows from its top corner next to the menu" {
+    handle("menuSideShow", args: [200, 100, true])
+    expect(abs(menuSide(state("side")).x[0] - 70) < 0.0001 && abs(menuSide(state("side")).y[0] + 35) < 0.0001)
+    expect(menuSide(state("side")).scale[0] == 0.3 && abs(menuSide(state("side")).opacity[0] - 0.1) < 0.0001)
+    handle("menuSideHide")
+    expect(menuSide(state("side")).opacity[60] == 0)
+}
+
+test "A dissolve lifts, fades and defocuses the old draft" {
+    expect(!element("dissolve").exists)
+    handle("dissolve")
+    expect(element("dissolve").exists)
+}

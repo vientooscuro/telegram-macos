@@ -1,82 +1,69 @@
 import Foundation
+import PlatformServices
 
 public enum FormatterCache {
+    private final class Storage {
+        let locale: String
+        let timeZone: String
+        var dateFormatters: [String: DateFormatter] = [:]
+
+        init(locale: String, timeZone: String) {
+            self.locale = locale
+            self.timeZone = timeZone
+        }
+    }
+
     private static let lock = NSLock()
-    private static var dateFormatters: [String: DateFormatter] = [:]
-    private static var templates: [String: String] = [:]
-    private static var decimalSeparators: [String: String] = [:]
+    private static var current: Storage?
+    private static let capacity = 64
 
     private static let observers: [NSObjectProtocol] = {
         let names: [Notification.Name] = [NSLocale.currentLocaleDidChangeNotification, .NSSystemTimeZoneDidChange]
         return names.map { name in
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil, using: { _ in
-                FormatterCache.reset()
+                lock.lock()
+                current = nil
+                lock.unlock()
             })
         }
     }()
 
-    private static func reset() {
-        lock.lock()
-        dateFormatters.removeAll()
-        templates.removeAll()
-        decimalSeparators.removeAll()
-        lock.unlock()
-    }
-
-    private static func environmentKey(_ key: String) -> String {
+    private static func lockStorage() -> Storage {
         _ = observers
-        return key + "|" + Locale.current.identifier + "|" + TimeZone.current.identifier
+        let locale = SystemLanguage.formats.identifier
+        let timeZone = NSTimeZone.default.identifier
+        lock.lock()
+        if let current, current.locale == locale, current.timeZone == timeZone {
+            return current
+        }
+        let storage = Storage(locale: locale, timeZone: timeZone)
+        current = storage
+        return storage
     }
 
     public static func dateFormatter(_ key: String, _ configure: (DateFormatter) -> Void) -> DateFormatter {
-        let fullKey = environmentKey(key)
-        lock.lock()
-        if let formatter = dateFormatters[fullKey] {
+        let storage = lockStorage()
+        if let formatter = storage.dateFormatters[key] {
             lock.unlock()
             return formatter
         }
         lock.unlock()
         let formatter = DateFormatter()
+        formatter.locale = SystemLanguage.formats
+        formatter.timeZone = NSTimeZone.default
         configure(formatter)
+        #if !canImport(Darwin)
+        formatter.dateFormat = formatter.dateFormat.replacingOccurrences(of: "\u{202F}", with: "\u{A0}")
+        #endif
         lock.lock()
-        if dateFormatters.count >= 64 {
-            dateFormatters.removeAll()
+        defer { lock.unlock() }
+        if let stored = storage.dateFormatters[key] {
+            return stored
         }
-        let stored = dateFormatters[fullKey] ?? formatter
-        dateFormatters[fullKey] = stored
-        lock.unlock()
-        return stored
-    }
-
-    public static func dateFormat(fromTemplate template: String) -> String? {
-        let fullKey = environmentKey(template)
-        lock.lock()
-        if let format = templates[fullKey] {
-            lock.unlock()
-            return format
+        if storage.dateFormatters.count >= capacity {
+            storage.dateFormatters.removeAll()
         }
-        lock.unlock()
-        guard let format = DateFormatter.dateFormat(fromTemplate: template, options: 0, locale: Locale.current) else {
-            return nil
-        }
-        lock.lock()
-        templates[fullKey] = format
-        lock.unlock()
-        return format
-    }
-
-    public static var decimalSeparator: String {
-        let fullKey = environmentKey("decimal")
-        lock.lock()
-        if let separator = decimalSeparators[fullKey] {
-            lock.unlock()
-            return separator
-        }
-        lock.unlock()
-        let separator = NumberFormatter().decimalSeparator ?? "."
-        lock.lock()
-        decimalSeparators[fullKey] = separator
-        lock.unlock()
-        return separator
+        storage.dateFormatters[key] = formatter
+        return formatter
     }
 }

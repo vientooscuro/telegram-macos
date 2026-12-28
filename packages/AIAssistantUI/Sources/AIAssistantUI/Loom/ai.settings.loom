@@ -1,10 +1,13 @@
 title "AIAssistant.SettingsController.AIAssistant"
 meta done = "Navigation.Done"
 meta priority = "medium"
+meta host = "AIAssistantUI.AIAssistantLoomImages"
+requires account
 
 import ui
 import ai
 import navigate
+import "./ai.error.loom"
 
 state assistant = ["enabled": false, "finishSound": true, "lockWithMac": false, "providers": []] from ai.settings()
 state provider = ""
@@ -53,18 +56,13 @@ func updateSuffix(state) = state == "available" || state == "verifying" ? l10n("
     state == "failed" ? l10n("LocalAgent.Status.UpdateFailed") : ""
 func appUpdateLabel(update) = update == nil ? "" : "\(update.version) (\(update.build))" + updateSuffix(update.state)
 
-func agentError(message) = contains(message, "connection to Hermes failed") || contains(message, "connection to the agent failed") ? l10n("AIAssistant.ChatContents.AnswerInterrupted") :
-    contains(message, "daily request limit") || contains(message, "AI requests is used up") ? l10n("AIAssistant.ChatContents.DailyLimit") : message
-func settingsError(failure) = failure == nil ? "" :
-    failure.kind == "unavailable" ? l10n("AIAssistant.ChatContents.DictatorUnavailable") :
-    failure.kind == "stopped" ? l10n("LocalAgent.Client.Stopped") :
-    failure.kind == "transport" ? l10n("LocalAgent.Client.CouldNotReachTheLocalAgent", failure.message) : agentError(failure.message)
+func settingsError(failure) = failure == nil ? "" : localAgentErrorText(failure)
 
 on open(id) {
     if id == "openChat" { navigate.aiChat() }
     if id == "harness" { ai.openHarness(shouldConnect()) }
     if id == "appUpdate" && hasAppUpdate(assistant.status.appUpdate) { ai.openHarness(false) }
-    if id == "access" { navigate.aiAgentAccess() }
+    if id == "access" { ui.open("ai.access", [:], "push") }
     if id == "save" { emit("saveCredentials", false) }
     if id == "clear" { ui.confirm("clearConfirmed", l10n("AIAssistant.SettingsController.ClearChatHistory"), l10n("AIAssistant.SettingsController.ClearHistoryConfirmation"), l10n("AIAssistant.SettingsController.Clear")) }
     if id == "disconnect" { ui.confirm("disconnectConfirmed", l10n("AIAssistant.SettingsController.DisconnectAIAssistant"), l10n("AIAssistant.SettingsController.DisconnectConfirmation"), l10n("AIAssistant.SettingsController.Disconnect")) }
@@ -96,10 +94,12 @@ on done() {
     }
 }
 
+func hasProviderFlag(flag) = count(filterEq(filterEq(assistant.providers, "id", provider), flag, true)) > 0
+
 on keyChecked(empty) {
     checking = false
     if !keyEdited {
-        if empty && !providerEdited && currentProvider() == provider && (assistant.status.hasKey || count(filterEq(filterEq(assistant.providers, "id", provider), "local", true)) > 0 || count(filterEq(filterEq(assistant.providers, "id", provider), "signIn", true)) > 0) {
+        if empty && !providerEdited && currentProvider() == provider && (assistant.status.hasKey || hasProviderFlag("local") || hasProviderFlag("signIn")) {
             navigate.back()
         } else {
             emit("saveCredentials", true)
@@ -124,29 +124,26 @@ on credentialsSaved(failure) {
         error = message
     } else {
         providerEdited = false
-        if closing {
-            navigate.back()
-        } else {
-            ui.toast(count(filterEq(filterEq(assistant.providers, "id", provider), "signIn", true)) > 0 ? l10n("AIAssistant.SettingsController.RestartingWithChatGPT") : l10n("AIAssistant.SettingsController.RestartingWithKey"))
-        }
+        if closing { navigate.back() }
+        else { ui.toast(hasProviderFlag("signIn") ? l10n("AIAssistant.SettingsController.RestartingWithChatGPT") : l10n("AIAssistant.SettingsController.RestartingWithKey")) }
     }
     closing = false
 }
 
 component AIHeader(title, text) {
     VStack(spacing: 0, alignment: .center) {
-        Image("ai.logo").frame(width: 84, height: 84)
-        Text(title).font(size: 15, weight: .medium).color(.text).textAlign(.center).padding(top: 16).fillWidth()
-        Text(text).font(.body).color(.secondary).textAlign(.center).padding(bottom: 33).fillWidth()
-    }.padding(h: pageInset).fillWidth().accessibility(title + "\n" + text)
+        Icon(name: "ai.logo", size: 84)
+        Label(text: title, role: .heading).textAlign(.center).padding(top: 16).fillWidth()
+        Label(text: text, role: .secondary).textAlign(.center).padding(bottom: 33).fillWidth()
+    }.padding(h: infoInset).fillWidth().accessibility(title + "\n" + text)
 }
 
 component ContextRow(title, value, id) {
-    Row(id: id) { RowTitle(text: title); Spacer(); Text(value).font(.row).color(.secondary).padding(top: 1) }
+    Row(id: id) { RowTitle(text: title); Spacer(); Label(text: value, role: .rowValue).padding(top: 1) }
 }
 
 component ErrorFooter(text) {
-    Text(text).font(.caption).color(.red).padding(leading: headerInset, top: 9, bottom: 2, trailing: pageInset)
+    Label(text: text, role: .caption, tone: .destructive).padding(leading: headerInset, top: 9, bottom: 2, trailing: infoInset)
 }
 
 component Credentials(picked, selected) {
@@ -154,15 +151,14 @@ component Credentials(picked, selected) {
     Card {
         for item, i in assistant.providers key item.id {
             if i > 0 { RowSeparator() }
-            Row(id: "provider." + item.id, enabled: !busy) { RowTitle(text: item.title, enabled: !busy); Spacer(); RowCheck(on: item.id == picked) }.onTap { if !busy && !checking { provider = item.id; providerEdited = true; error = "" } }
+            ChoiceRow(id: "provider." + item.id, title: item.title, on: item.id == picked, enabled: !busy).onTap { if !busy && !checking { provider = item.id; providerEdited = true; error = "" } }
         }
     }
     SectionGap()
-    if selected.local {
-        Footer(text: l10n("AIAssistant.ConnectController.LocalProviderInfo", selected.title, selected.keyPage == "" ? "" : l10n("AIAssistant.ConnectController.DownloadIt", selected.keyPage)))
-        if error != "" { ErrorFooter(text: error) }
-    } else if selected.signIn {
-        Footer(text: l10n("AIAssistant.ConnectController.ChatGPTPlanInfo", selected.keyPage))
+    if selected.local || selected.signIn {
+        Footer(text: selected.local
+            ? l10n("AIAssistant.ConnectController.LocalProviderInfo", selected.title, selected.keyPage == "" ? "" : l10n("AIAssistant.ConnectController.DownloadIt", selected.keyPage))
+            : l10n("AIAssistant.ConnectController.ChatGPTPlanInfo", selected.keyPage))
         if error != "" { ErrorFooter(text: error) }
     } else {
         Header(text: l10n("AIAssistant.ConnectController.APIKey"))
@@ -178,72 +174,35 @@ component CredentialsSection(picked) {
     Credentials(picked: picked, selected: first(filterEq(assistant.providers, "id", picked)) ?? ["id": "", "title": "", "keyPage": "", "local": false, "signIn": false])
 }
 
-Screen {
-    let status = assistant.status
-    let appUpdate = appUpdateLabel(status.appUpdate)
-    let available = assistant.enabled || status.paired
-    SectionGap()
-    AIHeader(title: l10n("AIAssistant.SettingsController.AIAssistant"), text: headerText(assistant.connection, status))
-    SectionGap()
-    Card {
-        ContextRow(title: l10n("AIAssistant.SettingsController.Status"), value: statusLabel(assistant.connection, status), id: "status")
-        if status.paired {
-            RowSeparator()
-            ContextRow(title: l10n("AIAssistant.SettingsController.Model"), value: status.model == "" ? status.providerTitle : status.providerTitle + " · " + status.model, id: "model")
-            RowSeparator()
-            ContextRow(title: l10n("AIAssistant.SettingsController.VoiceMessages"), value: status.voice ? l10n("AIAssistant.SettingsController.On") : l10n("AIAssistant.SettingsController.NeedsWhisper"), id: "voice")
-            if appUpdate != "" {
-                RowSeparator()
-                ContextRow(title: l10n("AIAssistant.SettingsController.Dictator"), value: appUpdate, id: "appUpdate")
-            }
-        }
-    }
-    if status.paired && !status.voice { Footer(text: l10n("AIAssistant.SettingsController.InstallWhisperInfo")) }
-    SectionGap()
-    Card {
-        if available {
-            ActionRow(title: l10n("AIAssistant.SettingsController.OpenChat"), id: "openChat")
-            RowSeparator()
-        }
-        ActionRow(title: shouldConnect() ? l10n("AIAssistant.SettingsController.ConnectDictator") : l10n("AIAssistant.SettingsController.OpenDictator"), id: "harness")
-    }
-    if available {
-        SectionGap()
-        Header(text: l10n("AIAssistant.SettingsController.Safety"))
-        Card { LinkRow(title: l10n("AIAssistant.SettingsController.AgentAccess"), id: "access") }
-        Footer(text: l10n("AIAssistant.SettingsController.AgentAccessInfo"))
-        SectionGap()
-        Card { SwitchRow(title: l10n("AIAssistant.SettingsController.LockWithMac"), on: assistant.lockWithMac, id: "lockWithMac") }
-        Footer(text: l10n("AIAssistant.SettingsController.LockWithMacInfo"))
-    }
-    if status.paired {
-        SectionGap()
-        Header(text: l10n("AIAssistant.SettingsController.Memory"))
-        Card {
-            if status.deepMemory != nil {
-                SwitchRow(title: l10n("AIAssistant.SettingsController.DeepMemory"), on: deepMemoryEnabled(), id: "deepMemory")
-                RowSeparator()
-            }
-            SwitchRow(title: l10n("AIAssistant.SettingsController.LearnFromHowIUseTelegram"), on: learnUsageEnabled(), id: "learnUsage")
-        }
-        Footer(text: l10n("AIAssistant.SettingsController.UsageMemoryInfo"))
-        SectionGap()
-        Card { SwitchRow(title: l10n("AIAssistant.SettingsController.SoundWhenATaskFinishes"), on: assistant.finishSound, id: "finishSound") }
-        Footer(text: l10n("AIAssistant.SettingsController.FinishSoundInfo"))
-        SectionGap()
-        CredentialsSection(picked: pickedProvider())
-        SectionGap()
-        Card {
-            Row(id: "save", enabled: !busy) { RowTitle(text: l10n("AIAssistant.SettingsController.SaveAndRestartAssistant"), color: "accent", enabled: !busy); Spacer(); if busy { RowLoading() } }
-        }
-    }
-    if available {
-        SectionGap()
-        Card {
-            ActionRow(title: l10n("AIAssistant.SettingsController.ClearChatHistory"), id: "clear", color: "text")
-            RowSeparator()
-            ActionRow(title: l10n("AIAssistant.SettingsController.Disconnect"), id: "disconnect", color: "red")
-        }
-        Footer(text: l10n("AIAssistant.SettingsController.DisconnectInfo"))
-    }
+func available() = assistant.enabled || assistant.status.paired
+func appUpdate() = appUpdateLabel(assistant.status.appUpdate)
+
+SettingsPage(sections: [
+    ["id": "header"],
+    ["footer": assistant.status.paired && !assistant.status.voice ? l10n("AIAssistant.SettingsController.InstallWhisperInfo") : nil, "rows": [
+        ["kind": "context", "id": "status", "title": l10n("AIAssistant.SettingsController.Status"), "value": statusLabel(assistant.connection, assistant.status)],
+        ["kind": "context", "id": "model", "title": l10n("AIAssistant.SettingsController.Model"), "value": assistant.status.model == "" ? assistant.status.providerTitle : assistant.status.providerTitle + " · " + assistant.status.model, "hidden": !assistant.status.paired],
+        ["kind": "context", "id": "voice", "title": l10n("AIAssistant.SettingsController.VoiceMessages"), "value": assistant.status.voice ? l10n("AIAssistant.SettingsController.On") : l10n("AIAssistant.SettingsController.NeedsWhisper"), "hidden": !assistant.status.paired],
+        ["kind": "context", "id": "appUpdate", "title": l10n("AIAssistant.SettingsController.Dictator"), "value": appUpdate(), "hidden": !assistant.status.paired || appUpdate() == ""]]],
+    ["rows": [
+        ["kind": "action", "id": "openChat", "title": l10n("AIAssistant.SettingsController.OpenChat"), "hidden": !available()],
+        ["kind": "action", "id": "harness", "title": shouldConnect() ? l10n("AIAssistant.SettingsController.ConnectDictator") : l10n("AIAssistant.SettingsController.OpenDictator")]]],
+    ["hidden": !available(), "header": l10n("AIAssistant.SettingsController.Safety"), "footer": l10n("AIAssistant.SettingsController.AgentAccessInfo"), "rows": [
+        ["kind": "link", "id": "access", "title": l10n("AIAssistant.SettingsController.AgentAccess")]]],
+    ["hidden": !available(), "footer": l10n("AIAssistant.SettingsController.LockWithMacInfo"), "rows": [
+        ["kind": "switch", "id": "lockWithMac", "title": l10n("AIAssistant.SettingsController.LockWithMac"), "on": assistant.lockWithMac]]],
+    ["hidden": !assistant.status.paired, "header": l10n("AIAssistant.SettingsController.Memory"), "footer": l10n("AIAssistant.SettingsController.UsageMemoryInfo"), "rows": [
+        ["kind": "switch", "id": "deepMemory", "title": l10n("AIAssistant.SettingsController.DeepMemory"), "on": deepMemoryEnabled(), "hidden": assistant.status.deepMemory == nil],
+        ["kind": "switch", "id": "learnUsage", "title": l10n("AIAssistant.SettingsController.LearnFromHowIUseTelegram"), "on": learnUsageEnabled()]]],
+    ["hidden": !assistant.status.paired, "footer": l10n("AIAssistant.SettingsController.FinishSoundInfo"), "rows": [
+        ["kind": "switch", "id": "finishSound", "title": l10n("AIAssistant.SettingsController.SoundWhenATaskFinishes"), "on": assistant.finishSound]]],
+    ["id": "credentials", "hidden": !assistant.status.paired],
+    ["hidden": !assistant.status.paired, "rows": [
+        ["kind": "action", "id": "save", "title": l10n("AIAssistant.SettingsController.SaveAndRestartAssistant"), "enabled": !busy, "loading": busy]]],
+    ["hidden": !available(), "footer": l10n("AIAssistant.SettingsController.DisconnectInfo"), "rows": [
+        ["kind": "action", "id": "clear", "title": l10n("AIAssistant.SettingsController.ClearChatHistory"), "color": "text"],
+        ["kind": "action", "id": "disconnect", "title": l10n("AIAssistant.SettingsController.Disconnect"), "color": "red"]]]
+]) {
+    slot row(r) { ContextRow(title: r.title, value: r.value, id: r.id) }
+    slot section(s) { if s.id == "header" { AIHeader(title: l10n("AIAssistant.SettingsController.AIAssistant"), text: headerText(assistant.connection, assistant.status)) } else { CredentialsSection(picked: pickedProvider()) } }
 }

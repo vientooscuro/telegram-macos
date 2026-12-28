@@ -1,5 +1,10 @@
-import AppKit
-import AlertsUI
+import ChatCore
+import ChatModeTypes
+import Foundation
+import InputDataUI
+import LoomUI
+import PlatformServices
+import TelegramContext
 import InAppSettings
 import Localization
 import Postbox
@@ -21,22 +26,18 @@ extension ChatHistoryRowActions {
         let id = message.id
         let isCurrent = { [weak interaction] in
             guard let interaction else { return false }
-            return context.isCurrent && !context.isFrozen && NSApp.isActive && context.window.isVisible && context.window.isKeyWindow && ChatUIHooks.shared.appIsLockedValue() == false && interaction.chatLocation.peerId == locationPeerId && interaction.chatLocation.threadId == threadId && interaction.reactionContextIsVisible(id)
+            return context.isCurrent && !context.isFrozen && Platform.current.application.isActive && context.window.isExposed && context.window.isKeyWindow && !context.sharedContext.lockState.isLocked && interaction.chatLocation.peerId == locationPeerId && interaction.chatLocation.threadId == threadId && interaction.reactionContextIsVisible(id)
         }
         guard isCurrent() else {
             interaction.reactionConfirmationToken = nil
             return true
         }
         UnjoinedReactionConfirmationGate.perform(requiresConfirmation: true, isCurrent: isCurrent, present: { [weak interaction] confirm in
-            verifyAlert(for: context.window, information: L.chat.confirmUnjoinedReaction, ok: L.chat.confirmUnjoinedReactionAction, cancel: L.modal.cancel, successHandler: { [weak interaction] _ in
+            LoomAppUI.ask(L.chat.confirmUnjoinedReaction, ok: L.chat.confirmUnjoinedReactionAction, cancel: L.modal.cancel, for: context.window) { [weak interaction] answer in
                 guard let interaction, interaction.reactionConfirmationToken == token else { return }
                 interaction.reactionConfirmationToken = nil
-                confirm()
-            }, cancelHandler: { [weak interaction] in
-                if interaction?.reactionConfirmationToken == token { interaction?.reactionConfirmationToken = nil }
-            }, onDeinit: { [weak interaction] in
-                if interaction?.reactionConfirmationToken == token { interaction?.reactionConfirmationToken = nil }
-            })
+                if answer.ok { confirm() }
+            }
         }, send: { [weak interaction] in
             guard let interaction else { return }
             let cached = getCachedDataView(peerId: locationPeerId, postbox: context.account.postbox)

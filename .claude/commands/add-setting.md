@@ -1,16 +1,12 @@
 ---
 description: Add a setting or toggle to a Settings page
-argument-hint: <what the setting does and which page>
+argument-hint: "<setting and page>"
 ---
 # Add a setting
 
-## Request
 $ARGUMENTS
 
----
-
-1. Run `tools/tgdocs/tgdocs how "add a setting or a toggle"` and follow it step by step.
-2. Find the page with `tgdocs where "<title of a row on that page>"` or `tgdocs module SettingsUI`, and its library with `tgdocs where <library>`.
-3. Decide where the value lives: `FastSettings` for this Mac, the account's preferences in `InAppSettings` for synced values, or a server setting through TelegramCore. If iOS has the same setting, `tgdocs ios "<setting name>"` shows its key, default and storage.
-4. Add the row, the field in the source's record and its default, the toggle handler, the string (UTF-16 append, `python3 -B tools/l10n gen`), and the settings-search entry when users would search for it.
-5. Extend the page's flow test (the row exists, a tap calls the library with the id), then `tools/tgcheck --changed` and `tools/tgprecommit`.
+1. Read [AGENTS.md](../../AGENTS.md) and [START_HERE §4](../../docs/START_HERE.md#4-fixing-a-ui-bug). Run `tools/tgdocs/tgdocs how "add a setting or a toggle"`. Locate the page with `tools/tgdocs/tgdocs where "Check Spelling While Typing"`, substituting a nearby row title.
+2. Check the setting's scope, default and write path. Reuse an allow-listed `settings.get`/`settings.set` key or extend the backend as the recipe describes. Check server preferences through TelegramEngine.
+3. Add the row to the Loom page using its skin contracts. Follow the existing toggle handler, localize the title and update settings search where appropriate. Check the initial value and that it persists after reopening.
+4. Review day and night shots live. Follow [§7](../../docs/START_HERE.md#7-testing) for backend or binding tests and run `tools/tgprecommit`.

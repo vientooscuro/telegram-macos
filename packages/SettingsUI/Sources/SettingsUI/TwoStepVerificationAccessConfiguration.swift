@@ -1,25 +1,22 @@
-import Foundation
+import LoomCore
 import TelegramCore
 
-public enum TwoStepVerificationUnlockSettingsControllerMode {
-    case access(TwoStepVeriticationAccessConfiguration?)
-}
-
-public struct PendingEmailState : Equatable {
-    public let email: TwoStepVerificationPendingEmail
-    public init(email: TwoStepVerificationPendingEmail) {
-        self.email = email
-    }
-}
-
-public enum TwoStepVeriticationAccessConfiguration : Equatable {
-    case notSet(pendingEmail: PendingEmailState?)
+enum TwoStepVeriticationAccessConfiguration : Equatable {
+    case notSet(pendingEmail: TwoStepVerificationPendingEmail?)
     case set(hint: String, hasRecoveryEmail: Bool, hasSecureValues: Bool, pendingResetTimestamp: Int32?)
 
-    public init(configuration: TwoStepVerificationConfiguration) {
+    var record: Value {
+        switch self {
+        case let .notSet(pending): return ["set": false, "pendingEmail": LoomPasswordFlow.email(pending)]
+        case let .set(hint, recovery, secure, reset): return ["set": true, "hint": .string(hint), "hasRecoveryEmail": .bool(recovery),
+                    "hasSecureValues": .bool(secure), "resetAt": reset.map { .int(Int($0)) } ?? .null]
+        }
+    }
+
+    init(configuration: TwoStepVerificationConfiguration) {
         switch configuration {
         case let .notSet(pendingEmail):
-            self = .notSet(pendingEmail: pendingEmail.flatMap({ PendingEmailState(email: $0) }))
+            self = .notSet(pendingEmail: pendingEmail)
         case let .set(hint, hasRecoveryEmail, _, hasSecureValues, pendingResetTimestamp):
             self = .set(hint: hint, hasRecoveryEmail: hasRecoveryEmail, hasSecureValues: hasSecureValues, pendingResetTimestamp: pendingResetTimestamp)
         }

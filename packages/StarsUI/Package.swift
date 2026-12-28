@@ -2,6 +2,26 @@
 
 import PackageDescription
 
+#if os(macOS)
+let portableOnly = Context.environment["LOOM_PORTABLE"] == "1"
+#else
+let portableOnly = true
+#endif
+let hasEngine = Context.environment["TELEGRAM_ENGINE"]?.isEmpty == false
+
+let starsRules: [Target] = [
+    .target(name: "StarsRules", dependencies: ["SharedCore", .product(name: "LoomCore", package: "Loom")]),
+    .testTarget(name: "StarsRulesTests", dependencies: ["StarsRules", "SharedCore", .product(name: "LoomCore", package: "Loom")]),
+]
+
+let package: Package
+if portableOnly && !hasEngine {
+package = Package(
+    name: "StarsUI",
+    dependencies: [.package(name: "Loom", path: "../Loom"), .package(name: "SharedCore", path: "../SharedCore")],
+    targets: starsRules
+)
+} else {
 let deps: [(String, String)] = [
     ("SharedCore", "../SharedCore"),
     ("ChatModeTypes", "../ChatModeTypes"),
@@ -9,47 +29,49 @@ let deps: [(String, String)] = [
     ("UniqueGiftBackground", "../UniqueGiftBackground"),
     ("TelegramTheme", "../TelegramTheme"),
     ("TelegramContext", "../TelegramContext"),
-    ("InlineStickers", "../InlineStickers"),
     ("TelegramUtils", "../TelegramUtils"),
     ("InputDataUI", "../InputDataUI"),
-    ("HiddenChatHooks", "../HiddenChatHooks"),
     ("FeatureNavigation", "../FeatureNavigation"),
-    ("AvatarUI", "../AvatarUI"),
-    ("ModalAlerts", "../ModalAlerts"),
-    ("TelegramMediaUtils", "../TelegramMediaUtils"),
+    ("HiddenChats", "../HiddenChats"),
     ("TelegramMedia", "../TelegramMedia"),
-    ("PremiumStatusViews", "../PremiumStatusViews"),
     ("SceneEffects", "../SceneEffects"),
-    ("InAppPurchaseManager", "../InAppPurchaseManager"),
-    ("InputTextView", "../InputTextView"),
-    ("ShortPeerRow", "../ShortPeerRow"),
+    ("TelegramHelpers", "../TelegramHelpers"),
     ("AppAnalytics", "../AppAnalytics"),
+    ("LockdownMode", "../LockdownMode"),
+    ("LoomTelegramAPI", "../LoomTelegramAPI"),
+    ("TelegramLinks", "../TelegramLinks"),
+    ("TelegramMediaImages", "../TelegramMediaImages"),
 ]
 
-let package = Package(
+package = Package(
     name: "StarsUI",
     platforms: [.macOS(.v10_13)],
     products: [
         .library(name: "StarsUI", targets: ["StarsUI"]),
     ],
     dependencies: [
-        .package(name: "rnoise", path: "../../submodules/telegram-ios/third-party/rnnoise"),
         .package(name: "Loom", path: "../Loom"),
         .package(name: "LoomTelegram", path: "../LoomTelegram"),
+        .package(name: "InputView", path: "../InputView"), .package(name: "PlatformServices", path: "../PlatformServices"), .package(name: "TelegramCoreBackend", path: "../TelegramCoreBackend"),
     ] + deps.map { .package(name: $0.0, path: $0.1) },
-    targets: [
+    targets: starsRules + [
         .target(
             name: "StarsUI",
             dependencies: [
+                .product(name: "TelegramScreenBackend", package: "TelegramCoreBackend"), .product(name: "TelegramEngineBackend", package: "TelegramCoreBackend"),
+                "StarsRules",
+                .product(name: "LockdownDialogs", package: "LockdownMode"),
+                .product(name: "LoomAssetClient", package: "Loom"),
                 .product(name: "LoomCore", package: "Loom"),
                 .product(name: "LoomTelegram", package: "LoomTelegram"),
-                .product(name: "LoomUI", package: "Loom"),
+                .product(name: "LoomUI", package: "Loom"), .product(name: "InputView", package: "InputView"), .product(name: "ChatInputText", package: "InputView"), .product(name: "PlatformServices", package: "PlatformServices"),
             ] + deps.map { .product(name: $0.0, package: $0.0, condition: nil) },
             path: "Sources/StarsUI",
-            exclude: ["Loom"], plugins: [.plugin(name: "LoomScreensPlugin", package: "LoomTelegram")]),
+            exclude: ["Loom"], resources: [.copy("Resources/GiftCraftSounds")], plugins: [.plugin(name: "LoomScreensPlugin", package: "LoomTelegram")]),
         .testTarget(
             name: "StarsUITests",
             dependencies: [
+                .product(name: "LockdownMode", package: "LockdownMode"),
                 .product(name: "FeatureNavigation", package: "FeatureNavigation"),
                 "StarsUI",
                 .product(name: "SharedCore", package: "SharedCore"),
@@ -61,11 +83,12 @@ let package = Package(
                 .product(name: "ChatModeTypes", package: "ChatModeTypes"),
                 .product(name: "AppAnalytics", package: "AppAnalytics"),
                 .product(name: "LoomCore", package: "Loom"),
-                .product(name: "rnoise", package: "rnoise"),
-                .product(name: "LoomCompiler", package: "Loom"),
                 .product(name: "LoomTelegram", package: "LoomTelegram"),
-                .product(name: "LoomUI", package: "Loom"),
+                .product(name: "LoomUI", package: "Loom"), .product(name: "PlatformServices", package: "PlatformServices"),
             ],
-            path: "Tests/StarsUITests"),
+            path: "Tests/StarsUITests",
+            exclude: portableOnly ? ["PaymentsUI/CardTokenRedirectTests.swift", "PaymentsUI/PaymentWebKitTests.swift",
+                                     "StarGiftOriginalDetailsFooterTests.swift"] : []),
     ]
 )
+}

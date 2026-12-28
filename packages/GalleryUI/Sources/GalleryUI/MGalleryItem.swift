@@ -1,532 +1,219 @@
-import Cocoa
-import InputTextView
+import LoomUI; import LoomCore
 import Postbox
 import TelegramCore
 
 import SwiftSignalKit
-import TGUIKit
-import Localization
+import PlatformServices; import Colors; import FoundationUtils
+import InputView
 import TelegramTheme
 import TelegramContext
 import TelegramUtils
 import ChatModeTypes
 import ChatHistoryModel
-import LocalAnimations
-import TelegramMediaImages
-import MediaFetchPolicy
-import MediaFileSaving
-import MessageUtils
-import ColorPalette
-import InAppSettings
-import FoundationUtils
-import ObjcUtils
-import InlineStickerLayer
+import TelegramMedia
 
-public final class GPreviewValueClass {
-    public let value: GPreviewValue
-    public init(_ value: GPreviewValue) {
-        self.value = value
-    }
-}
+import Foundation; import InputTextView
 
+public struct GPreviewValue {
+    public let image: LoomImage?
+    public let rotation: GalleryTurn?
 
-public enum GPreviewValue {
-    case image(NSImage?, ImageOrientation?)
-    case view(NSView?)
-    
-    public var hasValue: Bool {
-        switch self {
-        case let .image(img, _):
-            return img != nil
-        case let .view(view):
-            return view != nil
-        }
+    public static func image(_ image: LoomImage?, _ rotation: GalleryTurn?) -> Self {
+        Self(image: image, rotation: rotation)
     }
-    public var size: NSSize? {
-        switch self {
-        case let .image(img, _):
-            return img?.size
-        case let .view(view):
-            return view?.frame.size
-        }
+
+    public var hasValue: Bool { image != nil }
+    public var size: NSSize? { image?.size }
+
+    func recognitionCacheId(for mediaId: MediaId?) -> MediaId? {
+        rotation == nil ? mediaId : nil
     }
-    
-    public var rotation: ImageOrientation? {
-        switch self {
-        case let .image(_, rotation):
-            return rotation
-        case .view:
-            return nil
-        }
-    }
-    
-    public var image: NSImage? {
-        switch self {
-        case let .image(img, _):
-            return img
-        case .view:
-            return nil
-        }
-    }
-    
 }
 
 public func <(lhs: GalleryEntry, rhs: GalleryEntry) -> Bool {
-    switch lhs {
-    case .message(let lhsEntry):
-        if case let .message(rhsEntry) = rhs {
-            return lhsEntry < rhsEntry
-        } else {
-            return false
-        }
-    case let .secureIdDocument(_, lhsIndex):
-        if case let .secureIdDocument(_, rhsIndex) = rhs {
-            return lhsIndex < rhsIndex
-        } else {
-            return false
-        }
-    case let .photo(lhsIndex, _, _, _, _, _, _, _, _):
-        if  case let .photo(rhsIndex, _, _, _, _, _, _, _, _) = rhs {
-            return lhsIndex < rhsIndex
-        } else {
-            return false
-        }
-    case let  .instantMedia(lhsMedia, _):
-        if case let .instantMedia(rhsMedia, _) = rhs {
-            return lhsMedia.index < rhsMedia.index
-        } else {
-            return false
-        }
-    case let .media(_, lhsIndex, _):
-        if case let .media(_, rhsIndex, _) = rhs {
-            return lhsIndex < rhsIndex
-        } else {
-            return false
-        }
+    switch (lhs, rhs) {
+    case let (.message(left), .message(right)):
+        return left < right
+    case let (.photo(left, _, _, _, _, _, _, _, _), .photo(right, _, _, _, _, _, _, _, _)):
+        return left < right
+    case let (.media(_, left, _), .media(_, right, _)):
+        return left < right
+    case let (.instantMedia(left, _), .instantMedia(right, _)):
+        return left.index < right.index
+    default:
+        return false
     }
 }
 
 public func ==(lhs: GalleryEntry, rhs: GalleryEntry) -> Bool {
-    switch lhs {
-    case .message(let lhsEntry):
-        if case let .message(rhsEntry) = rhs {
-            return lhsEntry.stableId == rhsEntry.stableId
-        } else {
-            return false
-        }
-    case let .secureIdDocument(lhsEntry, lhsIndex):
-        if case let .secureIdDocument(rhsEntry, rhsIndex) = rhs {
-            return lhsEntry.isDocumentEqual(to: rhsEntry) && lhsIndex == rhsIndex
-        } else {
-            return false
-        }
-    case let .photo(lhsIndex, lhsStableId, lhsPhoto, lhsReference, lhsPeer, _, lhsDate, lhsCaption, lhsPublicPhoto):
-        if  case let .photo(rhsIndex, rhsStableId, rhsPhoto, rhsReference, rhsPeer, _, rhsDate, rhsCaption, rhsPublicPhoto) = rhs {
-            return lhsIndex == rhsIndex && lhsStableId == rhsStableId && lhsPhoto.isEqual(to: rhsPhoto) && lhsReference == rhsReference && lhsPeer.isEqual(rhsPeer) && lhsDate == rhsDate && lhsCaption == rhsCaption && lhsPublicPhoto == rhsPublicPhoto
-        } else {
-            return false
-        }
-    case let .instantMedia(lhsMedia, _):
-        if case let .instantMedia(rhsMedia, _) = rhs {
-            return lhsMedia == rhsMedia
-        } else {
-            return false
-        }
-    case let .media(lhsMedia, lhsIndex, _):
-        if case let .media(rhsMedia, rhsIndex, _) = rhs {
-            return lhsMedia.isEqual(to: rhsMedia) && lhsIndex == rhsIndex
-        } else {
-            return false
-        }
+    switch (lhs, rhs) {
+    case let (.message(left), .message(right)):
+        return left.stableId == right.stableId
+    case let (.photo(lhsIndex, lhsId, lhsPhoto, lhsReference, lhsPeer, _, lhsDate, lhsCaption, lhsPublicPhoto),
+              .photo(rhsIndex, rhsId, rhsPhoto, rhsReference, rhsPeer, _, rhsDate, rhsCaption, rhsPublicPhoto)):
+        return lhsIndex == rhsIndex && lhsId == rhsId && lhsPhoto.isEqual(to: rhsPhoto) && lhsReference == rhsReference
+            && lhsPeer.isEqual(rhsPeer) && lhsDate == rhsDate && lhsCaption == rhsCaption && lhsPublicPhoto == rhsPublicPhoto
+    case let (.instantMedia(left, _), .instantMedia(right, _)):
+        return left == right
+    case let (.media(left, lhsIndex, _), .media(right, rhsIndex, _)):
+        return left.isEqual(to: right) && lhsIndex == rhsIndex
+    default:
+        return false
     }
 }
-public enum GalleryEntry : Comparable, Identifiable {
+public enum GalleryEntry: Comparable {
     case message(ChatHistoryEntry)
-    case photo(index:Int, stableId:AnyHashable, photo:TelegramMediaImage, reference: TelegramMediaImageReference?, peer: Peer, message: Message?, date: TimeInterval, caption: String?, publicPhoto: TelegramMediaImage?)
+    case photo(index: Int, stableId: AnyHashable, photo: TelegramMediaImage, reference: TelegramMediaImageReference?, peer: Peer, message: Message?, date: TimeInterval, caption: String?, publicPhoto: TelegramMediaImage?)
     case media(Media, Int, Message)
     case instantMedia(GalleryInstantMedia, Message?)
-    case secureIdDocument(GallerySecureIdDocument, Int)
+
     public var stableId: AnyHashable {
         switch self {
-        case let .message(entry):
-            return entry.stableId
-        case let .photo(_, stableId, _, _, _, _, _, _, _):
-            return stableId
-        case let .instantMedia(media, _):
-            return media.index
-        case  let .media(_, index, message):
-            return ChatHistoryEntryId.mediaId(index, message)
-        case let .secureIdDocument(document, _):
-            return document.stableId
+        case let .message(entry): return entry.stableId
+        case let .photo(_, stableId, _, _, _, _, _, _, _): return stableId
+        case let .instantMedia(media, _): return media.pageId ?? AnyHashable(media.index)
+        case let .media(_, index, message): return ChatHistoryEntryId.mediaId(index, message)
         }
-    }
-    
-    public var canShare: Bool {
-        return message != nil && !message!.isScheduledMessage && !message!.containsSecretMedia && !message!.isCopyProtected()
     }
 
-    
-    public var interfaceState:(PeerId, TimeInterval)? {
+    public func canShare(cachedData: CachedPeerData?) -> Bool {
+        guard let message else { return false }
+        return !message.isScheduledMessage && !message.containsSecretMedia && !message.isCopyProtected(cachedData: cachedData)
+    }
+
+    public var interfaceState: (PeerId, TimeInterval)? {
+        if case let .photo(_, _, _, _, peer, _, date, _, _) = self { return (peer.id, date) }
+        guard let message else { return nil }
+        let timestamp = TimeInterval(message.timestamp)
+        if let author = message.effectiveAuthor { return (author.id, timestamp) }
+        guard case .media = self else { return nil }
+        return (message.id.peerId, timestamp)
+    }
+
+    public var file: TelegramMediaFile? {
+        guard case let .message(entry) = self else { return media as? TelegramMediaFile }
+        let message = entry.message!
+        let resolved = message.anyMedia ?? message.effectiveMedia.first
+        if let webpage = resolved as? TelegramMediaWebpage, case let .Loaded(content) = webpage.content {
+            return content.file
+        }
+        return resolved as? TelegramMediaFile
+    }
+
+    func reference<T: Media>(for media: T) -> MediaReference<T> {
         switch self {
         case let .message(entry):
-            if let peerId = entry.message!.effectiveAuthor?.id {
-                return (peerId, TimeInterval(entry.message!.timestamp))
+            return .message(message: MessageReference(entry.message!), media: media)
+        case let .instantMedia(instant, message):
+            if let message, instant.webpage.webpageId.namespace != Namespaces.Media.CloudWebpage {
+                return .message(message: MessageReference(message), media: media)
             }
-        case let .media(_, _, message):
-            return (message.id.peerId, TimeInterval(message.timestamp))
-        case let .instantMedia(_, message):
-            if let message = message, let peerId = message.effectiveAuthor?.id {
-                return (peerId, TimeInterval(message.timestamp))
-            }
-        case let .photo(_, _, _, _, peer, _, date, _, _):
-            return (peer.id, date)
-        default:
-            return nil
-        }
-        return nil
-    }
-    
-    public var file:TelegramMediaFile? {
-        switch self {
-        case .message(let entry):
-            // Rich messages keep media in the instant page (`message.media` is empty); fall back to it.
-            let resolved = entry.message!.anyMedia ?? entry.message!.effectiveMedia.first
-            if let media = resolved as? TelegramMediaFile {
-                return media
-            } else if let media = resolved as? TelegramMediaWebpage {
-                switch media.content {
-                case let .Loaded(content):
-                    return content.file
-                default:
-                    return nil
-                }
-            }
-        case .instantMedia(let media, _):
-            return media.media as? TelegramMediaFile
-        case let .media(media, _, _):
-            return media as? TelegramMediaFile
-        default:
-            return nil
-        }
-        
-        return nil
-    }
-    
-    public var webpage: TelegramMediaWebpage? {
-        switch self {
-        case let .message(entry):
-            return (entry.message!.media.first ?? entry.message!.effectiveMedia.first) as? TelegramMediaWebpage
-        case let .instantMedia(media, _):
-            return media.media as? TelegramMediaWebpage
-        default:
-            return nil
-        }
-    }
-    
-    public func imageReference( _ image: TelegramMediaImage) -> ImageMediaReference {
-        switch self {
-        case let .message(entry):
-            return ImageMediaReference.message(message: MessageReference(entry.message!), media: image)
-        case let .instantMedia(media, message):
-            if let message = message, media.webpage.webpageId.namespace != Namespaces.Media.CloudWebpage {
-                return ImageMediaReference.message(message: MessageReference(message), media: image)
-            }
-            return ImageMediaReference.webPage(webPage: WebpageReference(media.webpage), media: image)
-        case  .secureIdDocument:
-            return ImageMediaReference.standalone(media: image)
+            return .webPage(webPage: WebpageReference(instant.webpage), media: media)
         case .photo:
-            return ImageMediaReference.standalone(media: image)
+            return .standalone(media: media)
         case let .media(_, _, message):
-            return ImageMediaReference.message(message: MessageReference(message), media: image)
+            return .message(message: MessageReference(message), media: media)
         }
     }
-    
+
     public var peer: Peer? {
-        switch self {
-        case let .photo(_, _, _, _, peer, _, _, _, _):
-            return peer
-        default:
-            return nil
-        }
+        guard case let .photo(_, _, _, _, peer, _, _, _, _) = self else { return nil }
+        return peer
     }
-    
+
+    var resourceUserLocation: MediaResourceUserLocation {
+        (peer?.id ?? message?.id.peerId).map(MediaResourceUserLocation.peer) ?? .other
+    }
+
     public func peerPhotoResource() -> MediaResourceReference {
-        switch self {
-        case let .photo(_, _, image, _, peer, message, _, _, _):
-            if let representation = image.representationForDisplayAtSize(PixelDimensions(1280, 1280)) {
-                if let message = message {
-                    return .media(media: .message(message: MessageReference(message), media: image), resource: representation.resource)
-                }
-                if let peerReference = PeerReference(peer) {
-                    return .avatar(peer: peerReference, resource: representation.resource)
-                } else {
-                    return .standalone(resource: representation.resource)
-                }
-            } else {
-                 preconditionFailure()
-            }
-        default:
+        guard case let .photo(_, _, image, _, peer, message, _, _, _) = self,
+              let resource = image.representationForDisplayAtSize(PixelDimensions(1280, 1280))?.resource else {
             preconditionFailure()
         }
+        if let message { return .media(media: .message(message: MessageReference(message), media: image), resource: resource) }
+        if let reference = PeerReference(peer) { return .avatar(peer: reference, resource: resource) }
+        return .standalone(resource: resource)
     }
-    
-    public func fileReference( _ file: TelegramMediaFile) -> FileMediaReference {
-        switch self {
-        case let .message(entry):
-            return FileMediaReference.message(message: MessageReference(entry.message!), media: file)
-        case let .instantMedia(media, message):
-            if let message = message, media.webpage.webpageId.namespace != Namespaces.Media.CloudWebpage {
-                return FileMediaReference.message(message: MessageReference(message), media: file)
-            }
-            return FileMediaReference.webPage(webPage: WebpageReference(media.webpage), media: file)
-        case .secureIdDocument:
-            return FileMediaReference.standalone(media: file)
-        case .photo:
-            return FileMediaReference.standalone(media: file)
-        case let .media(_, _, message):
-            return FileMediaReference.message(message: MessageReference(message), media: file)
-        }
-    }
-    
-    
+
     public var identifier: String {
         switch self {
-        case let .message(entry):
-            return "\(entry.message?.stableId ?? 0)"
-        case .photo(_, let stableId, _, _, _, _, _, _, _):
-            return "\(stableId)"
-        case .instantMedia:
-            return "\(stableId)"
-        case let .media(media, _, _):
-            return "media_\(media.id?.id ?? 0)"
-        case let .secureIdDocument(document, _):
-            return "secureId: \(document.documentIdHashValue)"
+        case let .message(entry): return "\(entry.message?.stableId ?? 0)"
+        case let .photo(_, stableId, _, _, _, _, _, _, _): return "\(stableId)"
+        case .instantMedia: return "\(stableId)"
+        case let .media(media, _, _): return "media_\(media.id?.id ?? 0)"
         }
     }
-    
-    public var chatEntry: ChatHistoryEntry? {
+
+    public var message: Message? {
         switch self {
-        case let .message(entry):
-            return entry
-        default:
-            return nil
+        case let .message(entry): return entry.message
+        case let .instantMedia(_, message): return message
+        case let .media(_, _, message): return message
+        default: return nil
         }
     }
-    
-    public var message:Message? {
+
+    public var media: Media? {
         switch self {
-        case let .message(entry):
-            return entry.message
-        case let .instantMedia(_, message):
-            return message
-        case let .media(_, _, message):
-            return message
-        default:
-            return nil
+        case let .message(entry): return entry.message?.anyMedia
+        case let .instantMedia(media, _): return media.media
+        case let .media(media, _, _): return media
+        default: return nil
         }
     }
-    
-    public var media:Media? {
-        switch self {
-        case let .message(entry):
-            return entry.message?.anyMedia
-        case let .instantMedia(media, _):
-            return media.media
-        case let .media(media, _, _):
-            return media
-        default:
-            return nil
-        }
+
+    func isProtected(cachedData: CachedPeerData?) -> Bool {
+        message?.containsSecretMedia == true || message?.isCopyProtected(cachedData: cachedData) == true || message?.id.peerId.isSecretChat == true || paidMedia
     }
-    
-    public var isProtected: Bool {
-        return self.message?.containsSecretMedia == true || self.message?.isCopyProtected() == true || self.message?.id.peerId.isSecretChat == true || paidMedia
+
+    public var paidMedia: Bool { message?.media.first is TelegramMediaPaidContent }
+    public var mediaId: MediaId? { media?.id }
+
+    public var photo: TelegramMediaImage? {
+        guard case let .photo(_, _, photo, _, _, _, _, _, _) = self else { return nil }
+        return photo
     }
-    
-    public var paidMedia: Bool {
-        return self.message?.media.first is TelegramMediaPaidContent
-    }
-    
-    public var mediaId:MediaId? {
-        switch self {
-        case let .message(entry):
-            return entry.message?.anyMedia?.id
-        case let .instantMedia(media, _):
-            return media.media.id
-        case let .media(media, _, _):
-            return media.id
-        default:
-            return nil
-        }
-    }
-    public var photo:TelegramMediaImage? {
-        switch self {
-        case .message:
-            return nil
-        case let .photo(_, _, photo, _, _, _, _, _, _):
-            return photo
-        default:
-            return nil
-        }
-    }
-    
+
     public var publicPhoto: TelegramMediaImage? {
-        switch self {
-        case .message:
-            return nil
-        case let .photo(_, _, _, _, _, _, _, _, publicPhoto):
-            return publicPhoto
-        default:
-            return nil
-        }
+        guard case let .photo(_, _, _, _, _, _, _, _, publicPhoto) = self else { return nil }
+        return publicPhoto
     }
 }
 
-public func ==(lhs: MGalleryItem, rhs: MGalleryItem) -> Bool {
-    return lhs.entry == rhs.entry
-}
-public func <(lhs: MGalleryItem, rhs: MGalleryItem) -> Bool {
-    return lhs.entry < rhs.entry
-}
-
-private class Layer: CALayer {
-    public var contentsDidChange: ((NSImage?)->Void)?
-    public override var contents: Any? {
-        didSet {
-            let oldValue = oldValue as? NSImage
-            let newValue = contents as? NSImage
-            if oldValue != newValue {
-                contentsDidChange?(newValue)
-            }
-        }
-    }
-}
-
-private final class MGalleryItemView : NSView {
-    private var image: NSImage?
-    public init() {
-        super.init(frame: NSZeroRect)
-        self.wantsLayer = true
-        self.layerContentsRedrawPolicy = .never
-        
-        let layer = Layer()
-        
-        self.layer = layer
-        
-        
-        layer.contentsDidChange = { [weak self] any in
-            guard let self else {
-                return
-            }
-            self.image = any
-            if self.preventsCapture, let cmBuffer = any?._cgImage?.cmSampleBuffer {
-                self.sampleBuffer = cmBuffer
-            }
-            if let sampleBuffer = self.sampleBuffer {
-                self.captureProtectedContentLayer?.enqueue(sampleBuffer)
-            }
-            let preventsCapture = self.preventsCapture
-            self.preventsCapture = preventsCapture
-            if preventsCapture {
-                self.layer?.disableActions()
-            }
-        }
-    }
-    
-    public required convenience init?(coder decoder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-    public override var isOpaque: Bool {
-        return true
-    }
-    
-    public override func layout() {
-        super.layout()
-        captureProtectedContentLayer?.frame = bounds
-    }
-    
-    deinit {
-        var bp:Int = 0
-        bp += 1
-    }
-        
-    private var captureProtectedContentLayer: CaptureProtectedContentLayer?
-    private var sampleBuffer: CMSampleBuffer?
-
-    public var preventsCapture: Bool = false {
-        didSet {
-            if self.preventsCapture {
-                if self.sampleBuffer == nil {
-                    self.sampleBuffer = self.image?._cgImage?.cmSampleBuffer
-                }
-                if self.captureProtectedContentLayer == nil, let cmSampleBuffer = self.sampleBuffer {
-                    let captureProtectedContentLayer = CaptureProtectedContentLayer()
-                    captureProtectedContentLayer.enqueue(cmSampleBuffer)
-                    self.layer?.contents = nil
-
-                    captureProtectedContentLayer.frame = self.bounds
-                    if #available(macOS 10.15, *) {
-                        captureProtectedContentLayer.preventsCapture = true
-                    }
-                    
-                    self.layer?.addSublayer(captureProtectedContentLayer)
-                    
-                    self.captureProtectedContentLayer = captureProtectedContentLayer
-                }
-            } else if let captureProtectedContentLayer = self.captureProtectedContentLayer {
-                self.captureProtectedContentLayer = nil
-                self.sampleBuffer = nil
-                captureProtectedContentLayer.removeFromSuperlayer()
-                self.layer?.contents = self.image
-            }
-        }
-    }
-
-    
-}
-
-public class MGalleryItem: NSObject, Comparable, Identifiable {
-    public let image:Promise<GPreviewValueClass> = Promise()
-    public let view:Promise<NSView> = Promise()
-    public let size:Promise<NSSize> = Promise()
-    public let magnify:Promise<CGFloat> = Promise(1)
-    public let rotate: ValuePromise<ImageOrientation?> = ValuePromise(nil, ignoreRepeated: true)
-    
+public class MGalleryItem {
+    public let image = Promise<GPreviewValue>()
+    weak var magnifyPage: GMagnifyView?
+    private weak var displayedView: LoomHost?
+    public let view = Promise<LoomHost>()
+    public let size = Promise<NSSize>()
+    public let magnify = Promise<CGFloat>(1)
+    public let rotate = ValuePromise<GalleryTurn?>(nil, ignoreRepeated: true)
     private let appearSignal = ValuePromise(false, ignoreRepeated: true)
-    public var appearValue:Signal<Bool, NoError> {
-        return appearSignal.get()
-    }
-    
-    public let disposable:MetaDisposable = MetaDisposable()
-    public let fetching:MetaDisposable = MetaDisposable()
-    private let magnifyDisposable = MetaDisposable()
-    private let viewDisposable:MetaDisposable = MetaDisposable()
-    public let path:Promise<String> = Promise()
-    public let entry:GalleryEntry
+    public var appearValue: Signal<Bool, NoError> { appearSignal.get() }
+    public let disposable = MetaDisposable()
+    public let fetching = MetaDisposable()
+    private let viewDisposable = MetaDisposable()
+    public let path = Promise<String>()
+    public let entry: GalleryEntry
     public let context: any AccountContextProtocol
-    public var cachedPeerData: CachedPeerData?
+    var cachedPeerData: CachedPeerData?
+    var hasRequested = false
 
     public var accessibilityIsVideo: Bool {
-        return self is MGalleryVideoItem || self is MGalleryExternalVideoItem
+        self is MGalleryVideoItem
     }
 
     public var accessibilityText: String {
-        let kind: String
-        if accessibilityIsVideo {
-            kind = L.voiceOver.commonVideo
-        } else if self is MGalleryGIFItem {
-            kind = L.chat.listGIF
-        } else {
-            kind = L.voiceOver.commonPhoto
-        }
+        let kind = accessibilityIsVideo ? L.voiceOver.commonVideo : (self is MGalleryGIFItem ? L.chat.listGIF : L.voiceOver.commonPhoto)
         if let caption = entry.message?.text.trimmingCharacters(in: .whitespacesAndNewlines), !caption.isEmpty {
             return kind + ", " + caption
         }
         return kind
     }
+
     private var _pagerSize: NSSize
-    private var captionSeized: Bool = false
-    public var pagerSize:NSSize {
+    private var captionSeized = false
+    public var pagerSize: NSSize {
         var pagerSize = _pagerSize
         if !captionSeized, caption != nil || photoCaption != nil {
             caption?.measure(width: pagerSize.width - 300)
@@ -540,251 +227,195 @@ public class MGalleryItem: NSObject, Comparable, Identifiable {
     }
     let caption: GalleryMessageCaption?
     let photoCaption: GalleryPhotoCaption?
-    
+
     public struct PublicPhoto {
         public let image: TelegramMediaImage
         public let peer: TelegramUser
-        public init(image: TelegramMediaImage, peer: TelegramUser) {
-            self.image = image
-            self.peer = peer
-        }
     }
     public var publicPhoto: PublicPhoto?
-    
-    public var disableAnimations: Bool = false
-    
+    public var disableAnimations = false
     public var modifiedSize: NSSize? = nil
-    
-    public private(set) var magnifyValue:CGFloat = 1.0
-    public var stableId: AnyHashable {
-        return entry.stableId
-    }
-    
-    public var identifier:NSPageController.ObjectIdentifier {
-        return entry.identifier + self.className
-    }
-    
-    public var sizeValue:NSSize {
-        return pagerSize
-    }
-    
+    public var stableId: AnyHashable { entry.stableId }
+    public var identifier: String { entry.identifier + "\(type(of: self))" }
+    public var sizeValue: NSSize { pagerSize }
+    public var minMagnify: CGFloat { 0.25 }
+    public var maxMagnify: CGFloat { 8.0 }
+    public var backgroundColor: LoomColor { PlatformColor.black.cgColor }
+    public var notFittedSize: NSSize { sizeValue }
+    public var status: Signal<MediaResourceStatus, NoError> { .single(.Local) }
+    public var realStatus: Signal<MediaResourceStatus, NoError> { status }
+    public func toggleFullScreen() {}
+    public func togglePlayerOrPause() {}
+    public func singleView() -> LoomHost { LoomLayerSlot(flipped: false, interactive: true).view }
+    public func request(immediately: Bool = true) {}
+    public func fetch() {}
+    public func releaseResources() {}
+    func export(for window: PlatformWindow) -> MediaExport? { entry.file.map { export($0, for: window) } }
+    func pauseForBackground() {}
+    public func appear(for view: PlatformHost?) { appearSignal.set(true) }
+    public func disappear(for view: PlatformHost?) { appearSignal.set(false) }
+
     func rotatedSize(_ size: NSSize) -> NSSize {
         let swapped = NSMakeSize(size.height, size.width)
         let fillsContainer = size.width >= pagerSize.width - 1 || size.height >= pagerSize.height - 1
         return fillsContainer ? swapped.aspectFitted(pagerSize) : swapped.fitted(pagerSize)
     }
 
-    func rotatedContentSize(for orientation: ImageOrientation?) -> NSSize {
-        return orientation?.isQuarterTurn == true ? rotatedSize(sizeValue) : sizeValue
+    func rotatedContentSize(for orientation: GalleryTurn?) -> NSSize {
+        orientation?.isQuarterTurn == true ? rotatedSize(sizeValue) : sizeValue
     }
 
-    public var minMagnify:CGFloat {
-        return 0.25
-    }
-    
-    public var maxMagnify:CGFloat {
-        return 8.0
-    }
-    
-    public func smallestValue(for size: NSSize) -> NSSize {
-        return pagerSize
-    }
-    
-    public var status:Signal<MediaResourceStatus, NoError> {
-        return .single(.Local)
-    }
-    
-    public var realStatus:Signal<MediaResourceStatus, NoError> {
-       return self.status
-    }
-    
-    public func toggleFullScreen() {
-        
-    }
-    public func togglePlayerOrPause() {
-        
-    }
-    func pauseForBackground() {}
-    public func rewindBack() {
-        
-    }
-    public func rewindForward() {
-        
-    }
-    
-    public init(_ context: any AccountContextProtocol, _ entry:GalleryEntry, _ pagerSize:NSSize) {
+    public init(_ context: any AccountContextProtocol, _ entry: GalleryEntry, _ pagerSize: NSSize) {
         self.entry = entry
         self.context = context
         self._pagerSize = pagerSize
         if let message = entry.message, !message.text.isEmpty, !(message.anyMedia is TelegramMediaWebpage) {
-            
-            var text: String = message.text
-            var entities: [MessageTextEntity] = message.entities
-            if let translate = entry.chatEntry?.additionalData.translate {
-                switch translate {
-                case .loading:
-                    break
-                case let .complete(toLang: toLang):
-                    if let attribute = message.translationAttribute(toLang: toLang) {
-                        text = attribute.text
-                        entities = attribute.entities
-                    }
-                }
+            var text = message.text
+            var entities = message.entities
+            if case let .message(chatEntry) = entry, case let .complete(toLang: toLang)? = chatEntry.additionalData.translate,
+               let attribute = message.translationAttribute(toLang: toLang) {
+                text = attribute.text
+                entities = attribute.entities
             }
-            
             if let adAttribute = message.adAttribute {
                 context.engine.messages.markAdAction(opaqueId: adAttribute.opaqueId, media: true, fullscreen: false)
             }
-            
-            let attr = (AppActions.perform(.galleryMakeCaption, context, (message, entities, text, { [weak viewer] in
-                viewer?.close()
-            })) ?? NSAttributedString(string: text)).mutableCopy() as! NSMutableAttributedString
-            
-            InlineStickerItem.apply(to: attr, associatedMedia: message.associatedMedia, entities: entities, isPremium: context.isPremium)
-
-
+            let colors = LoomCaptionSpans.Colors(text: PlatformColor(0xffffff), link: theme.colors.link, code: theme.colors.monospacedCode,
+                                                 quote: { TextViewBlockQuoteData(id: Int.random(in: 0 ..< .max), colors: .init(main: theme.colors.accent.cgColor), space: 4, collapsable: $0) },
+                                                 underlineLinks: false)
+            let source = LoomCaptionSpans(text: text, entities: entities, fontSize: .text, colors: colors, associatedMedia: message.associatedMedia) {
+                AppActions.perform(.galleryCaptionLink, context, (message, $0, $1)) ?? nil
+            }
             let interactions = TextViewInteractions(processURL: { link in
-                GalleryHooks.shared.executeLink(link, { value in
-                    if value {
-                        viewer?.close()
-                    }
-                })
+                AppActions.perform(.linkOpen, context, (link, viewer?.window, false, nil, { if $0 { viewer?.close() } }, nil))
             })
-            self.caption = GalleryMessageCaption(attr, context: context, interactions: interactions)
+            self.caption = GalleryMessageCaption(source.sections, context: context, interactions: interactions)
             self.photoCaption = nil
         } else {
             self.caption = nil
-            if case let .photo(_, _, _, _, _, _, _, caption, _) = entry, let caption, !caption.isEmpty {
-                self.photoCaption = GalleryPhotoCaption(caption)
+            if case let .photo(_, _, _, _, _, _, _, caption?, _) = entry, !caption.isEmpty {
+                self.photoCaption = GalleryPhotoCaption(.init(GalleryPhotoCaption.trimmed(caption), font: .normal(.text), color: .white))
             } else {
                 self.photoCaption = nil
             }
         }
 
-        super.init()
-        
-        var first:Bool = true
-        
-        let image = combineLatest(self.image.get() |> map { $0.value }, view.get()) |> map { [weak self] value, view  in
-            guard let `self` = self else {return}
-            
-            CATransaction.begin()
-            if self.disableAnimations {
-                CATransaction.setDisableActions(true)
-            }
-            defer {
-                CATransaction.commit()
-            }
-            if let view = view as? MGalleryItemView {
-                view.preventsCapture = false
-            }
-            view.layer?.contents = value.image
-            
-            if !first && !self.disableAnimations {
-                view.layer?.animateContents()
-            }
+        var first = true
+        let image = combineLatest(self.image.get(), view.get()) |> map { [weak self] value, view in
+            guard let self else { return }
+            self.displayedView = view
+            guard let view = view as? LoomPlatformView else { return }
+            Platform.current.compositor.begin(animated: self.disableAnimations ? false : nil)
+            defer { Platform.current.compositor.commit() }
+            view.layer?.contents = value.image?.cgImage
+            if !first && !self.disableAnimations { view.layer?.animateContents() }
             self.disableAnimations = false
-            view.layer?.backgroundColor = self.backgroundColor.cgColor
-
-            if let magnify = view.superview?.superview as? MagnifyView {
-                var size = magnify.contentSize
-                if self is MGalleryPhotoItem || self is MGalleryPeerPhotoItem {
-                    if value.rotation == nil {
-                        size = value.size?.aspectFitted(self.sizeValue) ?? size
-                    } else {
-                        size = value.size ?? size
+            view.layer?.backgroundColor = self.backgroundColor
+            if let magnify = self.magnifyPage, view.superview === magnify.view {
+                if self is MGalleryPhotoItem {
+                    if value.hasValue {
+                        let size = self.rotatedContentSize(for: value.rotation)
+                        if size != magnify.contentSize { magnify.contentSize = size }
                     }
+                } else {
+                    var size = magnify.contentSize
+                    if self is MGalleryPeerPhotoItem {
+                        size = (value.rotation == nil ? value.size?.aspectFitted(self.sizeValue) : value.size) ?? size
+                    }
+                    magnify.contentSize = size
                 }
-                magnify.contentSize = size
             }
             first = false
         }
         viewDisposable.set(image.start())
-        
-        magnifyDisposable.set(magnify.get().start(next: { [weak self] (magnify) in
-            self?.magnifyValue = magnify
-        }))
-    }
-    
-    public var backgroundColor: NSColor {
-        return .black
-    }
-    
-    public var isGraphicFile: Bool {
-        if self.entry.message?.anyMedia is TelegramMediaFile {
-            return true
-        } else {
-            return false
-        }
-    }
-    
-    public func singleView() -> NSView {
-        return MGalleryItemView()
-    }
-    
-    public func request(immediately:Bool = true) {
-     //   self.caption?.measure(width: sizeValue.width)
-    }
-    
-    public func fetch() {
-        
     }
 
-    public func releaseResources() {
-        
+    var lockdownAllowsRequest: Bool {
+        entry.file.map { lockdownFileRule($0, scope: .extended) == .allow } ?? true
+    }
+
+    final func orientedPreview(_ image: LoomPixelImage?, orientation: GalleryTurn?, size: NSSize?, preserveNilOrientation: Bool) -> GPreviewValue {
+        if let orientation, let source = image, let transformed = LoomImageTransform.undoOrientation(rawValue: orientation.rawValue, of: source) {
+            return .image(LoomImage(transformed, size: size ?? transformed.size), orientation)
+        }
+        if let image {
+            return .image(LoomImage(image, size: size ?? image.size), orientation)
+        }
+        return .image(nil, preserveNilOrientation ? orientation : nil)
+    }
+
+    final func galleryVideoSize(_ dimensions: CGSize?) -> CGSize {
+        guard var size = dimensions else { return pagerSize }
+        if size.width == 0 || size.height == 0 { size = CGSize(width: 300, height: 300) }
+        let addition = max(300 - size.width, 300 - size.height)
+        if addition > 0 {
+            size.width += addition * (size.width / size.height)
+            size.height += addition
+        }
+        return size.fitted(pagerSize)
+    }
+
+    final func resourceFileStatus(_ file: TelegramMediaFile) -> Signal<MediaResourceStatus, NoError> {
+        entry.message.map { chatMessageFileStatus(context: context, message: $0, file: file) } ?? context.account.postbox.mediaBox.resourceStatus(file.resource)
+    }
+
+    final func renderVideoPreview(_ signal: Signal<ImageDataTransformation, NoError>, size: CGSize) -> Signal<LoomPixelImage?, NoError> {
+        let arguments = TransformImageArguments(corners: LoomImageOptions(), imageSize: size, boundingSize: size)
+        return signal |> mapToThrottled { data -> Signal<LoomPixelImage?, NoError> in
+            Signal<ImageDataTransformation, NoError> { subscriber in
+                let prepared = {
+                    subscriber.putNext(data)
+                    subscriber.putCompletion()
+                }
+                if let prepare = data.prepare { prepare(arguments, data.data, prepared) } else { prepared() }
+                return EmptyDisposable
+            } |> deliverOn(graphicsThreadPool) |> map { $0.execute(arguments, $0.data)?.makeImage() }
+        }
+    }
+
+    final func export(_ file: TelegramMediaFile, for window: PlatformWindow) -> MediaExport {
+        MediaExport(entry.reference(for: file), from: context.account.postbox, for: window)
+    }
+
+    func bindResourcePath(_ resource: TelegramMediaResource, extension pathExtension: String) {
+        path.set(context.account.postbox.mediaBox.resourceData(resource, pathExtension: pathExtension)
+            |> filter { $0.complete }
+            |> map { $0.storagePath })
+    }
+
+    func publishBackingPreview(_ result: Signal<LoomPixelImage?, NoError>) {
+        let preview = result |> map { cgImage in
+            GPreviewValue.image(cgImage.map { LoomImage($0, size: $0.backingSize) }, nil)
+        }
+        image.set(preview |> deliverOnMainQueue)
     }
 
     func releaseDisplayedImage() {
-        image.set(.single(GPreviewValueClass(.image(nil, nil))))
-        clearDisplayedImage()
+        image.set(.single(.image(nil, nil)))
+        (displayedView as? LoomPlatformView)?.layer?.contents = nil
     }
-    
-    func clearDisplayedImage() {
-        _ = (view.get() |> take(1)).start(next: { view in
-            view.layer?.contents = nil
-        })
+
+    func releaseRequestedImage() {
+        guard hasRequested else { return }
+        hasRequested = false
+        releaseDisplayedImage()
     }
-    
-    public var notFittedSize: NSSize {
-        return sizeValue
-    }
-    
-    public func cancel() {
-        fetching.set(nil)
-    }
-    
-    public func appear(for view:NSView?) {
-        appearSignal.set(true)
-    }
-    
-    public func disappear(for view:NSView?) {
-        appearSignal.set(false)
-    }
-    
+
     deinit {
-        disposable.dispose()
-        viewDisposable.dispose()
-        fetching.dispose()
-        magnifyDisposable.dispose()
+        [disposable, viewDisposable, fetching].forEach { $0.dispose() }
     }
-    
 }
 
-extension ImageOrientation {
-    var isQuarterTurn: Bool {
-        return self == .right || self == .left
-    }
+public enum GalleryTurn: UInt32 {
+    case down = 3, right = 6, left = 8
+
+    var isQuarterTurn: Bool { self == .right || self == .left }
 
     var viewRotationDegrees: CGFloat {
         switch self {
-        case .right:
-            return -90
-        case .down:
-            return 180
-        case .left:
-            return 90
-        default:
-            return 0
+        case .right: return -90
+        case .down: return 180
+        case .left: return 90
         }
     }
 }

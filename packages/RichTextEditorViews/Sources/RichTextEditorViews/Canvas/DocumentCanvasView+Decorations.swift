@@ -1,167 +1,179 @@
-#if canImport(AppKit)
-import AppKit
+import Colors; import Foundation; import LoomCore; import LoomTelegram; import LoomUI; import PlatformServices
 import RichTextEditorCore
 
 @available(macOS 12, *)
-extension DocumentCanvasView {
-    struct BlockquoteDecoration { let fill: CGRect; let bar: CGRect }
+struct DocumentDecorations: DocumentFacts {
+    static let document = RichEditorLoom.requiredDocument("rich.editor.block-decorations")
 
-    /// One bar+fill rect pair per `BlockQuoteBox` (recursively, so nested quotes each get their own
-    /// fill), in canvas coordinates. The block frames are already inset by the page margin (root
-    /// layout), so the bar sits at `frame.minX` and the fill spans the content width. Drawn behind the
-    /// text. Code blocks draw their own chat-style chrome instead — see `drawCodeBlockDecorations`.
-    func blockquoteDecorations() -> [BlockquoteDecoration] {
-        var result: [BlockquoteDecoration] = []
-        func add(_ frame: CGRect) {
-            result.append(BlockquoteDecoration(fill: frame, bar: CGRect(x: frame.minX, y: frame.minY, width: 3, height: frame.height)))
-        }
-        func walk(_ boxes: [CanvasBlock]) {
-            for box in boxes {
-                if let bq = box as? BlockQuoteBox {
-                    add(bq.frame)
-                    walk(bq.children.boxes)                                       // nested quotes inside this quote
-                } else if let t = box as? TableBlockBox {
-                    for row in t.cells { for cell in row { walk(cell.boxes) } }   // quotes inside cells
-                }
-            }
-        }
-        walk(boxes)
-        return result
+    struct Block: Encodable, Equatable {
+        let id: String
+        let kind: String
+        let frame: DocumentFrame
+        var clip: DocumentFrame?
+        var quote: Quote?
+        var pullQuote: PullQuote?
+        var marker: Marker?
     }
 
-    /// Every code block in the document (recursing into quote children and table cells).
-    func codeBlockBoxes() -> [CodeBlockBox] {
-        var result: [CodeBlockBox] = []
-        func walk(_ boxes: [CanvasBlock]) {
-            for box in boxes {
-                if let c = box as? CodeBlockBox {
-                    result.append(c)
-                } else if let bq = box as? BlockQuoteBox {
-                    walk(bq.children.boxes)
-                } else if let t = box as? TableBlockBox {
-                    for row in t.cells { for cell in row { walk(cell.boxes) } }
-                }
-            }
-        }
-        walk(boxes)
-        return result
+    struct Quote: Encodable, Equatable {
+        let collapsed: Bool
+        let content: CGFloat
+        let line: CGFloat
     }
 
-    /// The chat's code-block chrome: a rounded fill from the accent (black-based when dark) at 0.25 and a
-    /// 3pt accent bar, mirroring the standard message code block (`TextView`'s
-    /// `TextViewBlockQuoteData(isCode:)` rendering). The old display-only header band (language label +
-    /// copy icon) is gone — the language is now the block's own always-visible, editable language line,
-    /// drawn by `CodeBlockBox.draw` above the code text.
-    func drawCodeBlockDecorations(in ctx: CGContext) {
-        let accent = mapper.appearance.codeAccent ?? mapper.appearance.linkColor
-        let bodyBase = mapper.appearance.isDark ? NSColor.black : accent
-        let radius: CGFloat = 3
-        for code in codeBlockBoxes() {
-            let path = NSBezierPath(roundedRect: code.frame, xRadius: radius, yRadius: radius)
-            bodyBase.withAlphaComponent(0.25).setFill(); path.fill()
-            ctx.saveGState()
-            path.addClip()
-            accent.setFill()
-            ctx.fill(CGRect(x: code.frame.minX, y: code.frame.minY, width: 3, height: code.frame.height))
-            ctx.restoreGState()
-        }
+    struct PullQuote: Encodable, Equatable {
+        let height: CGFloat
+        let content: CGFloat
     }
 
-    /// Blockquote fill corner radius (measured from the reference design).
-    static let blockquoteCornerRadius: CGFloat = 2.5
-
-    func drawBlockquoteDecorations(in ctx: CGContext) {
-        for d in blockquoteDecorations() {
-            let path = NSBezierPath(roundedRect: d.fill, xRadius: DocumentCanvasView.blockquoteCornerRadius,
-                                    yRadius: DocumentCanvasView.blockquoteCornerRadius)
-            NSColor.systemBlue.withAlphaComponent(0.10).setFill(); path.fill()
-            // Clip the bar to the rounded fill so its outer (left) corners match the quote's rounding.
-            ctx.saveGState()
-            path.addClip()
-            NSColor.systemBlue.setFill(); ctx.fill(d.bar)
-            ctx.restoreGState()
-        }
-        drawPullQuoteDecorations(in: ctx)
-        drawCodeBlockDecorations(in: ctx)
+    struct Marker: Encodable, Equatable {
+        let kind: String
+        let level: Int
+        let ordinal: Int
+        let checked: Bool
+        let font: String
+        let inset: CGFloat
+        let baseline: CGFloat?
+        let multiple: CGFloat
+        let ascent: CGFloat
+        let descent: CGFloat
+        let cap: CGFloat
+        let step: CGFloat
+        let box: CGFloat
     }
 
-    /// Barless tinted pill + corner quote marks per pull quote (open mark top-left; close mark
-    /// bottom-right, rotated 180°).
-    func drawPullQuoteDecorations(in ctx: CGContext) {
-        for box in boxes {
-            guard let pq = box as? PullQuoteBox else { continue }
-            let hPad = PullQuoteBox.horizontalPadding
-            let w = min(max(pq.pillContentWidth + hPad * 2, PullQuoteBox.minWidth), box.frame.width)
-            // The pill spans the full box (author included); the corner marks bracket the QUOTE TEXT only.
-            let pill = CGRect(x: box.frame.midX - w / 2, y: box.frame.minY, width: w, height: box.frame.height)
-            let path = NSBezierPath(roundedRect: pill, xRadius: PullQuoteBox.cornerRadius, yRadius: PullQuoteBox.cornerRadius)
-            NSColor.systemBlue.withAlphaComponent(PullQuoteBox.fillAlpha).setFill(); path.fill()
-
-            let inset = PullQuoteBox.markInset
-            let markFont = NSFont.boldSystemFont(ofSize: PullQuoteBox.markSize)
-            let attrs: [NSAttributedString.Key: Any] = [.font: markFont, .foregroundColor: NSColor.systemBlue]
-            let mark = NSAttributedString(string: "\u{201C}", attributes: attrs)
-            let mSize = mark.size()
-            // Open mark: top-left corner of the pill.
-            mark.draw(at: CGPoint(x: pill.minX + inset, y: pill.minY + inset - mSize.height * 0.15))
-            // Close mark: bottom-right corner of the QUOTE TEXT region (above any author line), rotated
-            // 180° about its OWN box center so it stays compact in the corner instead of sprawling upward.
-            let closeRect = CGRect(x: pill.maxX - inset - mSize.width,
-                                   y: box.frame.minY + pq.quoteOnlyHeight - inset - mSize.height,
-                                   width: mSize.width, height: mSize.height)
-            ctx.saveGState()
-            ctx.translateBy(x: closeRect.midX, y: closeRect.midY)
-            ctx.rotate(by: .pi)
-            ctx.translateBy(x: -closeRect.midX, y: -closeRect.midY)
-            mark.draw(at: CGPoint(x: closeRect.minX, y: closeRect.minY - mSize.height * 0.15))
-            ctx.restoreGState()
-        }
+    struct Hint: Encodable, Equatable {
+        let text: String
+        let font: String
+        let x: CGFloat
+        let y: CGFloat
+        var length = 0
+        var ownerLength: Int?
+        var clip: DocumentFrame?
     }
+
+    let layer: String
+    var dark = false
+    var blocks: [Block] = []
+    var hints: [Hint] = []
 }
 
 @available(macOS 12, *)
-extension DocumentCanvasView {
-    struct PlaceholderDraw { let text: String; let origin: CGPoint; let font: NSFont }
-
-    private func placeholderText(for style: ParagraphStyleName) -> String? {
-        switch style {
-        case .body:  return editorLocalized("RichTextEditor.Placeholder.TypeSomething", "Type something…")
-        default:     return nil  // headings, quote & caption: no placeholder in 6a
+extension DocumentCanvasSession {
+    func refreshDocumentTheme() {
+        let host = view.effectiveAppearance
+        if let source = documentThemeSource, source.host === host, source.editor == editorAppearance { return }
+        documentThemeSource = (editorAppearance, host)
+        func system(_ color: PlatformSystemColor) -> PlatformColor {
+            Platform.current.application.systemColor(color, appearance: editorAppearance.isDark ? .dark : .light)
         }
+        let codeAccent = editorAppearance.codeAccent ?? editorAppearance.linkColor
+        let colors: [String: PlatformColor] = [
+            "editorBlockAccent": codeAccent, "editorBlockBody": codeAccent.withAlphaComponent(1),
+            "accent": editorAppearance.linkColor, "text": system(.label), "separator": system(.secondaryLabel).withAlphaComponent(1),
+            "systemBlue": system(.blue), "editorTableSelection": system(.blue), "placeholder": system(.placeholder),
+            "editorTableHandleDot": system(.secondaryLabel), "editorTableHandleDotActive": system(.textBackground),
+            "editorCaret": editorAppearance.caretColor, "editorMarkedText": editorAppearance.defaultForeground,
+            "editorCodePlaceholder": editorAppearance.codeLanguagePlaceholder ?? system(.placeholder)
+        ]
+        documentTheme = editorAppearance.isDark ? .dark : .light
+        documentTheme.colors.merge(colors.mapValues(\.cgColor)) { $1 }
     }
 
-    /// A placeholder for the CARET'S empty top-level paragraph only (an empty paragraph the caret isn't
-    /// on shows nothing — Shift+Enter'd blank lines would otherwise each repeat the prompt), plus an
-    /// editorLocalized("RichTextEditor.Placeholder.AddCaption", "Add caption…") prompt for each media block with an empty caption. List items are excluded — they
-    /// show their marker, and the placeholder would overlap it.
-    func placeholderDraws() -> [PlaceholderDraw] {
-        var result: [PlaceholderDraw] = []
-        for box in boxes {
-            if let p = box as? BlockBox, p.layout.length == 0, p.listMembership == nil,
-               p.paragraphAttributes.firstLineIndent == 0,   // an indented empty paragraph drops the prompt (it wouldn't track the caret)
-               selFrom == selTo, head == p.textStart,
-               let text = placeholderText(for: p.style) {
-                result.append(PlaceholderDraw(text: text, origin: p.textOrigin,
-                                              font: mapper.styleSheet.font(for: p.style, attributes: .plain)))
-            } else if let media = box as? MediaBlockBox, media.caption.length == 0 {
-                result.append(PlaceholderDraw(text: editorLocalized("RichTextEditor.Placeholder.AddCaption", "Add caption…"), origin: media.textOrigin,
-                                              font: mapper.styleSheet.font(for: .caption, attributes: .plain)))
-            } else if let image = box as? ImageBlockBox, image.caption.length == 0 {
-                result.append(PlaceholderDraw(text: editorLocalized("RichTextEditor.Placeholder.AddCaption", "Add caption…"), origin: image.textOrigin,
-                                              font: mapper.styleSheet.font(for: .caption, attributes: .plain)))
-            } else if let group = box as? MediaGroupBlockBox, group.caption.length == 0 {
-                result.append(PlaceholderDraw(text: editorLocalized("RichTextEditor.Placeholder.AddCaption", "Add caption…"), origin: group.textOrigin,
-                                              font: mapper.styleSheet.font(for: .caption, attributes: .plain)))
+    func prepareDecorations(in viewport: CGRect) {
+        var quotes = DocumentDecorations(layer: "quotes"), code = DocumentDecorations(layer: "code", dark: mapper.appearance.isDark)
+        var marks = DocumentDecorations(layer: "marks"), hints = DocumentDecorations(layer: "hints"), fonts: [String: LoomFont] = [:]
+        decoratedBoxes = []
+        func block(_ box: CanvasBlock, _ kind: String) -> DocumentDecorations.Block {
+            .init(id: Self.id(box), kind: kind, frame: DocumentFrame(box.frame))
+        }
+        func addPullQuote(_ box: PullQuoteBox, clip: CGRect? = nil) {
+            fonts["author"] = box.authorFont
+            let rect = box.authorHintRect
+            hints.hints.append(.init(text: quoteAuthorPlaceholderText, font: "author", x: rect.minX + max(0, rect.width - box.authorHintWidth) / 2,
+                                     y: rect.minY, length: box.authorLength, ownerLength: box.textLength,
+                                     clip: DocumentFrame(clip?.intersection(rect) ?? rect)))
+        }
+        func collect(_ box: CanvasBlock, clip: CGRect?) {
+            let clipFrame = clip.map(DocumentFrame.init)
+            if let quote = box as? BlockQuoteBox {
+                var next = block(quote, "quote")
+                next.clip = clipFrame
+                next.quote = .init(collapsed: quote.collapsed, content: quote.children.contentHeight, line: quote.lineHeight)
+                quotes.blocks.append(next)
+                marks.blocks.append(next)
+                decoratedBoxes.append(quote)
+                if !quote.collapsed { quote.children.boxes.forEach { collect($0, clip: clip) } }
+            } else if let box = box as? CodeBlockBox {
+                code.blocks.append(block(box, "code"))
+                fonts["captionBlockHeader"] = CodeBlockBox.languageFont
+                let origin = box.languageOrigin
+                hints.hints.append(.init(text: editorLocalized("RichTextEditor.Placeholder.CodeLanguage", "Language"), font: "captionBlockHeader",
+                                         x: origin.x, y: origin.y, length: box.languageLength, clip: clipFrame))
+            } else if let table = box as? TableBlockBox {
+                let clip = clip ?? table.visibleRect
+                table.cells.joined().flatMap(\.boxes).forEach { collect($0, clip: clip) }
+            } else if let quote = box as? PullQuoteBox {
+                addPullQuote(quote, clip: clip)
             }
         }
-        return result
+        let visible = root.visibleRange(in: viewport)
+        let ordinals = listOrdinals(before: visible.upperBound)
+        for index in visible {
+            if let quote = boxes[index] as? PullQuoteBox {
+                var next = block(quote, "pullQuote")
+                next.pullQuote = .init(height: quote.quoteOnlyHeight, content: quote.pillContentWidth)
+                quotes.blocks.append(next)
+                addPullQuote(quote)
+            } else if let paragraph = boxes[index] as? BlockBox {
+                guard let list = paragraph.listMembership else { continue }
+                let font = mapper.styleSheet.font(for: paragraph.style, attributes: .plain), name = "marker-\(paragraph.style.rawValue)"
+                fonts[name] = font
+                var next = block(paragraph, "marker")
+                next.marker = .init(kind: list.marker.rawValue, level: list.level, ordinal: ordinals[index], checked: list.checked == true,
+                                    font: name, inset: paragraph.topInset, baseline: paragraph.layout.firstLineBaselineFromTop,
+                                    multiple: paragraph.lineHeightMultiple, ascent: font.ascender, descent: font.descender,
+                                    cap: font.capHeight, step: StyleSheet.listIndentStep, box: StyleSheet.checkboxSize)
+                marks.blocks.append(next)
+                decoratedBoxes.append(paragraph)
+            } else {
+                collect(boxes[index], clip: nil)
+            }
+        }
+        for draw in placeholderDraws(in: viewport) {
+            let name = "hint-\(draw.style.rawValue)"
+            fonts[name] = mapper.styleSheet.font(for: draw.style, attributes: .plain)
+            hints.hints.append(.init(text: draw.text, font: name, x: draw.origin.x, y: draw.origin.y))
+        }
+        var quoteTheme = documentTheme, markTheme = documentTheme
+        for key in ["editorBlockAccent", "editorBlockBody"] { quoteTheme.colors[key] = documentTheme.colors["systemBlue"] }
+        markTheme.nativeFonts = fonts
+        var hintTheme = markTheme
+        hintTheme.colors["text"] = documentTheme.colors["placeholder"]
+        decorations.quotes.prepare(quotes, size: bounds.size, theme: quoteTheme)
+        decorations.code.prepare(code, size: bounds.size, theme: documentTheme)
+        decorations.marks.prepare(marks, size: bounds.size, theme: markTheme)
+        decorations.hints.prepare(hints, size: bounds.size, theme: hintTheme)
     }
 
-    func drawPlaceholders(in ctx: CGContext) {
-        for d in placeholderDraws() {
-            NSAttributedString(string: d.text,
-                attributes: [.font: d.font, .foregroundColor: NSColor.placeholderTextColor]).draw(at: d.origin)
+    private static func id(_ box: CanvasBlock) -> String { String(UInt(bitPattern: ObjectIdentifier(box))) }
+
+    func decorationFrame(_ part: String, of box: CanvasBlock) -> CGRect? {
+        decorations.marks.frame(of: "\(part)-\(Self.id(box))")
+    }
+
+    private func decorationHits(at point: CGPoint) -> [CanvasBlock] {
+        decoratedBoxes.filter {
+            $0.frame.minY - 8 <= point.y && point.y <= $0.frame.maxY + 8
+                && decorationFrame("hit", of: $0)?.contains(point) == true
         }
     }
+
+    func checklistBox(atCanvasPoint point: CGPoint) -> BlockBox? {
+        decorationHits(at: point).lazy.compactMap { $0 as? BlockBox }.first
+    }
+
+    func quoteToggle(at point: CGPoint) -> BlockQuoteBox? {
+        decorationHits(at: point).lazy.compactMap { $0 as? BlockQuoteBox }.last
+    }
 }
-#endif

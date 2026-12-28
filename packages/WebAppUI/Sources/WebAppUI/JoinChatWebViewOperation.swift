@@ -1,14 +1,12 @@
+import InputDataUI
 import AppAnalytics
-import ModalAlerts
 import Foundation
-import Localization
 import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
 import TelegramTheme
 import TelegramUtils
-import TGUIKit
 
 final class JoinChatWebViewOperation {
     let uniqueId: BrowserTabData.Unique
@@ -143,16 +141,16 @@ final class JoinChatWebViewOperation {
         finished(self)
         if closeTab { owner?.closeJoinChatTab(uniqueId: uniqueId) }
         if error {
-            alert(for: context.window, info: L.unscoped.unknownError)
+            LoomAppUI.info(L.unscoped.unknownError, for: context.hostWindow)
         } else if let result {
             switch result {
             case .approved:
-                _ = origin.preservingPresentation(showModalSuccess(for: context.window, icon: theme.icons.successModalProgress, delay: 1.5)).start()
+                LoomAppUI.success(for: context.hostWindow, seconds: 1.5)
                 if let peerId { AppActions.perform(.offerFolderAfterJoin, context, peerId) }
             case .declined:
-                alert(for: context.window, info: L.unscoped.unknownError)
+                LoomAppUI.info(L.unscoped.unknownError, for: context.hostWindow)
             case .queued:
-                showModalText(for: context.window, text: L.chat.sendJoinRequestInfo, title: L.chat.sendJoinRequestTitle)
+                LoomAppUI.toast(L.chat.sendJoinRequestInfo, title: L.chat.sendJoinRequestTitle, for: context.hostWindow)
                 if let peerId { AppActions.perform(.offerFolderAfterJoin, context, peerId) }
             case .webView:
                 break

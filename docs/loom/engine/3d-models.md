@@ -8,7 +8,7 @@ Loom3D renders rigged, animated 3D models (glTF 2.0 `.glb`/`.gltf`, `USDZ`, `USD
 untrusted .glb/.gltf/.usdz/.obj
        │
        ▼ (XPC boundary: ModelPreviewService, App Sandbox, read-only)
-ModelPreviewImport: LoomGLTF for glTF · SceneKit SCNSkinner/SCNAnimation + ModelIO MDLSkeleton/MDLPackedJointAnimation for USD/OBJ
+ModelPreviewImport: LoomGLTF for glTF · ModelPreviewReaders for USD, OBJ, STL and PLY
        │
        ▼ bounded encode + validate (ModelPreviewLimits)
 LoomModelPayload binary (v1 static / v2 skinned + animated)
@@ -19,7 +19,7 @@ Model3DAsset (shared in ModelLibrary) ──▶ AnimationPlayer3D (per node) ─
 
 ## Security Boundary
 
-- **XPC-only parsing.** `Loom3D` and `LoomPlugins` depend only on the zero-dependency `LoomModelPayload` module. Neither links `SceneKit`, `ModelIO`, `LoomGLTF`, or `ModelPreviewImport`. Untrusted files cannot reach Apple's USD/SceneKit/ModelIO parsers in the main process.
+- **XPC-only parsing.** `Loom3D` and `LoomPlugins` depend only on the zero-dependency `LoomModelPayload` module. Neither links `LoomGLTF`, `ModelPreviewReaders`, or `ModelPreviewImport`, so untrusted model files are never parsed in the main process. The service reads them without `SceneKit` and `ModelIO`.
 - **Two-sided validation.** `ModelPreviewImportService` validates the extracted payload and caps reply bytes before sending over XPC. The receiving side (`ModelLibrary` in `Loom3D` and `LoomPluginPackage` in `LoomPlugins`) re-decodes and validates every count, index, float, weight, quaternion, joint parent chain, and byte budget under trust-scoped `ModelPreviewLimits`.
 - **No executable content.** Payloads contain only flat numeric geometry buffers, RGBA8 pixel arrays, joint matrices, TRS keyframe arrays, and UTF-8 names. Plugin packages reject executable/bytecode signatures and disallowed extensions before invoking XPC.
 
@@ -69,10 +69,20 @@ Every decode rejects:
 
 ## Extraction (`ModelPreviewImport`)
 
-`ModelPreviewExtractor` extracts static and animated rigs inside `ModelPreviewService`:
-- **SceneKit path (`.usdz` / `.usd`):** walks `SCNScene` nodes, resolves `SCNSkinner` bone nodes, parent hierarchy, `baseGeometryBindTransform` and `boneInverseBindTransforms`, reads `boneIndices` and `boneWeights` (clamping to the top 4 weights per vertex and normalizing), and samples `SCNAnimationPlayer` / `CAAnimation` (`CAKeyframeAnimation`, `CABasicAnimation`, `CAAnimationGroup`) keyframe channels into per-joint TRS tracks.
-- **ModelIO fallback:** extracts `MDLSkeleton` (`jointPaths`, `jointBindTransforms`, `jointRestTransforms`), `MDLAnimationBindComponent` (`geometryBindTransform`, `jointAnimation`), `MDLPackedJointAnimation` (`translations`, `rotations`, `scales`), vertex attributes `MDLVertexAttributeJointIndices` / `MDLVertexAttributeJointWeights`, and `MDLMaterial` base color, roughness, metalness, and textures.
+`ModelPreviewReaders` is a portable target that reads static and animated models inside `ModelPreviewService` and has its tests on Linux:
+- **USD (`.usdz`, `.usd`, `.usda`, `.usdc`):** `rust/models` opens the stored archive, reads text and crate layers, and composes sublayers, inherits, variants, references and payloads from the archive or the folder of the model. It walks the prims and reads meshes, basic shapes, `UsdPreviewSurface` materials, `Skeleton` prims, skin weights with `geomBindTransform` (the top 4 weights per vertex, normalized) and `SkelAnimation` translations, rotations and scales as per-joint TRS tracks.
+- **OBJ, STL and PLY:** `rust/models` reads them too, OBJ with MTL colors and textures, STL and PLY as text and binary files. `ModelReader` hands every format to it through `rust/app` and answers its requests for files and textures.
+- **Limits:** every reader counts vertices, triangles, meshes, joints, keyframes and nesting against `ModelPreviewLimits` while it reads, and ends in a `ModelReaderError`. `ModelPreviewImporter` gives them the files next to the model and a texture decoder (ImageIO).
 - **Texture downscaling:** textures exceeding `limits.maxTextureDimension` are downscaled to bounded RGBA8 bitmaps inside the XPC process before encoding.
+
+## Chat previews (`ModelPreviewScene`)
+
+The preview of a model in a chat and in the viewer is the document `model.scene.loom` on every platform. It holds the camera, the three lightings, the sky of physically based materials and the turntable. A chat shows the picture above the file when the message has one file, the file is one of `supportedExtensions` and `ModelPreviewService` is there. The files of an album stay files.
+
+- **Picture in the bubble:** `ModelPreviewScene.picture` draws it with `SceneDriver3D` on the CPU, on any queue and without a window.
+- **Live view:** `LoomModelPreview` gives `ModelPreviewUI` a `LoomView` with the same document, so camera and lights are the same.
+- **Payload:** positions are scaled to one unit around the center. Models with a transparent material are drawn in a scene without linear light, because only that one blends.
+- **Wireframe:** `ModelPreviewPayload.wireframe` turns triangles into frames of one to two pixels, at most 100,000 of them.
 
 ## glTF 2.0 (`LoomGLTF`)
 

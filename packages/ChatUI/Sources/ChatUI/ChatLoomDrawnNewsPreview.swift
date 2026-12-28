@@ -1,11 +1,9 @@
-import Cocoa
+import Foundation
 import ChatHistoryModel
 import LoomCore
 import LoomUI
 import Postbox
-import TelegramCore
-import TelegramTheme
-import TGUIKit
+import TelegramTheme; import TelegramMedia
 
 final class ChatLoomDrawnNewsPreviewHost: ChatLoomWebpageHost {
     let webpageLayout: WPLayout?
@@ -39,10 +37,10 @@ enum ChatLoomDrawnNewsPreview {
         let context = interaction.interactionContext
         let isIncoming = message.isIncoming(context.account, false)
         let chat = presentation.chat
-        let wp = WPLayoutPresentation(text: chat.textColor(isIncoming, false),
+        let wp = WPLayoutPresentation(text: chat.bubble(isIncoming, false).text,
                                       activity: chat.webPreviewActivity(context.peerNameColors, message: message, account: context.account, bubbled: false),
-                                      link: chat.linkColor(isIncoming, false), selectText: chat.selectText(isIncoming, false),
-                                      ivIcon: chat.instantPageIcon(isIncoming, false, presentation: presentation), renderType: .list,
+                                      link: chat.bubble(isIncoming, false).link, selectText: chat.bubble(isIncoming, false).selectText,
+                                      renderType: .list,
                                       pattern: chat.webPreviewPattern(message))
         let mayCopy = !message.isCopyProtected(cachedData: interaction.presentation.cachedData)
         let layout = WPArticleLayout(with: preview.content, context: context, chatInteraction: interaction, parent: message, fontSize: presentation.fontSize, presentation: wp,
@@ -57,31 +55,23 @@ enum ChatLoomDrawnNewsPreview {
         let size = layout.size
         guard ChatLoomDrawnWebpage.eligible(layout), ChatLoomDrawnRecord.validRect(CGRect(origin: .zero, size: size)),
               let backdrop = ChatLoomBubbleBackdrop.list(width: size.width, height: size.height) else { return nil }
-        var chrome = ChatLoomDrawnChrome(rowItem: nil, rowContext: nil, width: size.width, textOffset: 0, backdrop: backdrop, content: CGRect(origin: .zero, size: size),
-                                         stamp: .zero, time: nil, edit: nil, state: nil, read: nil, fillMode: ChatLoomTextBubble.stretchFill, families: [])
-        guard ChatLoomDrawnWebpage.add(layout, frame: CGRect(origin: .zero, size: size), message: message, host: host, scale: scale, to: &chrome) else { return nil }
+        var chrome = ChatLoomDrawnChrome(rowItem: nil, rowContext: nil, backdrop: backdrop, content: CGRect(origin: .zero, size: size),
+                                         stamp: .zero, time: nil, state: nil, read: nil, fillMode: ChatLoomTextBubble.stretchFill, families: [])
+        guard ChatLoomDrawnWebpage.add(layout, frame: CGRect(origin: .zero, size: size), message: message, host: host, to: &chrome) else { return nil }
         if layout.isFullImageSize, let media = chrome.extras.anchors.last(where: { $0.id == "webpage:media" })?.frame,
-           let icon = ChatMediaUIHooks.externalVideoPlayIcon(layout.content) {
+           let icon = ExternalVideo.playIcon(layout.content) {
             guard chrome.element(ChatLoomDrawnGeneratedImages.element("wpPlay", icon, media.focus(icon.backingSize).offsetBy(dx: media.minX, dy: media.minY))) else { return nil }
         }
         let extras = chrome.extras
-        guard extras.marks.isEmpty, extras.boxes.isEmpty, extras.media.isEmpty, extras.shimmer == nil, extras.typingDots == nil else { return nil }
+        guard extras.marks.isEmpty, extras.boxes.isEmpty, extras.media.isEmpty, extras.shimmer == nil else { return nil }
         for element in extras.rich {
             guard drawnKinds.contains(element.custom ?? element.kind.rawValue), element.material == nil, element.animation == 0 else { return nil }
         }
-        let textUse = chrome.families.intersection([.links, .entities, .richText])
-        var parts: [Part] = []
         var links: [String: ChatLoomTextBubble.Link] = [:]
-        for part in extras.parts {
-            var ranges: [(range: NSRange, target: String)] = []
-            if textUse.contains(.links) {
-                let table = ChatLoomTextBubble.links(part.text.layout, prefix: "wp.\(part.suffix)")
-                ranges = table.ranges
-                links.merge(table.values) { current, _ in current }
-            }
-            guard let text = ChatLoomTextBubble.hostLayout(part.text.layout, drawingSize: part.text.drawingSize, paletteIdentity: 0,
-                                                           families: textUse, links: ranges, fold: part.text.fold) else { return nil }
-            parts.append(Part(text: text.withFixedColors(), origin: part.text.origin))
+        guard let hosted = ChatLoomTextBubble.hostParts(extras.parts, prefix: "wp", palette: 0, families: chrome.families,
+                                                         links: &links) else { return nil }
+        let parts = zip(extras.parts, hosted).map { part, hosted in
+            Part(text: hosted.layout.withFixedColors(), origin: part.text.origin)
         }
         var under: [Value] = []
         var over: [Value] = []
@@ -118,14 +108,14 @@ final class ChatLoomDrawnPreviewImages: LoomImageSource {
         name.hasPrefix(ChatLoomDrawnWebpage.imagePrefix) && pipeline.appliesTransforms(name)
     }
 
-    func loadImage(_ name: String, size: CGSize, scale: CGFloat, options: LoomImageOptions, update: @escaping (CGImage?, Bool) -> Void) -> LoomImageRequest? {
+    func loadImage(_ name: String, size: CGSize, scale: CGFloat, options: LoomImageOptions, update: @escaping (LoomPixelImage?, Bool) -> Void) -> LoomImageRequest? {
         guard name.hasPrefix(ChatLoomDrawnWebpage.imagePrefix), pipeline.appliesTransforms(name) else {
             return loadImage(name, size: size, scale: scale, update: update)
         }
         return pipeline.loadImage(name, size: size, scale: scale, options: options, update: update)
     }
 
-    func loadImage(_ name: String, size: CGSize, scale: CGFloat, update: @escaping (CGImage?, Bool) -> Void) -> LoomImageRequest? {
+    func loadImage(_ name: String, size: CGSize, scale: CGFloat, update: @escaping (LoomPixelImage?, Bool) -> Void) -> LoomImageRequest? {
         if ChatLoomDrawnGeneratedImages.handles(name) {
             update(ChatLoomDrawnGeneratedImages.image(name), false)
             return nil

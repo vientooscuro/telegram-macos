@@ -6,52 +6,39 @@ let package = Package(
     platforms: [.macOS(.v10_13)],
     products: [
         .library(name: "LoomTelegramAPI", targets: ["LoomTelegramAPI"]),
-        .library(name: "LoomTelegramLab", targets: ["LoomTelegramLab"]),
-        .executable(name: "loom-telegram-lab", targets: ["LoomTelegramLabCLI"]),
+        .library(name: "TextDetection", targets: ["TextDetection"]),
     ],
     dependencies: [
         .package(name: "Loom", path: "../Loom"),
         .package(name: "LoomTelegram", path: "../LoomTelegram"),
-        .package(name: "LoomStore", path: "../LoomStore"),
+        .package(name: "TelegramRust", path: "../TelegramRust"),
     ],
     targets: [
         .target(
             name: "LoomTelegramAPI",
-            dependencies: [.product(name: "LoomCore", package: "Loom")]
+            dependencies: [.product(name: "LoomCore", package: "Loom"), "TelegramRust"],
+            plugins: [.plugin(name: "AppDataPlugin")]
         ),
-        .target(
-            name: "LoomTelegramLab",
-            dependencies: [
-                "LoomTelegramAPI",
-                .product(name: "LoomCompiler", package: "Loom"),
-                .product(name: "LoomCore", package: "Loom"),
-                .product(name: "LoomTelegram", package: "LoomTelegram"),
-                .product(name: "LoomUI", package: "Loom"),
-                .product(name: "LoomStore", package: "LoomStore"),
-            ],
-            exclude: ["Gallery/demo.telegram.libraries.json", "Gallery/demo.telegram.mock.json", "Gallery/demo.telegram.test.loom"],
-            resources: [
-                .copy("Gallery/demo.telegram.loom"),
-                .copy("Gallery/Pages"),
-            ]
-        ),
-        .executableTarget(
-            name: "LoomTelegramLabCLI",
-            dependencies: ["LoomTelegramLab"]
-        ),
+        .plugin(name: "AppDataPlugin", capability: .buildTool()),
+        .target(name: "TextDetection", dependencies: [.product(name: "LoomCore", package: "Loom", condition: .when(platforms: [.linux, .windows, .android]))]),
+        .testTarget(name: "TextDetectionTests", dependencies: ["TextDetection", "TelegramRust"]),
         .testTarget(
             name: "LoomTelegramAPITests",
             dependencies: [
                 "LoomTelegramAPI",
-                "LoomTelegramLab",
-                .product(name: "LoomBenchSupport", package: "Loom"),
-                .product(name: "LoomGalleryDemos", package: "Loom"),
                 .product(name: "LoomCompiler", package: "Loom"),
                 .product(name: "LoomTelegram", package: "LoomTelegram"),
-                .product(name: "LoomUI", package: "Loom"),
-                .product(name: "LoomTools", package: "Loom"),
-                .product(name: "LoomStore", package: "LoomStore"),
-            ]
+            ], exclude: ["Fixtures"]
         )
     ]
 )
+
+#if os(macOS)
+let portableOnly = Context.environment["LOOM_PORTABLE"] == "1"
+#else
+let portableOnly = true
+#endif
+
+if portableOnly {
+package.platforms = nil
+}

@@ -1,4 +1,5 @@
 import AppKit
+import PlatformServices
 import DocumentXPC
 import Foundation
 import Postbox
@@ -190,10 +191,10 @@ final class PanelStickerIndexWorker {
         let startGeneration = powerMonitorGeneration
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.setAppActive(NSApp?.isActive == true)
+            self.setAppActive(Platform.current.application.isActive)
             let center = NotificationCenter.default
-            let active = center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.setAppActive(true) }
-            let inactive = center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.setAppActive(false) }
+            let active = center.addObserver(forName: Platform.current.application.notification(.didBecomeActive), object: nil, queue: .main) { [weak self] _ in self?.setAppActive(true) }
+            let inactive = center.addObserver(forName: Platform.current.application.notification(.didResignActive), object: nil, queue: .main) { [weak self] _ in self?.setAppActive(false) }
             self.queue.async { [weak self] in
                 guard let self, self.enabled, self.powerMonitorGeneration == startGeneration else {
                     center.removeObserver(active)

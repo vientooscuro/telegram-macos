@@ -5,38 +5,7 @@ import XCTest
 @testable import LoomUI
 import LoomTelegram
 
-final class SelectionControlsTests: XCTestCase {
-    private var windows: [NSWindow] = []
-
-    override func tearDown() {
-        windows.forEach { $0.close() }
-        windows = []
-        super.tearDown()
-    }
-
-    private func makeView(_ source: String) throws -> LoomView {
-        let doc = try LoomCompiler.compile(source, prelude: LoomPrelude.telegram)
-        let view = LoomView(document: try Document(data: doc.encoded()), frame: NSRect(x: 0, y: 0, width: 300, height: 200))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.borderless], backing: .buffered, defer: true)
-        window.isReleasedWhenClosed = false
-        window.contentView = view
-        windows.append(window)
-        view.updateNow()
-        return view
-    }
-
-    private func element(_ view: LoomView, _ match: (Element) -> Bool) -> Element? {
-        var found: Element?
-        view.runtime.root.forEachDescendant { if found == nil, match($0) { found = $0 } }
-        return found
-    }
-
-    private func mouse(_ type: NSEvent.EventType, at e: Element, in view: LoomView) -> NSEvent {
-        let r = view.rect(of: e)
-        let p = view.convert(NSPoint(x: r.midX, y: r.midY), to: nil)
-        return NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: 0, windowNumber: view.window!.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
-    }
-
+extension SelectionControlsTests {
     func testSwitchMatchesSwitchViewGeometry() throws {
         let view = try makeView("state on = false\nVStack { Switch(on: on).id(\"s\") }")
         let toggle = try XCTUnwrap(element(view) { $0.kind == .toggle })
@@ -79,7 +48,7 @@ final class SelectionControlsTests: XCTestCase {
         XCTAssertEqual(layer.knob.cornerRadius, 12)
         let lift = try XCTUnwrap(layer.knob.animation(forKey: "switchThumb") as? CAAnimationGroup)
         XCTAssertEqual(lift.duration, 0.2, accuracy: 1e-9)
-        XCTAssertEqual(lift.animations?.count, 3)
+        XCTAssertEqual(lift.animations?.count, 4)
         XCTAssertEqual((lift.animations?.first as? CABasicAnimation)?.timingFunction, CAMediaTimingFunction(name: .easeInEaseOut))
         view.mouseUp(with: mouse(.leftMouseUp, at: toggle, in: view))
         XCTAssertFalse(layer.lifted)
@@ -89,56 +58,52 @@ final class SelectionControlsTests: XCTestCase {
         XCTAssertNotNil(layer.slider.animation(forKey: "switchPosition"))
     }
 
-    private func mouse(_ type: NSEvent.EventType, at e: Element, dx: CGFloat, in view: LoomView) -> NSEvent {
-        let r = view.rect(of: e)
-        let p = view.convert(NSPoint(x: r.midX + dx, y: r.midY), to: nil)
-        return NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: 0, windowNumber: view.window!.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
-    }
-
     func testDragMovesTheThumbAndSnapsAtTheMiddle() throws {
         let view = try makeView("state on = false\nstate taps = 0\nVStack { Switch(on: on).onTap { on = !on; taps = taps + 1 } }")
         let toggle = try XCTUnwrap(element(view) { $0.kind == .toggle })
         let layer = try XCTUnwrap(toggle.renderObject as? ToggleLayer)
         view.mouseDown(with: mouse(.leftMouseDown, at: toggle, in: view))
-        view.mouseDragged(with: mouse(.leftMouseDragged, at: toggle, dx: 2, in: view))
+        view.mouseDragged(with: mouse(.leftMouseDragged, at: toggle, in: view, dx: 2))
         XCTAssertFalse(layer.isOn)
         XCTAssertEqual(layer.dragOffset, 0)
-        view.mouseDragged(with: mouse(.leftMouseDragged, at: toggle, dx: 6, in: view))
+        view.mouseDragged(with: mouse(.leftMouseDragged, at: toggle, in: view, dx: 6))
         XCTAssertFalse(layer.isOn)
         XCTAssertEqual(layer.dragOffset, 6 / (6 + 3) * 3, accuracy: 1e-9)
         XCTAssertEqual(layer.knob.transform.m41, layer.dragOffset, accuracy: 1e-9)
-        view.mouseDragged(with: mouse(.leftMouseDragged, at: toggle, dx: 8, in: view))
+        view.mouseDragged(with: mouse(.leftMouseDragged, at: toggle, in: view, dx: 8))
         XCTAssertTrue(layer.isOn)
         XCTAssertEqual(layer.dragOffset, -6 / (6 + 3) * 3, accuracy: 1e-9)
         XCTAssertNotNil(layer.slider.animation(forKey: "switchPosition"))
         XCTAssertEqual(view.runtime.value(of: "on"), .bool(false))
-        view.mouseUp(with: mouse(.leftMouseUp, at: toggle, dx: 30, in: view))
+        view.mouseUp(with: mouse(.leftMouseUp, at: toggle, in: view, dx: 30))
         XCTAssertFalse(layer.lifted)
         XCTAssertEqual(layer.dragOffset, 0)
         XCTAssertEqual(view.runtime.value(of: "on"), .bool(true))
         XCTAssertEqual(view.runtime.value(of: "taps"), .int(1))
         XCTAssertTrue(layer.isOn)
         view.mouseDown(with: mouse(.leftMouseDown, at: toggle, in: view))
-        view.mouseDragged(with: mouse(.leftMouseDragged, at: toggle, dx: -10, in: view))
+        view.mouseDragged(with: mouse(.leftMouseDragged, at: toggle, in: view, dx: -10))
         XCTAssertFalse(layer.isOn)
-        view.mouseDragged(with: mouse(.leftMouseDragged, at: toggle, dx: -2, in: view))
+        view.mouseDragged(with: mouse(.leftMouseDragged, at: toggle, in: view, dx: -2))
         XCTAssertTrue(layer.isOn)
-        view.mouseUp(with: mouse(.leftMouseUp, at: toggle, dx: -2, in: view))
+        view.mouseUp(with: mouse(.leftMouseUp, at: toggle, in: view, dx: -2))
         view.updateNow()
         XCTAssertEqual(view.runtime.value(of: "on"), .bool(true))
         XCTAssertEqual(view.runtime.value(of: "taps"), .int(1))
     }
 
-    func testDraggedSwitchReturnsWhenTheActionKeepsItsState() throws {
-        let view = try makeView("state on = false\nVStack { Switch(on: on).onTap { } }")
-        let toggle = try XCTUnwrap(element(view) { $0.kind == .toggle })
-        let layer = try XCTUnwrap(toggle.renderObject as? ToggleLayer)
-        view.mouseDown(with: mouse(.leftMouseDown, at: toggle, in: view))
-        view.mouseDragged(with: mouse(.leftMouseDragged, at: toggle, dx: 12, in: view))
-        XCTAssertTrue(layer.isOn)
-        view.mouseUp(with: mouse(.leftMouseUp, at: toggle, dx: 12, in: view))
-        XCTAssertEqual(view.runtime.value(of: "on"), .bool(false))
-        XCTAssertFalse(layer.isOn)
+    func testDraggedSwitchStaysForALaterAnswerAndReturnsWhenControlled() throws {
+        for controlled in [false, true] {
+            let view = try makeView("state on = false\nVStack { Toggle(value: on).controlled(\(controlled)).onTap { } }")
+            let toggle = try XCTUnwrap(element(view) { $0.kind == .toggle })
+            let layer = try XCTUnwrap(toggle.renderObject as? ToggleLayer)
+            view.mouseDown(with: mouse(.leftMouseDown, at: toggle, in: view))
+            view.mouseDragged(with: mouse(.leftMouseDragged, at: toggle, in: view, dx: 12))
+            XCTAssertTrue(layer.isOn)
+            view.mouseUp(with: mouse(.leftMouseUp, at: toggle, in: view, dx: 12))
+            XCTAssertEqual(view.runtime.value(of: "on"), .bool(false))
+            XCTAssertEqual(layer.isOn, !controlled, "controlled \(controlled)")
+        }
     }
 
     func testEscapeCancelsAPress() throws {
@@ -146,7 +111,7 @@ final class SelectionControlsTests: XCTestCase {
         let toggle = try XCTUnwrap(element(view) { $0.kind == .toggle })
         let layer = try XCTUnwrap(toggle.renderObject as? ToggleLayer)
         view.mouseDown(with: mouse(.leftMouseDown, at: toggle, in: view))
-        view.mouseDragged(with: mouse(.leftMouseDragged, at: toggle, dx: 12, in: view))
+        view.mouseDragged(with: mouse(.leftMouseDragged, at: toggle, in: view, dx: 12))
         XCTAssertTrue(layer.isOn)
         XCTAssertTrue(view.cancelToggleDrag())
         XCTAssertFalse(layer.isOn)
@@ -179,21 +144,6 @@ final class SelectionControlsTests: XCTestCase {
         XCTAssertEqual(rgb(layer.track.backgroundColor), [0, 255, 0])
     }
 
-    func testSwitchWithoutTintsKeepsTheThemeTracks() throws {
-        let view = try makeView("VStack { Toggle(value: false) }")
-        let toggle = try XCTUnwrap(element(view) { $0.kind == .toggle })
-        XCTAssertNil(toggle.style.offTint)
-        XCTAssertNil(toggle.style.disabledTint)
-    }
-
-    func testSwitchIsUncontrolledByDefaultAndControlledOnRequest() throws {
-        let view = try makeView("state on = false\nVStack { Toggle(value: on).id(\"plain\"); Toggle(value: on).controlled().id(\"held\"); Toggle(value: on).controlled(false).id(\"off\"); RowSwitch(on: on, controlled: true).id(\"row\"); RowSwitch(on: on).id(\"rowPlain\"); SwitchRow(title: \"t\", on: on, id: \"sr\", controlled: true) }")
-        var toggles: [Element] = []
-        view.runtime.root.forEachDescendant { if $0.kind == .toggle { toggles.append($0) } }
-        XCTAssertEqual(toggles.count, 6)
-        XCTAssertEqual(toggles.map { $0.style.controlled }, [false, true, false, true, false, true])
-    }
-
     func testDisabledSwitchDoesNotLift() throws {
         let view = try makeView("VStack { Switch(on: true, enabled: false).onTap { } }")
         let toggle = try XCTUnwrap(element(view) { $0.kind == .toggle })
@@ -204,7 +154,7 @@ final class SelectionControlsTests: XCTestCase {
         view.mouseUp(with: mouse(.leftMouseUp, at: toggle, in: view))
     }
 
-    func testCheckboxRunsSelectingControlMotion() throws {
+    func testCheckboxRunsTheSelectionCircleMotion() throws {
         let view = try makeView("state on = false\nVStack { Checkbox(selected: on, selectedImage: \"a\", unselectedImage: \"b\").id(\"c\") }")
         var images: [Element] = []
         view.runtime.root.forEachDescendant { if $0.kind == .image { images.append($0) } }
@@ -229,7 +179,8 @@ final class SelectionControlsTests: XCTestCase {
         XCTAssertEqual(spring.duration / Double(spring.speed), 0.3, accuracy: 1e-6)
         let from = try XCTUnwrap((spring.fromValue as? NSValue)?.caTransform3DValue)
         XCTAssertEqual(from.m11, 0.2, accuracy: 1e-9)
-        XCTAssertEqual(from.m41, layer.mark.bounds.width / 2 * 0.8, accuracy: 0.5)
+        XCTAssertEqual(from.m41, 0, accuracy: 0.5, "the mark grows from its center")
+        XCTAssertEqual(from.m42, 0, accuracy: 0.5)
         let fade = try XCTUnwrap(layer.mark.animation(forKey: "opacity") as? CABasicAnimation)
         XCTAssertEqual(fade.duration, 0.2, accuracy: 1e-9)
         XCTAssertEqual(fade.timingFunction, CAMediaTimingFunction(name: .easeOut))
@@ -241,7 +192,7 @@ final class SelectionControlsTests: XCTestCase {
         XCTAssertEqual((back.toValue as? NSValue)?.caTransform3DValue.m11 ?? 0, 0.2, accuracy: 1e-9)
         let info = view.accessibilityInfo(for: box, prefix: "")
         XCTAssertEqual(info.role, .checkBox)
-        XCTAssertEqual(info.value as? NSNumber, 0)
+        XCTAssertEqual(info.value, .state(false))
         layer.reset()
         XCTAssertNil(layer.mark.animationKeys())
         XCTAssertEqual(layer.mark.opacity, 0)
@@ -258,13 +209,7 @@ final class SelectionControlsTests: XCTestCase {
         XCTAssertFalse(Flattener.isFlattenable(e))
         view.runtime.set("on", .bool(true))
         view.updateNow()
-        XCTAssertTrue(layer.selected)
-        XCTAssertEqual(view.accessibilityInfo(for: e, prefix: "").value as? NSNumber, 1)
-    }
-
-    func testRadioHasRadioRole() throws {
-        let doc = try LoomCompiler.compile("VStack { Radio(selected: true); Checkbox(selected: false) }", prelude: LoomPrelude.telegram)
-        let roles = doc.nodes.flatMap { $0.props.filter { $0.key == .accessibilityRole } }
-        XCTAssertEqual(roles.count, 2)
+        XCTAssertEqual(layer.mark.opacity, 1)
+        XCTAssertEqual(view.accessibilityInfo(for: e, prefix: "").value, .state(true))
     }
 }

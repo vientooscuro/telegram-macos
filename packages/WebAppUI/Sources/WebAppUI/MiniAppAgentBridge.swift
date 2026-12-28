@@ -1,7 +1,6 @@
-import Cocoa
-import WebKit
-import TelegramCore
-import Postbox
+import Foundation
+import InputDataUI
+import PlatformServices
 
 public struct MiniAppAgentInfo {
     public let id: Int
@@ -9,7 +8,6 @@ public struct MiniAppAgentInfo {
     public let title: String
     public let url: String
     public let bot: String?
-    public let botId: PeerId?
     public let mainButton: String?
     public let secondaryButton: String?
     public let hasBackButton: Bool
@@ -27,16 +25,19 @@ public enum MiniAppAgentControl: String {
 }
 
 protocol MiniAppAgentPage: AnyObject {
-    var agentWebView: WKWebView? { get }
-    var agentView: NSView? { get }
+    var agentWebView: PlatformWebView? { get }
+    var agentScreen: LoomScreenController? { get }
     func agentInfo(id: Int) -> MiniAppAgentInfo
     func agentPress(_ control: MiniAppAgentControl) -> Bool
     func agentText(limit: Int) -> String?
 }
 
 extension MiniAppAgentPage {
-    var agentView: NSView? {
-        return agentWebView
+    var agentScreen: LoomScreenController? { nil }
+
+    var agentHost: PlatformHost? {
+        if let screen = agentScreen, screen.isLoaded() { return screen.view }
+        return agentWebView?.host
     }
 
     func agentText(limit: Int) -> String? {
@@ -84,14 +85,14 @@ public enum MiniAppAgentBridge {
         return page(id)?.agentText(limit: limit)
     }
 
-    public static func shown(in window: NSWindow) -> (info: MiniAppAgentInfo, view: NSView)? {
+    public static func shown(in window: PlatformWindow) -> (info: MiniAppAgentInfo, host: PlatformHost)? {
         assert(Thread.isMainThread)
         entries = entries.filter { $0.value.page != nil }
         for (id, entry) in entries.sorted(by: { $0.key > $1.key }) {
-            guard let page = entry.page, let view = page.agentView, view.window === window, !view.isHiddenOrHasHiddenAncestor, !view.visibleRect.isEmpty else {
+            guard let page = entry.page, let host = page.agentHost, host.hostWindow === window, !host.isConcealed, !host.exposedBounds.isEmpty else {
                 continue
             }
-            return (page.agentInfo(id: id), view)
+            return (page.agentInfo(id: id), host)
         }
         return nil
     }
@@ -106,22 +107,16 @@ public enum MiniAppAgentBridge {
             completion(nil, "Controlling mini apps needs macOS 11 or later.")
             return
         }
-        webView.callAsyncJavaScript(body, arguments: arguments, in: nil, in: pageWorld ? .page : .defaultClient) { result in
+        webView.call(body, arguments: arguments, isolated: !pageWorld) { result in
             switch result {
-            case let .success(value):
-                completion(value, nil)
-            case let .failure(error):
-                let nsError = error as NSError
-                let message = nsError.userInfo["WKJavaScriptExceptionMessage"] as? String ?? nsError.localizedDescription
-                completion(nil, message)
+            case let .success(value): completion(value, nil)
+            case let .failure(error): completion(nil, error.message)
             }
         }
     }
 
-    static func isFront(_ view: NSView?) -> Bool {
-        guard let window = view?.window else {
-            return false
-        }
-        return window.isVisible && (window.isKeyWindow || window.isMainWindow || NSApp.keyWindow == nil)
+    static func isFront(_ host: PlatformHost?) -> Bool {
+        guard let window = host?.hostWindow as? PageWindow else { return false }
+        return window.isVisible && (window.isKeyWindow || window.isMainWindow || Platform.current.application.keyWindow == nil)
     }
 }

@@ -1,241 +1,233 @@
-import Cocoa
-import CoreText
+import Foundation
 import FoundationUtils
 import InputDataUI
-import LoomNative
-import TGUIKit
-import TGModernGrowingTextView
+import PlatformServices; import Colors; import InAppSettings
 import TelegramTheme
 import LoomCore
 import LoomUI
 
-private final class LoomSecureField: NSSecureTextField {
-    var caretColor: NSColor = .textColor
-
-    override func becomeFirstResponder() -> Bool {
-        let success = super.becomeFirstResponder()
-        if success {
-            (currentEditor() as? NSTextView)?.insertionPointColor = caretColor
+enum LoomInputFieldPolicy {
+    private static let runtime: LoomRuntime = {
+        guard let document = try? LoomScreenSource.bundled(id: "input.field.geometry", bundle: .module).bundledDocument() else {
+            preconditionFailure("Missing bundled input field geometry")
         }
-        return success
+        return LoomRuntime(document: document, trust: .app)
+    }()
+    private static let lock = NSLock()
+
+    private static func read(_ state: String, after event: String, _ arguments: [Value]) -> Value {
+        lock.lock()
+        defer { lock.unlock() }
+        guard runtime.handle(event, arguments), let result = runtime.value(of: state) else {
+            preconditionFailure("Missing input field policy result")
+        }
+        return result
+    }
+
+    struct Editing {
+        let prefixLength: Int
+        let showsPlaceholder: Bool
+        let characterLimit: Int32
+    }
+
+    struct Edit {
+        let selection: NSRange
+        let textLength: Int
+        let isComposing: Bool
+        var isAllowed = true
+        var keepsPrefix = true
+    }
+
+    static let defaultEditing = editing(secure: false, prefixLength: 0, limit: 0)
+
+    static func editing(secure: Bool, prefixLength: Int, limit: Int) -> Editing {
+        let result = read("editing", after: "configureEditing", [.bool(secure), .int(prefixLength), .int(limit)])
+        guard case let .record(facts) = result, let prefixLength = facts["prefixLength"]?.asInt,
+              let limit = facts["characterLimit"]?.asInt, let characterLimit = Int32(exactly: limit) else {
+            preconditionFailure("Invalid input field editing policy")
+        }
+        return Editing(prefixLength: prefixLength, showsPlaceholder: facts["showsPlaceholder"] == .bool(true), characterLimit: characterLimit)
+    }
+
+    static func resolve(_ edit: Edit, prefixLength: Int) -> (acceptsText: Bool, caret: Int?, shakes: Bool) {
+        let result = read("resolution", after: "resolveEdit", [.record([
+            "start": .int(edit.selection.location), "end": .int(edit.selection.upperBound), "textLength": .int(edit.textLength),
+            "composing": .bool(edit.isComposing), "allowed": .bool(edit.isAllowed), "keepsPrefix": .bool(edit.keepsPrefix)
+        ]), .int(prefixLength)])
+        guard case let .record(facts) = result else { preconditionFailure("Invalid input field edit policy") }
+        return (facts["acceptsText"] == .bool(true), facts["caret"]?.asInt, facts["shakes"] == .bool(true))
+    }
+
+    static func frame(_ rect: CGRect, secure: Bool) -> CGRect {
+        let values = read("geometry", after: "frame", [
+            .double(rect.minX), .double(rect.minY), .double(rect.width), .double(rect.height), .bool(secure)
+        ])
+        guard let geometry = values.asList, geometry.count == 4,
+              let x = geometry[0].asDouble, let y = geometry[1].asDouble,
+              let width = geometry[2].asDouble, let height = geometry[3].asDouble else {
+            preconditionFailure("Invalid input field frame")
+        }
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+
+    static func measuredHeight(_ nativeHeight: CGFloat, secure: Bool, lineCap: CGFloat? = nil) -> CGFloat {
+        guard let height = read("height", after: "measuredHeight", [
+            .bool(secure), .double(nativeHeight), lineCap.map { .double($0) } ?? .null
+        ]).asDouble else {
+            preconditionFailure("Invalid input field height")
+        }
+        return height
+    }
+
+    static func placeholder(width: CGFloat, text: CGSize, height: CGFloat, alignment: PlatformTextAlignment) -> CGRect {
+        let direction = alignment == .right ? "end" : alignment == .center ? "center" : "start"
+        let values = read("geometry", after: "placePlaceholder", [
+            .double(width), .double(height), .double(text.width), .double(text.height), .string(direction)
+        ])
+        guard let geometry = values.asList, geometry.count == 3,
+              let x = geometry[0].asDouble, let fittedWidth = geometry[1].asDouble, let center = geometry[2].asDouble else {
+            preconditionFailure("Invalid input placeholder frame")
+        }
+        return CGRect(x: x, y: CGFloat(fabsf(roundf(Float(center)))), width: fittedWidth, height: text.height)
+    }
+
+    static func textOrigin(height: CGFloat, inkHeight: CGFloat) -> CGPoint {
+        guard let y = read("height", after: "placeText", [.double(height), .double(inkHeight)]).asDouble else {
+            preconditionFailure("Invalid input text origin")
+        }
+        return CGPoint(x: 0, y: CGFloat(roundf(Float(y))))
     }
 }
 
-private final class LoomInputSuffixView: Control {
-    private static let document = Document(
-        state: [StateSlot(name: "spans", initial: .list([])), StateSlot(name: "smooth", initial: .bool(false))],
-        exprs: [Expr(code: [.slot(0)]), Expr(code: [.slot(1)])],
-        nodes: [Node(kind: .text, props: [
-            Prop(.spans, .expr(0)), Prop(.smoothFonts, .expr(1)),
-            Prop(.accessibilityRole, .constant(.string("none")))
-        ])],
-        meta: LoomRecord(["background": .string("clear"), "acceptsFocus": .bool(false), "structuralAnimation": .int(0)])
-    )
-
-    private let hostText = LoomHostText(limit: 1, keepsTextForRegistration: true)
-    private let loom: LoomView
-    private var attributedText: NSAttributedString?
-
-    required init(frame frameRect: NSRect) {
-        loom = LoomView(document: Self.document, trust: .app, rendersInitially: false, hostTextRegistry: hostText)
-        super.init(frame: frameRect)
-        userInteractionEnabled = false
-        clipsToBounds = false
-        loom.clipsToBounds = false
-        loom.acceptsFocus = false
-        loom.backgroundToken = "clear"
-        addSubview(loom)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        let hit = super.hitTest(point)
-        return hit === loom ? self : hit
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        if event.modifierFlags.contains(.control) {
-            rightMouseDown(with: event)
-        } else {
-            super.mouseDown(with: event)
+private enum LoomInputSuffix {
+    static let document: Document = {
+        guard let document = try? LoomScreenSource.bundled(id: "input.suffix", bundle: .module).bundledDocument() else {
+            preconditionFailure("Plain input Loom document is missing")
         }
-    }
+        return document
+    }()
+    private static let previewRuntime = LoomRuntime(document: document, trust: .app)
 
-    override func isAccessibilityElement() -> Bool {
-        TGUIKitAccessibility.isEnabled && !TGUIKitAccessibility.isVisuallyHidden(self) && accessibilityText != nil
-    }
-
-    override func accessibilityRole() -> NSAccessibility.Role? {
-        TGUIKitAccessibility.isEnabled ? .staticText : super.accessibilityRole()
-    }
-
-    override func accessibilityChildren() -> [Any]? { [] }
-    override func accessibilityLabel() -> String? { nil }
-    override func accessibilityValue() -> Any? { accessibilityText }
-
-    override func isAccessibilitySelectorAllowed(_ selector: Selector) -> Bool {
-        if selector == #selector(accessibilityPerformPress) {
-            return !TGUIKitAccessibility.isEnabled || userInteractionEnabled
-        }
-        return super.isAccessibilitySelectorAllowed(selector)
-    }
-
-    private var accessibilityText: String? {
-        guard let attributedText else { return nil }
-        let text = TGUIKitAccessibility.trimmingTrailingChevron(TGUIKitAccessibility.spokenText(attributedText))
-        return text.isEmpty ? nil : text
-    }
-
-    private static func attributed(_ text: String) -> NSAttributedString {
-        NSAttributedString(string: text, attributes: [.font: NSFont.normal(.text), .foregroundColor: theme.colors.grayText])
+    static func label(_ text: String) -> LoomCoreTextBackend.Label {
+        LoomCoreTextBackend.Label(text, font: .normal(.text), color: theme.colors.grayText.cgColor)
     }
 
     static func shape(_ text: String) -> LoomHostTextLayout? {
-        shape(attributed(text))
+        shape(label(text))
     }
 
-    private static func shape(_ text: NSAttributedString) -> LoomHostTextLayout? {
-        TextSystem.shapeAttributedText(text, maxWidth: .greatestFiniteMagnitude, alignment: .natural)
+    static func shape(_ label: LoomCoreTextBackend.Label) -> LoomHostTextLayout? {
+        label.layout(width: .greatestFiniteMagnitude, alignment: .natural)
     }
 
-    func update(_ text: String) {
-        let attributed = Self.attributed(text)
-        guard attributedText?.isEqual(to: attributed) != true else { return }
-        attributedText = attributed
-        guard let layout = Self.shape(attributed) else {
-            hostText.unregister("suffix")
-            setFrameSize(.zero)
-            loom.runtime.set("spans", .list([]))
-            loom.updateNow()
-            return
-        }
-        setFrameSize(layout.size)
-        let generation = hostText.register("suffix", layout.withPaletteIdentity(loom.theme.identity))
-        loom.performPresentationUpdate {
-            loom.frame = bounds
-            loom.runtime.set("smooth", .bool(backingScaleFactor == 1))
-            loom.runtime.set("spans", .list([.record([
-                "text": .string(text), "host": .string("suffix"), "gen": .int(Int(generation))
-            ])]))
-        }
-        loom.updateNow()
+    static func previewOrigin(after text: CGRect, height: CGFloat, scale: CGFloat) -> CGPoint? {
+        origin(after: text, height: height, scale: scale, runtime: previewRuntime)
     }
 
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        refreshSmoothing()
-    }
-
-    override func viewDidChangeBackingProperties() {
-        super.viewDidChangeBackingProperties()
-        refreshSmoothing()
-    }
-
-    private func refreshSmoothing() {
-        let smoothing = Value.bool(backingScaleFactor == 1)
-        guard loom.runtime.value(of: "smooth") != smoothing else { return }
-        loom.runtime.set("smooth", smoothing)
-        loom.updateNow()
-    }
-
-    static func draw(_ layout: LoomHostTextLayout, in context: CGContext, at origin: CGPoint, backingScale: CGFloat) {
-        context.saveGState()
-        context.translateBy(x: origin.x, y: origin.y)
-        context.setAllowsAntialiasing(true)
-        context.setShouldAntialias(true)
-        context.setAllowsFontSubpixelPositioning(true)
-        context.setShouldSubpixelPositionFonts(true)
-        context.setAllowsFontSmoothing(backingScale == 1)
-        context.setShouldSmoothFonts(backingScale == 1)
-        context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-        for (line, position) in zip(layout.lines, layout.origins) {
-            context.textPosition = position
-            CTLineDraw(line, context)
-        }
-        context.restoreGState()
+    private static func origin(after text: CGRect, height: CGFloat, scale: CGFloat, runtime: LoomRuntime) -> CGPoint? {
+        runtime.handle("place", [.double(Double(text.maxX)), .double(Double(text.midY)), .double(Double(height)), .double(Double(scale))])
+        guard let components = runtime.value(of: "origin")?.asList,
+              let x = components.finiteDouble(at: 0), let y = components.finiteDouble(at: 1) else { return nil }
+        return CGPoint(x: x, y: y)
     }
 }
 
-private final class LoomInputContainer: NSView {
-    var layoutSuffix: (() -> Void)?
+final class LoomPlatformInput: LoomHostProvider {
+    let nativeHost: LoomHost
 
-    override var isFlipped: Bool { true }
-
-    override func resizeSubviews(withOldSize oldSize: NSSize) {
-        for subview in subviews where !(subview is LoomInputSuffixView) { subview.frame = bounds }
-        layoutSuffix?()
+    init(_ host: LoomHost) {
+        nativeHost = host
     }
+
+    func update(_ element: Element, theme: LoomTheme, animated: Bool) {}
 }
 
-public final class LoomInputControl: NSObject, LoomSecretInput, LoomMutableTextInput, TGModernGrowingDelegate, NSTextFieldDelegate {
-    private let container = LoomInputContainer()
-    private var textView: TGModernGrowingTextView?
-    private var secureField: LoomSecureField?
+public final class LoomInputControl: LoomSecretInput, LoomMutableTextInput, LoomHostProvider, LoomFocusProvider, PlatformInputFieldHost {
+    private let suffixTextHost = LoomHostText(limit: 2, keepsTextForRegistration: true)
+    private lazy var container: LoomView = {
+        let surface = LoomView(document: LoomInputSuffix.document, media: { [weak self] element, _ in
+            guard let self, secure == (element.style.image == "secure") else { return nil }
+            return (native?.surface as? LoomHost).map(LoomPlatformInput.init)
+        }, trust: .app, rendersInitially: false, hostTextRegistry: suffixTextHost)
+        surface.backgroundToken = "clear"
+        surface.acceptsFocus = false
+        surface.structuralAnimation = 0
+        surface.layer?.masksToBounds = false
+        if #available(macOS 14.0, *) {
+            surface.clipsToBounds = false
+        }
+        surface.onFrameSizeChange = { [weak self] _, _ in
+            self?.container.updateNow()
+            self?.layoutSuffixView()
+            self?.layoutPlaceholder()
+        }
+        if usesHostedSuffix {
+            surface.onWindowChange = { [weak self] _ in self?.layoutSuffixView() }
+            surface.onEmit = { [weak surface] event, _ in
+                guard event == "suffixMenu", let surface, let menuEvent = surface.menuEvent else { return }
+                surface.superview?.rightMouseDown(with: menuEvent)
+            }
+        }
+        return surface
+    }()
+    private static let fields = Platform.inputFields
+    private(set) var native: PlatformInputField?
     private let changed: (Value) -> Void
     private let usesHostedSuffix: Bool
     private var secure = false
-    private var limit = 0
+    private var editing = LoomInputFieldPolicy.defaultEditing
+    private var editingInputs = (secure: false, prefixLength: 0, limit: 0)
     private var lineCap: CGFloat?
     private var allow = ""
     private var prefix = ""
-    private var suffixView: LoomInputSuffixView?
+    private var suffixText: LoomCoreTextBackend.Label?
+    private var suffixHeight: CGFloat = 0
+    private var suffixSpoken = ""
+    private var suffixAccessibilityObserver: NSObjectProtocol?
     private var value = ""
     private var placeholder: String?
-    private var fieldPlaceholderColor: CGColor?
+    private(set) var placeholderLabel: LoomCoreTextBackend.Label?
+    private var placedPlaceholder: CGRect?
+    private var fieldPlaceholderColor: LoomColor?
     static let placeholderColorToken = "fieldPlaceholder"
+    private static let placeholderCellInset: CGFloat = 2
     static let caretColorToken = "fieldCaret"
-    static let linkColorToken = "fieldLink"
 
-    private var paletteKey: (ink: CGColor, text: CGColor?, card: CGColor?)?
-    private var fieldCaretColor: NSColor?
-    private var fieldLinkColor: NSColor?
+    private var paletteKey: (ink: LoomColor, text: LoomColor?, card: LoomColor?)?
+    private var fieldCaretColor: PlatformColor?
     private var fieldStyle = LoomInputFieldStyle()
     private var applying = false
     private var isSecret = false
+    private var isLocked = false
 
     public var onSubmit: ((String) -> Void)?
     public var allowsTextMutation: (() -> Bool)?
 
-    private var textMutationAllowed: Bool { allowsTextMutation?() ?? true }
+    private var textMutationAllowed: Bool { allowsTextMutation?() ?? !isLocked }
 
-    public var view: NSView { container }
+    public var nativeHost: LoomHost { container }
 
-    public var responder: NSResponder? {
-        secure ? secureField : textView?.inputView
-    }
+    public var focusTarget: LoomFocusTarget? { native?.focusTarget as? LoomFocusTarget }
+
+    private static func hostsSuffix(_ element: Element) -> Bool { element.style.id == "bot_username" }
 
     public convenience init(_ element: Element, changed: @escaping (Value) -> Void) {
-        self.init(usesHostedSuffix: false, changed: changed)
+        self.init(usesHostedSuffix: Self.hostsSuffix(element), changed: changed)
     }
 
     private init(usesHostedSuffix: Bool, changed: @escaping (Value) -> Void) {
         self.usesHostedSuffix = usesHostedSuffix
         self.changed = changed
-        super.init()
+        if usesHostedSuffix {
+            suffixAccessibilityObserver = NotificationCenter.default.addObserver(forName: Platform.accessibilityTreeChanged, object: nil, queue: .main) { [weak self] _ in
+                self?.layoutSuffixView()
+            }
+        }
     }
 
-    public static func hostingSuffixText(in base: LoomUIEnvironment, fieldID: String) -> LoomUIEnvironment {
-        base.derived {
-            var context = base.refreshTheme()
-            let make = context.makeNativeControl
-            let preview = context.previewNativeControl
-            let theme = context.theme
-            func matches(_ element: Element) -> Bool {
-                if case .record = element.style.rich { return false }
-                return element.kind == .textField && element.style.id == fieldID
-            }
-            context.makeNativeControl = { element, changed in
-                if matches(element) { return LoomInputControl(usesHostedSuffix: true, changed: changed) }
-                return make?(element, changed)
-            }
-            context.previewNativeControl = { element, size, scale in
-                if matches(element) {
-                    return self.preview(element, size: size, scale: scale, theme: theme, usesHostedSuffix: true)
-                }
-                return preview?(element, size, scale)
-            }
-            return context
+    deinit {
+        if let suffixAccessibilityObserver {
+            NotificationCenter.default.removeObserver(suffixAccessibilityObserver)
         }
     }
 
@@ -244,40 +236,32 @@ public final class LoomInputControl: NSObject, LoomSecretInput, LoomMutableTextI
         let width = maxWidth + 2
         let font = fieldStyle(element.style, theme: nil).font
         if element.style.secure {
-            let bullet = NSAttributedString(string: "•", attributes: [.font: NSFont.normal((font?.pointSize ?? 15.0) + 3.22)])
-            return CGSize(width: maxWidth, height: max(22, bullet.sizeFittingWidth(width).height) - 6)
+            let bullet = LoomTypesetter.Text("•", font: LoomFont.normal((font?.pointSize ?? 15.0) + 3.22))
+            let height = LoomInputFieldPolicy.measuredHeight(bullet.containerSize(width: width).height, secure: true)
+            return CGSize(width: maxWidth, height: height)
         }
-        let height = max(16, textHeight(element.style.prefix + element.style.text, width: width, font: font ?? NSFont.normal(.text)))
-        guard let cap = lineCap(element.style, font: font ?? NSFont.normal(.text)) else { return CGSize(width: maxWidth, height: height) }
-        return CGSize(width: maxWidth, height: min(height, cap))
+        let textFont = font ?? LoomFont.normal(.text)
+        let measured = textHeight(element.style.prefix + element.style.text, width: width, font: textFont)
+        let height = LoomInputFieldPolicy.measuredHeight(measured, secure: false, lineCap: lineCap(element.style, font: textFont))
+        return CGSize(width: maxWidth, height: height)
     }
 
-    static func lineCap(_ style: ElementStyle, font: NSFont) -> CGFloat? {
+    static func lineCap(_ style: ElementStyle, font: LoomFont) -> CGFloat? {
         guard style.lineLimit >= 2, !style.secure else { return nil }
         return max(16, ceil(metrics(font).line * CGFloat(style.lineLimit)))
     }
 
     private final class LineMetrics {
-        let font: NSFont
-        let attributes: [NSAttributedString.Key: Any]
+        let font: LoomFont
         let empty: CGFloat
         let line: CGFloat
         let advances: [CGFloat]
 
-        init(font: NSFont) {
+        init(font: LoomFont) {
             self.font = font
-            attributes = [.font: font]
-            empty = NSAttributedString(string: "", attributes: attributes).sizeFittingWidth(10000).height
-            line = NSAttributedString(string: "A", attributes: attributes).sizeFittingWidth(10000).height
-            var characters = (UniChar(0x20)..<UniChar(0x7F)).map { $0 }
-            var glyphs = [CGGlyph](repeating: 0, count: characters.count)
-            var sizes = [CGSize](repeating: .zero, count: characters.count)
-            if CTFontGetGlyphsForCharacters(font as CTFont, &characters, &glyphs, characters.count) {
-                CTFontGetAdvancesForGlyphs(font as CTFont, .horizontal, glyphs, &sizes, glyphs.count)
-                advances = sizes.map { $0.width }
-            } else {
-                advances = []
-            }
+            empty = LoomTypesetter.Text("", font: font).containerSize(width: 10000).height
+            line = LoomTypesetter.Text("A", font: font).containerSize(width: 10000).height
+            advances = LoomInputControl.fields?.plainAdvances(of: font) ?? []
         }
 
         func fitsOneLine(_ text: String, width: CGFloat) -> Bool {
@@ -298,7 +282,7 @@ public final class LoomInputControl: NSObject, LoomSecretInput, LoomMutableTextI
     private static let kerningSlack: CGFloat = 2
     private static let kerningSlackPerCharacter: CGFloat = 0.5
 
-    private static func metrics(_ font: NSFont) -> LineMetrics {
+    private static func metrics(_ font: LoomFont) -> LineMetrics {
         if Thread.isMainThread, let metrics = lineMetrics, metrics.font == font { return metrics }
         let metrics = LineMetrics(font: font)
         if Thread.isMainThread { lineMetrics = metrics }
@@ -308,7 +292,7 @@ public final class LoomInputControl: NSObject, LoomSecretInput, LoomMutableTextI
     private struct MeasuredText {
         let text: String
         let width: CGFloat
-        let font: NSFont
+        let font: LoomFont
         let height: CGFloat
         let lastLine: String?
     }
@@ -316,12 +300,12 @@ public final class LoomInputControl: NSObject, LoomSecretInput, LoomMutableTextI
     private static var measuredTexts: [MeasuredText] = []
     private static let measuredTextsLimit = 16
 
-    static func textHeight(_ text: String, width: CGFloat, font: NSFont) -> CGFloat {
+    static func textHeight(_ text: String, width: CGFloat, font: LoomFont) -> CGFloat {
         let metrics = metrics(font)
         if text.isEmpty { return metrics.empty }
         if metrics.fitsOneLine(text, width: width) { return metrics.line }
         guard Thread.isMainThread else {
-            return NSAttributedString(string: text, attributes: metrics.attributes).sizeFittingWidth(width).height
+            return LoomTypesetter.Text(text, font: font).containerSize(width: width).height
         }
         var text = text
         text.makeContiguousUTF8()
@@ -342,7 +326,7 @@ public final class LoomInputControl: NSObject, LoomSecretInput, LoomMutableTextI
         return measured.height
     }
 
-    private static func appendedHeight(_ text: String, width: CGFloat, font: NSFont, metrics: LineMetrics) -> CGFloat? {
+    private static func appendedHeight(_ text: String, width: CGFloat, font: LoomFont, metrics: LineMetrics) -> CGFloat? {
         let utf8 = text.utf8
         guard let base = measuredTexts.first(where: { $0.lastLine != nil && $0.width == width && $0.font == font && $0.text.utf8.count < utf8.count && utf8.starts(with: $0.text.utf8) }), let lastLine = base.lastLine else { return nil }
         let line = lastLine + String(decoding: utf8.dropFirst(base.text.utf8.count), as: UTF8.self)
@@ -359,25 +343,14 @@ public final class LoomInputControl: NSObject, LoomSecretInput, LoomMutableTextI
     }
 
     private static func layoutHeight(_ text: String, width: CGFloat, metrics: LineMetrics) -> (height: CGFloat, lastLine: String?) {
-        let storage = NSTextStorage(attributedString: NSAttributedString(string: text, attributes: metrics.attributes))
-        let size = CGSize(width: width, height: CGFloat.greatestFiniteMagnitude)
-        let container = NSTextContainer(size: size)
-        let manager = NSLayoutManager()
-        manager.addTextContainer(container)
-        storage.addLayoutManager(manager)
-        _ = manager.glyphRange(forBoundingRect: CGRect(origin: .zero, size: size), in: container)
-        let height = manager.usedRect(for: container).size.height
-        let glyphs = manager.numberOfGlyphs
-        guard glyphs > 0, text.utf8.allSatisfy({ $0 >= 0x20 && $0 < 0x7F }) else { return (height, nil) }
-        var lineGlyphs = NSRange(location: 0, length: 0)
-        _ = manager.lineFragmentRect(forGlyphAt: glyphs - 1, effectiveRange: &lineGlyphs)
-        let lineCharacters = manager.characterRange(forGlyphRange: lineGlyphs, actualGlyphRange: nil)
-        var lastLine = (text as NSString).substring(with: lineCharacters)
+        let layout = LoomTypesetter.Text(text, font: metrics.font).containerLayout(width: width)
+        guard let range = layout.lastLine, text.utf8.allSatisfy({ $0 >= 0x20 && $0 < 0x7F }) else { return (layout.size.height, nil) }
+        var lastLine = (text as NSString).substring(with: range)
         lastLine.makeContiguousUTF8()
-        return (height, lastLine)
+        return (layout.size.height, lastLine)
     }
 
-    private static func fontWeight(_ name: String?) -> NSFont.Weight {
+    private static func fontWeight(_ name: String?) -> LoomFontWeight {
         switch name {
         case "light": return .light
         case "medium": return .medium
@@ -390,7 +363,7 @@ public final class LoomInputControl: NSObject, LoomSecretInput, LoomMutableTextI
     static func fieldStyle(_ style: ElementStyle, theme loomTheme: LoomTheme?) -> LoomInputFieldStyle {
         var result = LoomInputFieldStyle()
         if style.fontSet, let size = style.font.size {
-            result.font = NSFont.systemFont(ofSize: size, weight: fontWeight(style.font.weight))
+            result.font = LoomFont.systemFont(ofSize: size, weight: fontWeight(style.font.weight))
         }
         switch style.textAlign {
         case .center: result.alignment = .center
@@ -398,130 +371,78 @@ public final class LoomInputControl: NSObject, LoomSecretInput, LoomMutableTextI
         default: result.alignment = .natural
         }
         if let background = style.background, let loomTheme {
-            result.background = NSColor(cgColor: loomTheme.color(background, default: "card"))
+            result.background = PlatformColor(loomTheme.color(background, default: "card"))
         }
         return result
     }
 
     public func frame(for rect: CGRect) -> CGRect {
-        LoomInputControl.frame(for: rect, secure: secure)
+        LoomInputFieldPolicy.frame(rect, secure: secure)
     }
 
-    private static func frame(for rect: CGRect, secure: Bool) -> CGRect {
-        if secure {
-            return CGRect(x: rect.minX - 1, y: rect.minY, width: rect.width + 2, height: rect.height + 10)
+    private static func label(_ text: String, font: LoomFont, color: PlatformColor, alignment: PlatformTextAlignment) -> LoomCoreTextBackend.Label {
+        switch alignment {
+        case .center: return .init(text, font: font, color: color.cgColor, alignment: .center)
+        case .right: return .init(text, font: font, color: color.cgColor, alignment: .right)
+        default: return .init(text, font: font, color: color.cgColor, alignment: .natural)
         }
-        let height = max(34, rect.height + 1)
-        return CGRect(x: rect.minX - 5, y: rect.height <= 16 ? rect.minY - 8 : rect.minY, width: rect.width + 2, height: height)
     }
-
-    private static let placeholderField: NSTextField = {
-        let field = NSTextField()
-        field.isBordered = false
-        field.drawsBackground = false
-        field.isSelectable = false
-        field.isEditable = false
-        field.isEnabled = false
-        field.isContinuous = false
-        field.lineBreakMode = .byTruncatingTail
-        field.maximumNumberOfLines = 0
-        field.cell?.lineBreakMode = .byTruncatingTail
-        field.cell?.truncatesLastVisibleLine = true
-        return field
-    }()
-
-    private static let secureField: NSSecureTextField = {
-        let field = NSSecureTextField()
-        field.isBordered = false
-        field.isBezeled = false
-        field.focusRingType = .none
-        field.drawsBackground = true
-        field.isEditable = true
-        field.isSelectable = true
-        field.cell?.usesSingleLineMode = true
-        field.cell?.isScrollable = true
-        return field
-    }()
 
     static func hasColorGlyphs(_ string: String) -> Bool {
         guard string.unicodeScalars.contains(where: { $0.value > 0xFF && $0.properties.isEmoji }) else { return false }
-        let line = CTLineCreateWithAttributedString(NSAttributedString(string: string, attributes: [.font: NSFont.normal(.text)]))
-        guard let runs = CTLineGetGlyphRuns(line) as? [CTRun] else { return false }
-        return runs.contains { run in
-            guard let font = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName] else { return false }
-            return CTFontGetSymbolicTraits(font as! CTFont).contains(.traitColorGlyphs)
-        }
+        return LoomCoreTextBackend.line(string, font: .normal(.text)).runs.contains { LoomFont.attribute($0.attributes[.font])?.hasColorGlyphs == true }
     }
 
     public static func preview(_ element: Element, size: CGSize, scale: CGFloat, theme loomTheme: LoomTheme) -> LoomNativePreview? {
-        preview(element, size: size, scale: scale, theme: loomTheme, usesHostedSuffix: false)
+        preview(element, size: size, scale: scale, theme: loomTheme, usesHostedSuffix: hostsSuffix(element))
     }
 
     private static func preview(_ element: Element, size: CGSize, scale: CGFloat, theme loomTheme: LoomTheme, usesHostedSuffix: Bool) -> LoomNativePreview? {
         let style = element.style
-        let frame = self.frame(for: CGRect(origin: .zero, size: size), secure: style.secure)
+        let frame = LoomInputFieldPolicy.frame(CGRect(origin: .zero, size: size), secure: style.secure)
         let shown = style.secure ? style.text : style.prefix + style.text
+        if !style.secretField.isEmpty || !style.secure && hasColorGlyphs(shown.isEmpty ? style.placeholder : shown) { return nil }
         guard style.secure || !shown.isEmpty || !style.placeholder.isEmpty else { return LoomNativePreview(frame: frame, image: nil) }
-        if !style.secure, hasColorGlyphs(shown.isEmpty ? style.placeholder : shown) { return nil }
         let pw = Int((frame.width * scale).rounded(.up)), ph = Int((frame.height * scale).rounded(.up))
-        guard pw > 0, ph > 0, let space = CGColorSpace(name: CGColorSpace.sRGB), let ctx = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: bitmapRowBytes(width: pw), space: space, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+        guard pw > 0, ph > 0, let ctx = LoomRasterSpace.context(width: pw, height: ph) else { return nil }
         ctx.translateBy(x: 0, y: CGFloat(ph))
         ctx.scaleBy(x: scale, y: -scale)
-        let previous = NSGraphicsContext.current
-        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
-        defer { NSGraphicsContext.current = previous }
         let colors = theme.colors
-        let ink = NSColor(cgColor: loomTheme.color(element.effectiveForeground, default: "text")) ?? colors.text
-        let placeholderColor = loomTheme.colors[placeholderColorToken].flatMap { NSColor(cgColor: $0) } ?? colors.grayText
+        let ink = PlatformColor(loomTheme.color(element.effectiveForeground, default: "text"))
+        let placeholderColor = loomTheme.colors[placeholderColorToken].map { PlatformColor($0) } ?? colors.grayText
         let bounds = CGRect(origin: .zero, size: frame.size)
         let custom = fieldStyle(style, theme: loomTheme)
         if style.secure {
-            let field = secureField
-            field.frame = bounds
-            field.font = custom.font ?? .normal(13)
-            field.alignment = custom.alignment
-            field.drawsBackground = custom.drawsBackground
-            field.backgroundColor = custom.background ?? colors.background
-            field.textColor = ink
-            field.placeholderAttributedString = NSAttributedString(string: style.placeholder, attributes: [.font: custom.font ?? NSFont.light(.text), .foregroundColor: placeholderColor, .paragraphStyle: custom.paragraph])
-            field.stringValue = style.text
-            field.cell?.draw(withFrame: bounds, in: field)
-            field.stringValue = ""
+            guard let fields else { return nil }
+            let placeholder = label(style.placeholder, font: custom.font ?? LoomFont.light(.text), color: placeholderColor, alignment: custom.alignment)
+            fields.drawSecureField(style.text, placeholder: placeholder.bridged, style: .init(font: custom.font ?? .normal(13), alignment: custom.alignment, background: custom.background ?? colors.background, isOpaque: custom.drawsBackground, text: ink, caret: ink),
+                                   size: bounds.size, in: ctx)
         } else if !shown.isEmpty {
             ctx.setAllowsAntialiasing(true)
             ctx.setShouldSmoothFonts(false)
             ctx.setAllowsFontSmoothing(false)
-            let storage = NSTextStorage(string: shown, attributes: [.font: custom.font ?? NSFont.normal(.text), .foregroundColor: ink, .paragraphStyle: custom.paragraph])
-            let manager = NSLayoutManager()
-            let container = NSTextContainer(size: CGSize(width: bounds.width, height: .greatestFiniteMagnitude))
-            manager.addTextContainer(container)
-            storage.addLayoutManager(manager)
-            let range = manager.glyphRange(for: container)
-            let used = manager.usedRect(for: container)
-            let origin = CGPoint(x: 0, y: bounds.height <= 34 ? CGFloat(roundf(Float((bounds.height - used.height) / 2 - 1))) : 0)
-            manager.drawBackground(forGlyphRange: range, at: origin)
-            manager.drawGlyphs(forGlyphRange: range, at: origin)
-            if usesHostedSuffix, !style.suffix.isEmpty, let layout = LoomInputSuffixView.shape(style.suffix) {
-                let text = manager.boundingRect(forGlyphRange: range, in: container).offsetBy(dx: origin.x, dy: origin.y)
-                let at = CGPoint(x: text.maxX, y: floorToScreenPixels(scale, text.midY - layout.size.height / 2))
-                LoomInputSuffixView.draw(layout, in: ctx, at: at, backingScale: System.backingScale)
+            let label = Self.label(shown, font: custom.font ?? LoomFont.normal(.text), color: ink, alignment: custom.alignment)
+            let paragraph = LoomTextKitParagraph(label, width: bounds.width, padding: 5)
+            let origin = LoomInputFieldPolicy.textOrigin(height: bounds.height, inkHeight: paragraph.size.height)
+            paragraph.draw(in: ctx, at: origin)
+            if usesHostedSuffix, !style.suffix.isEmpty, let layout = LoomInputSuffix.shape(style.suffix) {
+                guard let fields else { return nil }
+                let text = paragraph.boundingRect.offsetBy(dx: origin.x, dy: origin.y)
+                if let at = LoomInputSuffix.previewOrigin(after: text, height: layout.size.height, scale: scale) {
+                    fields.drawLines(zip(layout.lines, layout.origins).map { ($0, $1) }, at: at, smoothsFonts: System.backingScale == 1, in: ctx)
+                }
             }
         } else {
+            guard let fields else { return nil }
             ctx.setAllowsAntialiasing(true)
             ctx.setShouldSmoothFonts(false)
             ctx.setAllowsFontSmoothing(false)
-            let field = placeholderField
-            let string = NSAttributedString(string: style.placeholder, attributes: [.font: custom.font ?? NSFont.normal(.text), .foregroundColor: placeholderColor])
-            field.attributedStringValue = string
-            let measured = string.size()
-            let start: CGFloat = 4
-            let width = max(0, min(bounds.width - start, measured.width + 10))
-            let x: CGFloat = custom.alignment == .right ? max(start, bounds.width - width) : custom.alignment == .center ? max(start, floor((bounds.width - width) / 2)) : start
-            let rect = CGRect(x: x, y: CGFloat(fabsf(roundf(Float((bounds.height - measured.height) / 2)))), width: width, height: measured.height)
-            field.frame = rect
+            let string = LoomCoreTextBackend.Label(style.placeholder, font: custom.font ?? LoomFont.normal(.text), color: placeholderColor.cgColor)
+            let rect = LoomInputFieldPolicy.placeholder(width: bounds.width, text: string.size,
+                                                         height: bounds.height, alignment: custom.alignment)
             ctx.saveGState()
             ctx.translateBy(x: rect.minX, y: rect.minY)
-            field.cell?.draw(withFrame: CGRect(origin: .zero, size: rect.size), in: field)
+            fields.drawPlaceholder(string.bridged, frame: rect, in: ctx)
             ctx.restoreGState()
         }
         return LoomNativePreview(frame: frame, image: ctx.makeImage())
@@ -529,24 +450,37 @@ public final class LoomInputControl: NSObject, LoomSecretInput, LoomMutableTextI
 
     public func update(_ element: Element, theme loomTheme: LoomTheme, animated: Bool) {
         let style = element.style
-        limit = style.limit
+        let inputs = (secure: style.secure, prefixLength: style.prefix.utf16.count, limit: style.limit)
+        if editingInputs != inputs {
+            editing = LoomInputFieldPolicy.editing(secure: inputs.secure, prefixLength: inputs.prefixLength, limit: inputs.limit)
+            editingInputs = inputs
+        }
         allow = style.allow
-        prefix = style.secure ? "" : style.prefix
+        prefix = editing.prefixLength == 0 ? "" : style.prefix
         let secret = !style.secretField.isEmpty
         isSecret = secret
+        isLocked = secret && style.disabled
         container.setAccessibilitySubrole(secret ? .secureTextField : nil)
         if !secret { value = style.text }
-        defer { updateSuffixView(style.secure ? "" : style.suffix) }
         let ink = loomTheme.color(element.effectiveForeground, default: "text")
-        let inkColor = NSColor(cgColor: ink) ?? theme.colors.text
+        let inkColor = PlatformColor(ink)
         let key = (ink: ink, text: loomTheme.colorOrNil(.token("text")), card: loomTheme.colorOrNil(.token("card")))
-        let caret = loomTheme.colors[Self.caretColorToken].flatMap { NSColor(cgColor: $0) }
-        let link = loomTheme.colors[Self.linkColorToken].flatMap { NSColor(cgColor: $0) }
-        let editingColorsChanged = fieldCaretColor != caret || fieldLinkColor != link
+        let caret = (style.caretColor.flatMap { loomTheme.colorOrNil($0) } ?? loomTheme.colors[Self.caretColorToken]).map { PlatformColor($0) }
+        let editingColorsChanged = fieldCaretColor != caret
         fieldCaretColor = caret
-        fieldLinkColor = link
-        let cap = LoomInputControl.lineCap(style, font: LoomInputControl.fieldStyle(style, theme: nil).font ?? NSFont.normal(.text))
-        if style.secure != secure || (textView == nil && secureField == nil) || (cap == nil) != (lineCap == nil) {
+        let cap = LoomInputControl.lineCap(style, font: LoomInputControl.fieldStyle(style, theme: nil).font ?? LoomFont.normal(.text))
+        let editorChanged = style.secure != secure || native == nil || (cap == nil) != (lineCap == nil)
+        let previousFocus = editorChanged ? native?.focusedSelection : nil
+        defer {
+            if editorChanged {
+                container.runtime.handle("configure", [.bool(secure), .bool(lineCap != nil)])
+                container.updateNow()
+                if let previousFocus { native?.focus(selecting: previousFocus) }
+            }
+            updateSuffixView(style.suffix)
+            layoutPlaceholder()
+        }
+        if editorChanged {
             secure = style.secure
             lineCap = cap
             paletteKey = key
@@ -554,12 +488,10 @@ public final class LoomInputControl: NSObject, LoomSecretInput, LoomMutableTextI
             placeholder = nil
         } else if cap != lineCap {
             lineCap = cap
-            if let cap { textView?.max_height = Int32(max(34, cap + 2)) }
+            if let cap { native?.maximumHeight = max(34, cap + 2) }
         }
-        if let allowsTextMutation {
-            let editable = allowsTextMutation()
-            textView?.inputView.isEditable = editable
-            secureField?.isEditable = editable
+        if secret || allowsTextMutation != nil {
+            native?.isEditable = textMutationAllowed
         }
         let custom = LoomInputControl.fieldStyle(style, theme: loomTheme)
         if paletteKey == nil || paletteKey?.text != key.text || paletteKey?.card != key.card || editingColorsChanged || custom != fieldStyle {
@@ -571,7 +503,7 @@ public final class LoomInputControl: NSObject, LoomSecretInput, LoomMutableTextI
             paletteKey = key
             applyTextColor(inkColor)
         }
-        let shownPlaceholder = prefix.isEmpty ? style.placeholder : ""
+        let shownPlaceholder = editing.showsPlaceholder ? style.placeholder : ""
         let placeholderColor = loomTheme.colors[Self.placeholderColorToken]
         if placeholder != shownPlaceholder || fieldPlaceholderColor != placeholderColor {
             placeholder = shownPlaceholder
@@ -580,159 +512,128 @@ public final class LoomInputControl: NSObject, LoomSecretInput, LoomMutableTextI
         }
         applying = true
         defer { applying = false }
-        if let field = secureField, secure {
-            if !secret, field.stringValue != style.text { field.stringValue = style.text }
-        } else if !secret, let textView = textView, textView.string() != prefix + style.text {
-            let shown = prefix + style.text
-            textView.animates = false
-            textView.setString(shown, animated: false)
-            textView.update(false)
-            textView.animates = true
-            if let window = textView.window, window.firstResponder === textView.inputView {
-                textView.setSelectedRange(NSRange(location: shown.utf16.count, length: 0))
-            }
-        }
+        guard !secret, let native, native.text != prefix + style.text else { return }
+        write(prefix + style.text, to: native, moveCaretToEnd: !secure && native.focusedSelection != nil)
     }
 
     private func updateSuffixView(_ text: String) {
-        guard usesHostedSuffix, !text.isEmpty, textView != nil else {
-            suffixView?.removeFromSuperview()
-            suffixView = nil
-            return
+        guard usesHostedSuffix else { return }
+        let label = LoomInputSuffix.label(text)
+        if suffixText != label {
+            suffixText = label
+            suffixSpoken = String.spokenLabel(text)
+            let layout = LoomInputSuffix.shape(label)
+            let spans: Value
+            if let layout, !text.isEmpty {
+                let generation = suffixTextHost.register("suffix", layout.withPaletteIdentity(container.theme.identity))
+                spans = LoomHostText.spans(id: "suffix", generation: generation, text: text)
+                suffixHeight = layout.size.height
+                container.runtime.set("suffixSize", .list([.double(Double(layout.size.width)), .double(Double(suffixHeight))]))
+            } else {
+                suffixTextHost.unregister("suffix")
+                spans = .list([])
+                suffixHeight = 0
+                container.runtime.set("suffixSize", .list([.int(0), .int(0)]))
+            }
+            container.runtime.set("spans", spans)
         }
-        let view = suffixView ?? {
-            let view = LoomInputSuffixView(frame: .zero)
-            container.addSubview(view)
-            suffixView = view
-            return view
-        }()
-        view.update(text)
-        layoutSuffixView()
+        if suffixHeight > 0 {
+            layoutSuffixView()
+        } else {
+            container.updateNow()
+        }
     }
 
     private func layoutSuffixView() {
-        guard let view = suffixView, let inputView = textView?.inputView, let manager = inputView.layoutManager, let textContainer = inputView.textContainer else { return }
-        let range = manager.glyphRange(for: textContainer)
-        let text = manager.boundingRect(forGlyphRange: range, in: textContainer).offsetBy(dx: inputView.textContainerOrigin.x, dy: inputView.textContainerOrigin.y)
-        let rect = container.convert(text, from: inputView)
-        view.setFrameOrigin(NSMakePoint(rect.maxX, floorToScreenPixels(container.backingScaleFactor, rect.midY - view.frame.height / 2)))
-    }
-
-    private var placeholderColor: NSColor {
-        fieldPlaceholderColor.flatMap { NSColor(cgColor: $0) } ?? theme.colors.grayText
-    }
-
-    private func install(textColor: NSColor) {
-        if secure {
-            textView?.removeFromSuperview()
-            textView = nil
-            let field = LoomSecureField(frame: container.bounds)
-            field.isBordered = false
-            field.isBezeled = false
-            field.focusRingType = .none
-            field.drawsBackground = fieldStyle.drawsBackground
-            field.isEditable = true
-            field.isSelectable = true
-            field.cell?.usesSingleLineMode = true
-            field.cell?.isScrollable = true
-            field.delegate = self
-            secureField = field
-            applyColors(textColor: textColor)
-            container.addSubview(field)
-            if isSecret, !value.isEmpty { field.stringValue = value }
-        } else {
-            secureField?.removeFromSuperview()
-            secureField = nil
-            self.textView?.removeFromSuperview()
-            let textView: TGModernGrowingTextView = TGModernGrowingTextView(frame: container.bounds, unscrollable: lineCap == nil)
-            textView.max_height = lineCap.map { Int32(max(34, $0 + 2)) } ?? 10000
-            textView.delegate = self
-            self.textView = textView
-            applyColors(textColor: textColor)
-            container.addSubview(textView, positioned: .below, relativeTo: nil)
-            if isSecret, !value.isEmpty {
-                let wasApplying = applying
-                applying = true
-                textView.animates = false
-                textView.setString(prefix + value, animated: false)
-                textView.update(false)
-                textView.animates = true
-                applying = wasApplying
-            }
-        }
-        container.layoutSuffix = { [weak self] in
-            self?.layoutSuffixView()
+        guard suffixHeight > 0, let bounds = native?.inkBounds(in: container) else { return }
+        let scale = container.backingScaleFactor
+        let spoken = Platform.accessibilityTreeEnabled && !container.isHiddenOrHasHiddenAncestor && container.layer.map({ sequence(first: $0, next: \.superlayer).allSatisfy { $0.opacity > 0.01 } }) != false ? suffixSpoken : ""
+        container.performPresentationUpdate {
+            container.runtime.set("smooth", .bool(scale == 1))
+            container.runtime.set("spoken", .string(spoken))
+            container.runtime.handle("place", [.double(Double(bounds.maxX)), .double(Double(bounds.midY)),
+                                               .double(Double(suffixHeight)), .double(Double(scale))])
+            container.updateNow()
         }
     }
 
-    private func applyTextColor(_ textColor: NSColor) {
-        let wasApplying = applying
-        applying = true
-        defer { applying = wasApplying }
-        if let textView = textView {
-            textView.textColor = textColor
-            textView.cursorColor = fieldCaretColor ?? theme.colors.indicatorColor
-        }
-        if let field = secureField {
-            field.textColor = textColor
-        }
+    private var placeholderColor: PlatformColor {
+        fieldPlaceholderColor.map { PlatformColor($0) } ?? theme.colors.grayText
     }
 
-    private func applyColors(textColor: NSColor) {
+    private func install(textColor: PlatformColor) {
+        native?.remove()
+        let field: PlatformInputField? = secure ? Self.fields?.makeSecureField(size: container.bounds.size)
+            : LoomPlainInputField(size: container.bounds.size, maximumHeight: lineCap.map { max(34, $0 + 2) })
+        field?.host = self
+        native = field
+        applyColors(textColor: textColor)
+        if isSecret, !value.isEmpty, let field { write(prefix + value, to: field) }
+    }
+
+    private func nativeStyle(textColor: PlatformColor) -> PlatformInputFieldStyle {
         let colors = theme.colors
+        return .init(font: fieldStyle.font ?? .normal(secure ? 13 : .text), alignment: fieldStyle.alignment, background: fieldStyle.background ?? colors.background,
+                     isOpaque: fieldStyle.drawsBackground, text: textColor, caret: fieldCaretColor ?? colors.indicatorColor)
+    }
+
+    private func applyTextColor(_ textColor: PlatformColor) {
+        whileApplying { native?.applyInk(nativeStyle(textColor: textColor)) }
+    }
+
+    private func applyColors(textColor: PlatformColor) {
+        whileApplying { native?.apply(nativeStyle(textColor: textColor)) }
+    }
+
+    private func whileApplying(_ body: () -> Void) {
         let wasApplying = applying
         applying = true
-        defer { applying = wasApplying }
-        if let textView = textView {
-            textView.textFont = fieldStyle.font ?? .normal(.text)
-            textView.textColor = textColor
-            textView.cursorColor = fieldCaretColor ?? colors.indicatorColor
-            textView.linkColor = fieldLinkColor ?? colors.accent
-            textView.setBackgroundColor(fieldStyle.background ?? colors.background)
-            textView.inputView.alignment = fieldStyle.alignment
-        }
-        if let field = secureField {
-            field.font = fieldStyle.font ?? .normal(13)
-            field.alignment = fieldStyle.alignment
-            field.drawsBackground = fieldStyle.drawsBackground
-            field.backgroundColor = fieldStyle.background ?? colors.background
-            field.textColor = textColor
-            field.caretColor = fieldCaretColor ?? colors.indicatorColor
-            (field.currentEditor() as? NSTextView)?.insertionPointColor = field.caretColor
-        }
+        body()
+        applying = wasApplying
     }
 
     private func applyPlaceholder(_ text: String) {
-        let font: NSFont = fieldStyle.font ?? (secure ? .light(.text) : .normal(.text))
-        let attributed = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: placeholderColor, .paragraphStyle: fieldStyle.paragraph])
-        if let field = secureField {
-            field.placeholderAttributedString = attributed
-            field.setAccessibilityLabel(text.isEmpty ? nil : text)
+        let font: LoomFont = fieldStyle.font ?? (secure ? .light(.text) : .normal(.text))
+        let label = Self.label(text, font: font, color: placeholderColor, alignment: fieldStyle.alignment)
+        native?.setPlaceholder(label.bridged)
+        placeholderLabel = secure || text.isEmpty ? nil : label
+        placedPlaceholder = nil
+        layoutPlaceholder()
+    }
+
+    private func layoutPlaceholder() {
+        guard let label = placeholderLabel, let native, let field = native.surface as? LoomHost else {
+            if placedPlaceholder != nil || container.runtime.value(of: "placeholderShown") == .bool(true) {
+                placedPlaceholder = nil
+                suffixTextHost.unregister("placeholder")
+                container.runtime.set("placeholderShown", .bool(false))
+                container.updateNow()
+            }
+            return
         }
-        if let textView = textView {
-            textView.setPlaceholderAttributedString(attributed, update: false)
-            textView.inputView.setAccessibilityLabel(text.isEmpty ? nil : text)
-            textView.needsDisplay = true
+        let frame = field.frame
+        let rect = LoomInputFieldPolicy.placeholder(width: frame.width, text: label.size, height: frame.height, alignment: fieldStyle.alignment)
+        let shown = native.text.isEmpty && !native.isComposing
+        let placed = CGRect(x: frame.minX + rect.minX + Self.placeholderCellInset, y: frame.minY + rect.minY, width: rect.width, height: rect.height)
+        guard placedPlaceholder != placed || container.runtime.value(of: "placeholderShown") != .bool(shown) else { return }
+        container.performPresentationUpdate {
+            if placedPlaceholder?.width != placed.width, let layout = label.layout(width: placed.width, lineLimit: 1, alignment: .natural) {
+                let generation = suffixTextHost.register("placeholder", layout.withPaletteIdentity(container.theme.identity))
+                container.runtime.set("placeholderSpans", LoomHostText.spans(id: "placeholder", generation: generation, text: label.string))
+            }
+            placedPlaceholder = placed
+            container.runtime.set("smooth", .bool(container.backingScaleFactor == 1))
+            container.runtime.set("placeholderFrame", .list([placed.minX, placed.minY, placed.width, placed.height].map { .double(Double($0)) }))
+            container.runtime.set("placeholderShown", .bool(shown))
+            container.updateNow()
         }
     }
 
-    public var secretText: String {
-        secureField?.stringValue ?? editable(textView?.string() ?? "")
-    }
+    public var secretText: String { editable(native?.text ?? "") }
 
     public func setSecretText(_ text: String) {
-        let wasApplying = applying
-        applying = true
-        defer { applying = wasApplying }
         value = text
-        if let field = secureField, secure {
-            field.stringValue = text
-        } else if let textView = textView {
-            textView.animates = false
-            textView.setString(prefix + text, animated: false)
-            textView.update(false)
-            textView.animates = true
-        }
+        if let native { write(prefix + text, to: native) }
     }
 
     public func submitSecretText() {
@@ -741,61 +642,54 @@ public final class LoomInputControl: NSObject, LoomSecretInput, LoomMutableTextI
     }
 
     public func shake() {
-        if let field = secureField {
-            field.shake(beep: false)
-            field.selectText(nil)
-        }
-        if let textView = textView {
-            textView.shake(beep: false)
-            textView.setSelectedRange(NSMakeRange(0, textView.string().length))
-        }
-        NSSound.beep()
+        native?.shake(selectsText: true, beeps: false)
+        Platform.current.sounds.beep()
     }
 
     public func shake(silent: Bool) {
-        guard silent else {
-            shake()
-            return
-        }
-        secureField?.shake(beep: false)
-        textView?.shake(beep: false)
+        guard silent else { return shake() }
+        native?.shake(selectsText: false, beeps: false)
     }
 
-    public func textViewAllowsReplacementText(_ replacementText: String) -> Bool {
-        applying || (textMutationAllowed && LoomTextFilter.allows(allow, replacementText))
+    public var allowsFieldEditing: Bool { textMutationAllowed }
+
+    public var fieldCharacterLimit: Int32 { editing.characterLimit }
+
+    public func allowsFieldReplacement(_ text: String) -> Bool {
+        applying || (textMutationAllowed && LoomTextFilter.allows(allow, text))
     }
 
-    public func textViewHeightChanged(_ height: CGFloat, animated: Bool) {}
-
-    public func textViewEnterPressed(_ event: NSEvent) -> Bool {
-        guard textMutationAllowed, InputDataUIHooks.shared.checkSendingAbility(event) else { return false }
-        onSubmit?(editable(textView?.string() ?? ""))
+    public func submitField(_ event: PlatformInputEvent?) -> Bool {
+        guard textMutationAllowed, event.map({ FastSettings.checkSendingAbility(for: $0) }) ?? true else { return false }
+        onSubmit?(editable(native?.text ?? ""))
         return true
     }
 
     private func editable(_ string: String) -> String {
-        guard !prefix.isEmpty else { return string }
+        guard !secure, !prefix.isEmpty else { return string }
         guard string.hasPrefix(prefix) else { return value }
         return String(string.dropFirst(prefix.count))
     }
 
-    private func restoreValue() {
-        guard let textView = textView else { return }
-        let shown = prefix + value
-        let wasApplying = applying
-        applying = true
-        defer { applying = wasApplying }
-        textView.animates = false
-        textView.setString(shown, animated: false)
-        textView.update(false)
-        textView.animates = true
-        textView.setSelectedRange(NSRange(location: shown.utf16.count, length: 0))
+    private func write(_ shown: String, to field: PlatformInputField, moveCaretToEnd: Bool = false) {
+        whileApplying { field.write(shown, movesCaretToEnd: moveCaretToEnd) }
     }
 
-    public func textViewTextDidChange(_ string: String) {
-        guard !applying else { return }
-        if !textMutationAllowed || (!prefix.isEmpty && !string.hasPrefix(prefix)) {
-            restoreValue()
+    private func resolve(_ textLength: Int, in field: PlatformInputField, selection: NSRange? = nil, isAllowed: Bool = true,
+                         keepsPrefix: Bool = true) -> (acceptsText: Bool, caret: Int?, shakes: Bool) {
+        let edit = LoomInputFieldPolicy.Edit(selection: selection ?? field.selection, textLength: textLength,
+                                             isComposing: field.isComposing, isAllowed: isAllowed, keepsPrefix: keepsPrefix)
+        return LoomInputFieldPolicy.resolve(edit, prefixLength: editing.prefixLength)
+    }
+
+    public func fieldTextChanged(_ string: String) {
+        defer { layoutPlaceholder() }
+        guard !applying, let native else { return }
+        let isAllowed = textMutationAllowed
+        let acceptsText = editing.prefixLength == 0 ? isAllowed
+            : resolve(string.utf16.count, in: native, isAllowed: isAllowed, keepsPrefix: isAllowed && string.hasPrefix(prefix)).acceptsText
+        guard acceptsText else {
+            write(prefix + value, to: native, moveCaretToEnd: true)
             return
         }
         let text = editable(string)
@@ -804,64 +698,28 @@ public final class LoomInputControl: NSObject, LoomSecretInput, LoomMutableTextI
         layoutSuffixView()
     }
 
-    public func textViewTextDidChangeSelectedRange(_ range: NSRange) {
-        guard !applying, !prefix.isEmpty, let textView = textView, range.location < prefix.utf16.count, !textView.inputView.hasMarkedText() else { return }
-        textView.setSelectedRange(NSRange(location: textView.string().utf16.count, length: 0))
+    public func fieldSelectionChanged(_ range: NSRange) {
+        layoutPlaceholder()
+        guard !applying, editing.prefixLength > 0, let native,
+              let caret = resolve(native.text.utf16.count, in: native, selection: range).caret else { return }
+        native.selection = NSRange(location: caret, length: 0)
     }
 
-    public func textViewDidPaste(_ pasteboard: NSPasteboard) -> Bool { false }
-
-    public func maxCharactersLimit(_ textView: TGModernGrowingTextView!) -> Int32 {
-        limit > 0 ? Int32(clamping: limit + prefix.utf16.count) : 10000
-    }
-
-    public func textViewDidReachedLimit(_ textView: Any) {
-        guard !applying, textMutationAllowed, let view = self.textView else { return }
-        let text = view.string() ?? ""
+    public func fieldReachedLimit() {
+        guard !applying, textMutationAllowed, let native else { return }
+        let text = native.text
         changed(.string(editable(text)))
-        if view.selectedRange().max == text.length {
-            view.shake()
-        }
-    }
-
-    public func textViewSize(_ textView: TGModernGrowingTextView!) -> NSSize { textView.frame.size }
-
-    public func textViewIsTypingEnabled() -> Bool { textMutationAllowed }
-
-    public func control(_ control: NSControl, textShouldBeginEditing fieldEditor: NSText) -> Bool {
-        textMutationAllowed
-    }
-
-    public func controlTextDidChange(_ obj: Notification) {
-        guard let field = secureField, !applying else { return }
-        guard textMutationAllowed else {
-            field.stringValue = value
-            return
-        }
-        value = field.stringValue
-        changed(.string(value))
-    }
-
-    public func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard selector == #selector(NSResponder.insertNewline(_:)) else { return false }
-        if textMutationAllowed { onSubmit?(secureField?.stringValue ?? "") }
-        return true
+        if resolve(text.utf16.count, in: native).shakes { native.shake(selectsText: false, beeps: true) }
     }
 }
 
 struct LoomInputFieldStyle: Equatable {
-    var font: NSFont?
-    var alignment: NSTextAlignment = .natural
-    var background: NSColor?
+    var font: LoomFont?
+    var alignment: PlatformTextAlignment = .natural
+    var background: PlatformColor?
 
     var drawsBackground: Bool {
         guard let background else { return true }
         return background.alphaComponent > 0
-    }
-
-    var paragraph: NSParagraphStyle {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = alignment
-        return paragraph
     }
 }

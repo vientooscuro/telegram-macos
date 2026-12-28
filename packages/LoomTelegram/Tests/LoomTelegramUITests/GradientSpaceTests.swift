@@ -7,10 +7,7 @@ import LoomTelegram
 
 final class GradientSpaceTests: XCTestCase {
     private func makeView(_ source: String) throws -> LoomView {
-        let doc = try Document(data: LoomCompiler.compile(source, prelude: LoomPrelude.telegram).encoded())
-        let view = LoomView(document: doc, frame: NSRect(x: 0, y: 0, width: 300, height: 400))
-        view.updateNow()
-        return view
+        try drawnTestView(source, 300, 400)
     }
 
     private func gradient(_ view: LoomView, _ id: String) throws -> LoomGradientLayer {
@@ -47,6 +44,20 @@ final class GradientSpaceTests: XCTestCase {
         XCTAssertEqual(a.startPoint, CGPoint(x: 0.5, y: 0))
         XCTAssertEqual(a.endPoint, CGPoint(x: 0.5, y: 1))
         XCTAssertNil(a.locations)
+    }
+
+    func testSampleAtFillsTheElementWithTheColourUnderOnePoint() throws {
+        let view = try makeView("""
+        VStack(spacing: 0, justify: .start) {
+            Rect().frame(height: 30).fillWidth()
+            Rect().gradient(space: "card", samples: 2, sampleAt: 12.5).frame(height: 20).fillWidth().id("solid")
+        }.fillWidth().fillHeight()
+        """)
+        view.setGradientSpace("card", offset: 100) { GradientSpaceTests.grey($0) }
+        let solid = try gradient(view, "solid")
+        XCTAssertEqual(solid.colors as? [CGColor], [GradientSpaceTests.grey(142.5), GradientSpaceTests.grey(142.5)])
+        view.setGradientSpaceOffset("card", 90)
+        XCTAssertEqual(solid.colors as? [CGColor], [GradientSpaceTests.grey(132.5), GradientSpaceTests.grey(132.5)])
     }
 
     func testMovingTheSpaceResamplesWithoutADocumentUpdate() throws {

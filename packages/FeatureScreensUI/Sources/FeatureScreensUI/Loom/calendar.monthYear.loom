@@ -1,0 +1,49 @@
+meta presentation = "modal"
+meta header = false
+meta width = 400
+meta fixedHeight = 220
+meta button = "Gift.Context.Show"
+meta cancelButton = "Modal.Cancel"
+meta buttonHeight = 60
+meta background = "card"
+meta modalBackground = "card"
+
+import ui
+import time
+import app
+import dates from "./calendar.month.loom"
+
+state appLocale = ["language": "en"] from app.locale()
+state scrolling = ""
+state delta = 0
+state year = 2026
+state month = 1
+state first = ["year": 2013, "month": 8]
+state last = ["year": 2026, "month": 12]
+
+func minMonth() = year == first.year ? first.month : 1
+func maxMonth() = year == last.year ? last.month : 12
+func months() = map(range(minMonth(), maxMonth() + 1), m => ["value": m, "title": dates.monthLabel(time.dayStart(year, m, 1), "LLLL", appLocale.language)])
+func years() = map(range(first.year, last.year + 1), y => ["value": y, "title": str(y)])
+
+on wheelDelta(id, dy, precise) {
+    if scrolling != id { scrolling = id; delta = 0 }
+    let step = dates.wheelStep(delta, dy, precise)
+    delta = step.delta
+    if step.steps != 0 { emit("wheelChoice", id, (id == "years" ? year : month) + step.steps) }
+}
+on wheelChoice(id, value) {
+    if id == "years" { year = min(last.year, max(first.year, value)) }
+    month = min(maxMonth(), max(minMonth(), id == "months" ? value : month))
+}
+on primary() { ui.done(time.dayStart(year, month, 1)) }
+on cancel() { ui.done() }
+
+Surface(role: "card") {
+    HStack(spacing: 0) {
+        let monthItems = months()
+        let yearItems = years()
+        CalendarMonthWheel(items: monthItems, selected: month, id: "months")
+        CalendarMonthWheel(items: yearItems, selected: year, id: "years")
+    }.frame(height: 220).fillWidth()
+}

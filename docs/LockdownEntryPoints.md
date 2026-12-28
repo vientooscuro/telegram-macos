@@ -24,7 +24,7 @@ Destructive actions and assistant retain Ask because both actually had Lockdown 
 
 ## Chat navigation
 
-`authorizeLockdownChat` classifies contacts, bots and secret-chat users. Contacts, own account and non-user destinations are exempt. Bots always use EXTENDED because the base exempted them. Existing secret-chat IDs use EXTENDED because the base helper only checked cloud-user IDs. The navigation-only `confirmLockdownChatNavigation` checks the installed open-chat hook before calling the classifier; it never supplies the authorization for creating a secret chat. Share destination pipelines perform the same open-controller check.
+`authorizeLockdownChat` classifies contacts, bots and secret-chat users. Contacts, own account and non-user destinations are exempt. Bots always use EXTENDED because the base exempted them. Existing secret-chat IDs use EXTENDED because the base helper only checked cloud-user IDs. The navigation-only `confirmLockdownChatNavigation` looks for the chat in the open pages before calling the classifier; it never supplies the authorization for creating a secret chat. Share destination pipelines perform the same open-controller check.
 
 | Class | Entry points | Boundary / source |
 | --- | --- | --- |
@@ -42,7 +42,7 @@ Destructive actions and assistant retain Ask because both actually had Lockdown 
 | EXTENDED | Stars/gifts, message jump and open-if-not-current | `StarsHooksInstall` |
 | EXTENDED | Entertainment/sticker links, both analytics variants | `EntertainmentUIHooksInstall` |
 | EXTENDED | Similar-peer and groups-in-common suggestions, both variants | `SimilarPeersHooksInstall`, `GroupsInCommonHooksInstall` |
-| EXTENDED | Gallery message/chat and caption target navigation | `GalleryUIHooksInstall`; existing-current-chat branches remain direct |
+| EXTENDED | Gallery message/chat and caption target navigation | `GalleryWiring`; existing-current-chat branches remain direct |
 | EXTENDED | Boost chat and gift-code message; statistics message, both variants | `BoostHooksInstall`, `GiftLinkModalController`, `StatisticsHooksInstall` |
 | EXTENDED | Passkeys appeal/support; wallet chat and onramp callbacks | `PasskeysHooksInstall`, `WalletUIIntegration` |
 | EXTENDED | Chat-list appeal/custom links and birthdays | `ChatListController`, `ChatListBirthdayItem` |
@@ -63,7 +63,7 @@ Destructive actions and assistant retain Ask because both actually had Lockdown 
 | BASELINE | Mini-app same-origin clicked links / open_link bridge | `WebpageModalController` or global executor |
 | EXTENDED | Direct Instant View / TON browser opens, public add and popup/tab manager routes | `BrowserState`, `WebappBrowser`; internal confirmed insertion does not prompt again |
 | EXTENDED | Browser typed address / origin navigation | `WebsiteSession.navigate("address")` (`WebsiteLoomLibrary`) |
-| EXTENDED | Game clicked links; embedded-page clicked links; payment-web clicked links | `WebGameSession` (WebGameLoomLibrary), `instantPageWebEmbedView`, `PaymentWebControl` (PaymentWebLoomLibrary) |
+| EXTENDED | Game clicked links; embedded-page clicked links; payment-web clicked links | `WebGameSession` (WebGameLoomLibrary), `InstantPageHostedEmbed`, `PaymentWebPage` (PaymentWebInteractionController) |
 | EXTENDED | Chat HTML/widget and profile-widget external links, t.me/@id targets | `ChatHTMLRowItem`, `BotProfileWidgetRowItem`; base button confirmation remains at default, scoped rule rechecked after it |
 | EXTENDED | Profile-widget privacy-policy URL menu | `PeerInfoController+BotProfileWidget`; original `NSWorkspace.open` at default/OFF |
 | EXTENDED | Assistant provider URLs; crash website/App Store buttons | `AIAssistantSettingsController`, `CrashRecovery`; original `NSWorkspace.open` path at default/OFF |
@@ -92,10 +92,11 @@ Browser back, forward, reload and already-loaded history selection have no categ
 
 | Class | Entry points | Boundary / source |
 | --- | --- | --- |
-| EXTENDED | Instant View embed creation and navigation block | `instantPageWebEmbedView`, webEmbeds (default Allow) |
-| BASELINE | Payment-method / external-verification initial page loading | `PaymentWebLoomLibrary.make` (screen state) and `PaymentWebControl` init (no WKWebView under Never), webPayments |
-| EXTENDED | Payment JS submission and navigation verification callbacks | `PaymentWebControl.handleScriptMessage` and navigation delegate, webPayments |
+| EXTENDED | Instant View embed creation and navigation block | `InstantPageHostedEmbed`, webEmbeds (default Allow) |
+| BASELINE | Payment-method / external-verification initial page loading | `PaymentWebLoomLibrary.make` (screen state) and `PaymentWebPage` init (no WKWebView under Never), webPayments |
+| EXTENDED | Payment JS submission and navigation verification callbacks | `PaymentWebPage.handleScriptMessage` and `PaymentWebPage.decide`, webPayments |
 | BASELINE | Native browser, mini-app, game, local-agent web-widget, embed and payment WebKit configurations | `LockdownMode.applyWebLockdown`, advancedWebFeatures |
+| BASELINE | Reason shown for a browser tab, payment form or article embed that an engine without a locked-down mode keeps closed | `LockdownMode.blocksWebPages`, advancedWebFeatures |
 | BASELINE | Startup/settings ImageIO allowlist and image service propagation | `LockdownImageIO`, `main.swift`, `LockdownSettingsController`, `ImageDecodeProtocol` / server |
 
 The native image allowlist is process-sticky as in the base; changing to Allow after activation requires restart.
@@ -127,7 +128,7 @@ The native image allowlist is process-sticky as in the base; changing to Allow a
 | EXTENDED | Cached animated-sticker, idle dice and slots loops | `MediaAnimatedStickerView`, `ChatDiceContentView`, `SlotsMediaContentView`; policies use `.onceEnd` when restricted rather than selecting `.loop` on both branches |
 | EXTENDED | Gallery neighboring-video preload | `SVideoController` |
 | EXTENDED | Audio neighboring-track prefetch | `AudioPlayerController` |
-| EXTENDED | Story preload and preload cancellation | `StoryChatContent`, `ChatListController` |
+| EXTENDED | Story preload and preload cancellation | `StoryChatContent`, `StoryContentContext`, `ChatListController` |
 
 ## Destructive actions and assistant
 

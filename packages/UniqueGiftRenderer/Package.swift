@@ -7,16 +7,14 @@ let package = Package(
     platforms: [.macOS(.v10_13)],
     products: [
         .library(name: "UniqueGiftRenderer", targets: ["UniqueGiftRenderer"]),
+        .library(name: "GiftBackgroundTestSupport", targets: ["GiftBackgroundTestSupport"]),
     ],
-    dependencies: [],
+    dependencies: [
+        .package(name: "PlatformServices", path: "../PlatformServices"),
+    ],
     targets: [
-        .target(
-            name: "UniqueGiftRenderer",
-            dependencies: [],
-            path: "Sources/UniqueGiftRenderer"),
-        .testTarget(
-            name: "UniqueGiftRendererTests",
-            dependencies: ["UniqueGiftRenderer"],
-            path: "Tests/UniqueGiftRendererTests"),
+        .target(name: "UniqueGiftRenderer", dependencies: [.product(name: "PlatformServices", package: "PlatformServices")]),
+        .target(name: "GiftBackgroundTestSupport", dependencies: ["UniqueGiftRenderer"]),
+        .testTarget(name: "UniqueGiftRendererTests", dependencies: ["GiftBackgroundTestSupport", "UniqueGiftRenderer"]),
     ]
 )

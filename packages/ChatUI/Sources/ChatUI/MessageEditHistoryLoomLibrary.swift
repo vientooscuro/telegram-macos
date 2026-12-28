@@ -10,7 +10,7 @@ import SwiftSignalKit
 import TelegramContext
 import TelegramCore
 
-enum MessageEditHistoryLoomLibrary {
+final class MessageEditHistoryLoomLibrary: LoomBoundLibrary {
     static func canOpen(_ message: Message, context: any AccountContextProtocol) -> Bool {
         FastSettings.saveMessageEditHistory && canRead(context, peerId: message.id.peerId)
             && (message.attributes.contains { $0 is EditedMessageAttribute }
@@ -22,21 +22,25 @@ enum MessageEditHistoryLoomLibrary {
         LoomScreens.open("chat.message.edit-history", context: context, native: ["messageId": messageId], presentation: .modal)
     }
 
-    static func make(context: any AccountContextProtocol, messageId: MessageId) -> LoomLibraries {
-        let session = Session(context: context, messageId: messageId)
+    private let session: Session
+
+    init?(_ arguments: LoomScreenArguments) {
+        guard let context = arguments.context, let messageId: MessageId = arguments.native("messageId") else { return nil }
+        session = Session(context: context, messageId: messageId)
+    }
+
+    func bind(_ screen: inout LoomScreenConfiguration) {
+        let session = self.session
         let libraries = LoomLibraries([LoomTelegramLibraries.messageEditHistory])
-        libraries.implementSource("messageEditHistory.state") { _, _, update in session.observe(update) }
-        libraries.implementAction("messageEditHistory.load") { _, _ in session.load() }
-        libraries.implementAction("messageEditHistory.removeLocal") { arguments, _ in
-            guard let id = arguments.first?.asString else { return }
-            session.removeLocal(id: id)
-        }
-        return libraries
+        libraries.bindSource("messageEditHistory.state") { session.observe($0.update) }
+        libraries.bindAction("messageEditHistory.load") { _ in session.load() }
+        libraries.bindAction("messageEditHistory.removeLocal") { (id: String, _: LoomCall) in session.removeLocal(id: id) }
+        screen.libraries = libraries
     }
 
     private static func canRead(_ context: any AccountContextProtocol, peerId: PeerId) -> Bool {
         context.isCurrent && !context.isFrozen && !context.isExternal && !context.isSupport
-            && ChatUIHooks.shared.appIsLockedValue() == false
+            && !context.sharedContext.lockState.isLocked
             && HiddenChatsContext.context(for: context.account).currentIfLoaded?.isVisible(peerId) == true
     }
 
@@ -66,7 +70,7 @@ enum MessageEditHistoryLoomLibrary {
             let stateDisposable = state.get().start(next: update)
             let accessDisposable = (combineLatest(
                 HiddenChatsContext.context(for: context.account).visibility,
-                ChatUIHooks.shared.appIsLocked() ?? .single(true),
+                context.sharedContext.lockStates |> map(\.isLocked) |> distinctUntilChanged,
                 context.sharedContext.activeAccounts |> map { $0.primary?.id } |> distinctUntilChanged,
                 context.account.postbox.peerView(id: messageId.peerId),
                 FastSettings.saveMessageEditHistoryChanged

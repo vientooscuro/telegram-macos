@@ -1,44 +1,42 @@
-import Cocoa
-import ImageIO
+import LoomCore
+import Foundation
 import ImageDecodeXPC
-import TGUIKit
-import FastBlur
+import LoomUI; import FoundationUtils; import Colors
 
-func decodeMediaThumbnail(_ data: Data?, identity: String? = nil, maxPixelSize: Int = 150) -> CGImage? {
-    guard let data, let source = remoteImageSourceCreateWithData(data as CFData, nil, sourceIdentity: identity) else {
+func decodeMediaThumbnail(_ data: Data?, identity: String? = nil, maxPixelSize: Int = 150) -> LoomPixelImage? {
+    data.flatMap { decodeMediaImage($0, identity: identity, complete: true, maxPixelSize: CGFloat(maxPixelSize)) }
+}
+
+public func decodeMediaImage(_ data: Data, identity: String? = nil, complete: Bool, maxPixelSize: CGFloat, transform: Bool = false) -> LoomPixelImage? {
+    guard !data.isEmpty, data.count <= ImageDecodeLimits.maximumInputBytes,
+          maxPixelSize.isFinite, maxPixelSize >= 1, maxPixelSize <= CGFloat(ImageDecodeLimits.maximumSide) else {
         return nil
     }
-    let options: [String: Any] = [kCGImageSourceThumbnailMaxPixelSize as String: maxPixelSize as NSNumber]
-    return remoteImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    var options = ImageDecodeOptions(maxPixelSize: Int(maxPixelSize), thumbnail: true, transform: transform, incremental: !complete)
+    options.sourceIdentity = complete ? identity : nil
+    return ImageDecodeClient.shared.decodeSynchronously(data, options: options)?.image
 }
 
-func decodeMediaImage(_ data: Data, identity: String? = nil, complete: Bool, maxPixelSize: CGFloat, transform: Bool = false) -> CGImage? {
-    var options: [String: Any] = [kCGImageSourceThumbnailMaxPixelSize as String: maxPixelSize as NSNumber]
-    if transform {
-        options[kCGImageSourceCreateThumbnailWithTransform as String] = true as NSNumber
-    }
-    let source: RemoteImageSource
-    if complete {
-        guard let created = remoteImageSourceCreateWithData(data as CFData, nil, sourceIdentity: identity) else {
-            return nil
-        }
-        source = created
-    } else {
-        source = remoteImageSourceCreateIncremental(nil)
-        remoteImageSourceUpdateData(source, data as CFData, false)
-    }
-    return remoteImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-}
-
-func decodeFullMediaImage(_ data: Data, identity: String? = nil) -> CGImage? {
-    guard let source = remoteImageSourceCreateWithData(data as CFData, nil, sourceIdentity: identity) else {
+public func decodeFullMediaImage(_ data: Data, identity: String? = nil) -> LoomPixelImage? {
+    guard !data.isEmpty, data.count <= ImageDecodeLimits.maximumInputBytes else {
         return nil
     }
-    return remoteImageSourceCreateImageAtIndex(source, 0, nil)
+    var options = ImageDecodeOptions(thumbnail: false, transform: false)
+    options.sourceIdentity = identity
+    return ImageDecodeClient.shared.decodeSynchronously(data, options: options)?.image
 }
 
-func mediaDecodePixelSize(_ fittedSize: CGSize, _ context: DrawingContext) -> CGFloat {
-    return max(fittedSize.width * context.scale, fittedSize.height * context.scale)
+func decodeDisplayImage(_ data: ImageRenderData, fitting size: CGSize, scale: CGFloat, transform: Bool = false) -> LoomPixelImage? {
+    data.fullSizeData.flatMap { decodeMediaImage($0, identity: data.fullSizeIdentity, complete: data.fullSizeComplete, maxPixelSize: max(size.width, size.height) * scale, transform: transform) }
+}
+
+func decodeOriginalImage(_ data: ImageRenderData, maxPixelSize: CGFloat) -> LoomPixelImage? {
+    guard let bytes = data.fullSizeData, let image = decodeMediaImage(bytes, identity: data.fullSizeIdentity, complete: data.fullSizeComplete, maxPixelSize: maxPixelSize, transform: true) else { return nil }
+    if image.isOpaque { return image }
+    var drawing = LoomPictureDrawing(size: image.size)
+    drawing.fill(image.size.bounds, PlatformColor.white.cgColor, blend: .copy)
+    drawing.draw(image, in: image.size.bounds)
+    return drawing.image()
 }
 
 public func snappedToBoundingSize(_ size: CGSize, _ arguments: TransformImageArguments) -> CGSize {
@@ -52,36 +50,6 @@ public func snappedToBoundingSize(_ size: CGSize, _ arguments: TransformImageArg
     return size
 }
 
-func isOpaque(_ image: CGImage) -> Bool {
-    switch image.alphaInfo {
-    case .none, .noneSkipFirst, .noneSkipLast:
-        return true
-    default:
-        return false
-    }
-}
-
-func blurredMediaThumbnail(_ image: CGImage, flipped: Bool, strong: Bool) -> CGImage? {
-    let thumbnailContextSize = CGSize(width: image.width, height: image.height).aspectFitted(CGSize(width: 150.0, height: 150.0))
-    let thumbnailContext = DrawingContext(size: thumbnailContextSize, scale: 1.0, clear: true)
-    let draw: (CGContext) -> Void = { c in
-        c.interpolationQuality = .none
-        c.draw(image, in: CGRect(origin: CGPoint(), size: thumbnailContextSize))
-    }
-    if flipped {
-        thumbnailContext.withFlippedContext(draw)
-    } else {
-        thumbnailContext.withContext(draw)
-    }
-    if strong {
-        telegramFastBlurMore(Int32(thumbnailContextSize.width), Int32(thumbnailContextSize.height), Int32(thumbnailContext.bytesPerRow), thumbnailContext.bytes)
-    } else {
-        telegramFastBlur(Int32(thumbnailContextSize.width), Int32(thumbnailContextSize.height), Int32(thumbnailContext.bytesPerRow), thumbnailContext.bytes)
-    }
-    return thumbnailContext.generateImage()
-}
-
 func prefetchNeedsThumbnail(_ data: ImageRenderData, _ arguments: TransformImageArguments) -> Bool {
-    let usesBlurredBackground = arguments.boundingSize != arguments.imageSize && arguments.resizeMode == .blurBackground
-    return !(data.fullSizeComplete && data.fullSizeData != nil) || usesBlurredBackground
+    !(data.fullSizeComplete && data.fullSizeData != nil) || arguments.blursBackground
 }

@@ -1,0 +1,43 @@
+test "compact playback offers six speed presets and a pick reaches the host" {
+    set(compact: true, control: "rate", rate: 1.7)
+    expect(count(panelRows()) == 8 && panelRows()[0].slider.min == 0.5 && panelRows()[6].checked && !panelRows()[5].checked)
+    handle("picked", args: [1.2])
+    expectEvent("control", args: ["setRate", 1.2])
+}
+
+test "speed panel scrubs live and closes on a preset" {
+    set(compact: true, control: "rate", rate: 1.5)
+    handle("appear")
+    expect(panelHeight == 265)
+    handle("menuSlide", args: [0, 1.74])
+    expectEvent("control", args: ["setRate", 1.7])
+    handle("sync", args: [1.7])
+    expect(slide.value == 1.7 && rate == 1.5)
+    expectCall("ui.done", count: 0)
+    handle("menuPick", args: [3])
+    expectEvent("control", args: ["setRate", 1])
+    expectCall("ui.done", count: 1)
+}
+
+test "order panel clears the selected mode or switches to shuffle" {
+    set(control: "order", order: "reversed")
+    handle("appear")
+    expect(panelHeight == 88)
+    handle("menuPick", args: [0])
+    expectEvent("control", args: ["setOrder", "normal"])
+    handle("menuPick", args: [1])
+    expectEvent("control", args: ["setOrder", "random"])
+    expectCall("ui.done", count: 2)
+}
+
+test "speed toggle replaces stale slider and preset selection while the panel is open" {
+    set(compact: true, control: "rate", rate: 1.5)
+    handle("menuSlide", args: [0, 1.6])
+    handle("sync", args: [1.6])
+    handle("sync", args: [1])
+    expect(slide == nil && panelRows()[3].checked && !panelRows()[5].checked)
+    expect(panelRows()[0].slider.value == 1)
+    handle("sync", args: [1.6])
+    expect(panelRows()[0].slider.value == 1.6)
+    expectEvent("control", count: 1)
+}

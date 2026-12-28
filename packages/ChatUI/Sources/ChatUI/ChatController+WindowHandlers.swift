@@ -1,322 +1,200 @@
-import Cocoa
-import HostedRows
-import TGUIKit
+import InAppSettings
+import InputView
+import Foundation; import InputTextView
+import InputDataUI
+import PlatformServices
+import LoomCore
+import Strings
+import LoomNavigation; import LoomUI; import TelegramTheme
 import TelegramCore
-import MessageUtils
+import ChatModeTypes
+
+private enum ChatWindowInputPresentation {
+    enum Route: String, CaseIterable {
+        case historyWindow, historyUp, historyScroll, replyStep, replyCandidate, replyResult
+        case deleteSelection, tabFocus, searchFocus, swipeWindow, swipeProbe, swipeRow
+    }
+
+    enum Choice: String {
+        case reject, invoke, propagate, tryEdit, scroll, cancelReply, openSearch, focusSearch, validateReply
+
+        var keyResult: KeyHandlerResult {
+            switch self {
+            case .invoke, .tryEdit, .scroll, .cancelReply: return .invoked
+            case .propagate: return .invokeNext
+            default: return .rejected
+            }
+        }
+    }
+
+    private static let document = try? LoomScreenSource.bundled(id: "chat.window-input", bundle: .module).bundledDocument()
+    private static let tables: [Route: [Choice]] = {
+        guard case let .record(routes)? = document?.state.first(where: { $0.name == "routes" })?.initial else { return [:] }
+        return Dictionary(uniqueKeysWithValues: Route.allCases.compactMap { route in
+            guard let values = routes[route.rawValue]?.asList else { return nil }
+            let choices = values.compactMap { $0.asString.flatMap(Choice.init(rawValue:)) }
+            guard choices.count == values.count else { return nil }
+            return (route, choices)
+        })
+    }()
+
+    private static let swipeWidthLog = document?.state.first(where: { $0.name == "maximumSwipeWidth" })?.initial.asFiniteDouble.map { log2($0) }
+    private static let swipeRuntime = document.map { LoomRuntime(document: $0, lazy: true, trust: .app) }
+
+    static func swipeDelta(_ incoming: CGFloat, width: CGFloat) -> CGFloat? {
+        guard let runtime = swipeRuntime, let swipeWidthLog else { return nil }
+        let incoming = Double(incoming)
+        let width = Double(width)
+        runtime.set("swipeTranslation", .null)
+        guard runtime.handle("translateSwipe", [.double(incoming), .double(width), .double(log2(abs(incoming) + 1)), .double(log2(width)), .double(swipeWidthLog)]),
+              let translated = runtime.value(of: "swipeTranslation")?.asDouble else { return nil }
+        return CGFloat(translated)
+    }
+
+    static func choose(_ route: Route, _ facts: Bool...) -> Choice {
+        let index = facts.enumerated().reduce(0) { $1.element ? $0 | (1 << $1.offset) : $0 }
+        guard let choices = tables[route], choices.indices.contains(index) else { return .reject }
+        return choices[index]
+    }
+}
 
 extension ChatController {
-    private func pageHistory(up: Bool) -> KeyHandlerResult {
-        guard let window = self.window, !hasModals(window), !self.isTextFocusOutsideInput else { return .rejected }
-        guard self.chatInteraction.presentation.effectiveInput.inputText.isEmpty else { return .invokeNext }
-        self.genericView.history.scrollPage(up: up)
+    private var acceptsHistoryKeys: Bool { ChatWindowInputPresentation.choose(.historyWindow, window != nil, isTextFocusOutsideInput) == .invoke }
+
+    private func scrollHistory(_ scroll: (ChatHistoryViewport) -> Void) -> KeyHandlerResult {
+        let choice = ChatWindowInputPresentation.choose(.historyScroll, acceptsHistoryKeys, chatInteraction.presentation.effectiveInput.inputText.isEmpty)
+        guard choice == .scroll else { return choice.keyResult }
+        scroll(genericView.history)
         return .invoked
     }
 
+    private func editOrScrollHistory(command: Bool) -> KeyHandlerResult {
+        let presentation = chatInteraction.presentation
+        let choice = ChatWindowInputPresentation.choose(.historyUp, acceptsHistoryKeys, command, presentation.effectiveInput.inputText.isEmpty, presentation.state == .normal, presentation.interfaceState.replyMessageId != nil)
+        if choice == .scroll || choice == .tryEdit && !findAndSetEditableMessage() { genericView.history.scrollUp() }
+        return choice.keyResult
+    }
+
+    private func stepReply(up: Bool, selecting: Bool) -> KeyHandlerResult {
+        let state = chatInteraction.presentation.interfaceState, reply = state.replyMessage
+        guard ChatWindowInputPresentation.choose(.replyStep, acceptsHistoryKeys, state.editState != nil, state.inputState.inputText.isEmpty, LoomSystem.current == .mac, selecting) == .invoke else { return .rejected }
+
+        var found = false
+        self.genericView.history.enumerateItems(reversed: !up, with: { item in
+            guard let item = item as? ChatHistoryMessageRow, let message = item.message,
+                  canReplyMessage(message, peerId: self.chatInteraction.peerId, chatLocation: self.chatLocation, mode: self.chatInteraction.mode),
+                  ChatWindowInputPresentation.choose(.replyCandidate, up, reply != nil, reply.map { message.id < $0.id } ?? false, reply.map { message.id > $0.id } ?? false) == .invoke else { return true }
+            found = true
+            self.chatInteraction.setupReplyMessage(message, EngineMessageReplySubject(messageId: message.id, quote: nil, innerSubject: nil))
+            self.genericView.history.scroll(to: .center(id: item.stableId, innerId: nil, animated: true, focus: .init(focus: true), inset: 0))
+            return false
+        })
+        let result = ChatWindowInputPresentation.choose(.replyResult, found, reply != nil, up, historyState.isDownOfHistory, LoomSystem.current == .mac)
+        if result == .cancelReply { chatInteraction.setupReplyMessage(nil, nil) }
+        return result.keyResult
+    }
+
+    private func deleteSelectionKeyAction(forward: Bool) -> KeyHandlerResult {
+        let selected = chatInteraction.presentation.selectionState?.selectedIds.isEmpty == false
+        let choice = ChatWindowInputPresentation.choose(.deleteSelection, forward, !forward && acceptsHistoryKeys, forward && isTextFocusOutsideInput, selected)
+        if choice == .invoke { chatInteraction.deleteSelectedMessages() }
+        return choice.keyResult
+    }
+
     func installWindowHandlers() {
-        self.context.window.set(handler: { [weak self] event -> KeyHandlerResult in
-            if let strongSelf = self, let window = strongSelf.window, !hasModals(window), !strongSelf.isTextFocusOutsideInput, !event.modifierFlags.contains(.command) {
-                let result:KeyHandlerResult = strongSelf.chatInteraction.presentation.effectiveInput.inputText.isEmpty && strongSelf.chatInteraction.presentation.state == .normal ? .invoked : .rejected
-
-                if result == .invoked {
-                    let setup = strongSelf.findAndSetEditableMessage()
-                    if !setup {
-                        strongSelf.genericView.history.scrollUp()
-                        return .invoked
-                    }
-                } else {
-                    if strongSelf.chatInteraction.presentation.effectiveInput.inputText.isEmpty {
-                        strongSelf.genericView.history.scrollUp()
-                        return .invoked
-                    }
-                }
-
-                return result
-            }
-            return .rejected
-        }, with: self, for: .UpArrow, priority: .low)
-
-        self.context.window.set(handler: { [weak self] _ -> KeyHandlerResult in
-            if let strongSelf = self, let window = strongSelf.window, !hasModals(window), !strongSelf.isTextFocusOutsideInput {
-                let result:KeyHandlerResult = strongSelf.chatInteraction.presentation.effectiveInput.inputText.isEmpty ? .invoked : .invokeNext
-                
-                
-                if result == .invoked {
-                    strongSelf.genericView.history.scrollDown()
-                }
-                
-                return result
-            }
-            return .rejected
-        }, with: self, for: .DownArrow, priority: .low)
-
-        self.context.window.set(handler: { [weak self] _ -> KeyHandlerResult in
-            self?.pageHistory(up: true) ?? .rejected
-        }, with: self, for: .PageUp, priority: .low)
-
-        self.context.window.set(handler: { [weak self] _ -> KeyHandlerResult in
-            self?.pageHistory(up: false) ?? .rejected
-        }, with: self, for: .PageDown, priority: .low)
-
-        self.context.window.set(handler: { [weak self] _ -> KeyHandlerResult in
-            if let `self` = self, let window = self.window, !hasModals(window), !self.isTextFocusOutsideInput, self.chatInteraction.presentation.interfaceState.editState == nil, self.chatInteraction.presentation.interfaceState.inputState.inputText.isEmpty {
-                var currentReplyId = self.chatInteraction.presentation.interfaceState.replyMessage
-                self.genericView.history.enumerateItems(with: { item in
-                    if let item = item as? ChatHistoryMessageRow, let message = item.message {
-                        if canReplyMessage(message, peerId: self.chatInteraction.peerId, chatLocation: self.chatLocation, mode: self.chatInteraction.mode), currentReplyId == nil || (message.id < currentReplyId!.id) {
-                            currentReplyId = message
-                            self.genericView.loomHistoryList?.list.promote(item, reason: .focus)
-                            self.genericView.history.scroll(to: .center(id: item.stableId, innerId: nil, animated: true, focus: .init(focus: true), inset: 0), inset: NSEdgeInsetsZero, timingFunction: .linear)
-                            return false
-                        }
-                    }
-                    return true
-                })
-                
-                let result:KeyHandlerResult = currentReplyId != nil ? .invoked : .rejected
-                let subject: EngineMessageReplySubject?
-                if let currentReplyId = currentReplyId {
-                    subject = .init(messageId: currentReplyId.id, quote: nil, innerSubject: nil)
-                } else {
-                    subject = nil
-                }
-                self.chatInteraction.setupReplyMessage(currentReplyId, subject)
-                
-                return result
-            }
-            return .rejected
-        }, with: self, for: .UpArrow, priority: .low, modifierFlags: [.command])
-
-        self.context.window.set(handler: { [weak self] _ -> KeyHandlerResult in
-            if let `self` = self, let window = self.window, !hasModals(window), !self.isTextFocusOutsideInput, self.chatInteraction.presentation.interfaceState.editState == nil, self.chatInteraction.presentation.interfaceState.inputState.inputText.isEmpty {
-                var currentReplyId = self.chatInteraction.presentation.interfaceState.replyMessage
-                self.genericView.history.enumerateItems(reversed: true, with: { item in
-                    if let item = item as? ChatHistoryMessageRow, let message = item.message {
-                        if canReplyMessage(message, peerId: self.chatInteraction.peerId, chatLocation: self.chatLocation, mode: self.chatInteraction.mode), currentReplyId != nil && (message.id > currentReplyId!.id) {
-                            currentReplyId = message
-                            self.genericView.loomHistoryList?.list.promote(item, reason: .focus)
-                            self.genericView.history.scroll(to: .center(id: item.stableId, innerId: nil, animated: true, focus: .init(focus: true), inset: 0), inset: NSEdgeInsetsZero, timingFunction: .linear)
-                            return false
-                        }
-                    }
-                    return true
-                })
-                
-                let result:KeyHandlerResult = currentReplyId != nil ? .invoked : .rejected
-                let subject: EngineMessageReplySubject?
-                if let currentReplyId = currentReplyId {
-                    subject = .init(messageId: currentReplyId.id, quote: nil, innerSubject: nil)
-                } else {
-                    subject = nil
-                }
-                self.chatInteraction.setupReplyMessage(currentReplyId, subject)
-                
-                return result
-            }
-            return .rejected
-        }, with: self, for: .DownArrow, priority: .low, modifierFlags: [.command])
-
-        self.context.window.set(handler: { [weak self] _ -> KeyHandlerResult in
-            guard let `self` = self, let window = self.window, !hasModals(window), !self.isTextFocusOutsideInput else {return .rejected}
-            
-            if let selectionState = self.chatInteraction.presentation.selectionState, !selectionState.selectedIds.isEmpty {
-                self.chatInteraction.deleteSelectedMessages()
-                return .invoked
-            }
-            
-            return .rejected
-        }, with: self, for: .Delete, priority: .low)
-
-        self.context.window.set(handler: { [weak self] _ -> KeyHandlerResult in
-            guard let `self` = self, !self.isTextFocusOutsideInput else {return .rejected}
-            
-            if let selectionState = self.chatInteraction.presentation.selectionState, !selectionState.selectedIds.isEmpty {
-                self.chatInteraction.deleteSelectedMessages()
-                return .invoked
-            }
-            
-            return .rejected
-        }, with: self, for: .ForwardDelete, priority: .low)
-
-        self.context.window.set(handler: { [weak self] _ -> KeyHandlerResult in
-            guard let strongSelf = self else {
-                return .rejected
-            }
-            if hasModals() {
-                return .rejected
-            }
-            let inputView = strongSelf.genericView.inputView.textView.inputView
-            if strongSelf.context.window.firstResponder != inputView {
-                _ = strongSelf.context.window.makeFirstResponder(inputView)
-                return .invoked
-            }
-            return .rejected
-        }, with: self, for: .Tab, priority: .high)
-
-        self.context.window.set(handler: { [weak self] _ -> KeyHandlerResult in
-            guard let `self` = self, self.mode != .scheduled, self.searchAvailable else {return .rejected}
-            if !self.chatInteraction.presentation.searchMode.inSearch {
-                self.chatInteraction.update({$0.updatedSearchMode(.init(inSearch: true))})
-            } else {
-                self.genericView.applySearchResponder()
-            }
-            return .invoked
-        }, with: self, for: .F, priority: .medium, modifierFlags: [.command])
-
-        self.context.window.set(handler: { [weak self] _ -> KeyHandlerResult in
-            self?.chatInteraction.attachFile(true)
-            return .invoked
-        }, with: self, for: .O, priority: .medium, modifierFlags: [.command])
-
-        self.context.window.set(handler: { [weak self] _ -> KeyHandlerResult in
-            self?.genericView.inputView.makeBold()
-            return .invoked
-        }, with: self, for: .B, priority: .medium, modifierFlags: [.command])
-
-        self.context.window.set(handler: { [weak self] _ -> KeyHandlerResult in
-            self?.genericView.inputView.makeUnderline()
-            return .invoked
-        }, with: self, for: .U, priority: .high, modifierFlags: [.shift, .command])
-
-        self.context.window.set(handler: { [weak self] _ -> KeyHandlerResult in
-            self?.genericView.inputView.makeQuote()
-            return .invoked
-        }, with: self, for: .I, priority: .high, modifierFlags: [.shift, .command])
-
-        self.context.window.set(handler: { [weak self] _ -> KeyHandlerResult in
-            self?.genericView.inputView.makeSpoiler()
-            return .invoked
-        }, with: self, for: .P, priority: .medium, modifierFlags: [.shift, .command])
-
-        self.context.window.set(handler: { [weak self] _ -> KeyHandlerResult in
-            self?.genericView.inputView.makeStrikethrough()
-            return .invoked
-        }, with: self, for: .X, priority: .medium, modifierFlags: [.shift, .command])
-
-        self.context.window.set(handler: { [weak self] _ -> KeyHandlerResult in
-            self?.genericView.inputView.removeAllAttributes()
-            return .invoked
-        }, with: self, for: .Backslash, priority: .medium, modifierFlags: [.command])
-
-        self.context.window.set(handler: { [weak self] _ -> KeyHandlerResult in
-            self?.genericView.inputView.makeUrl()
-            return .invoked
-        }, with: self, for: .U, priority: .medium, modifierFlags: [.command])
-
-        self.context.window.set(handler: { [weak self] _ -> KeyHandlerResult in
-            self?.genericView.inputView.makeItalic()
-            return .invoked
-        }, with: self, for: .I, priority: .medium, modifierFlags: [.command])
-
-        self.context.window.set(handler: { [weak self] event -> KeyHandlerResult in
-            guard !event.isARepeat else { return .invoked }
-            return self?.startRecordingShortcut() ?? .rejected
-        }, with: self, for: .R, priority: .medium, modifierFlags: [.command])
-
-        if let window = self.window, window !== self.context.window {
-            window.set(handler: { [weak self] event -> KeyHandlerResult in
-                guard !event.isARepeat else { return .invoked }
-                return self?.startRecordingShortcut() ?? .rejected
-            }, with: self, for: .R, priority: .medium, modifierFlags: [.command])
+        let window = context.window
+        func on(_ key: KeyboardKey, _ modifiers: PlatformModifierFlags? = nil, priority: HandlerPriority = .low, _ action: @escaping (ChatController, PlatformInputEvent) -> KeyHandlerResult) {
+            window.set(key, modifiers, with: self, priority: priority, LoomModals.pageKey(in: window, of: page) { [weak self] event in self.map { action($0, event) } ?? .rejected })
+        }
+        func on(_ command: String, in window: HandlerWindow, _ action: @escaping (ChatController, PlatformInputEvent?) -> KeyHandlerResult) {
+            window.set(shortcut: command, with: self, priority: .medium, handler: LoomModals.pageKey(in: window, of: page) { [weak self] event in self.map { action($0, event) } ?? .rejected })
         }
 
-        self.context.window.set(handler: { [weak self] _ -> KeyHandlerResult in
-            self?.genericView.inputView.makeMonospace()
-            return .invoked
-        }, with: self, for: .K, priority: .medium, modifierFlags: [.command, .shift])
+        on(.UpArrow) { $0.editOrScrollHistory(command: $1.modifiers.contains(.command)) }
+        on(.DownArrow) { chat, _ in chat.scrollHistory { $0.scrollDown() } }
+        on(.PageUp) { chat, _ in chat.scrollHistory { $0.scrollPage(up: true) } }
+        on(.PageDown) { chat, _ in chat.scrollHistory { $0.scrollPage(up: false) } }
+        on(.UpArrow, .command) { $0.stepReply(up: true, selecting: $1.modifiers.contains(.shift)) }
+        on(.DownArrow, .command) { $0.stepReply(up: false, selecting: $1.modifiers.contains(.shift)) }
+        on(.Delete) { chat, _ in chat.deleteSelectionKeyAction(forward: false) }
+        on(.ForwardDelete) { chat, _ in chat.deleteSelectionKeyAction(forward: true) }
 
-        self.context.window.set(mouseHandler: { [weak self] _ in
+        on(.Tab, priority: .high) { chat, _ in
+            let window = chat.context.window, input = chat.genericView.inputView.textView.responder
+            let choice = ChatWindowInputPresentation.choose(.tabFocus, window.focusTarget === input)
+            if choice == .invoke { _ = window.makeFirstResponder(input) }
+            return choice.keyResult
+        }
+
+        on("search_in_chat", in: window) { chat, _ in
+            let scheduled = chat.mode == .scheduled
+            let choice = ChatWindowInputPresentation.choose(.searchFocus, scheduled, !scheduled && chat.searchAvailable, chat.chatInteraction.presentation.searchMode.inSearch)
+            if choice == .openSearch { chat.chatInteraction.update { $0.updatedSearchMode(.init(inSearch: true)) } }
+            if choice == .focusSearch { chat.genericView.header.applySearchResponder() }
+            return choice == .reject ? .rejected : .invoked
+        }
+
+        on(.O, .command, priority: .medium) { chat, _ in
+            chat.chatInteraction.attachFiles(.media)
+            return .invoked
+        }
+
+        on("toggle_mute_chat", in: window) { chat, _ in
+            guard let peer = chat.chatInteraction.presentation.peer else { return .rejected }
+            _ = PeerMuteRules.toggle(chat.context.engine, peerId: peer.associatedPeerId ?? chat.chatLocation.peerId, threadId: chat.chatLocation.threadId).start()
+            return .invoked
+        }
+
+        on(.All) { $0.acceptsHistoryKeys && $0.genericView.inputView.textView.inputViewProcessFormat($1) ? .invoked : .rejected }
+
+        for window in [window, self.window.flatMap { $0 === window ? nil : $0 }].compactMap({ $0 }) {
+            on("edit_media", in: window) { $1?.isARepeat == true ? .invoked : $0.startRecordingShortcut() }
+        }
+
+        self.context.window.set(.mouseMoved, with: self, priority: .low) { [weak self] _ in
             self?.readMetricsManager?.recordUserActivity()
             return .rejected
-        }, with: self, for: .mouseMoved, priority: .low)
+        }
 
-        self.context.window.add(swipe: { [weak self] direction, _ -> SwipeHandlerResult in
-            guard let `self` = self, let window = self.window, self.chatInteraction.presentation.canReplyInRestrictedMode else {return .failed}
-            let swipeState: SwipeState?
-            switch direction {
-            case .left:
-               return .failed
-            case let .right(_state):
-                swipeState = _state
-            case .none:
-                swipeState = nil
-            }
-            
-            guard let state = swipeState else {return .failed}
-            
+        genericView.history.view.onHorizontalSwipe(in: context.window.native()) { [weak self] state, _ in
+            guard let self else { return false }
+            let window = self.page?.window
+            let allowed = window != nil && self.chatInteraction.presentation.canReplyInRestrictedMode
+            guard ChatWindowInputPresentation.choose(.swipeWindow, window != nil, allowed, state.direction == .forward) == .invoke,
+                  let window, state.direction == .forward else { return false }
+            switch state.phase {
+            case .began:
+                let mouseInWindow = window.pointerLocation
+                let horizontal = window.host(at: mouseInWindow).map { sequence(first: $0, next: \.parentHost).contains { ($0 as? LoomHorizontalScrollConsumer)?.consumesHorizontalScroll(atWindowPoint: mouseInWindow) == true } } == true
+                guard ChatWindowInputPresentation.choose(.swipeProbe, horizontal) == .invoke else { return false }
+                let row = self.genericView.loomHistoryList.list.item(atWindowPoint: mouseInWindow) as? ChatHistoryMessageRow
+                let service = row is ChatLoomHistoryServiceItem
+                let sharable = !service && row?.isSharable == true
+                let message = sharable || service ? nil : row?.message
+                let choice = ChatWindowInputPresentation.choose(.swipeRow, row != nil, service, sharable, message != nil)
+                guard let row, choice == .invoke || choice == .validateReply else { return false }
+                if choice == .validateReply {
+                    guard let message, canReplyMessage(message, peerId: self.chatInteraction.peerId, chatLocation: self.chatInteraction.chatLocation, mode: self.chatInteraction.mode) else { return false }
+                }
+                self.genericView.loomHistoryList.list.revealView(for: row)?.initRevealState()
+                self.swipeRevealItem = row
+                return true
 
-            
-            switch state {
-            case .start:
-                let mouseInWindow = window.mouseLocationOutsideOfEventStream
-                if let hit = window.contentView?.hitTest(window.contentView!.convert(mouseInWindow, from: nil)),
-                   hit.enclosingHorizontalScrollConsumer(atWindowPoint: mouseInWindow) != nil {
-                    return .failed
-                }
-                let hitItem: HostedRowItem?
-                if let loomList = self.genericView.loomHistoryList?.list {
-                    hitItem = loomList.item(atWindowPoint: mouseInWindow)
-                } else {
-                    let row = self.genericView.history.row(atWindowPoint: mouseInWindow)
-                    hitItem = row != -1 ? self.genericView.history.item(at: row) : nil
-                }
-                if hitItem != nil {
-                    guard let item = hitItem as? ChatHistoryMessageRow,
-                          !(item is ChatHistoryServiceRow) else {
-                        return .failed
-                    }
-                    if !item.isSharable {
-                        if let message = item.message, !canReplyMessage(message, peerId: self.chatInteraction.peerId, chatLocation: self.chatInteraction.chatLocation, mode: self.chatInteraction.mode) {
-                            return .failed
-                        }
-                    }
-                    self.genericView.loomHistoryList?.list.promote(item, reason: .swipe)
-                    (self.genericView.loomHistoryList?.list.revealView(for: item) ?? item.view as? ChatSwipeReveal)?.initRevealState()
-                    return .success(ChatRevealItemController(item: item))
-                } else {
-                    return .failed
-                }
+            case .changed:
+                guard let item = self.swipeRevealItem,
+                      let view = self.genericView.loomHistoryList.list.revealView(for: item) else {return false}
                 
-            case let .swiping(_delta, controller):
-                let controller = controller as! ChatRevealItemController
-                
-                guard let view = self.genericView.loomHistoryList?.list.revealView(for: controller.item) ?? controller.item.view as? ChatSwipeReveal else {return .nothing}
-                
-                var delta:CGFloat
-                switch direction {
-                case .left:
-                    delta = _delta//max(0, _delta)
-                case .right:
-                    delta = -_delta//min(-_delta, 0)
-                default:
-                    delta = _delta
-                }
-                
-                let newDelta = min(min(300, view.width) * log2(abs(delta) + 1) * log2(min(300, view.width)) / 100.0, abs(delta))
-                
-                if delta < 0 {
-                    delta = -newDelta
-                } else {
-                    delta = newDelta
-                }
-
-                
+                guard let delta = ChatWindowInputPresentation.swipeDelta(state.distance, width: view.width) else { return false }
                 self.moveSwipeReveal(view, delta: delta)
-//                self.reactionManager?.clearAndTempLock()
-//                self.reactionManager?.update()
-            case let .success(_, controller), let .failed(_, controller):
-                let controller = controller as! ChatRevealItemController
-                guard let view = self.genericView.loomHistoryList?.list.revealView(for: controller.item) ?? controller.item.view as? ChatSwipeReveal else { return .nothing }
+            case .committed, .cancelled:
+                guard let item = self.swipeRevealItem else { return false }
+                self.swipeRevealItem = nil
+                guard let view = self.genericView.loomHistoryList.list.revealView(for: item) else { return false }
                 
-                self.endSwipeReveal(view, item: controller.item, direction: direction)
-
-             //   self.reactionManager?.update(transition: .animated(duration: 0.2, curve: .easeOut))
+                self.endSwipeReveal(view)
 
             }
-            
-            
-            //  return .success()
-            
-            return .nothing
-        }, with: self.genericView.history.view, identifier: "chat-reply-swipe")
+            return false
+        }
     }
 }

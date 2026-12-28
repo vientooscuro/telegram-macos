@@ -1,6 +1,7 @@
-import Cocoa
+import Foundation; import LoomCore; import PlatformServices
+import FeatureNavigation
 import AppAnalytics
-import TGUIKit
+import LoomUI
 import Postbox
 import TelegramCore
 import SwiftSignalKit
@@ -8,34 +9,31 @@ import TelegramContext
 import TelegramUtils
 import ChatModeTypes
 import ChatHistoryModel
+import InputDataUI
 
-public protocol ChatListForwardAction: NavigationModalAction {
-    var messages: [Message] { get }
-}
-
-public protocol ChatListPeerInfoController: ViewController {
+public protocol ChatListPeerInfoController: AnyObject {
     var peerId: PeerId { get }
     var threadInfo: ThreadInfo? { get }
 }
 
-public protocol ChatListChatController: ViewController {
-    func inheritAnalyticsContext(_ context: AnalyticsContext)
-    var chatLocation: ChatLocation { get }
-}
-
-protocol ChatListControllerKind: ViewController {
+protocol ChatListControllerKind: AnyObject {
+    var retainsForumRail: Bool { get }
     var mode: PeerListMode { get }
+    func collapseOrExpandArchive()
+    func toggleHideArchive()
+    func hidePromoItem(_ peerId: PeerId)
+    func setAnimateGroupNextTransition(_ groupId: EngineChatList.Group)
 }
 
 public struct ChatListCrashReportCard {
     public let id: String
     public let title: String
     public let info: String
-    public let icon: CGImage?
+    public let icon: LoomPixelImage?
     public let action: () -> Void
     public let dismiss: () -> Void
 
-    public init(id: String, title: String, info: String, icon: CGImage?, action: @escaping () -> Void, dismiss: @escaping () -> Void) {
+    public init(id: String, title: String, info: String, icon: LoomPixelImage?, action: @escaping () -> Void, dismiss: @escaping () -> Void) {
         self.id = id
         self.title = title
         self.info = info
@@ -85,220 +83,42 @@ public struct ChatListAIChatItem: Equatable {
     }
 }
 
-public enum ChatListInAppLink {
-    case followResolvedName(link: String, username: String, postId: Int32?, forceProfile: Bool, context: any AccountContextProtocol, action: ChatInitialAction?, callback: (PeerId, Bool, MessageId?, ChatInitialAction?) -> Void)
-    case other
+public extension AppAction {
+    static var chatListFilterContextMenuItems: AppAction<(ChatListFilter, Int?, Bool?), [ContextMenuItem]> { .init("chatList.filterContextMenuItems") }
+    static var chatListOpenPeerInNewWindow: AppAction<PeerId, Void> { .init("chatList.openPeerInNewWindow") }
+    static var chatListAIAssistant: AppAction<Void, Signal<ChatListAIAssistantItem?, NoError>> { .init("chatList.aiAssistant") }
+    static var chatListOpenAIAssistant: AppAction<Bool, Void> { .init("chatList.openAIAssistant") }
+    static var chatListAIAssistantMenuItems: AppAction<Void, [ContextMenuItem]> { .init("chatList.aiAssistantMenuItems") }
+    static var chatListAIChats: AppAction<Void, Signal<[ChatListAIChatItem], NoError>> { .init("chatList.aiChats") }
+    static var chatListOpenAIChat: AppAction<(Int32, Bool), Void> { .init("chatList.openAIChat") }
+    static var chatListPinAIChat: AppAction<(Int32, Bool), Void> { .init("chatList.pinAIChat") }
+    static var chatListHideAIChat: AppAction<Int32, Void> { .init("chatList.hideAIChat") }
+    static var chatListMarkAIChatRead: AppAction<Int32, Void> { .init("chatList.markAIChatRead") }
+    static var chatListOpenAIChatProfile: AppAction<Int32, Void> { .init("chatList.openAIChatProfile") }
+    static var chatListOpenedAIChat: AppAction<PeerId, Int32?> { .init("chatList.openedAIChat") }
+    static var chatListCrashReportCard: AppAction<Void, Signal<ChatListCrashReportCard?, NoError>> { .init("chatList.crashReportCard") }
 }
 
-public extension AppAction where Input == (NavigationViewController, PeerId), Output == Void {
-    static var chatListPushPeerInfo: Self { .init("chatList.pushPeerInfo") }
-}
-
-public extension AppAction where Input == ChatListFilter, Output == ViewController? {
-    static var chatListMakeFilterController: Self { .init("chatList.makeFilterController") }
-}
-
-public extension AppAction where Input == Void, Output == ViewController {
-    static var chatListMakeFiltersListController: Self { .init("chatList.makeFiltersListController") }
-}
-
-public extension AppAction where Input == (ChatListFilter, Int?, Bool?), Output == [ContextMenuItem] {
-    static var chatListFilterContextMenuItems: Self { .init("chatList.filterContextMenuItems") }
-}
-
-public extension AppAction where Input == Void, Output == Void {
-    static var chatListComposeCreateGroup: Self { .init("chatList.composeCreateGroup") }
-    static var chatListComposeCreateSecretChat: Self { .init("chatList.composeCreateSecretChat") }
-    static var chatListComposeCreateChannel: Self { .init("chatList.composeCreateChannel") }
-    static var chatListOpenPrivacySettings: Self { .init("chatList.openPrivacySettings") }
-    static var chatListUpdateGlobalPeer: Self { .init("chatList.updateGlobalPeer") }
-    static var chatListCollapseOrExpandArchive: Self { .init("chatList.collapseOrExpandArchive") }
-    static var chatListToggleHideArchive: Self { .init("chatList.toggleHideArchive") }
-}
-
-public extension AppAction where Input == (NavigationViewController?, ChatLocation, ChatFocusTarget?, ChatInitialAction?, Bool, Bool, ViewControllerStyle?, Bool), Output == Void {
-    static var chatListNavigateToChat: Self { .init("chatList.navigateToChat") }
-}
-
-public extension AppAction where Input == (ChatLocation, ChatInitialAction?), Output == ViewController {
-    static var chatListMakeChatController: Self { .init("chatList.makeChatController") }
-}
-
-public extension AppAction where Input == (ChatLocation, ChatMode, Atomic<ChatLocationContextHolder?>?), Output == ViewController {
-    static var chatListMakeChatControllerWithMode: Self { .init("chatList.makeChatControllerWithMode") }
-}
-
-public extension AppAction where Input == ChatLocation, Output == ViewController {
-    static var chatListMakeChatAdditionController: Self { .init("chatList.makeChatAdditionController") }
-}
-
-public extension AppAction where Input == (ChatLocation, ChatFocusTarget?, ChatInitialAction?), Output == ViewController {
-    static var chatListMakeChatAdditionControllerWithFocus: Self { .init("chatList.makeChatAdditionControllerWithFocus") }
-}
-
-public extension AppAction where Input == (ChatLocation, ChatMode), Output == ViewController {
-    static var chatListMakeChatAdditionControllerWithMode: Self { .init("chatList.makeChatAdditionControllerWithMode") }
-}
-
-public enum ChatListJoinCloudFolderMode {
-    case joinChats(updates: ChatFolderUpdates, content: ChatFolderLinkContents, filter: ChatListFilter)
-}
-
-public extension AppAction where Input == ChatListJoinCloudFolderMode, Output == ModalViewController? {
-    static var chatListMakeSharedFolderClosureController: Self { .init("chatList.makeSharedFolderClosureController") }
-}
-
-public extension AppAction where Input == EngineChatList.Group, Output == Void {
-    static var chatListSetAnimateGroupNextTransition: Self { .init("chatList.setAnimateGroupNextTransition") }
-}
-
-public extension AppAction where Input == PeerId, Output == Void {
-    static var chatListHidePromoItem: Self { .init("chatList.hidePromoItem") }
-    static var chatListOpenPeerInNewWindow: Self { .init("chatList.openPeerInNewWindow") }
-}
-
-public extension AppAction where Input == (String, PeerId?, (PeerId, Bool, MessageId?, ChatInitialAction?) -> Void), Output == ChatListInAppLink {
-    static var chatListInApp: Self { .init("chatList.inApp") }
-}
-
-public extension AppAction where Input == [Message], Output == ModalViewController? {
-    static var chatListMakeForwardMessagesModal: Self { .init("chatList.makeForwardMessagesModal") }
-}
-
-public extension AppAction where Input == Void, Output == Node {
-    static var chatListMakeTabBadgeNode: Self { .init("chatList.makeTabBadgeNode") }
-    static var chatListMakeTabAllBadgeNode: Self { .init("chatList.makeTabAllBadgeNode") }
-}
-
-public extension AppAction where Input == Void, Output == ModalViewController? {
-    static var chatListMakeSearchAdAboutController: Self { .init("chatList.makeSearchAdAboutController") }
-}
-
-public extension AppAction where Input == (NavigationViewController?, ChatLocation, ChatMode, ChatFocusTarget?, ChatInitialAction?, Atomic<ChatLocationContextHolder?>?, Bool, ViewControllerStyle?, AnalyticsContext?, (ViewController) -> Void), Output == Void {
-    static var chatListNavigateToChatWithCallback: Self { .init("chatList.navigateToChatWithCallback") }
-}
-
-public extension AppAction where Input == (NavigationViewController?, ChatLocation, ChatMode, ChatFocusTarget?, ChatInitialAction?, Atomic<ChatLocationContextHolder?>?, Bool, ViewControllerStyle?, AnalyticsContext?, (ViewController) -> Void, () -> Bool), Output == Void {
-    static var chatListNavigateToChatAuthorized: Self { .init("chatList.navigateToChatAuthorized") }
-}
-
-public extension AppAction where Input == (NavigationViewController?, ChatLocation, ChatMode, ChatFocusTarget?, ChatInitialAction?, Atomic<ChatLocationContextHolder?>?, Bool, ViewControllerStyle?, AnalyticsContext?, (ViewController) -> Void, () -> Bool, Signal<Bool, NoError>), Output == Void {
-    static var chatListNavigateToChatWithValidity: Self { .init("chatList.navigateToChatWithValidity") }
-}
-
-public extension AppAction where Input == Void, Output == Signal<ChatListAIAssistantItem?, NoError> {
-    static var chatListAIAssistant: Self { .init("chatList.aiAssistant") }
-}
-
-public extension AppAction where Input == Bool, Output == Void {
-    static var chatListOpenAIAssistant: Self { .init("chatList.openAIAssistant") }
-}
-
-public extension AppAction where Input == Void, Output == [ContextMenuItem] {
-    static var chatListAIAssistantMenuItems: Self { .init("chatList.aiAssistantMenuItems") }
-}
-
-public extension AppAction where Input == Void, Output == Signal<[ChatListAIChatItem], NoError> {
-    static var chatListAIChats: Self { .init("chatList.aiChats") }
-}
-
-public extension AppAction where Input == (Int32, Bool), Output == Void {
-    static var chatListOpenAIChat: Self { .init("chatList.openAIChat") }
-    static var chatListPinAIChat: Self { .init("chatList.pinAIChat") }
-}
-
-public extension AppAction where Input == Int32, Output == Void {
-    static var chatListHideAIChat: Self { .init("chatList.hideAIChat") }
-    static var chatListMarkAIChatRead: Self { .init("chatList.markAIChatRead") }
-    static var chatListOpenAIChatProfile: Self { .init("chatList.openAIChatProfile") }
-}
-
-public extension AppAction where Input == PeerId, Output == Int32? {
-    static var chatListOpenedAIChat: Self { .init("chatList.openedAIChat") }
-}
-
-public extension AppAction where Input == Void, Output == NavigationViewController {
-    static var chatListMainEffectiveNavigation: Self { .init("chatList.mainEffectiveNavigation") }
-}
-
-public extension AppAction where Input == (Bool, PeerListMode), Output == ViewController {
-    static var chatListMakeChatListController: Self { .init("chatList.makeChatListController") }
-}
-
-public extension AppAction where Input == PeerId, Output == ViewController {
-    static var chatListMakeCreateForumTopicController: Self { .init("chatList.makeCreateForumTopicController") }
-}
-
-public extension AppAction where Input == (PeerId, MessageHistoryThreadData, Int64), Output == ViewController {
-    static var chatListMakeEditForumTopicController: Self { .init("chatList.makeEditForumTopicController") }
-}
-
-public extension AppAction where Input == String, Output == String {
-    static var chatListFormatPhoneNumber: Self { .init("chatList.formatPhoneNumber") }
-}
-
-public extension AppAction where Input == Void, Output == Signal<ChatListCrashReportCard?, NoError> {
-    static var chatListCrashReportCard: Self { .init("chatList.crashReportCard") }
-}
-
-public extension AppAction where Input == AccountRecordId, Output == Void {
-    static var chatListOpenDemoAccount: Self { .init("chatList.openDemoAccount") }
-}
-
-public enum ChatListAppActions {
-    public static func navigateToChatObserved(_ navigation: NavigationViewController?, _ context: any AccountContextProtocol, _ chatLocation: ChatLocation, _ mode: ChatMode, _ focusTarget: ChatFocusTarget?, _ initialAction: ChatInitialAction?, _ holder: Atomic<ChatLocationContextHolder?>?, _ additional: Bool, _ style: ViewControllerStyle?, analyticsContext: AnalyticsContext?, callback: @escaping (ViewController) -> Void) {
+enum ChatListAppActions {
+    static func navigateToChatObserved(_ context: any AccountContextProtocol, _ chatLocation: ChatLocation, _ mode: ChatMode, _ focusTarget: ChatFocusTarget?, _ initialAction: ChatInitialAction?, _ holder: Atomic<ChatLocationContextHolder?>?, _ additional: Bool, _ style: ViewControllerStyle?, analyticsContext: AnalyticsContext?, canNavigate: (() -> Bool)? = nil, navigationValidity: Signal<Bool, NoError>? = nil, callback: @escaping (LoomScreenHost) -> Void) {
         let origin = ForumNavigationOrigin(context: context, peerId: chatLocation.peerId, inherited: analyticsContext)
         let presentation = origin.context?.beginPresentation()
         defer { presentation?.end() }
-        let completed: (ViewController) -> Void = { controller in
+        let completed: (LoomScreenHost) -> Void = { controller in
             origin.perform {
                 origin.bind(controller)
                 callback(controller)
             }
         }
-        AppActions.perform(.chatListNavigateToChatWithCallback, context, (navigation, chatLocation, mode, focusTarget, initialAction, holder, additional, style, origin.context, completed))
+        context.openChat(chatLocation, mode: mode, focus: focusTarget, action: initialAction, holder: holder, additional: additional, style: style, analyticsContext: origin.context, canNavigate: canNavigate, dismissConsentOnDenial: canNavigate != nil, navigationValidity: navigationValidity, opened: completed)
     }
 }
 
-public struct ChatListUIHooks {
-    public let appPasslock: () -> Signal<Bool, NoError>?
-    public let externalContext: (PeerId, AccountRecordId) -> (any AccountContextProtocol)?
-    public let chatListFilterId: (ChatListFilter) -> Int32
-    public var showRecentDownloadedGallery: (any AccountContextProtocol, Message, InteractionContentViewProtocol?) -> Void = { _, _, _ in }
-    public var showQuickLookPreview: (any AccountContextProtocol, Media, ChatHistoryEntryId?, InteractionContentViewProtocol?) -> Void = { _, _, _, _ in }
-
-    public init(appPasslock: @escaping () -> Signal<Bool, NoError>?,
-                externalContext: @escaping (PeerId, AccountRecordId) -> (any AccountContextProtocol)?,
-                chatListFilterId: @escaping (ChatListFilter) -> Int32) {
-        self.appPasslock = appPasslock
-        self.externalContext = externalContext
-        self.chatListFilterId = chatListFilterId
+public func installChatListActions() {
+    AppActions.register(.featurePeerFolders, searchPeerFolderChoices)
+    AppActions.register(.featureAccountUnreadCount) { .single(0) |> then(accountBadgeCount($1, sharedContext: $0.sharedContext)) |> runOn(.mainQueue()) }
+    AppActions.register(.chatOpenTopic) { context, topic in
+        guard let action = topic.2 else { return ForumUI.open(topic.0, addition: true, context: context, threadId: topic.1) }
+        _ = (ForumUI.openTopic(topic.1, peerId: topic.0, context: context, animated: true, addition: true, initialAction: action) |> take(1)).start()
     }
-
-    private static var _shared: ChatListUIHooks?
-
-    public static var isInstalled: Bool {
-        return _shared != nil
-    }
-
-    public static var shared: ChatListUIHooks {
-        if let value = _shared {
-            return value
-        }
-        assertionFailure("ChatListUIHooks.install must be called before the chat list is used")
-        return .placeholder
-    }
-
-    public static func install(_ hooks: ChatListUIHooks) {
-        assert(Thread.isMainThread, "ChatListUIHooks.install must be called on the main thread")
-        _shared = hooks
-    }
-
-    public static let placeholder = ChatListUIHooks(appPasslock: {
-        nil
-    }, externalContext: { _, _ in
-        nil
-    }, chatListFilterId: { filter in
-        filter.id
-    })
 }

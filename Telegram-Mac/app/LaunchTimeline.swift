@@ -1,29 +1,15 @@
-#if DEBUG || LOOM_BENCH
+#if DEBUG
 import Cocoa
 import TelegramCore
+import SwiftSignalKit
 import ApiCredentials
+#endif
 
 enum LaunchTimeline {
-    static let markNotification = Notification.Name("LaunchTimeline.mark")
-
-    @inline(__always)
-    static func start() {
-        #if DEBUG
-        LaunchTimelineRecorder.shared.start()
-        #endif
-    }
-
     @inline(__always)
     static func mark(_ name: StaticString) {
         #if DEBUG
         LaunchTimelineRecorder.shared.mark("\(name)")
-        #endif
-    }
-
-    @inline(__always)
-    static func observe(window: NSWindow) {
-        #if DEBUG
-        LaunchTimelineRecorder.shared.observe(window: window)
         #endif
     }
 }
@@ -72,7 +58,7 @@ final class LaunchTimelineRecorder {
 
     func start() {
         mark("main.entry")
-        tokens.append(NotificationCenter.default.addObserver(forName: LaunchTimeline.markNotification, object: nil, queue: nil, using: { [weak self] notification in
+        tokens.append(NotificationCenter.default.addObserver(forName: Notification.Name("LaunchTimeline.mark"), object: nil, queue: nil, using: { [weak self] notification in
             guard let self, let name = notification.object as? String else {
                 return
             }
@@ -84,9 +70,27 @@ final class LaunchTimelineRecorder {
                 }
             }
         }))
-        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 180) { [weak self] in
             self?.finish(reason: "timeout")
         }
+    }
+
+    private var networkDisposable: Disposable?
+
+    func observeNetwork(_ status: Signal<ConnectionStatus, NoError>) {
+        networkDisposable = status.start(next: { [weak self] value in
+            Logger.shared.log("LaunchNetwork", "\(value)")
+            switch value {
+            case .waitingForNetwork:
+                self?.mark("network.waitingForNetwork")
+            case .connecting:
+                self?.mark("network.connecting")
+            case .updating:
+                self?.mark("network.updating")
+            case .online:
+                self?.mark("network.online")
+            }
+        })
     }
 
     func observe(window: NSWindow) {
@@ -109,9 +113,7 @@ final class LaunchTimelineRecorder {
         let main = Thread.isMainThread
         lock.lock()
         defer { lock.unlock() }
-        guard !finished, !entries.contains(where: { $0.name == name }) else {
-            return
-        }
+        guard !finished, !entries.contains(where: { $0.name == name }) else { return }
         entries.append(Entry(name: name, ms: ms, main: main))
     }
 
@@ -148,10 +150,7 @@ final class LaunchTimelineRecorder {
         }
         tokens.removeAll()
 
-        var lines: [String] = []
-        for entry in entries {
-            lines.append(String(format: "%@ %.1f %@", entry.name, entry.ms, entry.main ? "main" : "bg"))
-        }
+        let lines = entries.map { String(format: "%@ %.1f %@", $0.name, $0.ms, $0.main ? "main" : "bg") }
         if LaunchTimelineRecorder.loggerReady {
             for line in lines {
                 Logger.shared.log("LaunchTimeline", line)
@@ -160,7 +159,7 @@ final class LaunchTimelineRecorder {
         guard let container = ApiEnvironment.containerURL else {
             return
         }
-        let header = "launch \(Date()) pid \(getpid()) end \(reason)\n"
+        let header = "launch \(Date()) pid \(getpid()) start \(String(format: "%.3f", processStart)) end \(reason)\n"
         let text = header + lines.map { "  " + $0 }.joined(separator: "\n") + "\n"
         let url = container.appendingPathComponent("launch-timeline.log")
         DispatchQueue.global(qos: .utility).async {
@@ -170,12 +169,11 @@ final class LaunchTimelineRecorder {
             if let handle = try? FileHandle(forWritingTo: url) {
                 handle.seekToEndOfFile()
                 handle.write(data)
-                try? handle.close()
+                handle.closeFile()
             } else {
                 try? data.write(to: url)
             }
         }
     }
 }
-#endif
 #endif

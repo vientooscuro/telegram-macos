@@ -8,90 +8,25 @@ import InputDataUI
 
 final class AnonymousPollOptionsTests: XCTestCase {
     private let accountId = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(1))
-    private let modes: [NewPollMode] = [.normal(anonymous: false), .multiple(anonymous: false), .quiz(anonymous: false)]
+
+    private func modes(anonymous: Bool) -> [NewPollMode] {
+        [.normal(anonymous: anonymous), .multiple(anonymous: anonymous), .quiz(anonymous: anonymous)]
+    }
 
     private func state(mode: NewPollMode = .normal(anonymous: true), allowAddingOptions: Bool = false) -> NewPollState {
-        return NewPollState(
+        NewPollState(
             options: [
-                NewPollOption(identifier: "first", textState: .init(inputText: NSAttributedString(string: "First")), selected: false),
-                NewPollOption(identifier: "second", textState: .init(inputText: NSAttributedString(string: "Second")), selected: false),
+                NewPollOption(identifier: "first", textState: .init(string: "First"), selected: false),
+                NewPollOption(identifier: "second", textState: .init(string: "Second"), selected: false),
             ],
-            random: 1,
             mode: mode,
-            isQuiz: nil,
-            quizExplanation: NSAttributedString(),
-            textState: .init(inputText: NSAttributedString(string: "Question")),
+            textState: .init(string: "Question"),
             allowAddingOptions: allowAddingOptions
         )
     }
 
-    func testTurningNamesOffDisablesAddingOptionsInEveryMode() {
-        for mode in modes {
-            let original = state(mode: mode, allowAddingOptions: true)
-            let updated = original.withUpdatedMode(mode.withUpdatedIsAnonymous(true))
-            XCTAssertTrue(updated.mode.isAnonymous)
-            XCTAssertFalse(updated.allowAddingOptions)
-            XCTAssertEqual(updated.mode.kind, mode.kind)
-        }
-    }
-
-    func testTurningAddingOptionsOnEnablesNamesInEveryMode() {
-        for mode in modes {
-            let original = state(mode: mode.withUpdatedIsAnonymous(true))
-            let updated = original.withUpdatedAllowAddingOptions(true)
-            XCTAssertFalse(updated.mode.isAnonymous)
-            XCTAssertTrue(updated.allowAddingOptions)
-            XCTAssertEqual(updated.mode.kind, mode.kind)
-        }
-    }
-
-    func testReportedToggleSequenceNeverLeavesAnonymousOpenPoll() {
-        var current = state()
-        XCTAssertTrue(current.mode.isAnonymous)
-        XCTAssertFalse(current.allowAddingOptions)
-        current = current.withUpdatedAllowAddingOptions(true)
-        XCTAssertFalse(current.mode.isAnonymous)
-        XCTAssertTrue(current.allowAddingOptions)
-        current = current.withUpdatedMode(current.mode.withUpdatedIsAnonymous(true))
-        XCTAssertTrue(current.mode.isAnonymous)
-        XCTAssertFalse(current.allowAddingOptions)
-        let poll = current.media(accountPeerId: accountId)
-        XCTAssertEqual(poll.publicity, .anonymous)
-        XCTAssertFalse(poll.openAnswers)
-    }
-
-    func testTurningAddingOptionsOffDoesNotChangePublicity() {
-        for mode in modes {
-            for anonymous in [false, true] {
-                let initialMode = mode.withUpdatedIsAnonymous(anonymous)
-                let updated = state(mode: initialMode, allowAddingOptions: !anonymous).withUpdatedAllowAddingOptions(false)
-                XCTAssertEqual(updated.mode, initialMode)
-                XCTAssertFalse(updated.allowAddingOptions)
-            }
-        }
-    }
-
-    func testTurningNamesOnDoesNotEnableAddingOptions() {
-        for mode in modes {
-            let updated = state(mode: mode.withUpdatedIsAnonymous(true)).withUpdatedMode(mode)
-            XCTAssertFalse(updated.mode.isAnonymous)
-            XCTAssertFalse(updated.allowAddingOptions)
-        }
-    }
-
-    func testChangingPublicPollModePreservesAddingOptions() {
-        for sourceMode in modes {
-            for targetMode in modes {
-                let updated = state(mode: sourceMode, allowAddingOptions: true).withUpdatedMode(targetMode)
-                XCTAssertEqual(updated.mode, targetMode)
-                XCTAssertTrue(updated.allowAddingOptions)
-            }
-        }
-    }
-
     func testOrdinaryAnonymousPollRemainsAnonymous() {
-        let current = state()
-        let poll = current.media(accountPeerId: accountId)
+        let poll = state().media(accountPeerId: accountId)
         XCTAssertEqual(poll.publicity, .anonymous)
         XCTAssertFalse(poll.openAnswers)
         XCTAssertEqual(poll.kind, .poll(multipleAnswers: false))
@@ -99,148 +34,71 @@ final class AnonymousPollOptionsTests: XCTestCase {
         XCTAssertEqual(poll.options.map { $0.text }, ["First", "Second"])
     }
 
-    func testPublicPollWithAddingOptionsKeepsItsPayload() {
-        for mode in modes {
-            let current = state(mode: mode, allowAddingOptions: true)
-            let poll = current.media(accountPeerId: accountId)
-            XCTAssertEqual(poll.publicity, .public)
-            XCTAssertTrue(poll.openAnswers)
+    func testOpenAnswersRespectPollPublicity() {
+        for mode in modes(anonymous: false) + modes(anonymous: true) {
+            let poll = state(mode: mode, allowAddingOptions: true).media(accountPeerId: accountId)
+            XCTAssertEqual(poll.publicity, mode.isAnonymous ? .anonymous : .public)
+            XCTAssertEqual(poll.openAnswers, !mode.isAnonymous)
             XCTAssertEqual(poll.kind, mode.kind)
             XCTAssertEqual(poll.options.map { $0.addedBy }, [accountId, accountId])
         }
     }
 
-    func testInvalidAnonymousStateCannotExportOpenAnswers() {
-        for mode in modes {
-            let invalid = state(mode: mode.withUpdatedIsAnonymous(true), allowAddingOptions: true)
-            let poll = invalid.media(accountPeerId: accountId)
-            XCTAssertEqual(poll.publicity, .anonymous)
-            XCTAssertFalse(poll.openAnswers)
-            XCTAssertEqual(poll.kind, mode.kind)
+    func testQuizKeepsOriginalOptionIndicesAndDoesNotSubmitAnEmptyFirstOption() {
+        var draft = state(mode: .quiz(anonymous: true), allowAddingOptions: true)
+        draft.options = ["   ", "  First ", "Second", "   "].enumerated().map { index, text in
+            NewPollOption(identifier: String(index), textState: .init(string: text), selected: true)
         }
-    }
-
-    func testAnonymizingPreservesQuestionAnswersAndOtherSettings() {
-        var original = state(mode: .multiple(anonymous: false), allowAddingOptions: true)
-        original.descriptionState = .init(inputText: NSAttributedString(string: "Description"))
-        original.quizExplanation = NSAttributedString(string: "Explanation")
-        original.allowRevoting = true
-        original.shuffleOptions = true
-        original.hideResults = true
-        original.limitDuration = true
-        original.deadlineTimeout = 3600
-        original.restrictToSubscribers = true
-        original.limitByCountry = true
-        let updated = original.withUpdatedMode(original.mode.withUpdatedIsAnonymous(true))
-        XCTAssertEqual(updated.textState, original.textState)
-        XCTAssertEqual(updated.descriptionState, original.descriptionState)
-        XCTAssertEqual(updated.options, original.options)
-        XCTAssertEqual(updated.quizExplanation, original.quizExplanation)
-        XCTAssertEqual(updated.allowRevoting, original.allowRevoting)
-        XCTAssertEqual(updated.shuffleOptions, original.shuffleOptions)
-        XCTAssertEqual(updated.hideResults, original.hideResults)
-        XCTAssertEqual(updated.limitDuration, original.limitDuration)
-        XCTAssertEqual(updated.deadlineTimeout, original.deadlineTimeout)
-        XCTAssertEqual(updated.restrictToSubscribers, original.restrictToSubscribers)
-        XCTAssertEqual(updated.limitByCountry, original.limitByCountry)
-        XCTAssertTrue(updated.mode.isAnonymous)
-        XCTAssertFalse(updated.allowAddingOptions)
-        let poll = updated.media(accountPeerId: accountId)
-        XCTAssertFalse(poll.revotingDisabled)
-        XCTAssertTrue(poll.shuffleAnswers)
-        XCTAssertTrue(poll.hideResultsUntilClose)
-        XCTAssertEqual(poll.deadlineTimeout, 3600)
-        XCTAssertFalse(poll.openAnswers)
-    }
-
-    func testRepeatedPrivacyAndOpenAnswerTogglesStayConsistent() {
-        var current = state()
-        for _ in 0 ..< 5 {
-            current = current.withUpdatedAllowAddingOptions(true)
-            XCTAssertFalse(current.mode.isAnonymous)
-            XCTAssertTrue(current.allowAddingOptions)
-            current = current.withUpdatedMode(current.mode.withUpdatedIsAnonymous(true))
-            XCTAssertTrue(current.mode.isAnonymous)
-            XCTAssertFalse(current.allowAddingOptions)
-            current = current.withUpdatedMode(current.mode.withUpdatedIsAnonymous(false))
-            XCTAssertFalse(current.allowAddingOptions)
-        }
+        let poll = draft.media(accountPeerId: accountId)
+        XCTAssertEqual(poll.options.map(\.text), ["First", "Second"])
+        XCTAssertEqual(poll.options.map(\.opaqueIdentifier), [Data("1".utf8), Data("2".utf8)])
+        XCTAssertEqual(poll.correctAnswers, [Data("2".utf8)])
+        XCTAssertNil(draft.addedOption(existingOptionCount: 4, accountPeerId: accountId, timestamp: 100, isPremium: false))
     }
 
     func testDurationDisabledOmitsDeadlineAndHiddenResultsAcrossPrivacyModes() {
-        for mode in modes {
-            for anonymous in [false, true] {
-                var current = state(mode: mode.withUpdatedIsAnonymous(anonymous), allowAddingOptions: true)
-                current.deadlineDate = Date(timeIntervalSince1970: 1_900_000_000)
-                current.deadlineTimeout = 3600
-                current.hideResults = true
-                current.limitDuration = false
-                let poll = current.media(accountPeerId: accountId)
-                XCTAssertNil(poll.deadlineDate)
-                XCTAssertNil(poll.deadlineTimeout)
-                XCTAssertFalse(poll.hideResultsUntilClose)
-                XCTAssertEqual(poll.openAnswers, !anonymous)
-                XCTAssertEqual(poll.publicity, anonymous ? .anonymous : .public)
-            }
+        for mode in modes(anonymous: false) + modes(anonymous: true) {
+            var current = state(mode: mode, allowAddingOptions: true)
+            current.deadlineDate = Date(timeIntervalSince1970: 1_900_000_000)
+            current.deadlineTimeout = 3600
+            current.hideResults = true
+            current.limitDuration = false
+            let poll = current.media(accountPeerId: accountId)
+            XCTAssertNil(poll.deadlineDate)
+            XCTAssertNil(poll.deadlineTimeout)
+            XCTAssertFalse(poll.hideResultsUntilClose)
+            XCTAssertEqual(poll.openAnswers, !mode.isAnonymous)
+            XCTAssertEqual(poll.publicity, mode.isAnonymous ? .anonymous : .public)
         }
     }
 
     func testDurationEnabledPreservesDeadlineAndHiddenResultsAcrossPrivacyModes() {
-        for mode in modes {
-            for anonymous in [false, true] {
-                var current = state(mode: mode.withUpdatedIsAnonymous(anonymous), allowAddingOptions: true)
-                current.deadlineDate = Date(timeIntervalSince1970: 1_900_000_000)
-                current.hideResults = true
-                current.limitDuration = true
-                let poll = current.media(accountPeerId: accountId)
-                XCTAssertEqual(poll.deadlineDate, 1_900_000_000)
-                XCTAssertGreaterThan(poll.deadlineTimeout ?? 0, 0)
-                XCTAssertTrue(poll.hideResultsUntilClose)
-                XCTAssertEqual(poll.openAnswers, !anonymous)
-                current.deadlineDate = nil
-                current.deadlineTimeout = 3600
-                let relativePoll = current.media(accountPeerId: accountId)
-                XCTAssertNil(relativePoll.deadlineDate)
-                XCTAssertEqual(relativePoll.deadlineTimeout, 3600)
-                XCTAssertTrue(relativePoll.hideResultsUntilClose)
-                XCTAssertEqual(relativePoll.openAnswers, !anonymous)
-            }
+        for mode in modes(anonymous: false) + modes(anonymous: true) {
+            var current = state(mode: mode, allowAddingOptions: true)
+            current.deadlineDate = Date(timeIntervalSince1970: 1_900_000_000)
+            current.hideResults = true
+            current.limitDuration = true
+            let poll = current.media(accountPeerId: accountId)
+            XCTAssertEqual(poll.deadlineDate, 1_900_000_000)
+            XCTAssertGreaterThan(poll.deadlineTimeout ?? 0, 0)
+            XCTAssertTrue(poll.hideResultsUntilClose)
+            XCTAssertEqual(poll.openAnswers, !mode.isAnonymous)
+            current.deadlineDate = nil
+            current.deadlineTimeout = 3600
+            let relativePoll = current.media(accountPeerId: accountId)
+            XCTAssertNil(relativePoll.deadlineDate)
+            XCTAssertEqual(relativePoll.deadlineTimeout, 3600)
+            XCTAssertTrue(relativePoll.hideResultsUntilClose)
+            XCTAssertEqual(relativePoll.openAnswers, !mode.isAnonymous)
         }
     }
 
-    func testPrivacyTogglesPreserveDisabledDurationGuards() {
-        var current = state(mode: .multiple(anonymous: false), allowAddingOptions: true)
-        current.deadlineDate = Date(timeIntervalSince1970: 1_900_000_000)
-        current.hideResults = true
-        current.limitDuration = false
-        current = current.withUpdatedMode(current.mode.withUpdatedIsAnonymous(true))
-        let anonymous = current.media(accountPeerId: accountId)
-        XCTAssertFalse(anonymous.openAnswers)
-        XCTAssertNil(anonymous.deadlineDate)
-        XCTAssertFalse(anonymous.hideResultsUntilClose)
-        current = current.withUpdatedAllowAddingOptions(true)
-        let open = current.media(accountPeerId: accountId)
-        XCTAssertEqual(open.publicity, .public)
-        XCTAssertTrue(open.openAnswers)
-        XCTAssertNil(open.deadlineDate)
-        XCTAssertFalse(open.hideResultsUntilClose)
-    }
-
-    func testEveryToggleSequenceProducesValidPayload() {
-        for initialMode in modes {
-            for sequence in 0 ..< 256 {
-                var current = state(mode: initialMode)
-                for index in 0 ..< 8 {
-                    if sequence & (1 << index) == 0 {
-                        current = current.withUpdatedMode(current.mode.withUpdatedIsAnonymous(!current.mode.isAnonymous))
-                    } else {
-                        current = current.withUpdatedAllowAddingOptions(!current.allowAddingOptions)
-                    }
-                    XCTAssertFalse(current.mode.isAnonymous && current.allowAddingOptions)
-                    let poll = current.media(accountPeerId: accountId)
-                    XCTAssertFalse(poll.publicity == .anonymous && poll.openAnswers)
-                }
-            }
+    func testAnAgentReplyIsReadFromTheTextAroundIt() {
+        let payload = PollAgentPayload(kind: "poll", question: "Q", options: ["a", "b"], questionLimit: 255, optionLimit: 100)
+        let answer = #"{"question":"A \"}\" {?","options":["x","y"]}"#
+        for text in [answer, "Done: " + answer, answer + " I kept {both} options.", #"A 5" screen: "# + answer] {
+            XCTAssertEqual(payload.decode(text)?.question, #"A "}" {?"#, text)
         }
+        XCTAssertNil(payload.decode("No poll here }{"))
     }
 }

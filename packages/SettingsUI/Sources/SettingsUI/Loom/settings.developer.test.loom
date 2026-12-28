@@ -13,3 +13,19 @@ test "the dark fixture replays the logs action" {
     scenario("dark")
     expectCall("developer.set", args: ["logs", true])
 }
+
+test "sample updates read like the update message" {
+    expect(updateNotes(["v": "12.4", "n": "Faster chats."]) == "Telegram was updated to 12.4\n\nFaster chats.")
+}
+
+test "release builds hide network simulations" {
+    expect(!element("simulateSpeedLimit").exists)
+    expect(!element("simulateSIMFreeze").exists && !element("simulateSIMLimit").exists)
+}
+
+test "only debug builds offer the speed limit simulator" {
+    scenario("debug")
+    expect(!element("simulateSIMFreeze").exists && !element("simulateSIMLimit").exists)
+    tap("simulateSpeedLimit")
+    expectCall("developer.set", args: ["simulateSpeedLimit", true])
+}

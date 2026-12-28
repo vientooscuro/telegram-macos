@@ -3,47 +3,49 @@ meta button = "Fragment.AdsInfo.OK"
 meta width = 370
 meta modalBackground = "card"
 meta analytics = "stars.about"
+requires account
 
-import stars
 import ui
+import markdown from "telegram:markdown"
+
+on key(name) {
+    if name == "return" { emit("primary") } else { ui.pass() }
+}
 
 on primary() { ui.done() }
-
-func promoAppSpans(parts) = map(parts, part => part.target == nil
-    ? part.text
-    : ["text": part.text, "weight": "regular", "link": part.target])
 
 component PromoOption(id, icon, title, info, hasLink = false) {
     HStack(spacing: 0, alignment: .top) {
         ZStack(alignment: .topLeading) {
-            Image(icon).accessibility(role: "none")
+            Picture(name: icon).accessibility(role: "none")
         }.frame(width: 40)
         VStack(spacing: 5, alignment: .leading) {
-            Text(title).font(.headline).color(.text)
+            Label(text: title, role: .headline)
             if hasLink {
-                Text(spans: promoAppSpans(stars.promoAppParts(info))).font(.headline).color(.secondary)
-                    .selectable().onLink { stars.openAppExamples() }.id("examples")
+                RichLabel(spans: markdown.spans(info, ["link": ["weight": "regular"]]), role: .headline, tone: .secondary).accessibility(role: "")
+                    .selectable().onLink { ui.open("stars.app_examples", [:], "modal") }.id("examples")
             } else {
-                Text(info).font(.body).color(.secondary)
+                Label(text: info, role: .primary, tone: .secondary)
             }
         }.fillWidth()
     }.id(id)
 }
 
-FillScreen(bottom: 30) {
-    SectionGap()
-    Media("scene:goldenStar").frame(height: 150).fillWidth()
-    VStack(spacing: 20) {
-        Text {
-            Span(l10n("Stars.Promo.Header"))
-            Span("\n\n").font(size: 13, weight: .regular)
-            Span(l10n("Stars.Promo.HeaderInfo")).font(size: 13, weight: .regular).color(.secondary)
-        }.font(.title2).color(.text).textAlign(.center)
-        VStack(spacing: 20, alignment: .leading) {
-            PromoOption(id: "gifts", icon: "icon.starInfoGift", title: l10n("Stars.Promo.Option1.Title"), info: l10n("Stars.Promo.Option1.Info"))
-            PromoOption(id: "miniApps", icon: "icon.starInfoBot", title: l10n("Stars.Promo.Option2.Title"), info: l10n("Stars.Promo.Option2.Info"), hasLink: true)
-            PromoOption(id: "paidContent", icon: "icon.starInfoLock", title: l10n("Stars.Promo.Option3.Title"), info: l10n("Stars.Promo.Option3.Info"))
-            PromoOption(id: "reactions", icon: "icon.starInfoCash", title: l10n("Stars.Promo.Option4.Title"), info: l10n("Stars.Promo.Option4.Info"))
-        }.fillWidth()
-    }.pixelCenter().padding(h: pageInset).fillWidth()
-}.background(.card)
+InfoSheet(card: true, bottom: 30, blocks: [
+    ["kind": "scene", "gap": sectionGap],
+    ["kind": "heading", "title": l10n("Stars.Promo.Header"), "text": l10n("Stars.Promo.HeaderInfo"), "font": "title2", "split": "\n\n"],
+    ["kind": "promo", "gap": 20]
+]) {
+    slot custom(b) {
+        if b.kind == "scene" {
+            StarsScene(role: "promo", shown: true)
+        } else {
+            VStack(spacing: 20, alignment: .leading) {
+                PromoOption(id: "gifts", icon: "theme:Icon_StarInfo_Gift:text", title: l10n("Stars.Promo.Option1.Title"), info: l10n("Stars.Promo.Option1.Info"))
+                PromoOption(id: "miniApps", icon: "theme:Icon_StarInfo_Bot:text", title: l10n("Stars.Promo.Option2.Title"), info: l10n("Stars.Promo.Option2.Info"), hasLink: true)
+                PromoOption(id: "paidContent", icon: "theme:Icon_StarInfo_Lock:text", title: l10n("Stars.Promo.Option3.Title"), info: l10n("Stars.Promo.Option3.Info"))
+                PromoOption(id: "reactions", icon: "theme:Icon_StarInfo_Cash:text", title: l10n("Stars.Promo.Option4.Title"), info: l10n("Stars.Promo.Option4.Info"))
+            }.padding(h: infoInset).fillWidth()
+        }
+    }
+}

@@ -1,185 +1,243 @@
-#if canImport(AppKit)
-import AppKit
+import Colors; import EditorTextGeometry; import Foundation; import LoomCore; import LoomUI; import PlatformServices
 
-/// One paragraph block's TextKit 2 layout context (line layout only). All geometry is returned in
-/// the block's own container coordinate space (origin 0,0); the document view offsets it.
 @available(macOS 12, *)
 final class BlockLayout {
-    let contentStorage: NSTextContentStorage
-    let layoutManager: NSTextLayoutManager
-    let container: NSTextContainer
+    struct CachedSpoilerRun {
+        let range: NSRange
+        let rects: [CGRect]
+    }
+
+    struct CachedEmojiAttachment {
+        let instanceID: String
+        let id: String
+        let renderBoost: CGFloat
+        let rect: CGRect
+    }
+
+    let flow: PlatformTextFlow
+    private(set) var contentVersion: UInt64 = 0
+    private var cachedBoundingHeight: CGFloat?
+    private var cachedHasSpoilers: Bool?
+    private var cachedHasAttachments: Bool?
+    private var cachedSpoilerRuns: (version: UInt64, width: CGFloat, runs: [CachedSpoilerRun])?
+    private var cachedEmojiAttachments: (version: UInt64, width: CGFloat, items: [CachedEmojiAttachment])?
 
     init(attributedString: NSAttributedString, width: CGFloat) {
-        contentStorage = NSTextContentStorage()
-        layoutManager = NSTextLayoutManager()
-        container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
-        container.lineFragmentPadding = 0
-        layoutManager.textContainer = container
-        contentStorage.addTextLayoutManager(layoutManager)
-        contentStorage.textStorage = NSTextStorage(attributedString: attributedString)
+        guard let flow = Platform.textEditors?.makeFlow(attributedString, width: width) else { preconditionFailure("The rich editor needs a text flow") }
+        self.flow = flow
+        flow.onEdit = { [weak self] in self?.invalidateContent() }
     }
 
-    var attributedString: NSAttributedString {
-        get { contentStorage.textStorage ?? NSAttributedString() }
-        set { clearSpoilerRendering(); contentStorage.textStorage?.setAttributedString(newValue) }
+    private func invalidateContent() {
+        cachedBoundingHeight = nil
+        cachedHasSpoilers = nil
+        cachedHasAttachments = nil
+        cachedSpoilerRuns = nil
+        cachedEmojiAttachments = nil
+        contentVersion &+= 1
     }
 
-    // MARK: - Spoiler hide (clear-foreground rendering attribute; never enters the model)
-
-    /// The text ranges currently rendered with a clear foreground (so spoiler glyphs occupy layout but
-    /// don't draw). Tracked so they can be removed before the next hide pass.
-    private var spoilerTextRanges: [NSTextRange] = []
-    /// The local UTF-16 ranges last hidden — the equality key for the LOAD-BEARING no-op guard.
-    private var spoilerLocalRanges: [NSRange] = []
-
-    /// Remove the clear-foreground spoiler-hide rendering attributes (while the tracked text ranges are
-    /// still valid) and clear tracking. Call BEFORE mutating storage so no stale hide lingers on text.
-    private func clearSpoilerRendering() {
-        for tr in spoilerTextRanges { layoutManager.removeRenderingAttribute(.foregroundColor, for: tr) }
-        spoilerTextRanges = []
-        spoilerLocalRanges = []
+    convenience init(text: String = "", attributes: [NSAttributedString.Key: Any] = [:], width: CGFloat) {
+        self.init(attributedString: NSAttributedString(string: text, attributes: attributes), width: width)
     }
 
-    /// Hides `ranges` (local UTF-16) by applying a clear-foreground RENDERING attribute (glyphs stop
-    /// drawing but still occupy layout; never touches the text storage / model). Returns `true` when the
-    /// hidden set changed. The no-op equality guard is LOAD-BEARING: re-applying the same hide must NOT
-    /// report a change, or the layout → syncSpoilers → setSpoilerHidden → needsDisplay loop never settles.
-    @discardableResult
-    func setSpoilerHidden(_ ranges: [NSRange]) -> Bool {
-        let effective = ranges.filter { $0.length > 0 }
-        if effective == spoilerLocalRanges { return false }
-        for prev in spoilerTextRanges { layoutManager.removeRenderingAttribute(.foregroundColor, for: prev) }
-        spoilerTextRanges = []
-        for r in effective {
-            guard let tr = textRange(r.location, r.location + r.length) else { continue }
-            layoutManager.addRenderingAttribute(.foregroundColor, value: NSColor.clear, for: tr)
-            spoilerTextRanges.append(tr)
+    func setText(_ text: String, attributes: [NSAttributedString.Key: Any]) {
+        attributedString = NSAttributedString(string: text, attributes: attributes)
+    }
+
+    func setParagraphStyle(_ style: PlatformParagraph, forceBold: Bool = false, always: Bool = false) {
+        let restyled = NSMutableAttributedString(attributedString: attributedString)
+        let full = NSRange(location: 0, length: restyled.length)
+        restyled.addAttribute(.paragraphStyle, value: style.attribute, range: full)
+        if forceBold {
+            restyled.enumerateAttribute(.font, in: full, options: []) { value, range, _ in
+                guard let font = LoomFont.attribute(value), !font.isBold else { return }
+                restyled.addAttribute(.font, value: font.styled(bold: true), range: range)
+            }
         }
-        spoilerLocalRanges = effective
+        if always || !attributedString.isEqual(to: restyled) { attributedString = restyled }
+    }
+
+    func setText(_ text: String, attributes: [NSAttributedString.Key: Any], foreground: [(range: NSRange, color: PlatformColor)]) -> Bool {
+        let colored = NSMutableAttributedString(string: text, attributes: attributes)
+        for run in foreground {
+            colored.addAttribute(.foregroundColor, value: run.color.ink, range: run.range)
+        }
+        guard !colored.isEqual(to: attributedString) else { return false }
+        attributedString = colored
         return true
     }
 
-    var length: Int { contentStorage.textStorage?.length ?? 0 }
+    var attributedString: NSAttributedString {
+        get { flow.text }
+        set {
+            clearSpoilerRendering()
+            flow.text.setAttributedString(newValue)
+            invalidateContent()
+        }
+    }
+
+    var hasSpoilers: Bool {
+        if let cachedHasSpoilers { return cachedHasSpoilers }
+        let found = containsAttribute(.rtSpoiler) { ($0 as? Bool) == true }
+        cachedHasSpoilers = found
+        return found
+    }
+
+    var hasAttachments: Bool {
+        if let cachedHasAttachments { return cachedHasAttachments }
+        let found = containsAttribute(.attachment) { $0 != nil }
+        cachedHasAttachments = found
+        return found
+    }
+
+    private func containsAttribute(_ key: NSAttributedString.Key, where matches: (Any?) -> Bool) -> Bool {
+        let text = attributedString
+        return !text.allAttributeValues(key, in: NSRange(location: 0, length: text.length)) { !matches($0) }
+    }
+
+    private var hiddenRanges: [NSRange] = []
+
+    private func clearSpoilerRendering() { setSpoilerHidden([]) }
+
+    @discardableResult
+    func setSpoilerHidden(_ ranges: [NSRange]) -> Bool {
+        let effective = ranges.filter { $0.length > 0 }
+        if effective == hiddenRanges { return false }
+        flow.hide(effective)
+        hiddenRanges = effective
+        return true
+    }
+
+    var length: Int { flow.text.length }
+
+    var hasSpoilerHidden: Bool { !hiddenRanges.isEmpty }
+
+    func spoilerRuns() -> [CachedSpoilerRun] {
+        guard hasSpoilers else { return [] }
+        let width = flow.width
+        if let cached = cachedSpoilerRuns, cached.version == contentVersion, cached.width == width {
+            return cached.runs
+        }
+        let attr = attributedString
+        var runs: [CachedSpoilerRun] = []
+        attr.enumerateAttribute(.rtSpoiler, in: NSRange(location: 0, length: attr.length), options: []) { value, range, _ in
+            guard (value as? Bool) == true else { return }
+            runs.append(CachedSpoilerRun(range: range, rects: selectionRects(start: range.location, end: NSMaxRange(range))))
+        }
+        cachedSpoilerRuns = (contentVersion, width, runs)
+        return runs
+    }
+
+    func emojiAttachments() -> [CachedEmojiAttachment] {
+        guard hasAttachments else { return [] }
+        let width = flow.width
+        if let cached = cachedEmojiAttachments, cached.version == contentVersion, cached.width == width {
+            return cached.items
+        }
+        let attr = attributedString
+        var items: [CachedEmojiAttachment] = []
+        attr.enumerateAttribute(.attachment, in: NSRange(location: 0, length: attr.length), options: []) { value, range, _ in
+            guard let att = EmojiTextAttachment.attribute(value),
+                  let box = selectionRects(start: range.location, end: range.location + range.length).first else { return }
+            items.append(CachedEmojiAttachment(instanceID: att.ref.instanceID, id: att.ref.id, renderBoost: att.renderBoost, rect: box))
+        }
+        cachedEmojiAttachments = (contentVersion, width, items)
+        return items
+    }
 
     func setWidth(_ width: CGFloat) {
-        container.size = CGSize(width: width, height: .greatestFiniteMagnitude)
+        guard abs(flow.width - width) > 0.01 else { return }
+        flow.width = width
+        cachedBoundingHeight = nil
+        cachedSpoilerRuns = nil
+        cachedEmojiAttachments = nil
     }
 
     var boundingHeight: CGFloat {
-        var maxY: CGFloat = 0
-        layoutManager.enumerateTextLayoutFragments(from: nil, options: [.ensuresLayout]) { fragment in
-            maxY = max(maxY, fragment.layoutFragmentFrame.maxY)
-            return true
-        }
-        return maxY
+        if let cached = cachedBoundingHeight { return cached }
+        let height = flow.height
+        cachedBoundingHeight = height
+        return height
     }
 
-    /// Y of the first laid-out text line's baseline, relative to the top of the layout (y = 0, i.e. the
-    /// block's `textOrigin.y`). `nil` when there is no laid-out line (empty text — TextKit 2 lays out no
-    /// fragment). Used to align a list marker (drawn outside the text storage) to the paragraph's first
-    /// line, which `lineHeightMultiple` shifts below the natural top.
     var firstLineBaselineFromTop: CGFloat? {
         var result: CGFloat?
-        layoutManager.enumerateTextLayoutFragments(from: nil, options: [.ensuresLayout]) { fragment in
-            guard let line = fragment.textLineFragments.first else { return true }
-            result = fragment.layoutFragmentFrame.minY + line.glyphOrigin.y
+        flow.visitLines { line in
+            result = line.origin.y + line.baseline
             return false
         }
         return result
     }
 
-    func textRange(_ start: Int, _ end: Int) -> NSTextRange? {
-        let docStart = contentStorage.documentRange.location
-        guard let s = contentStorage.location(docStart, offsetBy: start),
-              let e = contentStorage.location(docStart, offsetBy: end) else { return nil }
-        return NSTextRange(location: s, end: e)
+    private func lineFrame(atOffset offset: Int) -> CGRect {
+        flow.segments(in: NSRange(location: offset, length: 0)).first ?? CGRect(x: 0, y: 0, width: 2, height: 20)
     }
 
     func caretRect(atOffset offset: Int) -> CGRect {
-        guard let range = textRange(offset, offset) else { return CGRect(x: 0, y: 0, width: 2, height: 20) }
-        var rect = CGRect(x: 0, y: 0, width: 2, height: 20)
-        // `.selection` (not `.standard`): for an ALIGNED line (centered pull quote, right-aligned/RTL
-        // text) the `.standard` segment reports x in the unaligned left-origin coordinate — the caret
-        // draws mid-line while the position is at the end. `.selection` is the glyph-accurate geometry
-        // the selection wash uses; for a zero-width range it is the true insertion point, and it is
-        // identical to `.standard` for plain left-aligned text.
-        layoutManager.enumerateTextSegments(in: range, type: .selection, options: []) { _, frame, _, _ in
-            rect = CGRect(x: frame.minX, y: frame.minY, width: 2, height: max(frame.height, 20))
-            return false
-        }
-        return rect
+        let frame = lineFrame(atOffset: offset)
+        return CGRect(x: frame.minX, y: frame.minY, width: 2, height: max(frame.height, 20))
     }
 
-    /// The LOCAL offset of the start (`forward == false`) or end (`forward == true`) of the VISUAL line
-    /// (wrapped display line) containing `offset` — drives ⌘←/⌘→. Scans caret rects by their vertical
-    /// band, so a wrapped paragraph stops at each display line rather than the whole region (matching a
-    /// plain NSTextView). Already at the edge → returns `offset` (a no-op, like NSTextView).
     func visualLineBoundary(atOffset offset: Int, forward: Bool) -> Int {
-        let clamped = max(0, min(offset, length))
-        let band = caretRect(atOffset: clamped)
-        func onSameLine(_ o: Int) -> Bool {
-            let r = caretRect(atOffset: o)
-            return r.minY < band.maxY - 0.5 && r.maxY > band.minY + 0.5   // overlapping vertical bands
-        }
-        if forward {
-            var end = clamped
-            while end < length, onSameLine(end + 1) { end += 1 }
-            return end
-        }
-        var start = clamped
-        while start > 0, onSameLine(start - 1) { start -= 1 }
-        return start
+        let total = length
+        guard total > 0 else { return 0 }
+        let clamped = max(0, min(offset, total))
+        var search = EditorLineBoundary(offset: clamped, textLength: total, forward: forward, caret: lineFrame(atOffset: clamped))
+        flow.visitLines { search.visit(EditorTextLine($0, textLength: total)) }
+        return search.resolve(caretAt: lineFrame(atOffset:))
     }
 
     func selectionRects(start: Int, end: Int) -> [CGRect] {
-        guard start < end, let range = textRange(start, end) else { return [] }
-        var rects: [CGRect] = []
-        layoutManager.enumerateTextSegments(in: range, type: .selection, options: []) { _, frame, _, _ in
-            rects.append(frame)
-            return true
-        }
-        return rects
+        start < end ? flow.segments(in: NSRange(location: start, length: end - start)) : []
+    }
+
+    var maxSelectionWidth: CGFloat {
+        selectionRects(start: 0, end: length).lazy.map(\.width).max() ?? 0
     }
 
     func closestOffset(toPoint point: CGPoint) -> Int {
-        // Pick by line first, then by x within that line: a tap in a line's vertical band must map to
-        // that line even if a longer line above has an end-caret that's horizontally nearer (e.g.
-        // tapping the empty space to the right of a short last line). `dy` is the vertical distance to
-        // the caret's line band (0 when the tap is inside it); ties on the same line break on `dx`.
-        var best = 0
-        var bestDy = CGFloat.greatestFiniteMagnitude
-        var bestDx = CGFloat.greatestFiniteMagnitude
-        for offset in 0...length {
-            let caret = caretRect(atOffset: offset)
-            let dy = point.y < caret.minY ? caret.minY - point.y
-                   : point.y > caret.maxY ? point.y - caret.maxY : 0
-            let dx = abs(caret.midX - point.x)
-            if dy < bestDy - 0.5 || (dy <= bestDy + 0.5 && dx < bestDx) {
-                bestDy = dy; bestDx = dx; best = offset
-            }
+        let total = length
+        if total == 0 { return 0 }
+        var search = EditorClosestOffset<PlatformTextFlowLine>(to: point)
+        flow.visitLines { line in
+            search.visit(EditorTextLine(line, textLength: total), line)
+            return true
         }
-        return best
-    }
-
-    /// Draws the laid-out text fragments into `ctx`, translated to `origin` (canvas coordinates).
-    func drawText(in ctx: CGContext, at origin: CGPoint) {
-        ctx.saveGState()
-        ctx.translateBy(x: origin.x, y: origin.y)
-        layoutManager.enumerateTextLayoutFragments(from: nil, options: [.ensuresLayout]) { fragment in
-            fragment.draw(at: fragment.layoutFragmentFrame.origin, in: ctx); return true
-        }
-        ctx.restoreGState()
+        return search.resolve(index: { line in
+            let index = line.index(CGPoint(x: point.x - line.origin.x - line.bounds.minX, y: line.bounds.height * 0.5))
+            return index == NSNotFound ? nil : line.paragraphStart + index
+        }, caretAt: caretRect(atOffset:))
     }
 
     func replace(start: Int, end: Int, with string: NSAttributedString) {
         clearSpoilerRendering()
-        contentStorage.textStorage?.replaceCharacters(in: NSRange(location: start, length: end - start),
-                                                       with: string)
-        // TextKit 2 leaves the layout fragments BELOW the edited paragraph at stale positions after an
-        // in-place edit — even `.ensuresLayout` enumeration doesn't move them, so a top line that grows
-        // (wraps) draws OVER the lines below (empirically verified on macOS). Invalidating the whole
-        // (per-block, small) document range forces consistent fragment positions on the next layout pass.
-        layoutManager.invalidateLayout(for: layoutManager.documentRange)
+        flow.text.replaceExactly(in: NSRange(location: start, length: end - start), with: string)
+        flow.didReplaceText()
+    }
+
+    func replace(start: Int, end: Int, text: String = "", attributes: [NSAttributedString.Key: Any] = [:]) {
+        replace(start: start, end: end, with: NSAttributedString(string: text, attributes: attributes))
     }
 }
-#endif
+
+extension NSAttributedString {
+    func allAttributeValues(_ key: Key, in range: NSRange, satisfy: (Any?) -> Bool) -> Bool {
+        var offset = range.location
+        let end = NSMaxRange(range)
+        while offset < end {
+            var run = NSRange()
+            let value = attribute(key, at: offset, longestEffectiveRange: &run, in: range)
+            if !satisfy(value) { return false }
+            offset = NSMaxRange(run)
+        }
+        return true
+    }
+}
+
+private extension EditorTextLine {
+    init(_ line: PlatformTextFlowLine, textLength: Int) {
+        self.init(location: line.paragraphStart + line.range.location, length: line.range.length, textLength: textLength,
+                  minY: line.origin.y + line.bounds.minY, maxY: line.origin.y + line.bounds.maxY)
+    }
+}

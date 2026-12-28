@@ -1,4 +1,5 @@
 import Foundation
+import PlatformServices
 import SwiftSignalKit
 
 public enum MessageMenuAction: String, CaseIterable {
@@ -54,7 +55,7 @@ public struct MessageMenuPreferences: Equatable {
     }
 
     public static var current: Self {
-        let saved = UserDefaults.standard.dictionary(forKey: key)
+        let saved = UserDefaults.settings.dictionary(forKey: key)
         func actions(_ key: String) -> [MessageMenuAction] {
             (saved?[key] as? [String] ?? []).compactMap(MessageMenuAction.init(rawValue:))
         }
@@ -128,7 +129,7 @@ public struct MessageMenuPreferences: Equatable {
     }
 
     public func save() {
-        UserDefaults.standard.set([
+        UserDefaults.settings.set([
             "hidden": hidden.map(\.rawValue).sorted(),
             "order": order.map(\.rawValue),
             "mediaInfo": showsMediaInfo,

@@ -1,5 +1,7 @@
-import Darwin
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 public final class DocumentRelayArchiveMediaFile {
     public let url: URL
@@ -16,22 +18,20 @@ public final class DocumentRelayArchiveMediaFile {
 final class DocumentRelayArchiveMediaLoader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let mediaFile: DocumentRelayArchiveMediaFile
     private let expectedSize: Int64
-    private let fileDescriptor: Int32
+    private let file: FileHandle
     private let completion: (Result<DocumentRelayArchiveMediaFile, DocumentRelayArchiveFailure>) -> Void
     private var size: Int64 = 0
     private var accepted = false
     private var failure: DocumentRelayArchiveFailure?
-    private var descriptorOpen = true
 
     static func load(_ request: URLRequest, media: DocumentRelayArchiveMedia, cancellation: DocumentCancellation,
                      completion: @escaping (Result<DocumentRelayArchiveMediaFile, DocumentRelayArchiveFailure>) -> Void) {
         let destination = FileManager.default.temporaryDirectory.appendingPathComponent("tg-archive-" + UUID().uuidString).appendingPathExtension(media.fileExtension)
-        let descriptor = open(destination.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR)
-        guard descriptor >= 0 else {
+        guard let file = create(destination) else {
             completion(.failure(.transport))
             return
         }
-        let loader = DocumentRelayArchiveMediaLoader(mediaFile: DocumentRelayArchiveMediaFile(url: destination), fileDescriptor: descriptor, expectedSize: media.size, completion: completion)
+        let loader = DocumentRelayArchiveMediaLoader(mediaFile: DocumentRelayArchiveMediaFile(url: destination), file: file, expectedSize: media.size, completion: completion)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.urlCredentialStorage = nil
@@ -46,16 +46,39 @@ final class DocumentRelayArchiveMediaLoader: NSObject, URLSessionDataDelegate, @
         task.resume()
     }
 
-    private init(mediaFile: DocumentRelayArchiveMediaFile, fileDescriptor: Int32, expectedSize: Int64,
+    private init(mediaFile: DocumentRelayArchiveMediaFile, file: FileHandle, expectedSize: Int64,
                  completion: @escaping (Result<DocumentRelayArchiveMediaFile, DocumentRelayArchiveFailure>) -> Void) {
         self.mediaFile = mediaFile
-        self.fileDescriptor = fileDescriptor
+        self.file = file
         self.expectedSize = expectedSize
         self.completion = completion
     }
 
-    deinit {
-        if descriptorOpen { _ = close(fileDescriptor) }
+    private static func create(_ destination: URL) -> FileHandle? {
+        #if os(Windows)
+        do {
+            try Data().write(to: destination, options: .withoutOverwriting)
+            return try FileHandle(forWritingTo: destination)
+        } catch { return nil }
+        #else
+        let fd = open(destination.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR)
+        return fd >= 0 ? FileHandle(fileDescriptor: fd, closeOnDealloc: true) : nil
+        #endif
+    }
+
+    private func append(_ data: Data) -> Bool {
+        if #available(macOS 10.15.4, *) { return (try? file.write(contentsOf: data)) != nil }
+        #if !os(Windows)
+        var remaining = data[...]
+        while !remaining.isEmpty {
+            let chunk = Array(remaining.prefix(65536))
+            let count = write(file.fileDescriptor, chunk, chunk.count)
+            if count < 0 && errno == EINTR { continue }
+            guard count > 0 else { return false }
+            remaining = remaining.dropFirst(count)
+        }
+        #endif
+        return true
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
@@ -96,18 +119,7 @@ final class DocumentRelayArchiveMediaLoader: NSObject, URLSessionDataDelegate, @
             dataTask.cancel()
             return
         }
-        let written = data.withUnsafeBytes { bytes -> Bool in
-            guard let base = bytes.baseAddress else { return data.isEmpty }
-            var offset = 0
-            while offset < bytes.count {
-                let count = Darwin.write(fileDescriptor, base.advanced(by: offset), bytes.count - offset)
-                if count < 0 && errno == EINTR { continue }
-                guard count > 0 else { return false }
-                offset += count
-            }
-            return true
-        }
-        guard written else {
+        guard append(data) else {
             failure = .transport
             dataTask.cancel()
             return
@@ -117,8 +129,13 @@ final class DocumentRelayArchiveMediaLoader: NSObject, URLSessionDataDelegate, @
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         session.finishTasksAndInvalidate()
-        descriptorOpen = false
-        let closed = close(fileDescriptor) == 0
+        let closed: Bool
+        if #available(macOS 10.15, *) {
+            closed = (try? file.close()) != nil
+        } else {
+            file.closeFile()
+            closed = true
+        }
         if let failure {
             completion(.failure(failure))
         } else if error != nil || !closed {

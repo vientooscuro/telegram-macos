@@ -1,9 +1,11 @@
 import Foundation
 import FoundationUtils
+import HiddenChats
+import NewsRules
 import Postbox
 import SwiftSignalKit
+import TelegramContext
 import TelegramCore
-import TelegramTheme
 
 struct NewsPost: Equatable {
     let identity: String
@@ -14,6 +16,7 @@ struct NewsPost: Equatable {
     let media: Media?
     let peer: Peer
     var albumMessages: [Message] = []
+    var coveredMedia = Set<MessageId>()
     var recommendations: [EngineFeedRecommendation] = []
     var surface: EngineFeedSurface = .feed
 
@@ -25,16 +28,18 @@ struct NewsPost: Equatable {
         return recommendation(for: messageId).map { EngineFeedAttribution(recommendation: $0, role: .preview) }
     }
 
-    func report(_ action: EngineFeedAction, service: any NewsFeedService, messageId: MessageId? = nil, durationMs: Int32? = nil, eventTime: Int32 = Int32(clamping: Int64(Date().timeIntervalSince1970))) {
+    func report(_ action: EngineFeedAction, context: any AccountContextProtocol, messageId: MessageId? = nil, durationMs: Int32? = nil, eventTime: Int32 = Int32(clamping: Int64(Date().timeIntervalSince1970))) {
         let id = messageId ?? self.messageId
-        service.reportEvent(action, messageId: id, surface: surface, attribution: attribution(for: id), durationMs: durationMs, eventTime: eventTime)
+        context.engine.feed.reportEvent(peerId: id.peerId, messageId: id.id, action: action, surface: surface, attribution: attribution(for: id), durationMs: durationMs, eventTime: eventTime)
     }
     var displayMode: NewsDisplayMode = .compact
     var isTextExpanded = false
     var translateTo: String?
+    var translating = false
     var animatesPresentation = true
     var presentationScope = 0
     var locksDisplayMode = false
+    var searchQuery: String?
 
     var isReaderPresentation: Bool {
         locksDisplayMode && displayMode == .expanded
@@ -42,7 +47,7 @@ struct NewsPost: Equatable {
 
     var galleryItems: [(Message, Media)] {
         (albumMessages.isEmpty ? [message] : albumMessages).flatMap { message -> [(Message, Media)] in
-            guard !message.containsSecretMedia, message.paidContent == nil, !message.attributes.contains(where: { $0 is MediaSpoilerMessageAttribute }) else { return [] }
+            guard !message.containsSecretMedia, message.paidContent == nil, !coveredMedia.contains(message.id) else { return [] }
             return message.media.compactMap { media in
                 if let image = media as? TelegramMediaImage, !image.representations.isEmpty { return (message, media) }
                 if let file = media as? TelegramMediaFile, file.isVideo, !file.isInstantVideo, !file.isAnimated, !file.isSticker { return (message, media) }
@@ -55,11 +60,15 @@ struct NewsPost: Equatable {
         return position.date
     }
 
-    var isInNews: Bool {
-        if let channel = peer as? TelegramChannel {
-            return channel.flags.contains(.isInNews)
+    func changeRow(feedback: Bool) -> NewsChangeRow {
+        if let key = message.groupingKey ?? albumMessages.first?.groupingKey {
+            return .album(peer: peer.id.toInt64(), key: key, feedback: feedback)
         }
-        return false
+        return .post(peer: peer.id.toInt64(), namespace: messageId.namespace, id: messageId.id, feedback: feedback)
+    }
+
+    var isInNews: Bool {
+        (peer as? TelegramChannel)?.flags.contains(.isInNews) == true
     }
 
     var isJoined: Bool {
@@ -70,44 +79,41 @@ struct NewsPost: Equatable {
     }
 
     static func ==(lhs: NewsPost, rhs: NewsPost) -> Bool {
-        if lhs.displayMode != rhs.displayMode || lhs.locksDisplayMode != rhs.locksDisplayMode || lhs.isTextExpanded != rhs.isTextExpanded || lhs.translateTo != rhs.translateTo || lhs.albumMessages.count != rhs.albumMessages.count || lhs.recommendations != rhs.recommendations || lhs.surface != rhs.surface { return false }
-        if !zip(lhs.albumMessages, rhs.albumMessages).allSatisfy({ $0.id == $1.id && $0.stableVersion == $1.stableVersion }) { return false }
-        if lhs.identity != rhs.identity || lhs.position != rhs.position || lhs.messageId != rhs.messageId {
-            return false
-        }
-        if lhs.message.id != rhs.message.id || lhs.message.stableVersion != rhs.message.stableVersion {
-            return false
-        }
-        if lhs.mediaMessage?.id != rhs.mediaMessage?.id || lhs.mediaMessage?.stableVersion != rhs.mediaMessage?.stableVersion {
-            return false
-        }
+        guard lhs.displayMode == rhs.displayMode, lhs.locksDisplayMode == rhs.locksDisplayMode, lhs.isTextExpanded == rhs.isTextExpanded,
+              lhs.translateTo == rhs.translateTo, lhs.translating == rhs.translating, lhs.recommendations == rhs.recommendations, lhs.surface == rhs.surface, lhs.searchQuery == rhs.searchQuery,
+              lhs.albumMessages.elementsEqual(rhs.albumMessages, by: isSameVersion), lhs.coveredMedia == rhs.coveredMedia,
+              lhs.identity == rhs.identity, lhs.position == rhs.position, lhs.messageId == rhs.messageId,
+              isSameVersion(lhs.message, rhs.message), isSameVersion(lhs.mediaMessage, rhs.mediaMessage) else { return false }
         if let lhsMedia = lhs.media, let rhsMedia = rhs.media {
-            if !lhsMedia.isEqual(to: rhsMedia) {
-                return false
-            }
+            guard lhsMedia.isEqual(to: rhsMedia) else { return false }
         } else if (lhs.media == nil) != (rhs.media == nil) {
             return false
         }
         return lhs.peer.isEqual(rhs.peer)
+    }
+
+    private static func isSameVersion(_ lhs: Message?, _ rhs: Message?) -> Bool {
+        lhs?.id == rhs?.id && lhs?.stableVersion == rhs?.stableVersion
     }
 }
 
 enum NewsFeedItem: Equatable {
     case post(NewsPost)
     case interests
+
+    var post: NewsPost? {
+        if case let .post(post) = self { return post }
+        return nil
+    }
 }
 
 struct NewsForYouFeed: Equatable {
     var state: ForYouFeedContext.State
+    var readingHead: Bool
     var items: [NewsFeedItem]
 
     var hasPosts: Bool {
-        return items.contains(where: { item in
-            if case .post = item {
-                return true
-            }
-            return false
-        })
+        return items.contains { $0.post != nil }
     }
 }
 
@@ -121,17 +127,8 @@ struct NewsAddedFeed: Equatable {
     var isResolved: Bool
 }
 
-struct NewsResolvedMessages {
-    let ids: [MessageId]
-    let messages: [MessageId: Message]
-    let peers: [PeerId: Peer]
-}
-
 func newsPreviewMedia(_ message: Message) -> Media? {
     if message.containsSecretMedia {
-        return nil
-    }
-    if message.attributes.contains(where: { $0 is MediaSpoilerMessageAttribute }) {
         return nil
     }
     for media in message.media {
@@ -145,12 +142,11 @@ func newsPreviewMedia(_ message: Message) -> Media? {
     return nil
 }
 
-private func newsPostIdentity(_ entry: EngineFeedEntry) -> String {
-    if let groupingKey = entry.groupingKey {
-        return "album_\(entry.peerId.toInt64())_\(groupingKey)"
+private func newsPreview(_ messages: [Message]) -> (message: Message, media: Media)? {
+    for message in messages {
+        if let media = newsPreviewMedia(message) { return (message, media) }
     }
-    let first = entry.messageIds[0]
-    return "post_\(entry.peerId.toInt64())_\(first.namespace)_\(first.id)"
+    return nil
 }
 
 private func newsPost(entry: EngineFeedEntry, resolved: NewsResolvedMessages) -> NewsPost? {
@@ -162,46 +158,46 @@ private func newsPost(entry: EngineFeedEntry, resolved: NewsResolvedMessages) ->
         return nil
     }
     let textMessage = items.first(where: { !$0.text.isEmpty }) ?? first
-    var mediaMessage: Message?
-    var media: Media?
-    for item in items {
-        if let value = newsPreviewMedia(item) {
-            mediaMessage = item
-            media = value
-            break
-        }
-    }
-    return NewsPost(identity: newsPostIdentity(entry), position: entry.position, messageId: first.id, message: textMessage, mediaMessage: mediaMessage, media: media, peer: peer, albumMessages: items, recommendations: entry.recommendations ?? [])
+    let preview = newsPreview(items.filter { !resolved.coveredMedia.contains($0.id) })
+    return NewsPost(identity: newsPostIdentity(entry), position: entry.position, messageId: first.id, message: textMessage, mediaMessage: preview?.message, media: preview?.media, peer: peer, albumMessages: items, coveredMedia: resolved.coveredMedia.intersection(entry.messageIds), recommendations: entry.recommendations ?? [])
 }
 
-private func newsResolvedMessages(service: any NewsFeedService, ids: Signal<[MessageId], NoError>) -> Signal<NewsResolvedMessages, NoError> {
+func newsPosts(_ entries: [EngineFeedEntry], resolved: NewsResolvedMessages) -> [NewsPost] {
+    var identities = Set<String>()
+    return entries.compactMap { entry in
+        guard let post = newsPost(entry: entry, resolved: resolved), identities.insert(post.identity).inserted else { return nil }
+        return post
+    }
+}
+
+private func newsResolvedMessages(context: any AccountContextProtocol, ids: Signal<[MessageId], NoError>) -> Signal<NewsResolvedMessages, NoError> {
     return ids
     |> distinctUntilChanged
-    |> mapToSignal { service.resolveMessages(ids: $0) }
+    |> mapToSignal { newsFeedMessages(context: context, ids: $0) }
 }
 
-private func newsForYouMessageIds(_ items: [EngineForYouItem]) -> [MessageId] {
-    var ids: [MessageId] = []
-    for item in items {
-        if case let .post(entry) = item {
-            ids.append(contentsOf: entry.messageIds)
-        }
+private func newsForYouMessageIds(_ items: [EngineForYouItem]) -> [[MessageId]] {
+    items.compactMap { item in
+        guard case let .post(entry) = item else { return nil }
+        return entry.messageIds
     }
-    return ids
 }
 
-func newsForYouFeed(service: any NewsFeedService, feed: any NewsForYouFeedSource) -> Signal<NewsForYouFeed, NoError> {
+func newsForYouFeed(context: any AccountContextProtocol, feed: ForYouFeedContext, firstRead: Bool) -> Signal<NewsForYouFeed, NoError> {
     let state = feed.state
-    let ids = state
-    |> map { state -> [MessageId] in
-        return newsForYouMessageIds(state.items)
+    let initial = Atomic(value: firstRead)
+    let messages = state |> map { newsForYouMessageIds($0.items) } |> distinctUntilChanged
+    |> mapToSignal { groups -> Signal<([[MessageId]], NewsResolvedMessages), NoError> in
+        let whole = newsFeedMessages(context: context, ids: groups.flatMap { $0 })
+        guard !groups.isEmpty, initial.swap(false), groups.count > 20 else { return whole |> map { (groups, $0) } }
+        let head = newsFeedMessages(context: context, ids: groups.prefix(20).flatMap { $0 }) |> take(1)
+        return head |> then(whole) |> map { (groups, $0) }
     }
-    return combineLatest(state, newsResolvedMessages(service: service, ids: ids))
-    |> filter { state, resolved in
-        return newsForYouMessageIds(state.items) == resolved.ids
-    }
+    return combineLatest(state, messages)
+    |> filter { state, loaded in newsForYouMessageIds(state.items) == loaded.0 }
     |> deliverOn(prepareQueue)
-    |> map { state, resolved -> NewsForYouFeed in
+    |> map { state, loaded -> NewsForYouFeed in
+        let (groups, resolved) = loaded
         var items: [NewsFeedItem] = []
         var identities = Set<String>()
         var hasInterests = false
@@ -221,43 +217,32 @@ func newsForYouFeed(service: any NewsFeedService, feed: any NewsForYouFeedSource
         if !hasInterests {
             items.insert(.interests, at: 0)
         }
-        return NewsForYouFeed(state: state, items: items)
+        return NewsForYouFeed(state: state, readingHead: resolved.ids.count < groups.joined().count, items: items)
     }
 }
 
-func newsAddedFeed(service: any NewsFeedService, feed: any NewsAddedFeedSource) -> Signal<NewsAddedFeed, NoError> {
-    let state = feed.state
+func newsAddedFeed(context: any AccountContextProtocol, feed: AddedFeedContext) -> Signal<NewsAddedFeed, NoError> {
+    let state = combineLatest(feed.state, HiddenChatsContext.context(for: context.account).visibility) |> map { state, visibility in
+        var state = state
+        state.entries = state.entries.filter { visibility.isVisible($0.peerId) }
+        return state
+    }
     let ids = state
     |> map { state -> [MessageId] in
         return state.entries.flatMap { $0.messageIds }
     }
-    return combineLatest(state, newsResolvedMessages(service: service, ids: ids))
+    return combineLatest(state, newsResolvedMessages(context: context, ids: ids))
     |> deliverOn(prepareQueue)
     |> map { state, resolved -> NewsAddedFeed in
-        var posts: [NewsPost] = []
-        var identities = Set<String>()
-        for entry in state.entries {
-            if let post = newsPost(entry: entry, resolved: resolved), identities.insert(post.identity).inserted {
-                posts.append(post)
-            }
-        }
+        let posts = newsPosts(state.entries, resolved: resolved)
         let isResolved = state.entries.flatMap { $0.messageIds } == resolved.ids
         return NewsAddedFeed(state: state, posts: posts, isResolved: isResolved)
     }
 }
 
-func newsSearchPosts(service: any NewsFeedService, entries: [EngineFeedEntry]) -> Signal<[NewsPost], NoError> {
-    return newsResolvedMessages(service: service, ids: .single(entries.flatMap { $0.messageIds }))
-    |> map { resolved -> [NewsPost] in
-        var posts: [NewsPost] = []
-        var identities = Set<String>()
-        for entry in entries {
-            if let post = newsPost(entry: entry, resolved: resolved), identities.insert(post.identity).inserted {
-                posts.append(post)
-            }
-        }
-        return posts
-    }
+func newsSearchPosts(context: any AccountContextProtocol, entries: [EngineFeedEntry]) -> Signal<[NewsPost], NoError> {
+    return newsResolvedMessages(context: context, ids: .single(entries.flatMap { $0.messageIds }))
+    |> map { newsPosts(entries, resolved: $0) }
 }
 
 func newsAddedFirstUnreadPost(_ posts: [NewsPost], readMark: EngineFeedPosition?) -> NewsPost? {

@@ -1,14 +1,13 @@
+---
+description: Create a Loom screen, modal, panel or popover
+argument-hint: "<screen and behavior>"
+---
 # Create a screen
 
-`InputDataController`, `InputDataModalController` and `TemplateController.swift` have been removed. Every new screen, modal, panel and popover is a Loom document.
-
-## User Request
 $ARGUMENTS
 
----
-
-1. Run `tools/tgdocs/tgdocs how "add a screen"` and follow the recipe. It points to [docs/START_HERE.md](../../docs/START_HERE.md) §5 (the walkthrough), [docs/loom/screens/cheatsheet.md](../../docs/loom/screens/cheatsheet.md) (components and patterns) and [docs/loom/design/README.md](../../docs/loom/design/README.md) (spacing, colours, modal anatomy).
-2. Find the owning package with `tools/tgdocs/tgdocs modules <word>` and `tools/tgdocs/tgdocs module <Name>`; it lists the package's screens, libraries and the tests to copy.
-3. In the package's `Loom/` folder, `loom new screen <area>.<name>` writes the document with its `.test.loom` and `.mock.json`.
-4. App data goes through a library declared in `packages/LoomTelegram/Sources/LoomTelegram/TelegramLibraries.swift` and implemented in a per-screen `<Feature>LoomLibrary.swift`; the host only registers the id (`LoomScreenRegistry.register`) or calls `LoomScreens.make`.
-5. Add strings to `Telegram-Mac/en.lproj/Localizable.strings` (UTF-16), run `python3 -B tools/l10n gen`, and add a flow test in `packages/LoomTelegram/Tests/LoomTelegramTests` (copy `FrozenAccountFlowTests.swift`).
+1. Read [AGENTS.md](../../AGENTS.md), [START_HERE §5](../../docs/START_HERE.md#5-creating-a-new-screen) and the [design guidelines](../../docs/loom/design/guidelines.md). Run `tools/tgdocs/tgdocs how "add a screen"`.
+2. Find the owning package with `tools/tgdocs/tgdocs modules settings` and `tools/tgdocs/tgdocs module SettingsUI`, substituting your feature. Follow the recipe to run `loom new screen demo.send` in the package’s `Loom/` folder with your own ID. Replace the sample body and fixtures with real skin contracts, state, actions and localized strings.
+3. Reuse `app.*` and shared sources first. For missing engine reads or effects follow `tools/tgdocs/tgdocs how "add a Loom library function"` for [TelegramLibraries.json](../../packages/LoomTelegram/Sources/LoomTelegram/Resources/TelegramLibraries.json) and generated typed bindings. Existing screen libraries can only shrink.
+4. Declare `requires account` and the required slots in the header. Open it via `LoomScreens.open` in Swift or `ui.open`/`navigate.*` in Loom. Keep the host free of screen logic.
+5. Follow [§4](../../docs/START_HERE.md#4-fixing-a-ui-bug) for live day and night shots and [§7](../../docs/START_HERE.md#7-testing) for binding or Swift tests. Run `tools/tgprecommit`.

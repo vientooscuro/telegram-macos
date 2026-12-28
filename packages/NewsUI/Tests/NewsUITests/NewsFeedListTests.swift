@@ -1,24 +1,19 @@
-import AppKit
+import Foundation
+import UITestSupport
 import XCTest
+import NewsRules
 @testable import NewsUI
 
 final class NewsFeedListTests: XCTestCase {
     override func setUp() {
         super.setUp()
-        NewsTestTheme.install()
+        TestTheme.once
     }
 
     private func empty(_ id: String, width: CGFloat = 300) -> NewsEmptyRowItem {
-        let row = NewsEmptyRowItem(NSSize(width: width, height: 480), stableId: id, text: "No posts")
+        let row = NewsEmptyRowItem(NSSize(width: width, height: 480), stableId: id, message: ["text": .string("No posts")])
         _ = row.makeSize(width)
         return row
-    }
-
-    func testARowReportsItsInitialWidthUntilItIsMeasured() {
-        let row = NewsEmptyRowItem(NSSize(width: 320, height: 480), stableId: "empty", text: "No posts")
-        XCTAssertEqual(row.width, 320)
-        _ = row.makeSize(400)
-        XCTAssertEqual(row.width, 400)
     }
 
     func testAFillingLoadingRowStartsAtTheInitialHeightAndFollowsTheHostedRemainder() {
@@ -32,27 +27,35 @@ final class NewsFeedListTests: XCTestCase {
         XCTAssertEqual(single.height, single.metrics.rowHeight)
     }
 
+    func testExpandedMeasurementUsesTheBundledReaderGeometry() {
+        let row = NewsRowMeasurement.expandedGeometry(header: 18, body: 60, fullBody: 180, preview: 32, media: [CGSize(width: 1200, height: 320)],
+                                                       column: 526, files: 2, reactions: 32, reader: true,
+                                                       more: true, inline: false)
+        XCTAssertEqual(row.height, 470)
+        XCTAssertEqual(row.fullHeight, 500)
+        XCTAssertEqual(row.fullTail, 212)
+        XCTAssertEqual(row.bodyY, 26)
+        XCTAssertEqual(row.previewY, 114)
+        XCTAssertEqual(row.galleryY, 152)
+        XCTAssertEqual(row.filesY, 298)
+        XCTAssertEqual(row.reactionsY, 398)
+        XCTAssertEqual(row.actionsY, 434)
+    }
+
+    func testFeedPlanUsesTheBundledSnapshotVisibilityRule() {
+        var state = NewsState()
+        state.reloading = .recommended
+        XCTAssertTrue(newsEntries(state, tab: .recommended).isEmpty)
+        state.addedJumping = true
+        XCTAssertTrue(newsEntries(state, tab: .added, reader: true).isEmpty)
+    }
+
     func testEntriesAreEqualByContentAndOrderedByIndex() {
-        XCTAssertEqual(NewsEntry.loading(index: 0, fills: true), NewsEntry.loading(index: 4, fills: true))
-        XCTAssertNotEqual(NewsEntry.loading(index: 0, fills: true), NewsEntry.loading(index: 0, fills: false))
-        XCTAssertTrue(NewsEntry.loading(index: 0, fills: false) < NewsEntry.empty(index: 1, text: "No posts", action: nil))
-        XCTAssertEqual(NewsEntry.loading(index: 0, fills: false).stableId, NewsEntry.loadingStableId)
-        XCTAssertEqual(NewsEntry.empty(index: 3, text: "No posts", action: .retryAdded).stableId, AnyHashable("empty"))
-    }
-
-    func testScrollFollowsTheRequestedAnchor() {
-        let ids: [AnyHashable] = ["a", "b", "c"]
-        XCTAssertEqual(describe(newsFeedScroll(.initial, leftIds: [], rightIds: ids, preservesPrepends: true)), "keep")
-        XCTAssertEqual(describe(newsFeedScroll(.top, leftIds: ids, rightIds: ids, preservesPrepends: true)), "top")
-        XCTAssertEqual(describe(newsFeedScroll(.bottom("b"), leftIds: ids, rightIds: ids, preservesPrepends: true)), "bottom b")
-    }
-
-    func testKeepingTheScrollSavesTheVisibleRowsOnlyWhenRowsArePrependedOrReordered() {
-        let old: [AnyHashable] = ["a", "b", "c"]
-        XCTAssertEqual(describe(newsFeedScroll(.keep, leftIds: old, rightIds: old + ["d"], preservesPrepends: true)), "keep")
-        XCTAssertEqual(describe(newsFeedScroll(.keep, leftIds: old, rightIds: ["n"] + old, preservesPrepends: true)), "saveVisible")
-        XCTAssertEqual(describe(newsFeedScroll(.keep, leftIds: old, rightIds: ["c", "b", "a"], preservesPrepends: true)), "saveVisible")
-        XCTAssertEqual(describe(newsFeedScroll(.keep, leftIds: old, rightIds: ["n"] + old, preservesPrepends: false)), "keep")
+        XCTAssertEqual(NewsEntry(index: 0, content: .loading(fills: true)), NewsEntry(index: 4, content: .loading(fills: true)))
+        XCTAssertNotEqual(NewsEntry(index: 0, content: .loading(fills: true)), NewsEntry(index: 0, content: .loading(fills: false)))
+        XCTAssertTrue(NewsEntry(index: 0, content: .loading(fills: false)) < NewsEntry(index: 1, content: .empty(["text": .string("No posts")])))
+        XCTAssertEqual(NewsEntry(index: 0, content: .loading(fills: false)).stableId, NewsEntry.loadingStableId)
+        XCTAssertEqual(NewsEntry(index: 3, content: .empty(["text": .string("No posts"), "action": .string("retryAdded"), "actionTitle": .string("Retry")])).stableId, AnyHashable("empty"))
     }
 
     func testMergeAppliesDeletesInsertsAndUpdatesInOrderAndNumbersTheRows() {
@@ -77,12 +80,12 @@ final class NewsFeedListTests: XCTestCase {
         XCTAssertEqual(list.documentSize.height, replacement.height + third.height + appended.height)
     }
 
-    func testRowKeysOfEachFeedLiveInTheirOwnRange() {
+    func testRowKeysOfEachFeedLiveInTheirOwnRange() throws {
         let forYou = NewsFeedRows(scope: 0, scrollId: "feed0")
         let added = NewsFeedRows(scope: 1, scrollId: "feed1")
         let search = NewsFeedRows(scope: 2, scrollId: "posts")
-        func keys(_ rows: NewsFeedRows) -> [Int] {
-            let values = rows.update([empty("one"), empty("two")], width: 300)
+        func keys(_ rows: NewsFeedRows, _ identities: [String] = ["one", "two"]) -> [Int] {
+            let values = rows.update(identities.map { empty($0) }, width: 300)
             return values.compactMap { value -> Int? in
                 guard case let .record(record) = value else { return nil }
                 return record["key"]?.asInt
@@ -95,6 +98,15 @@ final class NewsFeedListTests: XCTestCase {
         XCTAssertEqual(second.map(NewsFeedRows.scope(of:)), [1, 1])
         XCTAssertEqual(third.map(NewsFeedRows.scope(of:)), [2, 2])
         XCTAssertEqual(keys(forYou), first)
+        XCTAssertEqual(keys(forYou, ["two", "one"]), [first[1], first[0]])
+        let refreshed = try XCTUnwrap(forYou.refresh(keys: [first[0]]))
+        guard case let .record(record) = refreshed[1] else { return XCTFail("Expected the refreshed row") }
+        XCTAssertEqual(record["key"]?.asInt, first[0])
+        XCTAssertEqual(record["rev"]?.asInt, 1)
+        XCTAssertEqual(keys(forYou, ["two"]), [first[1]])
+        XCTAssertNil(forYou.row(forKey: first[0]))
+        XCTAssertNil(forYou.refresh(keys: [first[0]]))
+        XCTAssertGreaterThan(try XCTUnwrap(keys(forYou, ["one", "two"]).first), first[1])
         XCTAssertEqual(NewsFeedRows.elementId(second[0]), "news_row_\(second[0])")
     }
 
@@ -113,16 +125,18 @@ final class NewsFeedListTests: XCTestCase {
         XCTAssertEqual(added.documentOffset.y, 0)
     }
 
-    private func describe(_ scroll: NewsFeedScroll) -> String {
-        switch scroll {
-        case .keep:
-            return "keep"
-        case .saveVisible:
-            return "saveVisible"
-        case .top:
-            return "top"
-        case let .bottom(id):
-            return "bottom \(id)"
-        }
+    func testPageChromeSubscriptionsReplayAndCancelIndependently() {
+        let page = NewsFeedPage(tab: 1, surface: NewsLoomSurface())
+        var deliveries = [String: Int]()
+        var stops = Dictionary(uniqueKeysWithValues: NewsFeedPage.sources.map { name, source in
+            (name, page.subscribe(source) { _ in deliveries[name, default: 0] += 1 })
+        })
+        defer { stops.values.forEach { $0() } }
+        stops.removeValue(forKey: "pill")?()
+        page.setRefresh(.pull(gap: 8))
+        XCTAssertEqual(deliveries, ["pill": 1, "chrome": 1, "edge": 1, "refresh": 2])
+        stops.removeValue(forKey: "refresh")?()
+        page.setRefresh(.idle)
+        XCTAssertEqual(deliveries["refresh"], 2)
     }
 }

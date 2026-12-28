@@ -1,0 +1,322 @@
+import Foundation
+import ChatCore
+import FeatureNavigation
+import InlineStickerLayer
+import InputDataUI
+import InputTextView
+import Localization
+import LoomCore
+import LoomTelegram
+import LoomUI
+import Postbox
+import SwiftSignalKit
+import TelegramContext
+import TelegramCore
+import TelegramMedia
+import TelegramTheme
+import PlatformServices; import Colors; import FoundationUtils
+
+final class ChatEmptyPeerOverlay {
+    private enum Asset {
+        case image(LoomPixelImage)
+        case photo(TelegramMediaImage)
+        case video(TelegramMediaFile)
+    }
+
+    private static let imageQueue = Queue(name: "chat.empty-peer.image", qos: .userInitiated)
+
+    private unowned let item: ChatEmptyPeerItem
+    private let context: any AccountContextProtocol
+    let pipeline = LoomImagePipeline()
+    private let registry = LoomHostText.shared
+    private var images: [String: Asset] = [:]
+    private var stickers: [String: () -> LoomHostedLayer] = [:]
+    private var labels: [String: TelegramTextLayout] = [:]
+    private var links: [String: (TelegramTextLayout, Any, NSRange)] = [:]
+    private let linkHover = ChatTextLinkHover()
+    private var generations: [String: (layout: TelegramTextLayout, palette: Int, spans: Value)] = [:]
+    private var width = CGFloat.zero
+    private var hasStand = false
+    private var measuredWidth = CGFloat.zero
+    private let imageScope = UUID().uuidString
+
+    init(_ item: ChatEmptyPeerItem) {
+        self.item = item
+        context = item.chatInteraction.interactionContext
+        pipeline.register(ChatEmptyPeerItem.assetPrefix, baking: { [weak self] source, size, scale, _, deliver in
+            self?.loadAsset(source, size: size, scale: scale, deliver: deliver)
+        })
+    }
+
+    deinit { generations.keys.forEach { registry.unregister(imageScope + $0) } }
+
+    func layer(_ element: Element) -> LoomHostedLayer? { stickers[element.style.image]?() }
+
+    func facts(width viewWidth: CGFloat, view: LoomView) -> Value {
+        let theme = item.presentation
+        typealias Metrics = ChatEmptyPeerItem.Metrics
+        let stand = item.standImage
+        let hasArt = stand != nil || item.managedBotColors != nil
+        if width != viewWidth || hasStand != hasArt || measuredWidth == 0 {
+            width = viewWidth
+            hasStand = hasArt
+            measuredWidth = max(1, ChatEmptyPeerPresentation.resolve("measureWidth", [
+                "width": .double(width), "art": .bool(hasStand), "stand": .double(Metrics.textMeasureWidthWithStandImage),
+                "margin": .double(Metrics.textMeasureWidthMargin), "maximum": .double(Metrics.textMeasureWidthDefault)
+            ])?.asDouble ?? 0)
+        }
+
+        images.removeAll(keepingCapacity: true)
+        stickers.removeAll(keepingCapacity: true)
+        labels.removeAll(keepingCapacity: true)
+        links.removeAll(keepingCapacity: true)
+        let body = item.measureText(width: measuredWidth)
+        let bodyRecord = textRecord(body, id: "empty-peer-text", context: context, palette: view.theme.identity)
+        let link = item.linkText.map { textRecord($0, id: "empty-peer-link", context: nil, palette: view.theme.identity) } ?? .null
+        let intro = item.introInfo.flatMap { introRecord($0, palette: view.theme.identity) } ?? .null
+        let media = item.image.flatMap { media -> Value? in
+            let size = ChatLayoutUtils.contentSize(for: media, with: Metrics.mediaContentWidth)
+            if let photo = media as? TelegramMediaImage {
+                return assetRecord(.photo(photo), key: "photo:\(photo.imageId):\(photo.representations.last?.resource.id.stringRepresentation ?? ""):\(size)", size: size)
+            }
+            if let file = media as? TelegramMediaFile {
+                return assetRecord(.video(file), key: "video:\(file.fileId):\(file.resource.id.stringRepresentation):\(size)", size: size)
+            }
+            return nil
+        } ?? .null
+        let art = item.managedBotColors.map { colors in
+            func icon(_ name: TelegramThemeImage) -> Value {
+                let icon = themeImage(name)
+                guard let image = icon.cgImage else { return .null }
+                return assetRecord(.image(image), key: name.rawValue, size: icon.size)
+            }
+            return dimensions(Metrics.managedBotPreview, [
+                "colors": .list([.string(colors.top.darker().loomSRGBHex), .string(colors.bottom.darker().loomSRGBHex)]),
+                "pattern": icon(.iconManageBotPattern), "code": icon(.iconManageBotCode)
+            ])
+        } ?? stand.map { image, side in
+            let size = CGSize(width: side, height: image.backingSize.aspectFitted(CGSize(width: side, height: side)).height)
+            return assetRecord(.image(image), key: "art:\(ObjectIdentifier(image))", size: size)
+        } ?? .null
+        let sticker = item.sticker.map { file -> Value in
+            let target = CGSize(width: Metrics.stickerSide, height: Metrics.stickerSide)
+            let size = file.dimensions?.size.aspectFitted(target) ?? target
+            let token = ChatEmptyPeerItem.stickerPrefix + "greeting:\(context.account.id):\(file.fileId)"
+            stickers[token] = { [context] in
+                EmptyPeerStickerLayer(InlineStickerItemLayer(account: context.account, file: file, size: size), context: context)
+            }
+            return dimensions(size, ["source": .string(token)])
+        } ?? .null
+        return .record([
+            "scale": .double(System.backingScale),
+            "body": bodyRecord,
+            "link": link, "intro": intro, "premium": .bool(item.premiumRequired),
+            "media": media, "stand": art, "sticker": sticker,
+            "padding": .double(Metrics.containerPadding), "minimumWidth": .double(Metrics.containerMinWidth),
+            "obstructionGap": .double(ChatEmptyPeerItem.obstructionGap),
+            "vertical": .bool(item.chatInteraction.presentation.monoforumState == .vertical),
+            "verticalOffset": .double(Metrics.monoforumXOffset),
+            "assistant": .bool(item.chatInteraction.assistantLayout),
+            "background": .string(theme.colors.background.loomSRGBHex), "accent": .string(theme.colors.accent.loomSRGBHex)
+        ])
+    }
+
+    private func dimensions(_ size: CGSize, _ payload: [String: Value]) -> Value {
+        .record(payload.merging(["w": .double(size.width), "h": .double(size.height)]) { current, _ in current })
+    }
+
+    private func textRecord(_ label: TelegramTextLayout, id: String, context: (any AccountContextProtocol)?, palette: Int) -> Value {
+        labels[id] = label
+        var ranges: [(range: NSRange, target: String)] = []
+        var hoverRegions: [Value] = []
+        for (range, value) in label.value.linkRuns {
+            let token = id + "#\(ranges.count)"
+            ranges.append((range, token))
+            links[token] = (label, value, range)
+            if label.interactions.longHoverOnLink != nil {
+                hoverRegions += label.rects(of: range).enumerated().map { index, rect in
+                    dimensions(rect.size, [
+                        "token": .string(token), "id": .string(token + ".\(index)"),
+                        "x": .double(rect.minX), "y": .double(rect.minY)
+                    ])
+                }
+            }
+        }
+        var emoji: [Value] = []
+        if let context {
+            let textColor = label.lastInk ?? theme.colors.text
+            for embedded in label.embeddedItems where embedded.rect.width > 10 {
+                guard let sticker = embedded.value as? InlineStickerItem, case let .attribute(attribute) = sticker.source else { continue }
+                let token = ChatEmptyPeerItem.stickerPrefix + "\(id):\(emoji.count):\(attribute.fileId):\((attribute.color ?? textColor).argb)"
+                stickers[token] = {
+                    EmptyPeerStickerLayer(InlineStickerItemLayer(account: context.account, inlinePacksContext: context.inlinePacksContext,
+                                                               emoji: attribute, size: embedded.rect.size, playPolicy: sticker.playPolicy ?? .loop,
+                                                               textColor: textColor), context: context)
+                }
+                emoji.append(dimensions(embedded.rect.size, [
+                    "source": .string(token), "x": .double(embedded.rect.minX), "y": .double(embedded.rect.minY)
+                ]))
+            }
+        }
+        let spans: Value
+        if let entry = generations[id], entry.layout === label && entry.palette == palette {
+            spans = entry.spans
+        } else if let host = ChatPlainLabel.hostLayout(label) {
+            let generation = registry.register(imageScope + id, host.withLinks(ranges, paletteIdentity: palette))
+            spans = LoomHostText.spans(id: imageScope + id, generation: generation, text: label.value.string)
+            generations[id] = (label, palette, spans)
+        } else {
+            spans = .list([])
+        }
+        return dimensions(label.layoutSize, [
+            "id": .string(id), "spans": spans, "lines": .int(label.lineCount), "emoji": .list(emoji),
+            "spoken": .string(String.spokenLabel(label.value.spoken)), "hover": .list(hoverRegions),
+            "mayMenu": .bool(label.mayItems && !label.alwaysStaticItems)
+        ])
+    }
+
+    private func introRecord(_ label: TelegramTextLayout, palette: Int) -> Value? {
+        guard let lines = ChatEmptyPeerItem.introLineFacts(label),
+              let shape = ChatEmptyPeerItem.connectedPill(lines: lines, width: label.layoutSize.width) else { return nil }
+        return .record([
+            "label": textRecord(label, id: "empty-peer-intro-text", context: nil, palette: palette),
+            "shape": .record(shape)
+        ])
+    }
+
+    private func assetRecord(_ asset: Asset, key: String, size: CGSize) -> Value {
+        let source = ChatEmptyPeerItem.assetPrefix + imageScope + ":" + key
+        images[source] = asset
+        return dimensions(size, ["source": .string(source)])
+    }
+
+    private func loadAsset(_ source: String, size: CGSize, scale: CGFloat, deliver: @escaping LoomImagePipeline.Deliver) -> (() -> Void)? {
+        guard let asset = images[source] else { return nil }
+        let signal: Signal<ImageDataTransformation, NoError>
+        let dimensions: CGSize
+        switch asset {
+        case let .image(image):
+            deliver(image, true)
+            return nil
+        case let .photo(photo):
+            signal = chatMessagePhoto(account: context.account, imageReference: .standalone(media: photo), scale: scale, autoFetchFullSize: true)
+            dimensions = photo.representationForDisplayAtSize(PixelDimensions(size))?.dimensions.size ?? size
+        case let .video(video):
+            signal = chatMessageVideo(account: context.account, fileReference: .standalone(media: video), scale: scale)
+            dimensions = video.dimensions?.size ?? size
+        }
+        let corners = LoomImageOptions(topLeft: 20, topRight: 20, bottomLeft: 0, bottomRight: 0)
+        let arguments = TransformImageArguments(corners: corners, imageSize: dimensions.aspectFitted(size), boundingSize: size, resizeMode: .blurBackground, scale: scale)
+        let queue = Self.imageQueue
+        let subscription = (signal |> deliverOn(queue)).start(next: { data in
+            let render = {
+                guard let drawing = data.execute(arguments, data.data) else {
+                    if data.data.fullSizeComplete { deliver(nil, true) }
+                    return
+                }
+                deliver(drawing.displayImage(content: true), data.data.fullSizeComplete)
+            }
+            if let prepare = data.prepare { prepare(arguments, data.data) { queue.async(render) } }
+            else { render() }
+        })
+        return { subscription.dispose() }
+    }
+
+    func perform(_ action: String, _ arguments: [Value], over view: LoomView) -> Bool {
+        let argument = arguments.first?.asString
+        switch action {
+        case "emptySticker":
+            item.sendSticker()
+        case "emptyPremium":
+            guard let id = argument else { break }
+            let context = item.chatInteraction.interactionContext
+            context.showPremium(id == "empty-peer-intro" ? .business_intro : .settings, from: .region { [weak view] in
+                guard let view, let element = view.element(id: id) else { return nil }
+                return ModalMorphRegion(view: view, rect: view.rect(of: element))
+            })
+        case "emptyLinkHover":
+            guard arguments.last?.isTruthy == true, let argument, let (label, target, range) = links[argument] else {
+                linkHover.cancel()
+                break
+            }
+            linkHover.begin(link: target, range: range, in: label, over: view, isCurrent: { [weak self, weak label, weak view] in
+                view?.window != nil && self?.links[argument]?.0 === label
+            })
+        case "emptyLink":
+            guard let argument, let (label, target, range) = links[argument] else { break }
+            let id = argument.split(separator: "#", maxSplits: 1).first.map(String.init) ?? ""
+            if let element = view.element(id: id), let window = view.window,
+               let relative = ChatTextLinkGeometry.frame(of: range, lines: label.drawnLines, origins: label.drawnOrigins, lineHeight: label.drawnLineHeight) {
+                let origin = view.rect(of: element).origin
+                let frame = relative.offsetBy(dx: origin.x, dy: origin.y)
+                if let image = LoomModalMorph.controlImage(view, rect: frame) {
+                    LoomModalMorphContext.register(image: image, screenRect: window.convertToScreen(view.convert(frame, to: nil)))
+                }
+            }
+            label.interactions.processURL(target)
+        case "emptyMenu":
+            guard let argument, let label = labels[argument], let event = Platform.current.input.currentEvent, let element = view.element(id: argument) else { break }
+            let origin = view.rect(of: element).origin
+            let point = view.convert(event.locationInWindow, from: nil).offsetBy(dx: -origin.x, dy: -origin.y)
+            let link = label.link(at: point)
+            label.selectWord(at: point)
+            let range = label.selectedRange.range
+            let selected = range.location != NSNotFound && NSMaxRange(range) <= label.value.length ? range : nil
+            let interactions = label.interactions
+            let address = link.flatMap { interactions.resolveLink($0.0) }
+            let translation = address == nil ? view.handlerWindow.flatMap { window in
+                interactions.translate?(selected.flatMap { label.value.substring($0) } ?? label.value.string, window)
+            } : nil
+            let copy = link.map { Value.string(interactions.localizeLinkCopy($0.1)) } ?? .null, translateTitle = translation.map { Value.string($0.title) } ?? .null
+            let rows = ChatEmptyPeerPresentation.resolve("labelMenuItems", ["copy": copy, "translate": translateTitle, "translateEnabled": .bool(translation?.isEnabled == true)]) ?? .null
+            let context = LoomAppMenuHooks.context?(item.presentation)
+                ?? LoomUIContext(theme: view.theme, localize: { translate(key: $0, []) })
+            view.showMenu(LoomMenuItem.parse(rows), context: context, media: LoomAppMenuHooks.media,
+                          hasIcon: LoomAppMenuHooks.hasIcon, event: event) { action in
+                switch action.reply.asString {
+                case "copy":
+                    if let address {
+                        LoomView.copyPlainText(address)
+                    } else if interactions.copy?() != true, let selected, !interactions.copyValue(label.value, selected), let text = label.value.substring(selected) {
+                        LoomView.copyPlainText(text)
+                    }
+                case "translate":
+                    translation?.handler?()
+                default:
+                    break
+                }
+            }
+        default:
+            return false
+        }
+        return true
+    }
+}
+
+private final class EmptyPeerStickerLayer: LoomLayerProvider {
+    private let sticker: InlineStickerItemLayer
+    private weak var context: (any AccountContextProtocol)?
+
+    init(_ sticker: InlineStickerItemLayer, context: any AccountContextProtocol) {
+        self.sticker = sticker
+        self.context = context
+        sticker.isPlayable = false
+    }
+
+    deinit { sticker.isPlayable = false }
+
+    var nativeContent: LoomHostLayer { sticker }
+    var playsMedia: Bool { true }
+
+    func attached(to view: LoomHost?) {
+        sticker.superview = view as? PlatformHost
+    }
+
+    func update(_ element: Element, size: CGSize, scale: CGFloat, space: LoomColorSpace, theme: LoomTheme) {}
+
+    func setPlayable(_ value: Bool) {
+        let playable = value && context?.isLite(.emoji) == false && sticker.superview?.hostWindow?.isKeyWindow == true
+        sticker.isPlayable = playable
+        if playable { sticker.resumeIfNeeded() }
+    }
+}

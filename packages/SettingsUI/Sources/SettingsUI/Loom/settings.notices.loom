@@ -1,0 +1,23 @@
+import stickers
+import navigate
+import ui
+import sizes from "telegram:sizes"
+
+func noticeText(kind, value) = kind == "toneSize" ? l10n("NotificationSound.Tones.SizeError", sizes.text(value)) : l10n(kind == "walletUnavailable" ? "Account.ViewController.WalletUnavailable" : "UnknownError")
+
+on toast(kind) {
+    ui.toast(noticeText(kind, nil))
+    ui.done()
+}
+
+on info(kind, value) {
+    ui.info(noticeText(kind, value))
+    ui.done()
+}
+
+on disableAutoNight() {
+    let answer = await ui.ask(["title": l10n("DarkMode.Confirm.NightMode.Header"), "text": l10n("DarkMode.Confirm.NightMode.Text"), "ok": l10n("DarkMode.Confirm.NightMode.OK")])
+    if answer.ok { ui.done("disable") } else { ui.done() }
+}
+
+Spacer()

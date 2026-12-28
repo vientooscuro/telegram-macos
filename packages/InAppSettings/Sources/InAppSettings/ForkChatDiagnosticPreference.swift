@@ -1,4 +1,5 @@
 import Foundation
+import PlatformServices
 import SwiftSignalKit
 
 public enum ForkChatDiagnosticPreference: String, CaseIterable {
@@ -74,9 +75,9 @@ public enum ForkChatDiagnosticPreference: String, CaseIterable {
     private var key: String { "ForkChatDiagnosticPreference." + rawValue }
 
     public var isEnabled: Bool {
-        get { (UserDefaults.standard.object(forKey: key) as? Bool) ?? (self == .saveMedia || self == .keepBannedChats || self == .useRecentEmojiInReactions || self == .expireTtlButton) }
+        get { (UserDefaults.settings.object(forKey: key) as? Bool) ?? (self == .saveMedia || self == .keepBannedChats || self == .useRecentEmojiInReactions || self == .expireTtlButton) }
         nonmutating set {
-            UserDefaults.standard.set(newValue, forKey: key)
+            UserDefaults.settings.set(newValue, forKey: key)
             if self == .hideReactionsBar || self == .useRecentEmojiInReactions || self == .hidePaidReactions || self == .hidePremiumStatuses || self == .hideVerification || self == .keepBannedChats || self == .quoteRepliesToDeleted || self == .pollResultsBeforeVoting || self == .removePings {
                 ForkMediaPreference.apply()
             }

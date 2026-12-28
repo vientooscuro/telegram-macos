@@ -1,0 +1,349 @@
+import dates from "telegram:dates"
+import "./chat.menu.shared.loom"
+state items = []
+
+on menu(m) {
+    items = messageMenu(m)
+}
+
+func keyed(title, icon, id, key) = ["title": title, "icon": icon, "id": id, "key": key]
+
+func note(title, icon) = ["title": title, "icon": icon]
+
+func service(m) = m.action || m.saved || m.preview || m.log || m.storyMention
+
+func delivered(m) = !m.failed && !m.unsent && !m.sending
+
+func published(m) = delivered(m) && !m.scheduled
+
+func translatable(m, candidate) = candidate != nil && !service(m) && m.translateEnabled
+    && (candidate.lang == nil || !contains(m.untranslated, candidate.lang))
+
+func translateItem(source) = entry(source == "transcription" ? l10n("Chat.Context.TranslateTranscription") : l10n("Chat.Context.Translate"), "menu_translate", ["translate", source])
+
+func languageItems(m, row) {
+    let source = row.id[1]
+    let title = source == "transcription" ? l10n("Chat.Context.TranslateTranscriptionToLanguage") : l10n("Chat.DraftTranslation.ChooseLanguage")
+    return [row, ["title": title, "icon": "menu_translate", "items": map(m.translationLanguages, lang => ["id": ["translate", source, lang.code], "title": lang.title])]]
+}
+
+func replyItem(m, id) = m.canReply && !m.log && !m.ephemeralNoReply
+    ? keyed(m.pollOption ? l10n("ChatMenu.ReplyToOption") : l10n("Message.Context.Reply1"), "menu_reply", id, "⌘R") : nil
+
+func copyLinkItem(m) = m.linkKind != nil && published(m)
+    ? entry(l10n("MessageContext.CopyMessageLink1"), "menu_copy_link", "copyLink") : nil
+
+func copyTextItem(id) = entry(l10n("Chat.Context.CopyText"), "menu_copy", id)
+
+func copyMediaItem() = keyed(l10n("Chat.Context.CopyMedia"), "menu_copy_media", "copyMedia", "⌘C")
+
+func scheduledSend(id, n) = entry(id == "selectionSendNow" ? l10n("Chat.Context.Selection.SendNow") : l10n("Chat.Context.Scheduled.SendNow"), "menu_send_now",
+    [id, n == 1 ? l10n("Chat.Scheduled.ConfirmNow") : l10n("Chat.Scheduled.ConfirmManyNow", n), l10n("Modal.Send"), l10n("UnknownError")])
+
+func selectedActions(m, s) = present([
+    m.scheduled ? nil : replyItem(m, "selectionReply"),
+    s.copyText ? entry(l10n("Chat.Context.Selection.Copy"), "menu_copy", "selectionCopy") : nil,
+    copyLinkItem(m),
+    s.forward ? entry(l10n("Chat.Context.Selection.Forward"), "menu_forward", "selectionForward") : nil,
+    s.sendNow && s.count > 0 ? scheduledSend("selectionSendNow", s.count) : nil,
+    s.delete ? entry(l10n("Chat.Context.Selection.Delete"), "menu_delete", "selectionDelete") : nil,
+    s.photos > 1 ? entry(l10n("Chat.Context.SaveSelectedPhotos"), "menu_save_as", "selectionSavePhotos") : nil,
+    entry(l10n("Chat.Context.Selection.Clear"), "menu_select_messages", "selectionDone"),
+    m.scheduled && s.sendNow && s.reschedule && s.count > 0 && s.count <= 20
+        ? entry(s.count == 1 ? l10n("Housekeeping.Actions.Reschedule") : l10n("Chat.Context.Selection.Reschedule"), "menu_schedule_message", "selectionReschedule") : nil
+])
+
+export func selectionMenu(m, s) = s.disabled ? [] : m.messageMenuLayout ? selectedActions(m, s) : present([
+    replyItem(m, "selectionReply"),
+    s.copyText ? entry(l10n("Chat.CopySelectedText"), "menu_copy", "selectionCopy") : nil,
+    copyLinkItem(m),
+    s.forward ? entry(l10n("Message.Context.Forward"), "menu_forward", "selectionForward") : nil,
+    s.photos > 1 ? entry(l10n("Chat.Context.SaveSelectedPhotos"), "menu_save_as", "selectionSavePhotos") : nil,
+    entry(l10n("Navigation.Done"), "menu_check_selected", "selectionDone")
+])
+
+export func replacementMenu(m, r) = present([
+    !m.protected && r.copy == "text" ? copyTextItem("replacementCopy") : nil,
+    !m.protected && r.copy == "media" ? copyMediaItem() : nil,
+    r.forward ? entry(l10n("Message.Context.Forward"), "menu_forward", "replacementForward") : nil,
+    [...danger(l10n("Chat.EphemeralMessage.Revert"), "menu_reload", "revert"), "subtitle": l10n("Chat.EphemeralMessage.RevertInfo")]
+])
+
+export func welcomeMenu(m) = present([
+    !m.protected && m.textLayout ? copyTextItem("copyLayout") : nil,
+    m.canDelete ? danger(l10n("Message.Context.Delete"), "menu_delete", "delete") : nil
+])
+
+func adInfoItems(ad) = groups([
+    ad.sponsorInfo == nil ? [] : [["title": ad.sponsorInfo, "id": ["adCopy", "sponsor"], "tail": false]],
+    ad.additionalInfo == nil ? [] : [["title": ad.additionalInfo, "id": ["adCopy", "additional"], "tail": false]]
+])
+
+export func adMenu(m, ad) {
+    let info = adInfoItems(ad)
+    let advertiser = count(info) == 0 ? []
+        : [["title": l10n("Chat.Message.Sponsored.Advertiser"), "icon": "menu_channel", "items": info], separator()]
+    let about = ad.fromAdPromo ? [] : [entry(l10n("ChatMessage.Sponsored.About"), "menu_show_info", "adAbout"), separator()]
+    let report = ad.canReport ? about + [entry(l10n("ChatMessage.Sponsored.Report"), "menu_restrict", "adReport")]
+        : [entry(l10n("Chat.Message.Sponsored.What"), "menu_report", "adWhat")]
+    let hide = m.premiumBlocked ? [] : [entry(l10n("Chat.Context.HideAd"), "menu_clear_history", "hideAd")]
+    return advertiser + report + hide
+}
+
+func sentAtTitle(m) {
+    let base = l10n("ChatMessageMenu.SentAt", dates.relativeTimestamp(m.sentAt, m.now))
+    let suffix = m.incoming ? "" : m.failed ? l10n("Chat.MessageMenuItems.NotSent")
+        : m.unsent || m.sending ? l10n("Chat.MessageMenuItems.Sending") : ""
+    return base + suffix
+}
+
+func timeBlock(m) = !m.assistantLayout || service(m) ? [] : [note(sentAtTitle(m), "menu_seen"), ["custom": "contents"]]
+
+func todoMenu(m, t) {
+    let completed = t.othersCanComplete && t.completedAt != nil
+    let toggles = !m.log && !m.scheduled && (t.othersCanComplete || t.mine)
+    return groups([
+        completed ? [note(dates.fullDate(t.completedAt), "menu_check_selected")] : [],
+        present([
+            toggles ? toggle(t.completed, l10n("Chat.Context.Todo.Uncheck"), "menu_uncheck", l10n("Chat.Context.Todo.Check"), "menu_check", "todoToggle") : nil,
+            m.protected ? nil : entry(l10n("Context.Copy"), "menu_copy", "todoCopy"),
+            m.canEdit ? entry(l10n("Chat.Context.Todo.Edit"), "menu_edit", "todoEdit") : nil
+        ]),
+        m.canEdit ? [danger(l10n("Chat.Context.Todo.Delete"), "menu_delete", "todoDelete")] : []
+    ])
+}
+
+func zeroBlock(m) {
+    let task = m.todo == nil ? [] : todoMenu(m, m.todo)
+    return present([
+        count(task) == 0 ? nil : [...note(m.todo.text ?? l10n("Chat.Context.Todo.TaskFallback"), "menu_more"), "items": task],
+        m.canViewAuthor ? ["custom": "author"] : nil
+    ])
+}
+
+func quotes(m) = m.canReply && !m.ephemeralNoReply && m.textSelected && m.mode != "pinned" && m.mode != "scheduled" && !m.saved && m.customContents == nil
+    && !m.translating && !m.summarizing && !m.log
+
+func scheduledActions(m) = m.scheduledCloud && m.hasPeer && !service(m)
+
+func firstBlock(m) = present([
+    quotes(m) ? entry(l10n("Chat.Message.Context.Quote"), "menu_quote", "quote") : nil,
+    m.showsPinnedSource ? ["title": l10n("Chat.MessageAction.ShowMessage"), "id": "showMessage"] : nil,
+    m.repliesAuthor != nil && !service(m)
+        ? entry(m.repliesAuthor == "user" ? l10n("Chat.Context.BlockUser") : l10n("Chat.Context.BlockGroup"), "menu_restrict", "blockAuthor") : nil,
+    !m.messageMenuLayout && scheduledActions(m) ? entry(l10n("Chat.Context.Scheduled.SendNow"), "menu_send_now", "sendNow") : nil,
+    !m.messageMenuLayout && scheduledActions(m) && m.canReschedule && !m.processing ? entry(l10n("Chat.Context.Scheduled.Reschedule"), "menu_schedule_message", "rescheduleScheduled") : nil,
+    replyItem(m, "reply"),
+    m.bookmarks ? ["title": l10n("Chat.Bookmarks.Title"), "icon": "menu_add_to_favorites", "id": "bookmarks", "items": [
+        ["title": l10n("Chat.Bookmarks.AddOrEdit"), "id": "editBookmark"],
+        ["title": l10n("Chat.Bookmarks.Open"), "id": "openBookmarks"]]] : nil,
+    m.starGift ? entry(m.incoming ? l10n("Chat.Service.SendGift", m.chatTitle) : l10n("Chat.Service.SendAnother"), "menu_gift", "sendGift") : nil,
+    m.sendMoney ? entry(l10n("Chat.MessageMenuItems.SendMoney"), "menu_gram", "sendMoney") : nil,
+    m.log && m.antiSpamEvent ? entry(l10n("Chat.Context.ReportFalsePositive"), "menu_report_false_positive", "reportFalsePositive") : nil
+])
+
+func pollItems(m, p) = present([
+    !p.closed && published(m) && p.voted && !p.quiz && !p.revotingDisabled ? entry(l10n("Chat.Poll.Unvote"), "menu_retract_vote", "unvote") : nil,
+    !p.closed && published(m) && p.canStop ? entry(p.quiz ? l10n("Chat.Quiz.Stop") : l10n("Chat.Poll.Stop"), "menu_stop_poll", "stopPoll") : nil,
+    p.canViewStats ? entry(l10n("ChatMessageMenuItems.ViewStats"), "menu_statistics", "pollStats") : nil,
+    p.canDeleteOption && !m.scheduled ? entry(l10n("ChatMenu.DeleteOption"), "menu_delete", "deleteOption") : nil
+])
+
+func pollBlock(m) = m.poll == nil ? [] : pollItems(m, m.poll)
+
+func plainTextItems(m) = present([
+    !m.rich && !m.isPoll && !m.muteTranslate && translatable(m, m.translations.message) ? translateItem("message") : nil,
+    m.summarize ? entry(l10n("Chat.Context.Summarize"), "menu_collapse", "summarize") : nil,
+    m.protected ? nil
+        : m.rich ? (m.richCopy ? keyed(l10n("Chat.Context.CopyText"), "menu_copy", "copyRich", "⌘C") : nil)
+        : keyed(l10n("Chat.Context.CopyText"), "menu_copy", "copyLayout", "⌘C")
+])
+
+func selectedTextItems(m) = m.protected ? []
+    : m.linkCopyTitle != nil ? [entry(m.linkCopyTitle, "menu_copy", "copySelectedLink")]
+    : !m.selectionInRange ? []
+    : present([
+        !m.muteTranslate && translatable(m, m.translations.selected) ? translateItem("selected") : nil,
+        m.addFilter ? ["title": l10n("MessageFilters.AddFromSelection"), "id": "addFilter"] : nil,
+        keyed(l10n("Chat.CopySelectedText"), "menu_copy", "copySelected", "⌘C")
+    ])
+
+func textBlock(m) = !m.textLayout || !m.textCopyAllowed || !m.knownPlainPeer ? []
+    : m.selectedText ? selectedTextItems(m) : plainTextItems(m)
+
+func hlsMenu(h) = map(h.options, option => ["title": option.title, "id": ["hls", option.original ? "original" : option.key]])
+
+func saveFileItem(f) = f.hls != nil
+    ? ["title": f.hls.title, "icon": "menu_save_as", "items": hlsMenu(f.hls)]
+    : keyed(l10n("Chat.Context.SaveMedia"), "menu_save_as", "saveFile", "⌘S")
+
+func mediaRow(f, spec) = spec.id == "saveFile" ? saveFileItem(f)
+    : spec.key != nil ? keyed(spec.title, spec.icon, spec.id, spec.key)
+    : entry(spec.title, spec.icon, spec.id)
+
+func fileItems(m, f) = map(fileMediaSpecs(f.gif, f.sticker != nil && f.sticker.set, f.sticker != nil ? f.sticker.saved == true : nil, f.ringtone, !m.mediaStory && !m.processing), spec => mediaRow(f, spec))
+
+func imageItems(m, media) = m.mediaStory ? [] : map(imageMediaSpecs(media.complete), spec => mediaRow(nil, spec))
+
+func mediaItems(m) = m.media == nil || m.protected ? []
+    : m.media.kind == "file" ? fileItems(m, m.media)
+    : m.media.kind == "image" ? imageItems(m, m.media)
+    : []
+
+func thirdBlock(m) {
+    let tr = m.translations
+    let head = present([
+        !m.textLayout && m.customContents == nil && !m.rich && !m.isPoll && !m.muteTranslate && translatable(m, tr.message) ? translateItem("message") : nil,
+        m.customContents == nil && m.rich && !m.muteTranslate && translatable(m, tr.rich) ? translateItem("rich") : nil,
+        m.isPoll && m.customContents == nil && !m.selectedText && !m.muteTranslate && translatable(m, tr.poll) ? translateItem("poll") : nil
+    ])
+    let tail = present([
+        translatable(m, tr.transcription) ? translateItem("transcription") : nil,
+        copyLinkItem(m),
+        m.channelPost && !service(m) && m.canViewStats && m.views >= 100
+            ? entry(l10n("Chat.Context.ViewStatistics"), "menu_statistics", "viewStatistics") : nil,
+        m.groupPhotos > 1 ? entry(l10n("Chat.Context.SaveAllPhotos"), "menu_save_as", "saveAllPhotos") : nil
+    ])
+    let media = mediaItems(m)
+    let copyMedia = any(media, item => item.id == "copyMedia")
+    let text = map(textBlock(m), item => copyMedia && item.key == "⌘C" ? entry(item.title, item.icon, item.id) : item)
+    let more = present([
+        m.onDeviceSummary ? entry(l10n("OnDeviceSummary.Action"), "menu_collapse", "onDeviceSummary") : nil,
+        m.saveStickerToPhotos ? entry(m.photoLibrary ? l10n("StickerExport.SaveToPhotos") : l10n("StickerExport.ExportFile"), "menu_save_as", "saveStickerToPhotos") : nil
+    ])
+    let withLanguage = count(m.translationLanguages ?? []) == 0 ? head + text + tail
+        : reduce(head + text + tail, [], (rows, row) => rows + (row.icon == "menu_translate" ? languageItems(m, row) : [row]))
+    return withLanguage + map(media, row => row.id == "saveFile" && m.musicFile ? [...row, "title": l10n("MessageMenu.SaveToFiles")] : row) + more
+}
+
+func editItem(m) {
+    let edit = keyed(l10n("Message.Context.Edit"), "menu_edit", "edit", "⌘E")
+    return count(m.editFiles) > 0 ? [...edit, "items": map(range(count(m.editFiles)), index => ["title": m.editFiles[index], "id": ["editGroup", index]])] : edit
+}
+
+func pinAllowed(m) = m.peerAlive && published(m) && m.sameChat && !service(m) && m.customContents == nil && !m.ephemeralNoReply
+
+func pinShown(m) = m.pinRule == "self" ? true
+    : m.pinRule == "channel" ? !m.threadMode && (m.pinned || m.chatMode != "pinned")
+    : m.pinRule == "group" || m.pinRule == "user" ? m.pinned || m.chatMode != "pinned"
+    : false
+
+func pinItem(m) = pinAllowed(m) && pinShown(m)
+    ? toggle(m.pinned, l10n("Message.Context.Unpin"), "menu_unpin", l10n("Message.Context.Pin"), "menu_pin", "pin") : nil
+
+func peerRow(peer) = ["custom": "peer", "peer": peer.id]
+
+func folderRow(folder) = ["custom": "folder", "folder": folder]
+
+export func forwardMenu(f) {
+    let plan = forwardPlan(filter(f.recent, p => p.accepts), filter(f.favorite, p => p.accepts), filter(f.dialogs, p => p.accepts))
+    let folders = count(f.folders) == 0 ? []
+        : [separator(), ["title": l10n("Chat.Context.Folders"), "icon": "menu_folder", "items": map(range(count(f.folders)), index => folderRow(index))]]
+    return [peerRow(f.me)] + map(plan, item => item.sep ? separator() : peerRow(item.peer))
+        + folders + [entry(l10n("Chat.Context.Forward.More"), "menu_more", "forwardMore")]
+}
+
+func forwardItem(m) {
+    let item = entry(l10n("Message.Context.Forward"), "menu_forward", "forward")
+    return !m.messageMenuLayout && m.forward.submenu ? [...item, "items": forwardMenu(m.forward)] : item
+}
+
+func secondBlock(m) = present([
+    m.thread != nil && m.mode != "scheduled"
+        ? entry(m.thread.comments ? l10n("Message.Context.ViewComments_other", m.thread.count) : l10n("Message.Context.ViewReplies_other", m.thread.count), "menu_view_replies", "viewReplies") : nil,
+    m.canEdit && !service(m) ? editItem(m) : nil,
+    m.addTask && !m.scheduled ? [...entry(l10n("Chat.ContextMenu.AddTask"), "menu_add", "addTask"), "lock": !m.premium] : nil,
+    pinItem(m),
+    m.forward != nil && !service(m) ? forwardItem(m) : nil,
+    m.saveToSavedMessages ? entry(l10n("MessageMenu.SaveToSavedMessages"), "menu_add_to_favorites", "saveToSavedMessages") : nil,
+    m.repeatMessage ? entry(l10n("MessageMenu.Repeat"), "menu_forward", "repeatMessage") : nil,
+    m.repeatWithoutQuote ? entry(l10n("MessageMenu.RepeatWithoutQuote"), "menu_forward", "repeatWithoutQuote") : nil,
+    m.forwardWithoutAuthor ? entry(l10n("MessageMenu.ForwardWithoutAuthor"), "menu_forward", "forwardWithoutAuthor") : nil,
+    m.selectFromAuthor && !m.threadRoot && !service(m) && !m.processing && !m.ephemeral ? entry(l10n("MessageMenu.SelectFromAuthor"), "menu_select_messages", "selectFromAuthor") : nil,
+    !m.threadRoot && !service(m) && !m.processing && !m.ephemeral ? entry(l10n("Message.Context.Select"), "menu_select_messages", "select") : nil
+])
+
+func fourthBlock(m) = m.readStats && m.isRead && !m.log ? [["custom": "read"]] : []
+
+func fifthBlock(m) = present([
+    m.mediaInfo ? entry(l10n("MessageInfo.Title"), "menu_verification", "mediaInfo") : nil,
+    m.messageJson ? ["title": l10n("MessageInfo.JSON"), "id": "messageJson"] : nil,
+    m.editHistory ? entry(l10n("Chat.EditHistory.Title"), "menu_edited", "editHistory") : nil,
+    m.channelNotAdmin && m.factCheck ? entry(l10n("FactCheck.Context.Edit"), "menu_verification", "factCheck") : nil,
+    m.canReport && m.chatMode != "pinned" && !m.log ? entry(l10n("Message.Context.Report"), "menu_report", "report") : nil,
+    m.log && m.moderation ? ["custom": "moderation"] : nil,
+    m.updatingMedia ? entry(l10n("Chat.Context.CancelEditing"), "menu_clear_history", "cancelEditing") : nil,
+    m.canDelete && !m.log ? danger(l10n("Message.Context.Delete"), "menu_delete", "delete") : nil,
+    m.devMediaId && !m.log ? separator() : nil,
+    m.devMediaId && !m.log ? entry("Copy Media Id (dev)", "menu_copy", "copyMediaId") : nil
+])
+
+func sixBlock(m) = !service(m) && m.emojiPacks > 0
+    ? [["title": l10n("Chat.Context.Message.ContainsEmoji_other", m.emojiPacks), "icon": "menu_smile", "full": true, "height": 39, "textTop": 4, "id": "packs"]] : []
+
+func addedByTitle(a) = l10n("ChatMenu.AddedBy", a.you ? l10n("ChatMenu.AddedByYou") : a.name, dates.fullDate(a.date))
+
+func sevenBlock(m) = present([
+    !service(m) && m.edited != nil
+        ? note(m.edited.primary ? l10n("ChatMessageMenu.SentAt", dates.relativeTimestamp(m.edited.date, m.now)) : l10n("Chat.Context.EditedAt", dates.relativeTimestamp(m.edited.date, m.now)), "menu_edited") : nil,
+    m.processing ? ["title": l10n("Chat.VideoProccessing.Context"), "tail": false] : nil,
+    m.addedBy != nil ? ["custom": "addedBy", "title": addedByTitle(m.addedBy)] : nil
+])
+
+func withPlugins(m, items) = m.plugins && !m.protected && !m.ephemeral && !service(m) && !m.fromAdPromo && delivered(m)
+    ? groups([items, [["custom": "plugins"]]]) : items
+
+func compactActions(m) {
+    let edit = secondBlock(m)
+    let text = thirdBlock(m)
+    let manage = fifthBlock(m)
+    let main = zeroBlock(m) + firstBlock(m)
+        + filter(edit, row => row.id != "forward" && row.id != "select")
+        + filter(manage, row => row.id == "factCheck")
+        + pollBlock(m) + filter(text, row => row.id != "copyLink")
+        + filter(text, row => row.id == "copyLink")
+        + filter(edit, row => row.id == "forward")
+        + (scheduledActions(m) && (m.scheduledCount ?? 0) > 0 ? [scheduledSend("sendScheduled", m.scheduledCount)] : [])
+        + filter(manage, row => row.id == "delete")
+        + filter(manage, row => row.id != "delete" && row.id != "factCheck")
+        + filter(edit, row => row.id == "select")
+        + (scheduledActions(m) && m.canReschedule && m.canEdit && !m.processing
+            ? [entry(l10n("Housekeeping.Actions.Reschedule"), "menu_schedule_message", "rescheduleScheduled")] : [])
+    return map(main, row => row.id == "delete" ? [...row, "destructive": false] : row.key != nil ? [...row, "key": ""] : row)
+}
+
+func menuAction(m, row) = row.icon == "menu_translate" ? "translate"
+    : contains(["copyLayout", "copyRich", "copySelectedLink", "copySelected", "copyMedia"], row.id) ? "copy"
+    : row.id == "saveFile" && m.musicFile ? "saveToFiles"
+    : contains(["saveFile", "saveImage", "saveAllPhotos"], row.id) ? "saveMedia"
+    : row.id == "removeGif" ? "saveGif" : row.id == "viewStatistics" ? "statistics"
+    : contains(["repeatWithoutQuote", "forwardWithoutAuthor"], row.id) ? "repeatMessage"
+    : row.id == "onDeviceSummary" ? "summarize" : row.id
+
+func arrangeActions(m, rows) {
+    let hidden = m.hiddenActions ?? []
+    let visible = count(hidden) > 0 ? filter(rows, row => !contains(hidden, menuAction(m, row))) : rows
+    let order = m.actionOrder ?? []
+    return count(order) == 0 ? visible : rankActions(visible, order, m)
+}
+
+func rankActions(visible, order, m) {
+    let slots = filter(range(count(visible)), i => visible[i].id != "select" && contains(order, menuAction(m, visible[i])))
+    let ranked = sortBy(slots, i => indexOf(order, menuAction(m, visible[i])) * (count(visible) + 1) + i)
+    return map(visible, (row, i) => contains(slots, i) ? visible[ranked[indexOf(slots, i)]] : row)
+}
+
+export func generalMenu(m) = withPlugins(m, groups(map(m.messageMenuLayout ? [
+    timeBlock(m), compactActions(m), fourthBlock(m), sixBlock(m), sevenBlock(m)
+] : [
+    timeBlock(m), zeroBlock(m), firstBlock(m), pollBlock(m), thirdBlock(m), secondBlock(m),
+    fourthBlock(m), fifthBlock(m), sixBlock(m), sevenBlock(m)
+], rows => arrangeActions(m, rows))))
+
+export func messageMenu(m) = m.selection != nil ? selectionMenu(m, m.selection)
+    : m.replacement != nil ? replacementMenu(m, m.replacement)
+    : m.customContents == "welcomeMessages" ? welcomeMenu(m)
+    : m.ad != nil ? adMenu(m, m.ad)
+    : generalMenu(m)
+
+VStack {}

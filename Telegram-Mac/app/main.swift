@@ -1,17 +1,33 @@
-import TGUIKit
+import AppWiring
+import InputDataUI
+import ChatListUI
+import FeatureNavigation
 import ImageDecodeXPC
 import Cocoa
+import LoomAssetHelper
 import LoomCompilerXPC
-import LoomCore
-import LoomTelegram
+import LoomUI
 import DocumentXPC
 import ApiCredentials
-import CrashRecoveryUI
+import FeatureScreensUI
 import LockdownMode
 import SharedCore
 import LocalAnimations
 import TelegramMediaResources
 import MediaDecodeXPC
+import GalleryUI
+import GroupCallScreenUI
+import HTMLBubbles
+import WidgetEngineXPC
+import MediaRecorder
+import AssistantStudio
+#if !APP_STORE
+import SettingsUI
+import AccountResetSupport
+#endif
+import PlatformMac
+import TelegramTheme
+
 import InAppSettings
 import SwiftSignalKit
 import TelegramCore
@@ -75,21 +91,34 @@ if let profile = ApiEnvironment.releaseDirectProfile {
     let standard: @convention(block) (AnyObject) -> UserDefaults = { _ in defaults }
     method_setImplementation(method, imp_implementationWithBlock(standard))
 }
-#if !APP_STORE
-import SettingsUI
 
+MacPlatform.install()
+
+#if !APP_STORE
 LoomDeveloperMCPLaunch.runIfRequested()
 #endif
 
-#if DEBUG || LOOM_BENCH
-LaunchTimeline.start()
+if CGSessionCopyCurrentDictionary() == nil {
+    fputs("Telegram can't open its windows here: this process has no access to the Mac's window session, for example inside an agent's sandbox. Open the app with `open -a Telegram`.\n", stderr)
+    exit(1)
+}
+
+if Bundle.main.bundlePath.isEmpty {
+    fputs("Telegram can't start: its app bundle was moved or replaced while it was opening. Open Telegram again.\n", stderr)
+    exit(1)
+}
+
+#if DEBUG
+LaunchTimelineRecorder.shared.start()
 #endif
 
 UserDefaults.standard.register(defaults: ["NSViewCanUseGPUAcceleration": false])
 
 if let value = getenv("MallocSpaceEfficient"), String(cString: value) == "1" {
     unsetenv("MallocSpaceEfficient")
-    if UserDefaults.standard.object(forKey: "CompactMemoryAllocator") as? Bool == false, let executable = Bundle.main.executablePath {
+    let isTurnedOff = UserDefaults.standard.object(forKey: "CompactMemoryAllocator") as? Bool == false
+    let corruptsHeapOnPressureRelief = ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 11
+    if isTurnedOff || corruptsHeapOnPressureRelief, let executable = Bundle.main.executablePath {
         execv(executable, CommandLine.unsafeArgv)
     }
 }
@@ -98,11 +127,15 @@ MediaDecodeClient.shared.prewarm()
 
 SharedCore.initializeOpenSSL()
 #if DEBUG
+ApiEnvironment.removeFreshLoginFolders()
 if let profile = ApiEnvironment.isolatedTestProfile, let defaults = UserDefaults(suiteName: "ru.keepcoder.Telegram.isolated." + profile) {
     let standard: @convention(block) (AnyObject) -> UserDefaults = { _ in defaults }
     if let method = class_getClassMethod(UserDefaults.self, #selector(getter: UserDefaults.standard)) {
         method_setImplementation(method, imp_implementationWithBlock(standard))
     }
+}
+if let root = ApiEnvironment.containerURL?.path {
+    DeveloperFreshLogin.prepareAccounts(rootPath: root)
 }
 #endif
 if ApiEnvironment.isolatedTestProfile == nil {
@@ -118,7 +151,7 @@ _ = macOutgoingMessageProtection.swap { account, destination, messages in
         appDelegate?.enumerateAccountContexts { context in
             guard context.account === account, context.isCurrent else { return }
             let text = decision == .recentCode ? L.protection.loginCodeBlocked : L.protection.richLoginCodeUnchecked
-            showModalText(for: context.window, text: text)
+            LoomAppUI.toast(text, for: context.window)
         }
         return false
     }
@@ -140,92 +173,65 @@ if ApiEnvironment.releaseDirectProfile == nil, let groupURL = ApiEnvironment.leg
     armCrashMarker(folder: groupURL.appendingPathComponent(ApiEnvironment.prefix).path)
 }
 
-LoomHostProfile.current = .telegram
+LoomView.scrollInverted = { System.isScrollInverted }
+LoomAgentDocs.install()
 LoomCompilerClient.install()
+IsolatedLoomAssets.install()
 #if DEBUG
 LoomDebugEditor.installLiveReload()
 #endif
 
-installLegacyPresentationAdapters()
-installTelegramThemeHooks()
-installInputDataUIHooks()
-installTooltipBodyHooks()
-installFeatureNavigationHooks()
-installLoomScreens()
-installLoomUpdates()
-installAppActions()
-installLocalAgentHooks()
-installPasscodeUIHooks()
-installNotificationListenerHooks()
-installFilePanelsHooks()
-installTelegramLinksHooks()
-installInputTextViewHooks()
-installInstantPageRenderHooks()
-installMediaRenderHooks()
-installLottieRenderHooks()
-DispatchQueue.global(qos: .userInitiated).async {
-    ImageDecodeClient.shared.prewarm()
-}
-installCollageHooks()
-installMessagePermissionsHooks()
-installMessageTextUtilsHooks()
-installInstantPageUIHooks()
-installBrowserUIHooks()
-installCallsCoreUIHooks()
-installPaymentsUIHooks()
-installStarsUIHooks()
-installMediaRecorderUIHooks()
-installVideoRecorderPresentationHooks()
-installProxyUIHooks()
-installGalleryUIHooks()
-installPollResultsUIHooks()
-installWallpaperUIHooks()
-installCallSettingsUIHooks()
-installSettingsUIHooks()
-installDataUsageUIHooks()
-installStoriesUIHooks()
-installPhoneCallUIHooks()
-installBoostUIHooks()
-installGroupCallUIHooks()
-installScreenCaptureUIHooks()
-installChatHistoryModelHooks()
-installChatPanelsUIHooks()
-installSelectPeersUIHooks()
-installChatInterfaceUIHooks()
-installChatMediaUIHooks()
-installWidgetEngineService()
-installChatHistoryUIHooks()
-installChatInputUIHooks()
-installChatUIHooks()
-installEntertainmentUIHooks()
-installPeerMediaUIHooks()
-installAuthUIHooks()
-installPassportPhoneInputHooks()
-installGroupCallScreenUIHooks()
-installChatListUIHooks()
-installShareUIHooks()
-installChannelAdminUIHooks()
-installAudioPlayerUIHooks()
-installPeerInfoUIHooks()
-installAIAssistantHooks()
-installAIAssistantActivityHooks()
-installLoomEngines()
-installLoomTelegramReadHooks()
-installLoomAgentScreens()
-installLoomStoreHooks()
-LoomEditorTools.install()
-#if DEBUG || LOOM_BENCH
-LaunchTimeline.mark("main.hooksInstalled")
-#endif
-
+let hookInstallers: [() -> Void] = [
+    installModalChrome,
+    { TelegramThemeHooks.platformImage = PlatformImage.init },
+    { InputDataUIHooks.install(mainWindow: { mainWindow }, loomEnvironment: telegramLoomEnvironment, globalLinkExecutor: { globalLinkExecutor }) },
+    LoomTooltip.install,
+    installLoomScreens,
+    installLoomUpdates,
+    installAppActions,
+    installLocalAgentHooks,
+    installPasscodeUIHooks,
+    installAppLinks,
+    installLottieRenderHooks,
+    {
+        DispatchQueue.global(qos: .userInitiated).async {
+            ImageDecodeClient.shared.prewarm()
+        }
+    },
+    installCallUIHooks,
+    installStarsUIHooks,
+    AppHooks.installMediaRecorder,
+    installSettingsUIHooks,
+    installKeyboardShortcuts,
+    {
+        WidgetEngineXPC.install()
+        HTMLWidgetSnapshot.previewHostFactory = { WidgetEngineXPC.makePreviewHost(html: $0, theme: $1, width: $2, options: $3, renderer: $4) }
+    },
+    installChatHistoryUIHooks,
+    installChatInputUIHooks,
+    installChatUIHooks,
+    installEntertainment,
+    {
+        GroupCallScreenUIHooks.updateCurrentGroupCallValue = { [update = GroupCallScreenUIHooks.updateCurrentGroupCallValue] sharedContext, value in
+            update(sharedContext, value)
+            observeAIAssistantGroupCall(value)
+        }
+    },
+    installChatListActions,
+    installPeerInfoUIHooks,
+    installAIAssistantHooks,
+    installLoomEngines,
+    installInterfaceDirection,
+    installLoomAgentScreens,
+    installLoomStoreHooks,
+    LoomEditorTools.install
+]
+setenv("TG_RUST_UI", "1", 0)
+hookInstallers.forEach { $0() }
 #if DEBUG
-installAppLabs()
+LaunchTimeline.mark("main.hooksInstalled")
+GalleryHooks.previewLoomFile = LoomDebugPreview.open
 DispatchQueue.main.async { LoomDebugEditor.install(); DevInspector.install(); Mockups.install() }
-#if !APP_STORE
-if UpdateArchitectureLab.runIfRequested() {
-    exit(0)
-}
-#endif
 #endif
 
 LocalBundleResources.install(RemoteAnimations.shared)
@@ -235,9 +241,7 @@ DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
     DocumentClient.fast.prewarm()
 }
 
-#if DEBUG || LOOM_BENCH
 LaunchTimeline.mark("main.applicationMain")
-#endif
 withExtendedLifetime(profileLeaseSession) {
     _ = NSApplicationMain(CommandLine.argc, CommandLine.unsafeArgv)
 }

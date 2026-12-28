@@ -1,4 +1,5 @@
 import Foundation
+import PlatformServices
 import Postbox
 import SwiftSignalKit
 import TelegramCore
@@ -7,9 +8,9 @@ public extension FastSettings {
     private static let recentChatsMenuValue = ValuePromise(recentChatsMenu, ignoreRepeated: true)
 
     static var recentChatsMenu: Bool {
-        get { UserDefaults.standard.bool(forKey: "kRecentChatsMenu") }
+        get { UserDefaults.settings.bool(forKey: "kRecentChatsMenu") }
         set {
-            UserDefaults.standard.set(newValue, forKey: "kRecentChatsMenu")
+            UserDefaults.settings.set(newValue, forKey: "kRecentChatsMenu")
             recentChatsMenuValue.set(newValue)
         }
     }

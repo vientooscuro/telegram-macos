@@ -1,35 +1,17 @@
-#if canImport(AppKit)
-import AppKit
+import Foundation
 import XCTest
 @testable import RichTextEditorViews
 import RichTextEditorCore
 
-/// Return-key semantics in list items: Enter adds a new item (and outdents / leaves the list on an
-/// empty item), Shift+Enter is a soft line break, and a new (empty) list item's caret sits after the
-/// marker (at firstLineHeadIndent) rather than in the marker gutter.
 @available(macOS 12, *)
 final class CanvasListReturnTests: AppKitTestCase {
-    private func host(_ blocks: [ParagraphBlock]) -> (DocumentCanvasView, NSWindow) {
-        let v = DocumentCanvasView()
-        v.setBlocks(blocks.map { .paragraph($0) }, width: 400)
-        let win = hostInWindow(v)
-        v.layoutSubtreeIfNeeded()
-        return (v, win)
-    }
-    private func pressReturn(_ v: DocumentCanvasView, shift: Bool, in win: NSWindow) {
-        let flags: NSEvent.ModifierFlags = shift ? [.shift] : []
-        let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
-            timestamp: 0, windowNumber: win.windowNumber, context: nil,
-            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!
-        v.keyDown(with: e)
-    }
-    private func listBoxes(_ v: DocumentCanvasView) -> [BlockBox] { v.boxes.compactMap { $0 as? BlockBox } }
+    private func listBoxes(_ v: DocumentCanvasSession) -> [BlockBox] { v.boxes.compactMap { $0 as? BlockBox } }
 
     func test_enterInListItem_addsNewListItem() {
         let (v, win) = host([
             ParagraphBlock(id: BlockID("a"), list: ListMembership(marker: .ordered, level: 0), runs: [TextRun(text: "One")]),
         ])
-        v.setCaret(global: v.boxes[0].textStart + 3)        // end of "One"
+        v.setCaret(global: v.boxes[0].textStart + 3)
         pressReturn(v, shift: false, in: win)
         let boxes = listBoxes(v)
         XCTAssertEqual(boxes.count, 2, "Enter splits the item into two list paragraphs")
@@ -41,7 +23,7 @@ final class CanvasListReturnTests: AppKitTestCase {
         let (v, win) = host([
             ParagraphBlock(id: BlockID("a"), list: ListMembership(marker: .bullet, level: 0), runs: [TextRun(text: "One")]),
         ])
-        v.setCaret(global: v.boxes[0].textStart + 3)        // end of "One"
+        v.setCaret(global: v.boxes[0].textStart + 3)
         pressReturn(v, shift: true, in: win)
         let boxes = listBoxes(v)
         XCTAssertEqual(boxes.count, 2, "Shift+Enter splits off a new paragraph")
@@ -91,7 +73,7 @@ final class CanvasListReturnTests: AppKitTestCase {
         v.setCaret(global: v.boxes[0].textStart)
         let region = v.allLeafRegions().first { $0.ref == .paragraph(BlockID("a")) }!
         let indent = AttributedStringMapper().styleSheet.paragraphStyle(
-            for: .body, attributes: .default, list: ListMembership(marker: .ordered, level: 0)).firstLineHeadIndent
+            for: .body, attributes: .default, list: ListMembership(marker: .ordered, level: 0)).firstIndent
         let caret = v.caretRect(forGlobal: v.head)
         XCTAssertGreaterThan(indent, 1, "an ordered list item is indented")
         XCTAssertEqual(caret.minX, region.canvasOrigin.x + indent, accuracy: 0.5,
@@ -130,18 +112,12 @@ final class CanvasListReturnTests: AppKitTestCase {
         XCTAssertEqual(listBoxes(v).count, 1, "Enter in a plain paragraph stays in the block (soft break, unchanged)")
     }
 
-    // MARK: Backspace removes an empty quote / list (was a no-op when it's the only block)
-
-    private func hostQuote(_ children: [ParagraphBlock]) -> (DocumentCanvasView, NSWindow) {
-        let v = DocumentCanvasView()
-        v.setBlocks([.blockQuote(BlockQuote(id: BlockID("q"), children: children.map { .paragraph($0) }))], width: 400)
-        let win = hostInWindow(v)
-        v.layoutSubtreeIfNeeded()
-        return (v, win)
+    private func hostQuote(_ children: [ParagraphBlock]) -> DocumentCanvasSession {
+        host(blocks: [.blockQuote(BlockQuote(id: BlockID("q"), children: children.map { .paragraph($0) }))]).0
     }
 
     func test_backspaceInEmptyQuote_unquotesToBody() {
-        let (v, _) = hostQuote([ParagraphBlock(id: BlockID("qc"), runs: [])])
+        let v = hostQuote([ParagraphBlock(id: BlockID("qc"), runs: [])])
         guard let bq = v.boxes[0] as? BlockQuoteBox, let child = bq.children.boxes.first else {
             return XCTFail("expected a block-quote container")
         }
@@ -165,7 +141,7 @@ final class CanvasListReturnTests: AppKitTestCase {
     }
 
     func test_quoteContainer_childrenEditInPlace() {
-        let (v, _) = hostQuote([
+        let v = hostQuote([
             ParagraphBlock(id: BlockID("q1"), runs: [TextRun(text: "ab")]),
             ParagraphBlock(id: BlockID("q2"), runs: [TextRun(text: "x")]),
         ])
@@ -173,22 +149,21 @@ final class CanvasListReturnTests: AppKitTestCase {
             return XCTFail("expected two quote children")
         }
         let second = bq.children.boxes[1]
-        v.setCaret(global: second.textStart + 1)            // after "x"
-        v.performDeleteBackward()                           // delete "x" inside the quote child
+        v.setCaret(global: second.textStart + 1)
+        v.performDeleteBackward()
         guard let bq2 = v.boxes[0] as? BlockQuoteBox else { return XCTFail("quote survives an in-child delete") }
         XCTAssertEqual(bq2.children.boxes.count, 2)
         XCTAssertEqual(bq2.children.boxes[1].textLength, 0, "the child's char was deleted in place")
     }
 
     func test_backspaceAtStartOfNonEmptyLoneQuoteChild_unwrapsKeepingText() {
-        let (v, _) = hostQuote([ParagraphBlock(id: BlockID("qc"), runs: [TextRun(text: "hi")])])
+        let v = hostQuote([ParagraphBlock(id: BlockID("qc"), runs: [TextRun(text: "hi")])])
         guard let bq = v.boxes[0] as? BlockQuoteBox, let child = bq.children.boxes.first else {
             return XCTFail("expected a block-quote container")
         }
-        v.setCaret(global: child.textStart)   // start of the NON-empty lone child
+        v.setCaret(global: child.textStart)
         v.performDeleteBackward()
         guard let p = v.boxes[0] as? BlockBox else { return XCTFail("lone-child quote unwraps on backspace") }
         XCTAssertEqual(p.currentParagraph().text, "hi", "the content survives the unwrap")
     }
 }
-#endif

@@ -1,38 +1,18 @@
-import BasicAlerts
+import InputDataUI
 import HiddenChats
-import LocalAnimations
 
 import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
-import TGUIKit
 
-func readAllChatsMenuItem(context: any AccountContextProtocol) -> ContextMenuItem {
-    let item = ContextMenuItem(L.chatList.readAllChats, handler: nil, itemImage: MenuAnimation.menu_read.value)
-    let submenu = ContextMenu()
-    submenu.addItem(ContextMenuItem(L.chatList.readAllOnServer, handler: {
-        confirmReadAllChats(context: context, onServer: true)
-    }))
-    submenu.addItem(ContextMenuItem(L.chatList.readAllOnDevice, handler: {
-        confirmReadAllChats(context: context, onServer: false)
-    }))
-    item.submenu = submenu
-    return item
-}
-
-private func confirmReadAllChats(context: any AccountContextProtocol, onServer: Bool) {
-    verifyAlert(
-        for: context.window,
-        header: L.chatList.readAllChats,
-        information: onServer ? L.chatList.readAllServerInfo : L.chatList.readAllDeviceInfo,
-        ok: onServer ? L.chatList.readAllOnServer : L.chatList.readAllOnDevice,
-        option: L.chatList.readAllIncludeArchive,
-        optionIsSelected: false,
-        successHandler: { result in
-            readAllChats(context: context, includeArchived: result == .thrid, onServer: onServer)
-        }
-    )
+func confirmReadAllChats(context: any AccountContextProtocol, onServer: Bool) {
+    guard !HiddenChatsContext.context(for: context.account).isPrivate else { return }
+    LoomAppUI.ask(onServer ? L.chatList.readAllServerInfo : L.chatList.readAllDeviceInfo, title: L.chatList.readAllChats,
+                  ok: onServer ? L.chatList.readAllOnServer : L.chatList.readAllOnDevice,
+                  option: L.chatList.readAllIncludeArchive, for: context.window) { answer in
+        if answer.ok { readAllChats(context: context, includeArchived: answer.checked, onServer: onServer) }
+    }
 }
 
 private func readAllChats(context: any AccountContextProtocol, includeArchived: Bool, onServer: Bool) {
@@ -76,6 +56,6 @@ private func readAllChats(context: any AccountContextProtocol, includeArchived: 
     |> deliverOnMainQueue
     _ = signal.startStandalone(next: { text in
         guard !hiddenChats.current.isPrivate else { return }
-        alert(for: context.window, header: L.chatList.readAllChats, info: text)
+        LoomAppUI.info(text, title: L.chatList.readAllChats, for: context.window)
     })
 }

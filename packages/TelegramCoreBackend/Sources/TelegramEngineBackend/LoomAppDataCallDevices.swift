@@ -1,0 +1,125 @@
+import CallDeviceRouting
+import Foundation
+import InAppSettings
+import LoomCore
+import LoomTelegramAPI
+import PlatformServices
+import Postbox
+import SwiftSignalKit
+import TelegramCore
+
+public final class LoomAppDataCallDevices: LoomAppDataBackend {
+    public let hub = LoomAppDataHub()
+    private let manager: AccountManager<TelegramAccountManagerTypes>
+    private let source: PlatformCaptureDevices
+    private let changes: Signal<Void, NoError>
+    private let queue = Queue(name: "call-devices", qos: .userInitiated)
+
+    public init(_ manager: AccountManager<TelegramAccountManagerTypes>, source: PlatformCaptureDevices = Platform.current.captureDevices) {
+        (self.manager, self.source) = (manager, source)
+        changes = Signal { subscriber in
+            subscriber.putNext(())
+            let watch = source.observeChanges(on: .main) { subscriber.putNext(()) }
+            return ActionDisposable { watch.cancel() }
+        }
+    }
+
+    public func start(_ request: LoomReadRequest, _ emit: @escaping (LoomAppDataUpdate) -> Void) -> () -> Void {
+        switch request.fields {
+        case .callDevices:
+            let records = combineLatest(queue: queue, voiceCallSettings(manager), changes) |> map { [self] settings, _ in devices(settings) } |> deliverOnMainQueue
+            let watching = records.start(next: { emit(LoomAppDataUpdate($0)) })
+            return { watching.dispose() }
+        case let .callInputLevel(id):
+            emit(LoomAppDataUpdate(.double(0)))
+            guard !id.isEmpty else { return {} }
+            let level = CallInputLevel(id, source: source) { emit(LoomAppDataUpdate(.double(Double($0)))) }
+            let watching = changes.start(next: { level.listen() })
+            return {
+                watching.dispose()
+                level.stop()
+            }
+        default: return {}
+        }
+    }
+
+    private func devices(_ settings: VoiceCallSettings) -> Value {
+        func record(_ device: PlatformCaptureInput) -> Value {
+            ["id": .string(device.uniqueID), "title": .string(device.localizedName), "isConnected": .bool(device.isConnected), "isSuspended": .bool(device.isSuspended)]
+        }
+        func list(_ devices: [PlatformCaptureInput], _ first: PlatformCaptureInput?) -> [Value] {
+            CallDeviceSelection.defaultFirst(devices, defaultDevice: first, id: { $0.uniqueID }).map(record)
+        }
+        let camera = source.defaultCamera, input = source.defaultMicrophone
+        return LoomAppData.callDevices(camera: list(source.cameras(includingMuxed: true), camera), input: list(source.microphones, input),
+            output: source.audioOutputs.map { ["id": .string($0.uniqueID), "title": .string($0.localizedName)] }, defaultCamera: camera?.uniqueID, defaultInput: input?.uniqueID,
+            selected: LoomAppData.selectedCallDevices(camera: settings.cameraInputDeviceId, input: settings.audioInputDeviceId, output: settings.audioOutputDeviceId))
+    }
+
+    public func perform(_ request: LoomActionRequest, _ call: LoomCall) {
+        switch request.fields {
+        case .requestCallAccess:
+            for device in [PlatformCaptureDevice.video, .audio] { Platform.current.capturePermissions.request(device) { _ in } }
+        case let .setCallDevice(kind, id):
+            let id = id.isEmpty ? nil : id
+            _ = updateVoiceCallSettingsSettingsInteractively(accountManager: manager) { settings in
+                switch kind {
+                case "camera": settings.with(\.cameraInputDeviceId, id)
+                case "input": settings.with(\.audioInputDeviceId, id)
+                case "output": settings.with(\.audioOutputDeviceId, id)
+                default: settings
+                }
+            }.start()
+        default: break
+        }
+    }
+
+    public func setting(_ key: String) -> LoomAppSetting? { nil }
+    public func present(_ native: Any, for call: LoomCall) {}
+}
+
+private final class CallInputLevel {
+    private let id: String
+    private let source: PlatformCaptureDevices
+    private let emit: (Float) -> Void
+    private let queue = DispatchQueue(label: "call-input-level", qos: .utility)
+    private var active: (microphone: PlatformMicrophone, meter: PlatformMicrophoneMeter)?
+    private var isStopped = false
+
+    init(_ id: String, source: PlatformCaptureDevices, emit: @escaping (Float) -> Void) {
+        (self.id, self.source) = (id, source)
+        self.emit = { level in DispatchQueue.main.async { emit(level) } }
+    }
+
+    func listen() {
+        guard Platform.current.capturePermissions.status(of: .audio) == .undetermined else { return open() }
+        Platform.current.capturePermissions.request(.audio) { [weak self] in if $0 { self?.open() } }
+    }
+
+    private func open() {
+        queue.async { [self] in
+            guard !isStopped, active == nil, source.microphones.contains(where: { $0.uniqueID == id && $0.isConnected }),
+                  let microphone = try? source.startMicrophone(uniqueID: id, on: queue, { [weak self] in self?.receive($0) }) else { return }
+            active = (microphone, PlatformMicrophoneMeter(sampleRate: microphone.sampleRate))
+        }
+    }
+
+    func stop() {
+        queue.async { [self] in
+            isStopped = true
+            active?.microphone.stop()
+            active = nil
+        }
+    }
+
+    private func receive(_ event: PlatformMicrophoneEvent) {
+        switch event {
+        case let .sound(bytes): active?.meter.add(bytes, report: emit)
+        case .lost:
+            active?.microphone.stop()
+            active = nil
+            emit(0)
+        case .routeChanged: break
+        }
+    }
+}

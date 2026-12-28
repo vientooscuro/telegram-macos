@@ -1,37 +1,61 @@
 // swift-tools-version:5.9
 
 import PackageDescription
-import Foundation
 
-let benchSettings: [SwiftSetting] = ProcessInfo.processInfo.environment["LOOM_BENCH"] == "1" ? [.define("LOOM_BENCH")] : []
+#if os(macOS)
+let portableOnly = Context.environment["LOOM_PORTABLE"] == "1"
+#else
+let portableOnly = true
+#endif
 
+let engine = Context.environment["TELEGRAM_ENGINE"] ?? ""
+let package: Package
+if portableOnly && engine.isEmpty {
+package = Package(
+    name: "SettingsUI",
+    dependencies: [.package(path: "../Strings")],
+    targets: [
+        .target(name: "SettingsState"),
+        .testTarget(name: "SettingsStateTests", dependencies: ["SettingsState"]),
+        .target(name: "SettingsUI", dependencies: ["SettingsState", .product(name: "Strings", package: "Strings")],
+                path: "Sources/SettingsUI", exclude: ["Loom"], sources: ["SearchRouting"]),
+        .testTarget(name: "SettingsUIAccountResetTests", dependencies: ["SettingsUI"],
+                    path: "Tests/SettingsUIAccountResetTests/SearchRouting"),
+    ]
+)
+} else {
+let rules: [Target.Dependency] = [.product(name: "LoomCore", package: "Loom"), .product(name: "LoomTelegramAPI", package: "LoomTelegramAPI"), .product(name: "SharedCore", package: "SharedCore")]
+    + (portableOnly ? ["ClientNative", "NetworkPrimitives", "WebProxyTransport"].map { .product(name: $0, package: "TelegramEngine") } : [])
+let otherPlatforms = portableOnly ? [] : ["Portable"]
+let enginePackage: [Package.Dependency] = portableOnly ? [.package(name: "TelegramEngine", path: engine)] : []
+let macOnly = portableOnly ? [] : ["InputTextView", "LoomAppKit"]
 let deps: [(String, String)] = [
     ("DocumentXPC", "../DocumentXPC"),
-    ("VideoPreload", "../VideoPreload"),
     ("Translate", "../Translate"),
     ("AppAnalytics", "../AppAnalytics"),
-    ("AlertsUI", "../AlertsUI"),
-    ("LockdownDialogs", "../LockdownDialogs"),
     ("AssistantStudio", "../AssistantStudio"),
-    ("LoomDeveloperBridge", "../LoomDeveloperBridge"),
+    ("LoomTelegramAPI", "../LoomTelegramAPI"),
     ("LoomPlugins", "../LoomPlugins"),
     ("LoomCompilerXPC", "../LoomCompilerXPC"),
     ("SharedCore", "../SharedCore"),
     ("ApiCredentials", "../ApiCredentials"),
     ("ChatModeTypes", "../ChatModeTypes"),
+    ("TelegramLinks", "../TelegramLinks"),
     ("InputDataUI", "../InputDataUI"),
-    ("HiddenChatHooks", "../HiddenChatHooks"),
     ("LockdownMode", "../LockdownMode"),
-    ("LocalAnimations", "../LocalAnimations"),
-    ("ShortPeerRow", "../ShortPeerRow"),
     ("TelegramContext", "../TelegramContext"),
-    ("SoundEffects", "../SoundEffects"),
-    ("TelegramMediaUtils", "../TelegramMediaUtils"),
+    ("TelegramMedia", "../TelegramMedia"),
     ("TelegramTheme", "../TelegramTheme"),
     ("TelegramUtils", "../TelegramUtils"),
+    ("TelegramHelpers", "../TelegramHelpers"),
+    ("UniqueGiftBackground", "../UniqueGiftBackground"),
+    ("FeatureNavigation", "../FeatureNavigation"),
+    ("HiddenChats", "../HiddenChats"),
+    ("HostedRows", "../HostedRows"),
+    ("InlineStickerLayer", "../InlineStickerLayer"),
 ]
 
-let package = Package(
+package = Package(
     name: "SettingsUI",
     platforms: [.macOS(.v10_13)],
     products: [
@@ -40,50 +64,66 @@ let package = Package(
     ],
     dependencies: [
         .package(name: "LoomStore", path: "../LoomStore"),
-        .package(name: "rnoise", path: "../../submodules/telegram-ios/third-party/rnnoise"),
         .package(name: "Loom", path: "../Loom"),
         .package(name: "LoomTelegram", path: "../LoomTelegram"),
-    ] + deps.map { .package(name: $0.0, path: $0.1) },
+        .package(name: "PlatformServices", path: "../PlatformServices"), .package(name: "TelegramCoreBackend", path: "../TelegramCoreBackend"),
+        .package(name: "OnDeviceSpeech", path: "../OnDeviceSpeech"), .package(name: "InputView", path: "../InputView"),
+    ] + enginePackage + macOnly.map { .package(name: $0, path: "../" + $0) } + deps.map { .package(name: $0.0, path: $0.1) },
     targets: [
+        .target(name: "SettingsRules", dependencies: rules + ["SettingsState"], exclude: otherPlatforms, swiftSettings: portableOnly ? [.define("ENGINE_PROXY_CHECK")] : []),
+        .testTarget(name: "SettingsRulesTests", dependencies: rules + ["SettingsRules"], exclude: otherPlatforms),
+        .target(name: "SettingsState"),
+        .testTarget(name: "SettingsStateTests", dependencies: ["SettingsState"]),
         .target(
             name: "SettingsUI",
             dependencies: [
-                "AccountResetSupport",
+                .product(name: "TelegramScreenBackend", package: "TelegramCoreBackend"), .product(name: "TelegramEngineBackend", package: "TelegramCoreBackend"),
+                .product(name: "LockdownDialogs", package: "LockdownMode"),
+                .product(name: "TranslationLanguages", package: "OnDeviceSpeech"), .product(name: "ChatInputText", package: "InputView"),
+                "AccountResetSupport", "SettingsRules", "SettingsState",
                 .product(name: "LoomUI", package: "Loom"),
                 .product(name: "LoomTelegram", package: "LoomTelegram"),
                 .product(name: "LoomCore", package: "Loom"),
                 .product(name: "LoomCompiler", package: "Loom"),
                 .product(name: "LoomTools", package: "Loom"),
-                .product(name: "LoomDeveloperClient", package: "LoomDeveloperBridge"),
+                .product(name: "LoomAssetClient", package: "Loom"),
+                .product(name: "LoomAssetWire", package: "Loom"),
+                .product(name: "LoomDeveloperClient", package: "LoomStore"),
+                .product(name: "LoomDeveloperBridge", package: "LoomStore"), .product(name: "PlatformServices", package: "PlatformServices"),
             ] + deps.map { .product(name: $0.0, package: $0.0, condition: nil) },
             path: "Sources/SettingsUI",
-            exclude: ["Loom"],
-            swiftSettings: benchSettings, plugins: [.plugin(name: "LoomScreensPlugin", package: "LoomTelegram")]),
+            exclude: ["Loom"], plugins: [.plugin(name: "LoomScreensPlugin", package: "LoomTelegram")]),
         .target(
             name: "AccountResetSupport",
             dependencies: [
+                .product(name: "PlatformServices", package: "PlatformServices"),
                 .product(name: "SharedCore", package: "SharedCore"),
             ],
             path: "Sources/AccountResetSupport"),
         .testTarget(
             name: "SettingsUIAccountResetTests",
             dependencies: [
-                "SettingsUI",
+                .product(name: "LoomUI", package: "Loom"),
+                "AccountResetSupport", "SettingsRules", "SettingsUI", .product(name: "AccountTestSupport", package: "TelegramContext"),
+                .product(name: "PlatformServices", package: "PlatformServices"),
                 .product(name: "LoomPlugins", package: "LoomPlugins"),
                 .product(name: "LoomStore", package: "LoomStore"),
                 .product(name: "AssistantStudio", package: "AssistantStudio"),
-                .product(name: "LoomDeveloperBridge", package: "LoomDeveloperBridge"),
-                "AccountResetSupport",
                 .product(name: "DocumentXPC", package: "DocumentXPC"),
+                .product(name: "LoomDeveloperBridge", package: "LoomStore"),
                 .product(name: "SharedCore", package: "SharedCore"),
                 .product(name: "TelegramContext", package: "TelegramContext"),
                 .product(name: "AppAnalytics", package: "AppAnalytics"),
                 .product(name: "ChatModeTypes", package: "ChatModeTypes"),
-                .product(name: "rnoise", package: "rnoise"),
                 .product(name: "InputDataUI", package: "InputDataUI"),
-                .product(name: "TelegramTheme", package: "TelegramTheme"),
-                .product(name: "LoomCore", package: "Loom"),
-            ],
-            path: "Tests/SettingsUIAccountResetTests"),
+                .product(name: "TelegramTheme", package: "TelegramTheme"), .product(name: "ThemeTestSupport", package: "TelegramTheme"), .product(name: "UITestSupport", package: "TelegramUtils"),
+                .product(name: "LoomCore", package: "Loom"), .product(name: "LoomTelegramAPI", package: "LoomTelegramAPI"),
+                .product(name: "LoomTelegram", package: "LoomTelegram"),
+                .product(name: "LoomCompilerXPC", package: "LoomCompilerXPC"),
+                .product(name: "LoomCompilerServer", package: "LoomCompilerXPC"),
+            ] + macOnly.map { .product(name: $0, package: $0) },
+            path: "Tests/SettingsUIAccountResetTests",
+            exclude: portableOnly ? ["BirthdayFocusTests.swift"] : []),
     ]
 )
+}

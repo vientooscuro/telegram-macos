@@ -1,0 +1,30 @@
+title ""
+meta analytics = "settings.folders.icon"
+meta header = false
+meta size = "fixed"
+meta presentation = "popover"
+meta width = 220
+meta height = 260
+
+import ui
+
+let icons = [
+    ["🐱", "Animal"], ["📕", "Book"], ["💰", "Coin"], ["📸", "Flash"], ["🎮", "Game"],
+    ["🏡", "Home"], ["💡", "Lamp"], ["👍", "Like"], ["🔒", "Lock"], ["❤️", "Love"],
+    ["➕", "Math"], ["🎵", "Music"], ["🎨", "Paint"], ["✈️", "Plane"], ["⚽️", "Sport"],
+    ["⭐", "Star"], ["🎓", "Student"], ["🛫", "Telegram"], ["👨‍💼", "Work"], ["👤", "Personal"],
+    ["👥", "Group"], ["💬", "AllChats"], ["✅", "Read"], ["☑️", "Unread"], ["🤖", "Bot"],
+    ["🗂", "Folder"]
+]
+
+VStack(spacing: 0, alignment: .leading) {
+    for row in range(ceil(count(icons) / 5.0)) key row {
+        HStack(spacing: 0) {
+            for icon, index in slice(icons, row * 5, row * 5 + 5) key icon[0] {
+                ImageButton(image: "theme:Icon_Sidebar_" + icon[1] + ":grayIcon", width: 40, height: 40).id("icon:\(row * 5 + index)")
+                    .accessibility(icon[0], role: "button")
+                    .onTap { ui.done(icon[0]) }
+            }
+        }.justify(.start).id("row:\(row)")
+    }
+}.padding(10)

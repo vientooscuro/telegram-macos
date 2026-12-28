@@ -1,10 +1,9 @@
-import Cocoa
+import Foundation
 import ChatHistoryModel
-import Localization
 import Postbox
 import TelegramCore
 import TelegramTheme
-import TGUIKit
+import InputDataUI
 
 struct ChatCompactAdPreview {
     let ad: AdMessageAttribute
@@ -34,10 +33,10 @@ struct ChatCompactAdPreview {
         let context = interaction.interactionContext
         let content = content(message, ad: ad)
         let chat = presentation.chat
-        let wp = WPLayoutPresentation(text: chat.textColor(true, isBubbled),
+        let wp = WPLayoutPresentation(text: chat.bubble(true, isBubbled).text,
                                       activity: chat.webPreviewActivity(context.peerNameColors, message: message, account: context.account, bubbled: isBubbled),
-                                      link: chat.linkColor(true, isBubbled), selectText: chat.selectText(true, isBubbled),
-                                      ivIcon: chat.instantPageIcon(true, isBubbled, presentation: presentation), renderType: isBubbled ? .bubble : .list,
+                                      link: chat.bubble(true, isBubbled).link, selectText: chat.bubble(true, isBubbled).selectText,
+                                      renderType: isBubbled ? .bubble : .list,
                                       pattern: chat.webPreviewPattern(message))
         let downloadSettings = entry.additionalData.automaticDownload.settings
         let entities = message.textEntities?.entities
@@ -66,9 +65,9 @@ struct ChatCompactAdPreview {
     func draw(message: Message, host: ChatLoomWebpageHost, isBubbled: Bool, scale: CGFloat, chrome: inout ChatLoomDrawnChrome) -> ChatLoomTextBubble? {
         let frame = CGRect(origin: CGPoint(x: chrome.content.minX, y: chrome.content.minY + ChatHistoryMetrics.defaultContentInnerInset), size: layout.size)
         let base = chrome
-        if !ChatLoomDrawnWebpage.add(layout, frame: frame, message: message, host: host, scale: scale, to: &chrome) {
+        if !ChatLoomDrawnWebpage.add(layout, frame: frame, message: message, host: host, to: &chrome) {
             chrome = base
-            guard ChatLoomDrawnWebpage.add(layout, frame: frame, message: message, host: host, scale: scale, drawsPattern: false, to: &chrome) else { return nil }
+            guard ChatLoomDrawnWebpage.add(layout, frame: frame, message: message, host: host, drawsPattern: false, to: &chrome) else { return nil }
         }
         chrome.families.insert(.webpage)
         guard ChatLoomDrawnWebpageMedia.addAdSettings(isFragment: ad.canReport, isBubbled: isBubbled, card: frame, to: &chrome),
@@ -77,12 +76,12 @@ struct ChatCompactAdPreview {
         return chrome.bubble(body: body)
     }
 
-    func activate(_ anchor: String, message: Message, interaction: ChatInteraction, morph: (() -> NSView?)?) -> Bool {
+    func activate(_ anchor: String, message: Message, interaction: ChatInteraction, morph: (() -> ModalMorphRegion?)?) -> Bool {
         switch anchor {
         case "webpage:whatThis", "webpage:adHide":
             return ChatLoomDrawnWebpage.activateAd(anchor, ad: ad, message: message, interaction: interaction, morph: morph)
         default:
-            return ChatLoomDrawnRichActions.webpage(anchor, layout: layout, morph: morph ?? { nil })
+            return ChatLoomDrawnRichActions.webpage(anchor, layout: layout, morph: morph)
         }
     }
 }

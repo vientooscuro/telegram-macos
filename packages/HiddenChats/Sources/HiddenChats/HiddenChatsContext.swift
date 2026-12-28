@@ -1,5 +1,6 @@
 import InAppSettings
 import Foundation
+import HiddenSpace
 import Postbox
 import TelegramCore
 import SwiftSignalKit
@@ -116,14 +117,6 @@ public final class HiddenChatsContext {
     private let associatedValue = Atomic<[PeerId: Set<PeerId>]>(value: [:])
     private let associatedDisposable = MetaDisposable()
 
-    private final class WeakAccountBox {
-        weak var value: Account?
-
-        init(_ value: Account) {
-            self.value = value
-        }
-    }
-
     private static func linkedPeers(account: Account?, peerIds: Set<PeerId>) -> Signal<[PeerId: Set<PeerId>], NoError> {
         guard let account = account else {
             return .single([:])
@@ -168,7 +161,7 @@ public final class HiddenChatsContext {
 
     public let visibility: Signal<HiddenChatsVisibility, NoError>
 
-    private init(accountId: AccountRecordId, userId: PeerId, postbox: Postbox, account: Account) {
+    init(accountId: AccountRecordId, userId: PeerId, postbox: Postbox, account: Account?) {
         self.accountId = accountId
         self.userId = userId
         self.postbox = postbox
@@ -182,13 +175,12 @@ public final class HiddenChatsContext {
             self.visibilityLoaded.set(true)
         }
         HiddenChatsEntry.shared.registerSlotFiles([HiddenChatsContext.chatsFilePrefix + "u" + String(userId.toInt64()), HiddenChatsContext.prefsFilePrefix + "u" + String(userId.toInt64())])
-        let weakAccount = WeakAccountBox(account)
         self.associatedPromise.set(combineLatest(settings, self.privatePromise.get())
         |> map { settings, privateState -> Set<PeerId> in
             return Set(settings.peerIds).union(privateState?.peerIds ?? [])
         }
         |> distinctUntilChanged
-        |> mapToSignal { watched -> Signal<[PeerId: Set<PeerId>], NoError> in
+        |> mapToSignal { [weak account] watched -> Signal<[PeerId: Set<PeerId>], NoError> in
             if watched.isEmpty {
                 return .single([:])
             }
@@ -197,7 +189,7 @@ public final class HiddenChatsContext {
             |> map { views -> [PeerId: Set<PeerId>] in
                 return (views.views[key] as? AssociatedPeerIdsView)?.associatedPeerIds ?? [:]
             }
-            let linked = HiddenChatsContext.linkedPeers(account: weakAccount.value, peerIds: watched)
+            let linked = HiddenChatsContext.linkedPeers(account: account, peerIds: watched)
             return combineLatest(secretChats, linked)
             |> map { secretChats, linked -> [PeerId: Set<PeerId>] in
                 return secretChats.merging(linked, uniquingKeysWith: { $0.union($1) })
@@ -475,11 +467,11 @@ public final class HiddenChatsContext {
         self.privatePromise.set(nil)
     }
 
-    public func changePhrase(to phrase: String, store: any HiddenChatsSpaceStore) throws {
-        guard let current = self.privateValue.with({ $0 }) else {
-            throw HiddenChatsEntry.shared.slotChangedError()
+    public func changePhrase(to phrase: String, store: HiddenSpaceStore) throws {
+        guard let current = self.privateValue.with({ $0 }), let slot = current.slot as? HiddenSpaceSlot else {
+            throw HiddenSpaceError.slotChanged
         }
-        let updated = try store.changePhrase(of: current.slot, to: phrase)
+        let updated = try store.changePhrase(of: slot, to: phrase)
         _ = self.privateValue.modify { value in
             guard let value = value, value.slot === current.slot else {
                 return value
@@ -488,17 +480,22 @@ public final class HiddenChatsContext {
         }
     }
 
-    public func deleteSpace(store: any HiddenChatsSpaceStore, keepingSlot: Bool = false) -> Signal<Never, NoError> {
+    public func deleteSpace(store: HiddenSpaceStore, keepingSlot: Bool = false) -> Signal<Never, NoError> {
         guard let current = self.privateValue.with({ $0 }) else {
             return .complete()
         }
         let directory = current.slot.directory
-        try? FileManager.default.removeItem(at: directory.appendingPathComponent(self.chatsFileName))
-        try? FileManager.default.removeItem(at: directory.appendingPathComponent(self.prefsFileName))
-        let others = ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).filter { name in
-            return name.hasPrefix(HiddenChatsContext.chatsFilePrefix) && current.slot.readPaddedSealedFile(name: name, label: HiddenChatsContext.chatsLabel) != nil
+        for name in [self.chatsFileName, self.prefsFileName] {
+            do {
+                try FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+            } catch {
+                try? current.slot.scrubFile(name: name)
+            }
         }
-        if !keepingSlot, others.isEmpty, (try? store.remove(current.slot)) != nil {
+        let others = ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).filter { name in
+            return name != self.chatsFileName && name.hasPrefix(HiddenChatsContext.chatsFilePrefix) && current.slot.readPaddedSealedFile(name: name, label: HiddenChatsContext.chatsLabel) != nil
+        }
+        if !keepingSlot, others.isEmpty, let slot = current.slot as? HiddenSpaceSlot, (try? store.remove(slot)) != nil {
             HiddenChatsEntry.shared.setSlot(current.slot.index, occupied: false)
         } else {
             HiddenChatsEntry.shared.refreshSlotFiles()
@@ -560,13 +557,13 @@ public final class HiddenChatsContext {
             return []
         }
         var result = Set<PeerId>()
-        var offset = 0
-        while offset < data.count {
-            var value: Int64 = 0
-            withUnsafeMutableBytes(of: &value) { buffer in
-                _ = data.copyBytes(to: buffer, from: offset ..< offset + 8)
+        var offset = data.startIndex
+        while offset < data.endIndex {
+            var value: UInt64 = 0
+            for byte in 0 ..< 8 {
+                value |= UInt64(data[offset + byte]) << UInt64(8 * byte)
             }
-            result.insert(PeerId(Int64(littleEndian: value)))
+            result.insert(PeerId(Int64(bitPattern: value)))
             offset += 8
         }
         return result

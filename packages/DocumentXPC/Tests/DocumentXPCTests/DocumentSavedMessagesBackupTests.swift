@@ -14,6 +14,27 @@ final class DocumentSavedMessagesBackupTests: XCTestCase {
         ["id": id, "accountPeerId": account, "peerId": Int64(-123), "messageId": 42, "namespace": 0, "date": 1000, "authorName": "Маша", "text": "Текст", "kind": kind, "savedAt": 1100, "topicId": 0]
     }
 
+    func testServiceReadsBackupBytesAndOwnedFileAfterCallerClosesIt() throws {
+        let client = DocumentClient { [service = DocumentService.headless()] in service }
+        let data = try JSONSerialization.data(withJSONObject: [record("a", account: 7, kind: "deleted")])
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try data.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let file = try FileHandle(forReadingFrom: url)
+        let bytes = expectation(description: "bytes"), page = expectation(description: "page")
+        client.parseSavedMessagesBackup(data) { backup in
+            XCTAssertEqual(backup?.records.first?.id, "a")
+            bytes.fulfill()
+        }
+        client.parseSavedMessagesFile(file: file, offset: 0, expected: nil) { value in
+            XCTAssertEqual(value?.records.first?.id, "a")
+            XCTAssertEqual(value?.complete, true)
+            page.fulfill()
+        }
+        file.closeFile()
+        wait(for: [bytes, page], timeout: 10)
+    }
+
     func testPreservesAccountsVersionsAndAttachmentMetadata() throws {
         var deleted = record("a", account: 7, kind: "deleted")
         deleted["mediaPath"] = "/var/mobile/Containers/Data/Application/id/Saved Attachments/a.png"

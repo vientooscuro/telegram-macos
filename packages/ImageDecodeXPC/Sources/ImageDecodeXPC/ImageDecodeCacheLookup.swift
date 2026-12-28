@@ -1,7 +1,7 @@
 import Foundation
 
 public enum ImageDecodeCacheLookup {
-    private final class Attempt: NSObject {
+    private final class Attempt {
         var missed = false
     }
 
@@ -9,16 +9,6 @@ public enum ImageDecodeCacheLookup {
 
     public static var isActive: Bool {
         Thread.current.threadDictionary[key] is Attempt
-    }
-
-    private static let countLock = NSLock()
-    private static var storedAttempts = 0
-    private static var storedMisses = 0
-
-    public static var counts: (attempts: Int, misses: Int) {
-        countLock.lock()
-        defer { countLock.unlock() }
-        return (storedAttempts, storedMisses)
     }
 
     static var hasMissed: Bool {
@@ -43,12 +33,6 @@ public enum ImageDecodeCacheLookup {
             }
         }
         let value = body()
-        if previous == nil, Thread.isMainThread {
-            countLock.lock()
-            storedAttempts += 1
-            if attempt.missed { storedMisses += 1 }
-            countLock.unlock()
-        }
         return (value, attempt.missed)
     }
 }

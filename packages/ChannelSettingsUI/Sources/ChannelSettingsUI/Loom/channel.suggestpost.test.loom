@@ -1,0 +1,136 @@
+test "the switch toggles twice and done saves the price" {
+    set(peerId: "42", data: ["directMessages": true, "monoforumId": "43"])
+    set(monoforum: ["paidMessageStars": 500])
+    tap("toggle")
+    tap("toggle")
+    handle("update", args: ["price", 0.25])
+    handle("done")
+    expectCall("chats.setDirectMessages", args: ["42", true, 2500], count: 1)
+    expectCall("ui.done", count: 1)
+}
+
+test "done keeps the price stored on the direct messages chat" {
+    set(peerId: "42", data: ["directMessages": true, "monoforumId": "43", "paidMessageStars": nil])
+    set(monoforum: ["paidMessageStars": 1000])
+    expect(savedPrice() == 1000)
+    tap("toggle")
+    tap("toggle")
+    handle("done")
+    expectCall("chats.setDirectMessages", args: ["42", true, 1000], count: 1)
+}
+
+test "done closes at once when nothing was changed" {
+    handle("done")
+    expectCall("chats.setDirectMessages", count: 0)
+    expectCall("ui.done", count: 1)
+}
+
+test "the page waits for the answer before it closes" {
+    scenario("saving")
+    handle("update", args: ["price", 0.25])
+    handle("done")
+    expect(bar.loading)
+    expectCall("ui.done", count: 0)
+    tap("toggle")
+    handle("done")
+    expect(enabled() && stars() == 2500)
+    expectCall("chats.setDirectMessages", args: ["42", true, 2500], count: 1)
+}
+
+test "a refused price stays on the page and can be saved again" {
+    scenario("refused")
+    handle("update", args: ["price", 0.25])
+    handle("done")
+    expectCall("ui.done", count: 0)
+    expectCall("ui.info", count: 1)
+    expect(!bar.loading && stars() == 2500)
+    handle("done")
+    expectCall("chats.setDirectMessages", count: 2)
+}
+
+test "done waits for the direct messages chat" {
+    set(peerId: "42", data: ["directMessages": true, "monoforumId": "43"])
+    set(monoforum: nil)
+    handle("done")
+    expectCall("chats.setDirectMessages", count: 0)
+}
+
+test "turning messages off saves them off" {
+    set(peerId: "42", data: ["directMessages": true, "monoforumId": "43"])
+    set(monoforum: ["paidMessageStars": 0])
+    tap("toggle")
+    handle("done")
+    expectCall("chats.setDirectMessages", args: ["42", false, 0], count: 1)
+}
+
+test "grouped charge revenue estimate applies commission share" {
+    set(data: ["directMessages": true, "monoforumId": "43"], commissionRate: 850, withdrawRate: 1300)
+    set(monoforum: ["paidMessageStars": 500])
+    expect(shareCents(85) == 553)
+}
+
+test "the footer writes the dollars as the region writes a number" {
+    set(data: ["directMessages": true, "monoforumId": "43"], monoforum: ["paidMessageStars": 500])
+    expect(contains(info(), "85% of the selected fee (~" + formatNumber(5.52) + "$)"))
+    set(monoforum: ["paidMessageStars": 1000])
+    expect(contains(info(), "85% of the selected fee (~" + formatNumber(11.05) + "$)"))
+    set(monoforum: ["paidMessageStars": 100000], maximum: 100000)
+    expect(contains(info(), "85% of the selected fee (~" + formatNumber(1105) + "$)"))
+}
+
+test "charge scale keeps the original price between the regular steps" {
+    set(data: ["directMessages": true, "monoforumId": "43"])
+    set(monoforum: ["paidMessageStars": 123])
+    expect(extraIndex() == 103)
+    expect(sliderPrice(102, 103) == 120)
+    expect(sliderPrice(103, 103) == 123)
+    expect(sliderPrice(104, 103) == 130)
+    expect(sliderPrice(191, 103) == 1000)
+    expect(sliderPrice(281, 103) == 10000)
+    expect(sliderPrice(0, 103) == 0)
+}
+
+test "direct link follows the channel address and becomes unavailable when disabled" {
+    set(data: ["directMessages": true, "username": "group"], prefix: "https://t.me/")
+    expect(directLink() == "https://t.me/group?direct")
+    handle("copyLink")
+    handle("shareLink")
+    handle("linkAction", args: ["qr"])
+    tap("toggle")
+    handle("copyLink")
+    handle("shareLink")
+    handle("linkAction", args: ["qr"])
+    expectCall("ui.share", args: ["https://t.me/group?direct"], count: 1)
+    expectCall("ui.copy", count: 1)
+    expectCall("ui.modal", count: 1)
+}
+
+test "a changed switch or price counts as unsaved until it is saved" {
+    scenario("refused")
+    expect(!hasDraft())
+    tap("toggle")
+    expect(hasDraft())
+    expectCall("ui.unsaved", args: [true])
+    tap("toggle")
+    expect(!hasDraft())
+    handle("update", args: ["price", 0.25])
+    expect(hasDraft())
+    handle("update", args: ["price", 0.05])
+    expect(stars() == 500 && !hasDraft())
+    handle("priceSelected", args: [700])
+    expect(hasDraft())
+    set(bar: ["loading": true])
+    expect(!hasDraft())
+    set(bar: ["loading": false])
+    handle("done")
+    expect(hasDraft())
+}
+
+test "a price set while direct messages stay off isn't unsaved" {
+    scenario("off")
+    tap("toggle")
+    handle("update", args: ["price", 0.25])
+    expect(hasDraft())
+    tap("toggle")
+    expect(!hasDraft())
+}

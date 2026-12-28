@@ -1,6 +1,6 @@
 import Cocoa
-import TGUIKit
 import ColorPalette
+import LoomAppKit; import Colors
 import TelegramIconsTheme
 import TelegramThemeShare
 import Localization
@@ -22,51 +22,8 @@ private extension Value {
 func shareExtensionLoomTheme(_ presentation: TelegramPresentationTheme) -> LoomTheme {
     let theme = presentation
     let colors = theme.colors
-    let map: [String: NSColor] = [
-        "text": colors.text,
-        "secondary": colors.grayText,
-        "listGray": colors.listGrayText,
-        "muted": colors.listGrayText,
-        "accent": colors.accent,
-        "accentText": colors.underSelectedColor,
-        "background": colors.listBackground,
-        "groupedBackground": colors.listBackground,
-        "card": colors.background,
-        "surface": colors.grayBackground,
-        "separator": colors.border,
-        "track": colors.grayForeground,
-        "progressTrack": colors.grayUI,
-        "disabledTrack": colors.grayTransparent,
-        "highlight": colors.grayHighlight,
-        "red": colors.redUI,
-        "green": colors.greenUI,
-        "link": colors.link,
-        "selection": colors.selectText,
-        "focus": colors.focusAnimationColor,
-        "grayIcon": colors.grayIcon,
-        "accentIcon": colors.accentIcon,
-        "indicator": colors.indicatorColor,
-        "accentSelect": colors.accentSelect,
-        "listSelection": colors.listSelectionBackground,
-        "listSelectionText": colors.listSelectionText,
-        "listSelectionGray": colors.listSelectionGrayText,
-        "accentHighlight": colors.accent.highlighted,
-        "white": .white,
-        "black": .black,
-        "clear": .clear,
-        "gray": colors.grayText,
-        "blue": colors.accent,
-        "orange": NSColor(0xff9500),
-        "purple": NSColor(0xaf52de),
-        "pink": NSColor(0xff2d55),
-        "indigo": NSColor(0x5856d6),
-        "teal": NSColor(0x30b0c7),
-        "yellow": NSColor(0xffcc00),
-    ]
-    var cg: [String: CGColor] = [:]
-    for (name, color) in map {
-        cg[name] = color.cgColor
-    }
+    var cg = colors.documentColors.mapValues(\.cgColor)
+    LoomSkinThemeKeys.cascade(&cg)
     let fonts: [String: (CGFloat, String)] = [
         "largeTitle": (18, "semibold"),
         "title": (15, "medium"),
@@ -83,27 +40,28 @@ func shareExtensionLoomTheme(_ presentation: TelegramPresentationTheme) -> LoomT
     var searchClearIcon: CGImage?
     var menuSelectedIcon: CGImage?
     let named: [String: () -> CGImage?] = [
-        "icon.modalClose": { theme.icons.modalClose },
-        "icon.chatNavigationBack": { theme.icons.chatNavigationBack },
-        "icon.chatSendMessage": { theme.icons.chatSendMessage },
-        "icon.chatToggleSelected": { theme.icons.chatToggleSelected },
-        "icon.chatToggleUnselected": { theme.icons.chatToggleUnselected },
-        "icon.emptySearch": { theme.icons.emptySearch },
+        "icon.modalClose": { theme.icons[.modalClose] },
+        "icon.passcodeLogin": { theme.icons[.passcodeLogin] },
+        "icon.chatNavigationBack": { theme.icons[.chatNavigationBack] },
+        "icon.chatSendMessage": { theme.icons[.chatSendMessage] },
+        "icon.chatToggleSelected": { theme.icons[.chatToggleSelected] },
+        "icon.chatToggleUnselected": { theme.icons[.chatToggleUnselected] },
+        "icon.emptySearch": { theme.icons[.emptySearch] },
         "icon.searchField": {
             if searchFieldIcon == nil {
-                searchFieldIcon = TelegramThemeHooks.shared.image(.iconSearchField).precomposed(colors.grayIcon)
+                searchFieldIcon = themeImage(.iconSearchField).precomposed(colors.grayIcon)
             }
             return searchFieldIcon
         },
         "icon.searchClear": {
             if searchClearIcon == nil {
-                searchClearIcon = TelegramThemeHooks.shared.image(.iconSearchClear).precomposed(colors.grayIcon)
+                searchClearIcon = themeImage(.iconSearchClear).precomposed(colors.grayIcon)
             }
             return searchClearIcon
         },
         "icon.menuSelected": {
             if menuSelectedIcon == nil {
-                menuSelectedIcon = NSImage(resource: .menuCheckSelected).precomposed(colors.text)
+                menuSelectedIcon = LoomImageNames.named("Icon_Menu_Selected")?.precomposed(colors.text)
             }
             return menuSelectedIcon
         },

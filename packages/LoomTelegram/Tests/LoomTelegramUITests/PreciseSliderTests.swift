@@ -5,30 +5,9 @@ import XCTest
 @testable import LoomUI
 import LoomTelegram
 
-final class PreciseSliderTests: XCTestCase {
-    private var windows: [NSWindow] = []
-
-    override func tearDown() {
-        windows.forEach { $0.close() }
-        windows = []
-        super.tearDown()
-    }
-
+final class PreciseSliderTests: WindowTestCase {
     private func makeView(_ source: String, width: CGFloat = 401, height: CGFloat = 300) throws -> LoomView {
-        let doc = try LoomCompiler.compile(source, prelude: LoomPrelude.telegram)
-        let view = LoomView(document: try Document(data: doc.encoded()), frame: NSRect(x: 0, y: 0, width: width, height: height))
-        let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = view
-        windows.append(window)
-        view.updateNow()
-        return view
-    }
-
-    private func element(_ view: LoomView, _ match: (Element) -> Bool) -> Element? {
-        var found: Element?
-        view.runtime.root.forEachDescendant { if found == nil, match($0) { found = $0 } }
-        return found
+        try mountTitled(testView(source, width, height))
     }
 
     private func mouse(_ type: NSEvent.EventType, _ view: LoomView, _ e: Element, at fraction: CGFloat) -> NSEvent {
@@ -104,10 +83,9 @@ final class PreciseSliderTests: XCTestCase {
         view.updateNow()
         let values = got()
         XCTAssertEqual(values.count, 3)
-        XCTAssertEqual(values[0], Double(Float(0.3)), accuracy: 0.003)
+        XCTAssertEqual(values[0], 0.3, accuracy: 0.003)
         XCTAssertEqual(values[1], 1)
-        XCTAssertEqual(values[2], Double(Float(0.6)), accuracy: 0.003)
-        XCTAssertEqual(values[0], Double(Float(values[0])), "values carry LinearProgressControl's Float precision")
+        XCTAssertEqual(values[2], 0.6, accuracy: 0.003)
     }
 
     func testBoundSliderStillMovesOnMouseDown() throws {

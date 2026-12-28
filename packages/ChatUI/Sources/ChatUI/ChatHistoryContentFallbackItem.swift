@@ -1,36 +1,43 @@
-import Cocoa
+import Foundation
+import InAppSettings
+import ChatCore
 import ChatHistoryModel
 import HostedRows
-import InAppSettings
-import Localization
-import MessageTextUtils
-import MessageUtils
+import InputTextView
+import LoomCore
+import LoomUI
+import ChatModeTypes
 import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
 import TelegramTheme
 import TelegramUtils
-import TGUIKit
-import Quartz.ImageKit
+import PlatformServices
 
-final class ChatHistoryContentFallbackItem: HostedRowItem, ChatHistoryMessageRow {
-    private static let padding: CGFloat = 8
+final class ChatHistoryContentFallbackItem: ChatHistoryMessageItem, ChatHistoryMessageRow {
+    private static let presentationDocument = ChatPresentationDocument("chat.history.content-fallback", bundle: .module)
+    private static let summarySources = presentationDocument.initial("summarySources")?.asList?.compactMap(\.asString) ?? []
+    private static let bubbleRadius = CGFloat(presentationDocument.initial("bubbleRadius")?.asDouble ?? 12)
 
-    let entry: ChatHistoryEntry
-    let chatInteraction: ChatInteraction
-    let presentation: TelegramPresentationTheme
+    private static func localized(_ source: String) -> String {
+        presentationDocument.format(.string(source))?.asString ?? L.voiceOver.chatMessage
+    }
+
     let renderedMessage: Message
     let isBubbled: Bool
-    let isIncoming: Bool
     let historyChannelCommentButton: Bool?
-    var draftLiftAnchor: HostedRowResizeAnchor?
-    let textLayout: TextViewLayout
-    let updateLayout: TextViewLayout?
-    let bubbleColor: NSColor
+    let textLayout: ChatResizableLabel
+    let updateLayout: ChatResizableLabel?
+    let bubbleColor: PlatformColor
+    var refusedItem: HostedRowItem?
     private(set) var contentFrame = CGRect.zero
+    private(set) var bodyFrame = CGRect.zero
+    private(set) var updateFrame = CGRect.zero
+    private var rowHeight: CGFloat = 4
+    private var measuredAt: (width: CGFloat, left: CGFloat)?
 
-    static func make(_ size: NSSize, entry: ChatHistoryEntry, interaction: ChatInteraction, presentation: TelegramPresentationTheme,
+    static func make(_ size: CGSize, entry: ChatHistoryEntry, interaction: ChatInteraction, presentation: TelegramPresentationTheme,
                      channelCommentButton: Bool?, lastResort: Bool = false) -> ChatHistoryContentFallbackItem? {
         let context = interaction.interactionContext
         let messages = entry.messages
@@ -40,10 +47,10 @@ final class ChatHistoryContentFallbackItem: HostedRowItem, ChatHistoryMessageRow
                 !story.isMention && message.associatedStories[story.storyId] == nil
                     && context.account.viewTracker.pendingMessageReferences.hasLoadingReferences(messageId: message.id)
             } ?? false
-            var text = restricted == nil && loadingStory ? L.chat.inlineRequestLoading : summary(for: message, restrictedText: restricted, messagesCount: messages.count)
+            var text = summary(for: message, restrictedText: restricted, album: messages, loadingStory: loadingStory)
             let hasMessageText = restricted == nil && !loadingStory && !message.containsSecretMedia && !message.text.isEmpty && !text.isEmpty
             if restricted == nil, text.isEmpty, message.media.first is TelegramMediaAction || message.media.first is TelegramMediaExpiredContent {
-                text = serviceMessageText(message, account: context.account).0
+                text = serviceMessageText(message, context: context).0
             }
             if !text.isEmpty {
                 return ChatHistoryContentFallbackItem(size, entry: entry, message: message, text: text, restricted: restricted != nil,
@@ -52,69 +59,78 @@ final class ChatHistoryContentFallbackItem: HostedRowItem, ChatHistoryMessageRow
             }
         }
         guard lastResort, let message = messages.first else { return nil }
-        return ChatHistoryContentFallbackItem(size, entry: entry, message: message, text: L.voiceOver.chatMessage, restricted: false, hasMessageText: false,
+        return ChatHistoryContentFallbackItem(size, entry: entry, message: message, text: localized("generic"), restricted: false, hasMessageText: false,
                                               interaction: interaction, presentation: presentation, channelCommentButton: channelCommentButton)
     }
 
-    static func summary(for message: Message, restrictedText: String?, messagesCount: Int = 1) -> String {
-        if let restrictedText { return restrictedText }
-        if message.containsSecretMedia {
-            return L.voiceOver.chatMessage
+    static func summary(for message: Message, restrictedText: String?, album: [Message] = [], loadingStory: Bool = false) -> String {
+        let richText = message.attributes.lazy.compactMap { $0 as? RichTextMessageAttribute }.first
+        let secret = message.containsSecretMedia
+        let facts = (restrictedText != nil ? 1 : 0) | (loadingStory ? 2 : 0) | (secret ? 4 : 0) | (!message.text.isEmpty ? 8 : 0)
+            | (richText != nil ? 16 : 0) | (message.media.contains { $0 is TelegramMediaPoll } ? 32 : 0)
+            | (message.media.contains { $0 is TelegramMediaTodo } ? 64 : 0)
+        guard summarySources.count == 128 else { return restrictedText ?? localized("generic") }
+        let source = Self.summarySources[facts]
+        switch source {
+        case "restriction":
+            return restrictedText ?? localized("generic")
+        case "richText":
+            guard restrictedText == nil, !secret, let richText else { return restrictedText ?? localized("generic") }
+            let text = instantPagePreview(richText.instantPage, concealSpoilers: true).text
+            return text.isEmpty ? localized("generic") : text
+        case "caption", "media":
+            guard restrictedText == nil, !secret else { return restrictedText ?? localized("generic") }
+            let preview = pullText(from: message, mediaViewType: .text, album: album)
+            return source == "media" && message.text.isEmpty ? preview.string as String : preview.justSpoiled
+        default:
+            return localized(source)
         }
-        if message.text.isEmpty, let rich = message.attributes.compactMap({ $0 as? RichTextMessageAttribute }).first {
-            let preview = instantPagePreview(rich.instantPage, concealSpoilers: true).text
-            return preview.isEmpty ? L.voiceOver.chatMessage : preview
-        }
-        if message.text.isEmpty {
-            if message.media.contains(where: { $0 is TelegramMediaPoll }) { return L.voiceOver.chatPoll }
-            if message.media.contains(where: { $0 is TelegramMediaTodo }) { return L.chat.messageTodoTitleSingle }
-        }
-        let preview = pullText(from: message, mediaViewType: .text, messagesCount: messagesCount)
-        return message.text.isEmpty ? preview.string as String : preview.justSpoiled
     }
 
-    private init(_ size: NSSize, entry: ChatHistoryEntry, message: Message, text: String, restricted: Bool, hasMessageText: Bool, interaction: ChatInteraction,
+    private init(_ size: CGSize, entry: ChatHistoryEntry, message: Message, text: String, restricted: Bool, hasMessageText: Bool, interaction: ChatInteraction,
                  presentation: TelegramPresentationTheme, channelCommentButton: Bool?) {
-        self.entry = entry
         self.renderedMessage = message
-        self.chatInteraction = interaction
-        self.presentation = presentation
         self.historyChannelCommentButton = channelCommentButton
         let bubbled = entry.renderType == .bubble
         let incoming = message.isIncoming(interaction.interactionContext.account, bubbled)
         self.isBubbled = bubbled
-        self.isIncoming = incoming
-        self.bubbleColor = bubbled ? presentation.chat.bubbleBackgroundColor(incoming, true) : .clear
-        let font = restricted ? NSFont.italic(presentation.fontSize) : .normal(presentation.fontSize)
-        let color = restricted ? presentation.colors.grayText : presentation.chat.textColor(incoming, bubbled)
+        self.bubbleColor = bubbled ? presentation.chat.bubble(incoming, true).bubbleBackground : .clear
+        let font = restricted ? LoomFont.italic(presentation.fontSize) : .normal(presentation.fontSize)
+        let color = restricted ? presentation.colors.grayText : presentation.chat.bubble(incoming, bubbled).text
         let links = hasMessageText && (entry.additionalData.canHighlightLinks || !incoming) ? Self.visibleLinks(in: text, message: message) : []
-        let body: NSAttributedString
-        if links.isEmpty {
-            body = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
-        } else {
-            body = ChatMessageEntities.applyMessageEntities(with: [TextEntitiesMessageAttribute(entities: links)], for: text, message: message,
-                                                            context: interaction.interactionContext, fontSize: presentation.fontSize, openInfo: interaction.openInfo,
-                                                            botCommand: interaction.sendPlainText, hashtag: interaction.hashtag, applyProxy: interaction.applyProxy,
-                                                            textColor: color, linkColor: presentation.chat.linkColor(incoming, bubbled), openBank: interaction.openBank,
-                                                            isDark: presentation.colors.isDark, bubbled: bubbled,
-                                                            openPhoneNumber: interaction.openPhoneNumberContextMenu, openTonAddress: interaction.openTonAddressContextMenu)
+        let link = presentation.chat.bubble(incoming, bubbled).link
+        let context = interaction.interactionContext
+        let resolve: (MessageTextEntityType, String) -> Any? = { type, text in
+            ChatMessageEntities.linkValue(type, text: text, message: message, context: context, openInfo: interaction.openInfo, botCommand: interaction.sendPlainText,
+                                          hashtag: interaction.hashtag, applyProxy: interaction.applyProxy, openBank: interaction.openBank,
+                                          openPhoneNumber: interaction.openPhoneNumberContextMenu, openTonAddress: interaction.openTonAddressContextMenu, confirm: true)
         }
+        let isMonoforum = message.peers[message.id.peerId]?.isMonoForum == true
+        let shown = ChatMessageEntities.linkedEntities(links.filter { !(isMonoforum && $0.type == .BotCommand) }, in: text, link: resolve)
+        let body = shown.isEmpty ? nil : ChatTextSpans(message: text, entities: shown, fontSize: presentation.fontSize, color: color, linkColor: link, codeColor: color,
+                                                       link: resolve)
         if !restricted && ChatMessageEligibility.hasUnsupportedAttachment(message) {
-            let action = ChatCompactUnsupportedItem.updateLink(color: presentation.chat.linkColor(incoming, bubbled), font: .medium(presentation.fontSize))
-            let layout = TextViewLayout(action, maximumNumberOfLines: 1, alwaysStaticItems: true, mayItems: false)
-            layout.interactions = LinkHooks.shared.globalLinkExecutor()
-            self.updateLayout = layout
+            let action = ChatCompactUnsupportedItem.updateLink(context, color: presentation.chat.bubble(incoming, bubbled).link, font: .medium(presentation.fontSize))
+            let paragraph = action.paragraph
+            self.updateLayout = ChatResizableLabel(paragraph.spans, interactions: LinkHooks.globalLinkExecutor(), mayItems: false, alwaysStaticItems: true) {
+                paragraph.layout(width: $0, lineLimit: 1)
+            }
         } else {
             self.updateLayout = nil
         }
-        self.textLayout = TextViewLayout(body, alwaysStaticItems: true, mayItems: !message.isCopyProtected(cachedData: interaction.presentation.cachedData))
-        self.textLayout.interactions = LinkHooks.shared.globalLinkExecutor()
-        super.init(size, stableId: entry.stableId)
+        let paragraph = (body ?? ChatTextSpans(text, color: color, font: links.isEmpty ? font : .normal(presentation.fontSize))).paragraph
+        self.textLayout = ChatResizableLabel(paragraph.spans, interactions: LinkHooks.globalLinkExecutor(),
+                                             mayItems: !message.isCopyProtected(cachedData: interaction.presentation.cachedData), alwaysStaticItems: true) {
+            paragraph.layout(width: $0)
+        }
+        super.init(size, entry: entry, interaction: interaction, presentation: presentation, incoming: incoming)
+        if size.width > 0 { _ = makeSize(size.width, oldWidth: 0) }
     }
 
     private static func visibleLinks(in text: String, message: Message) -> [MessageTextEntity] {
-        guard let entities = message.textEntitiesAttribute?.entities, !entities.isEmpty else { return [] }
-        let original = message.text as NSString
+        let (shown, entities) = message.shownText
+        guard !entities.isEmpty else { return [] }
+        let original = shown as NSString
         let visible = text as NSString
         guard original.length == visible.length else { return [] }
         let spoilerRanges = entities.filter { $0.type == .Spoiler }.map(\.range)
@@ -131,186 +147,85 @@ final class ChatHistoryContentFallbackItem: HostedRowItem, ChatHistoryMessageRow
         }
     }
 
-    override var backdorColor: NSColor { .clear }
-    override var height: CGFloat { contentFrame.height + 4 }
-    override var accessibilityLabel: String? { TGUIKitAccessibility.spokenText(textLayout.attributedString) }
-    override var accessibilityCustomActions: [NSAccessibilityCustomAction]? {
+    override var height: CGFloat { rowHeight }
+    override var accessibilityLabel: String? { textLayout.value.spoken }
+    override var accessibilityCustomActions: [PlatformAccessibilityAction]? {
         guard let updateLayout else { return nil }
-        return [NSAccessibilityCustomAction(name: updateLayout.attributedString.string, handler: {
-            ChatCompactUnsupportedItem.openAppUpdate()
+        return [PlatformAccessibilityAction(updateLayout.value.string, perform: { [context = chatInteraction.interactionContext] in
+            openAppUpdate(context)
             return true
         })]
     }
-    override var isSelectable: Bool { chatInteraction.chatLocation.threadMsgId != renderedMessage.id }
-    override var accessibilityIsSelected: Bool { isSelectedMessage }
-
-    override func accessibilityPerformPress() -> Bool {
-        guard isSelectable, chatInteraction.presentation.selectionState != nil else { return false }
-        toggleSelect()
-        return true
-    }
+    override var isSelectable: Bool { !renderedMessage.isLocallyDeleted && chatInteraction.chatLocation.threadMsgId != renderedMessage.id }
 
     var message: Message? { renderedMessage }
     var messages: [Message] { entry.messages }
     var firstMessage: Message? { entry.firstMessage }
     var lastMessage: Message? { messages.last }
-    var renderType: ChatItemRenderType { entry.renderType }
     var itemType: ChatItemType {
         if case let .groupedPhotos(entries, _) = entry, let type = entries.first?.itemType { return type }
         return entry.itemType ?? .Full(rank: nil, rankType: .none, header: .normal)
     }
     var hasBubble: Bool { isBubbled }
-    var isSharable: Bool { false }
-    var canHasFloatingPhoto: Bool { false }
     var isSelectedMessage: Bool { messages.allSatisfy { chatInteraction.presentation.isSelectedMessageId($0.id) } }
-    var context: any AccountContextProtocol { chatInteraction.interactionContext }
     var historyRowActions: ChatHistoryRowActions {
         ChatHistoryRowActions.compactMessage(self, message: renderedMessage, sending: renderedMessage.flags.contains(.Unsent),
                                              isFailed: renderedMessage.flags.contains(.Failed))
     }
 
     func drawnBubbleFrame(rowWidth: CGFloat) -> CGRect { contentFrame }
-    func textRowLayout(width: CGFloat, textOffset: CGFloat) -> ChatHistoryTextRowLayout? { nil }
     func toggleSelect() { select() }
 
     func select(selected: Bool? = nil) {
         guard isSelectable else { return }
-        let targets = messages
-        chatInteraction.withToggledSelectedMessage { current in
-            let selected = selected ?? !targets.allSatisfy { current.isSelectedMessageId($0.id) }
-            return targets.reduce(current) { current, message in
-                current.isSelectedMessageId(message.id) == selected ? current : current.withToggledSelectedMessage(message.id)
-            }
-        }
-    }
-
-    var glassAppearance: ChatGlassBubbleAppearance? {
-        ChatGlassBubbleAppearance.make(style: GlassBubblePreferences.current, bubbleMode: isBubbled,
-                                       glassAvailable: System.liquidGlassAvailable,
-                                       tint: isIncoming ? presentation.colors.bubbleBackground_incoming : (presentation.colors.bubbleBackground_outgoing.first ?? presentation.colors.blendedOutgoingColors),
-                                       dark: presentation.colors.isDark,
-                                       shape: nil, scale: presentation.scaleFactor)
+        chatInteraction.toggleSelection(of: messages, selected: selected)
     }
 
     func drawn() -> ChatLoomDrawnService {
-        let origin = CGPoint(x: contentFrame.minX + textOrigin.x, y: contentFrame.minY + textOrigin.y)
         var result = ChatLoomDrawnService(kind: .service)
-        if let glassAppearance {
-            result.layers.append(.glassBubble(contentFrame, glassAppearance, radius: 12))
+        if let appearance = ChatGlassBubbleAppearance.make(style: GlassBubblePreferences.current, bubbleMode: isBubbled,
+                                                          glassAvailable: Platform.current.glass.available, tint: bubbleColor,
+                                                          dark: presentation.colors.isDark, shape: nil, scale: presentation.scaleFactor) {
+            result.layers.append(.glassBubble(contentFrame, appearance, radius: Self.bubbleRadius))
         } else if isBubbled {
-            result.layers.append(.fill(contentFrame, bubbleColor, radius: 12))
+            result.layers.append(.fill(contentFrame, bubbleColor, radius: Self.bubbleRadius))
         }
-        result.layers.append(.text("body", textLayout, origin))
+        result.layers.append(.text("body", textLayout.label, bodyFrame.origin))
         if let updateLayout {
-            let action = updateFrame.offsetBy(dx: contentFrame.minX, dy: contentFrame.minY)
-            result.layers.append(.text("update", updateLayout, action.origin))
+            result.layers.append(.text("update", updateLayout.label, updateFrame.origin))
         }
         return result
     }
 
     override func makeSize(_ width: CGFloat, oldWidth: CGFloat) -> Bool {
-        let left = isBubbled ? ChatCompactRowGeometry.leftInset : ChatCompactRowGeometry.listLeftInset(avatarColumn: ChatCompactChrome.listAvatarColumn(chatInteraction))
-        let right = ChatCompactRowGeometry.rightInset
-        let padding = isBubbled ? Self.padding : 0
-        let available = max(1, min(420, width - left - right - 2 * padding))
-        textLayout.measure(width: available)
-        updateLayout?.measure(width: available)
-        let textWidth = max(textLayout.layoutSize.width, updateLayout?.layoutSize.width ?? 0)
-        let textHeight = updateLayout == nil ? textLayout.layoutSize.height : updateFrame.maxY - Self.padding
-        let size = CGSize(width: ceil(textWidth) + 2 * padding, height: ceil(textHeight) + 2 * Self.padding)
-        let x = isBubbled && !isIncoming ? max(0, width - right - size.width) : left
-        contentFrame = CGRect(origin: CGPoint(x: x, y: 2), size: size)
+        let left = ChatCompactRowGeometry.listLeftInset(avatarColumn: !isBubbled && ChatCompactChrome.listAvatarColumn(chatInteraction))
+        if measuredAt?.width != width || measuredAt?.left != left { measure(width: width, left: left) }
         return super.makeSize(width, oldWidth: oldWidth)
     }
 
-    var textOrigin: CGPoint { CGPoint(x: isBubbled ? Self.padding : 0, y: Self.padding) }
-    var updateFrame: CGRect {
-        CGRect(origin: CGPoint(x: textOrigin.x, y: textOrigin.y + ceil(textLayout.layoutSize.height) + 4), size: updateLayout?.layoutSize ?? .zero)
+    private func measure(width: CGFloat, left: CGFloat) {
+        let row: Value = .record([
+            "width": .double(Double(width)), "left": .double(Double(left)), "right": .double(Double(ChatCompactRowGeometry.rightInset)),
+            "bubble": .bool(isBubbled), "incoming": .bool(isIncoming),
+        ])
+        guard let available = Self.presentationDocument.value("measure", [row], slot: "availableWidth")?.asFiniteDouble else { return }
+        textLayout.measure(width: CGFloat(available))
+        updateLayout?.measure(width: CGFloat(available))
+        let updateSize = updateLayout.map { Self.sizeValue($0.size) } ?? .null
+        guard case let .record(frames)? = Self.presentationDocument.value("place", [row, Self.sizeValue(textLayout.size), updateSize], slot: "frames"),
+              let content = ChatScreenLoomLayout.rect(frames["content"]), let update = ChatScreenLoomLayout.rect(frames["update"]),
+              let body = ChatScreenLoomLayout.rect(frames["body"]),
+              let height = frames["height"]?.asFiniteDouble else { return }
+        contentFrame = content
+        bodyFrame = body
+        updateFrame = update
+        rowHeight = CGFloat(height)
+        measuredAt = (width, left)
     }
 
-    override func menuItems(in location: NSPoint) -> Signal<[ContextMenuItem], NoError> {
-        guard !context.isFrozen else { return .single([]) }
-        return chatMenuItems(for: renderedMessage, entry: entry, textLayout: nil, chatInteraction: chatInteraction)
+    private static func sizeValue(_ size: CGSize) -> Value {
+        .list([.double(Double(size.width)), .double(Double(size.height))])
     }
 
-    override func viewClass() -> AnyClass { ChatHistoryContentFallbackView.self }
-}
-
-final class ChatHistoryContentFallbackView: HostedRowView {
-    private let bubble = View(frame: .zero)
-    private let text = TextView()
-    private let update = TextView()
-    private var glass: LiquidGlassView?
-    private var glassUnderlay = false
-
-    required init(frame: CGRect) {
-        super.init(frame: frame)
-        bubble.layer?.cornerRadius = 12
-        addSubview(bubble)
-        bubble.addSubview(text)
-        bubble.addSubview(update)
-    }
-
-    override var backdorColor: NSColor { .clear }
-
-    override func set(item: HostedRowItem, animated: Bool) {
-        if self.item !== item { glassUnderlay = false }
-        super.set(item: item, animated: animated)
-        guard let item = item as? ChatHistoryContentFallbackItem else { return }
-        updateBubble(item)
-        text.update(item.textLayout)
-        update.update(item.updateLayout)
-        update.isHidden = item.updateLayout == nil
-        needsLayout = true
-    }
-
-    func useGlassUnderlay(_ available: Bool) {
-        guard glassUnderlay != available else { return }
-        glassUnderlay = available
-        if let item = item as? ChatHistoryContentFallbackItem { updateBubble(item); needsLayout = true }
-    }
-
-    private func updateBubble(_ item: ChatHistoryContentFallbackItem) {
-        if glassUnderlay {
-            glass?.removeFromSuperview()
-            glass = nil
-            bubble.backgroundColor = .clear
-            bubble.layer?.borderWidth = 0
-            bubble.layer?.masksToBounds = true
-            return
-        }
-        if let appearance = item.glassAppearance {
-            let glass: LiquidGlassView
-            if let current = self.glass {
-                glass = current
-            } else {
-                glass = LiquidGlassView(frame: .zero, cornerRadius: 0, hasShadow: false, hasBorder: false)
-                bubble.addSubview(glass, positioned: .below, relativeTo: text)
-                self.glass = glass
-            }
-            glass.forceAppearance = appearance.dark ? .forceDark : .forceLight
-            glass.customTint = appearance.tint.withAlphaComponent(appearance.tintAlpha)
-            if #available(macOS 26.0, *), let native = glass.effectView as? NSGlassEffectView { native.style = .clear }
-            bubble.backgroundColor = .clear
-            bubble.layer?.masksToBounds = true
-            bubble.layer?.borderWidth = appearance.rimAlpha > 0 ? 1 : 0
-            bubble.layer?.borderColor = NSColor.white.withAlphaComponent(appearance.rimAlpha).cgColor
-        } else {
-            glass?.removeFromSuperview()
-            glass = nil
-            bubble.backgroundColor = item.bubbleColor
-            bubble.layer?.masksToBounds = false
-            bubble.layer?.borderWidth = 0
-        }
-    }
-
-    override func layout() {
-        super.layout()
-        guard let item = item as? ChatHistoryContentFallbackItem else { return }
-        bubble.frame = item.contentFrame
-        let glassHeight = max(100, bubble.bounds.height)
-        glass?.frame = CGRect(x: 0, y: (bubble.bounds.height - glassHeight) / 2, width: bubble.bounds.width, height: glassHeight)
-        text.frame = CGRect(origin: item.textOrigin, size: item.textLayout.layoutSize)
-        update.frame = item.updateFrame
-    }
+    override func viewClass() -> AnyClass { LoomView.self }
 }

@@ -5,24 +5,9 @@ import XCTest
 @testable import LoomUI
 import LoomTelegram
 
-final class GlassTests: XCTestCase {
-    private var windows: [NSWindow] = []
-
-    override func tearDown() {
-        windows.forEach { $0.close() }
-        windows = []
-        super.tearDown()
-    }
-
+final class GlassTests: WindowTestCase {
     private func makeView(_ source: String) throws -> LoomView {
-        let doc = try LoomCompiler.compile(source, prelude: LoomPrelude.telegram)
-        let view = LoomView(document: try Document(data: doc.encoded()), frame: NSRect(x: 0, y: 0, width: 300, height: 200))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.borderless], backing: .buffered, defer: true)
-        window.isReleasedWhenClosed = false
-        window.contentView = view
-        windows.append(window)
-        view.updateNow()
-        return view
+        try mountTestView(testView(source, 300, 200), windows: &windows)
     }
 
     private func element(_ view: LoomView, id: String) -> Element? {
@@ -54,7 +39,7 @@ final class GlassTests: XCTestCase {
         view.runtime.set("w", .int(200))
         view.updateNow()
         XCTAssertEqual(glass.root.bounds.size, CGSize(width: 200, height: 40))
-        let metrics = LoomGlass.metrics(CGSize(width: 200, height: 40))
+        let metrics = LoomGlassMetrics.metrics(CGSize(width: 200, height: 40))
         XCTAssertEqual(metrics.bleed, 14, accuracy: 0.001)
         XCTAssertEqual(metrics.refraction, -20)
         XCTAssertEqual(metrics.refractionHeight, 10)
@@ -81,9 +66,7 @@ final class GlassTests: XCTestCase {
     }
 
     func testGlassButtonRenderedBeforeJoiningAWindowKeepsItsTitleAbove() throws {
-        let doc = try LoomCompiler.compile("VStack(spacing: 0) { TextButton(title: \"Connect\", size: 13, weight: \"medium\", color: \"accentText\", height: 40, scale: 1.03).fillWidth().glass(radius: 20, tint: .accent, tintAlpha: 1).id(\"g\") }.padding(h: 10, v: 10).fillWidth()", prelude: LoomPrelude.telegram)
-        let view = LoomView(document: try Document(data: doc.encoded()), frame: NSRect(x: 0, y: 0, width: 300, height: 200))
-        view.updateNow()
+        let view = try drawnTestView("VStack(spacing: 0) { TextButton(title: \"Connect\", size: 13, weight: \"medium\", color: \"accentText\", height: 40, scale: 1.03).fillWidth().glass(radius: 20, tint: .accent, tintAlpha: 1).id(\"g\") }.padding(h: 10, v: 10).fillWidth()", 300, 200)
         for space in [NSColorSpace.sRGB, .displayP3] {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.borderless], backing: .buffered, defer: true)
             window.isReleasedWhenClosed = false

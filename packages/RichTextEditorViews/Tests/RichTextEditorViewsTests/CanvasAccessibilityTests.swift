@@ -1,63 +1,55 @@
-#if canImport(AppKit)
+import Foundation
 import XCTest
-import AppKit
 @testable import RichTextEditorViews
-import RichTextEditorCore
 
 @available(macOS 12, *)
-final class CanvasAccessibilityTests: XCTestCase {
-    private func canvas(_ texts: [String]) -> DocumentCanvasView {
-        let v = DocumentCanvasView()
-        v.setBlocks(texts.enumerated().map { index, text in
-            .paragraph(ParagraphBlock(id: BlockID("p\(index)"), runs: [TextRun(text: text)]))
-        }, width: 320)
-        v.frame = CGRect(x: 0, y: 0, width: 320, height: 400)
-        v.layoutSubtreeIfNeeded()
-        return v
+final class CanvasAccessibilityTests: AppKitTestCase {
+    private func canvas(_ texts: [String]) -> DocumentCanvasSession {
+        makeCanvas(texts.enumerated().map { index, text in para("p\(index)", text) }, height: 400)
     }
 
     func testCanvasIsATextAreaWithTheDocumentText() {
         let v = canvas(["Hello", "World"])
-        XCTAssertTrue(v.isAccessibilityElement())
-        XCTAssertEqual(v.accessibilityRole(), .textArea)
-        XCTAssertEqual(v.accessibilityValue() as? String, "Hello\nWorld")
-        XCTAssertEqual(v.accessibilityNumberOfCharacters(), 11)
-        XCTAssertEqual(v.accessibilityLabel(), "Text Editor")
+        XCTAssertEqual(v.view.accessibilityValue() as? String, "Hello\nWorld")
+        XCTAssertEqual(v.view.accessibilityNumberOfCharacters(), 11)
+        XCTAssertEqual(v.accessibility.label, "Text Editor")
         v.setAccessibilityLabel("Article")
-        XCTAssertEqual(v.accessibilityLabel(), "Article")
+        XCTAssertEqual(v.accessibility.label, "Article")
     }
 
     func testSelectionMapsBetweenFlatTextAndDocumentPositions() {
-        let v = canvas(["Hello", "World"])
-        v.setAccessibilitySelectedTextRange(NSRange(location: 6, length: 5))
-        XCTAssertEqual(v.accessibilitySelectedText(), "World")
-        XCTAssertEqual(v.accessibilitySelectedTextRange(), NSRange(location: 6, length: 5))
-        XCTAssertEqual(v.accessibilityInsertionPointLineNumber(), 1)
-        v.setAccessibilitySelectedTextRange(NSRange(location: 2, length: 0))
-        XCTAssertEqual(v.accessibilitySelectedTextRange(), NSRange(location: 2, length: 0))
-        XCTAssertEqual(v.accessibilityInsertionPointLineNumber(), 0)
+        for (first, second) in [("Hello", "World"), ("Hi😀", "B🚀")] {
+            let v = canvas([first, second])
+            let range = NSRange(location: first.utf16.count + 1, length: second.utf16.count)
+            v.view.setAccessibilitySelectedTextRange(range)
+            XCTAssertEqual(v.view.selectedRange(), NSRange(location: v.boxes[1].textStart, length: second.utf16.count))
+            XCTAssertEqual(v.view.accessibilitySelectedTextRange(), range)
+            XCTAssertEqual(v.view.accessibilitySelectedText(), second)
+            XCTAssertEqual(v.view.accessibilityInsertionPointLineNumber(), 1)
+            XCTAssertEqual(v.view.accessibilityLine(for: range.location - 1), 0)
+            XCTAssertEqual(v.view.accessibilityLine(for: range.location), 1)
+            XCTAssertEqual(v.view.accessibilityRange(forLine: 1), range)
+            let caret = NSRange(location: 2, length: 0)
+            v.view.setAccessibilitySelectedTextRange(caret)
+            XCTAssertEqual(v.view.accessibilitySelectedTextRange(), caret)
+            XCTAssertEqual(v.view.accessibilityInsertionPointLineNumber(), 0)
+        }
     }
 
     func testLinesFollowParagraphs() {
         let v = canvas(["One", "Two words", "Three"])
-        XCTAssertEqual(v.accessibilityLine(for: 0), 0)
-        XCTAssertEqual(v.accessibilityLine(for: 4), 1)
-        XCTAssertEqual(v.accessibilityLine(for: 14), 2)
-        XCTAssertEqual(v.accessibilityRange(forLine: 1), NSRange(location: 4, length: 9))
-        XCTAssertEqual(v.accessibilityString(for: NSRange(location: 4, length: 3)), "Two")
+        XCTAssertEqual(v.view.accessibilityLine(for: 0), 0)
+        XCTAssertEqual(v.view.accessibilityLine(for: 4), 1)
+        XCTAssertEqual(v.view.accessibilityLine(for: 14), 2)
+        XCTAssertEqual(v.view.accessibilityRange(forLine: 1), NSRange(location: 4, length: 9))
+        XCTAssertEqual(v.view.accessibilityString(for: NSRange(location: 4, length: 3)), "Two")
     }
 
     func testTypingUpdatesTheValue() {
         let v = canvas(["Hi"])
-        v.setAccessibilitySelectedTextRange(NSRange(location: 2, length: 0))
-        v.insertText("!", replacementRange: NSRange(location: NSNotFound, length: 0))
-        XCTAssertEqual(v.accessibilityValue() as? String, "Hi!")
-        XCTAssertEqual(v.accessibilitySelectedTextRange(), NSRange(location: 3, length: 0))
-    }
-
-    func testCanvasHasNoParentOutsideAWindow() {
-        let editor = RichTextEditorView(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
-        XCTAssertNil(editor.canvas.accessibilityParent())
+        v.view.setAccessibilitySelectedTextRange(NSRange(location: 2, length: 0))
+        v.view.insertText("!", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(v.view.accessibilityValue() as? String, "Hi!")
+        XCTAssertEqual(v.view.accessibilitySelectedTextRange(), NSRange(location: 3, length: 0))
     }
 }
-#endif

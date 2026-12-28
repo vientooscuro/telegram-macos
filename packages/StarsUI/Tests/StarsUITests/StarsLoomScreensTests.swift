@@ -1,8 +1,10 @@
-import AppKit
+import Foundation
 import XCTest
 import FeatureNavigation
 import InputDataUI
 import LoomCore
+import LoomTelegram
+@testable import LoomUI
 import TelegramContext
 @testable import StarsUI
 
@@ -12,48 +14,32 @@ final class StarsLoomScreensTests: XCTestCase {
         EnglishCatalog.install()
     }
 
-    private let screenIds = [
-        "stars.app_examples",
-        "stars.gift_offer",
-        "stars.fragment_price",
-        "stars.onchain_offer",
-        "stars.auction.list",
-        "stars.nft_value",
-    ]
-
     override func tearDown() {
-        screenIds.forEach(LoomScreenRegistry.unregister)
-        AppActions.unregister(.featureMakeStarReactionsModal)
-        AppActions.unregister(.featureMakeGiftingModal)
-        AppActions.unregister(.featureMakeStarPurchasePaidMediaModal)
-        AppActions.unregister(.featureMakeStarPurchaseMessageModal)
-        AppActions.unregister(.featureMakeStarTransactionModal)
-        AppActions.unregister(.featureMakeStarAuctionBidModal)
         AppActions.unregister(.featureShowMultigift)
-        AppActions.unregister(.featureShowStarsProlongSubscriptionTopup)
         super.tearDown()
     }
 
-    func testRegisterPopulatesStarsScreensWithBundledDocuments() throws {
+    func testRegistersItsAppActions() {
         StarsLoomScreens.register()
-        for id in screenIds {
-            let entry = try XCTUnwrap(LoomScreenRegistry.entry(id), id)
-            XCTAssertEqual(entry.id, id)
-            XCTAssertEqual(entry.access, .app)
-            guard case let .bundled(bundledId, bundle) = entry.source else {
-                XCTFail("\(id) must be bundled")
-                continue
-            }
-            XCTAssertEqual(bundledId, id)
-            XCTAssertNotNil(bundle.url(forResource: id, withExtension: "loomb", subdirectory: "Loom"), id)
-        }
-        XCTAssertTrue(AppActions.isRegistered(.featureMakeStarReactionsModal))
-        XCTAssertTrue(AppActions.isRegistered(.featureMakeGiftingModal))
-        XCTAssertTrue(AppActions.isRegistered(.featureMakeStarPurchasePaidMediaModal))
-        XCTAssertTrue(AppActions.isRegistered(.featureMakeStarPurchaseMessageModal))
-        XCTAssertTrue(AppActions.isRegistered(.featureMakeStarTransactionModal))
-        XCTAssertTrue(AppActions.isRegistered(.featureMakeStarAuctionBidModal))
         XCTAssertTrue(AppActions.isRegistered(.featureShowMultigift))
-        XCTAssertTrue(AppActions.isRegistered(.featureShowStarsProlongSubscriptionTopup))
+    }
+
+    func testGiftAddMessageRibbonUsesMarginAtTopRightOfCard() throws {
+        StarsLoomScreens.register()
+        let entry = try XCTUnwrap(LoomScreenRegistry.entry("stars.app_examples"))
+        guard case let .bundled(_, bundle) = entry.source,
+              let url = bundle.url(forResource: "stars.gift.add_message", withExtension: "loomb", subdirectory: "Loom") else {
+            return XCTFail("stars.gift.add_message must be bundled")
+        }
+        let document = try Document(data: Data(contentsOf: url))
+        let libraries = LoomLibraries(LoomTelegramLibraries.declarations)
+        var context = LoomUIContext(theme: .light, localize: { $0 })
+        context.libraries = libraries
+        let view = LoomView(document: document, context: context, frame: CGRect(x: 0, y: 0, width: 340, height: 300), trust: .app)
+        view.updateNow()
+        let card = try XCTUnwrap(view.elements(where: { $0.style.id == "previewCard" }).first)
+        let ribbon = try XCTUnwrap(card.children.first { $0.style.id == "previewRibbon" })
+        XCTAssertEqual(ribbon.frame.minX, 162, accuracy: 0.5)
+        XCTAssertEqual(ribbon.frame.width, 58, accuracy: 0.5)
     }
 }

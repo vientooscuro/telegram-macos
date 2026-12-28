@@ -1,0 +1,115 @@
+test "approving a request reviews it once and hides it" {
+    tap("approve-1")
+    expectCall("peers.reviewJoinRequest", args: ["100", "1", true], count: 1)
+    expectCall("ui.toast", count: 1)
+    expect(!element("1").exists)
+    tap("dismiss-2")
+    expectCall("peers.reviewJoinRequest", args: ["100", "2", false], count: 1)
+    expect(element("3").exists)
+}
+
+test "the avatar opens the profile" {
+    tap("avatar-3")
+    expectCall("navigate.peer", args: ["3"], count: 1)
+}
+
+test "Tab skips the avatar that opens the same profile as its row" {
+    focus("1")
+    key("tab")
+    key("space")
+    expectCall("navigate.peer", args: ["1"], count: 0)
+}
+
+test "a search with no matches shows the search notice" {
+    scenario("searchEmpty")
+    expect(element("search-empty").exists)
+    expect(element("search-empty").frame.height >= 300)
+    expect(!element("invite-links").exists)
+}
+
+test "no requests shows the empty notice" {
+    scenario("empty")
+    expect(element("empty").exists)
+    expect(element("empty").frame.height >= 300)
+    expect(!element("loading").exists)
+}
+
+test "channel requests show the date below the name and open peer info" {
+    scenario("channel")
+    expect(approveTitle() == "Add to Channel")
+    expect(element("date-1").frame.y > element("name-1").frame.y)
+    expect(element("approve-1").frame.y > element("date-1").frame.y)
+    expect(element("1").frame.height == 89)
+    tap("1")
+    expectCall("navigate.peer", args: ["1"], count: 1)
+}
+
+test "the card fills a narrow page" {
+    expect(element("1").frame.x == 20 && element("1").frame.width == 380)
+}
+
+test "the card stands in the middle of a wide page" {
+    scenario("wide")
+    expect(element("1").frame.x == 168 && element("1").frame.width == 600)
+}
+
+test "the actions menu still opens invite links" {
+    handle("rightButton")
+    expectCall("ui.menu", count: 1)
+    handle("pickAction", args: ["inviteLinks"])
+    expectCall("ui.publish", args: ["inviteLinks"], count: 1)
+}
+
+test "after dismissing the last loaded request at the top the unfiltered list fetches the next page" {
+    scenario("pageEnd")
+    set(data: ["query": "", "hasChat": true, "broadcast": false, "loaded": true, "count": 2, "more": true, "requests": [["id": "10", "avatar": "peer:10", "user": ["firstName": "Lee"], "date": 1797492472]]])
+    tap("dismiss-10")
+    expectCall("peers.reviewJoinRequest", args: ["100", "10", false], count: 1)
+    set(data: ["query": "", "hasChat": true, "broadcast": false, "loaded": true, "count": 1, "more": true, "requests": []])
+    handle("change", args: ["data"])
+    expect(hasRequests() && count(pendingRequests()) == 0)
+    expect(!element("empty").exists)
+    expectCall("peers.moreJoinRequests", args: ["100", ""], count: 1)
+    set(data: ["query": "", "hasChat": true, "broadcast": false, "loaded": true, "count": 1, "more": true, "requests": [["id": "11", "avatar": "peer:11", "user": ["firstName": "Kai"], "date": 1797492400]]])
+    handle("change", args: ["data"])
+    expect(element("11").exists)
+    expectCall("peers.moreJoinRequests", count: 1)
+}
+
+test "a page that holds only reviewed requests fetches the next page" {
+    scenario("pageEnd")
+    set(data: ["query": "", "hasChat": true, "broadcast": false, "loaded": true, "count": 3, "more": true, "requests": [["id": "10", "avatar": "peer:10", "user": ["firstName": "Lee"], "date": 1797492472]]])
+    tap("dismiss-10")
+    set(data: ["query": "", "hasChat": true, "broadcast": false, "loaded": true, "count": 2, "more": true, "requests": [["id": "10", "avatar": "peer:10", "user": ["firstName": "Lee"], "date": 1797492472]]])
+    handle("change", args: ["data"])
+    expect(count(pendingRequests()) == 0)
+    expectCall("peers.moreJoinRequests", args: ["100", ""], count: 1)
+}
+
+test "search stops loading when its only match is hidden and no page remains" {
+    scenario("searchEmpty")
+    set(matches: ["query": "zed", "loaded": true, "count": 1, "more": false, "requests": []])
+    handle("change", args: ["matches"])
+    expect(element("search-empty").exists)
+    expect(!element("search-loading").exists)
+    expectCall("peers.moreJoinRequests", count: 0)
+}
+
+test "a completely reviewed list needs no additional page" {
+    set(data: ["query": "", "hasChat": true, "broadcast": false, "loaded": true, "count": 0, "more": true, "requests": []])
+    handle("change", args: ["data"])
+    expect(element("empty").exists)
+    expectCall("peers.moreJoinRequests", count: 0)
+}
+
+test "the arrows and return open a person among the requests" {
+    scenario("pageEnd")
+    set(data: ["query": "", "hasChat": true, "broadcast": false, "loaded": true, "count": 2, "more": false, "requests": [
+        ["id": "10", "avatar": "peer:10", "user": ["firstName": "Lee"], "date": 1797492472],
+        ["id": "11", "avatar": "peer:11", "user": ["firstName": "Ann"], "date": 1797492472]
+    ]], searching: true)
+    key("down")
+    key("down")
+    key("return")
+    expectCall("navigate.peer", args: ["11"], count: 1)
+}

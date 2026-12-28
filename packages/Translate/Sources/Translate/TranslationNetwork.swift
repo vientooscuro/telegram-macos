@@ -1,3 +1,7 @@
+import TranslationLanguages
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import DocumentXPC
 import Foundation
 import SwiftSignalKit

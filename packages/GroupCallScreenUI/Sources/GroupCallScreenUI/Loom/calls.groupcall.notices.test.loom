@@ -1,0 +1,62 @@
+test "a group call that could not be created names the anonymous rule or the general error" {
+    expect(createErrorText("anonymousNotAllowed") == "Sorry, you can't join video chats as an anonymous admin.")
+    expect(createErrorText(nil) == "An error occurred. Please try again later.")
+    handle("createFailed", args: ["anonymousNotAllowed"])
+    expectCall("ui.ask", args: [["title": nil, "text": "Sorry, you can't join video chats as an anonymous admin.", "ok": "OK", "single": true]], count: 1)
+    expectCall("ui.done", count: 1)
+}
+
+test "adding a stranger names the person and the group and reports the answer" {
+    handle("addToGroup", args: ["Ada", "Design"])
+    expectCall("ui.ask", args: [["title": nil, "text": "Ada isn't a member of \"Design\". Add them to the group?", "ok": "Add", "palette": "call"]], count: 1)
+    expectCall("ui.done", args: [true], count: 1)
+}
+
+test "a refused question sends no links and adds nobody" {
+    scenario("refused")
+    handle("addToGroup", args: ["Ada", "Design"])
+    expectCall("ui.done", args: [false], count: 1)
+    handle("sendLinks", args: [])
+    expectCall("ui.done", args: [nil], count: 1)
+}
+
+test "the invitation sends speaker links while the box is checked" {
+    handle("sendLinks", args: [])
+    expectCall("ui.done", args: ["speaker"], count: 1)
+}
+
+test "the invitation sends listener links when the box is cleared" {
+    scenario("listeners")
+    handle("sendLinks", args: [])
+    expectCall("ui.done", args: ["listener"], count: 1)
+}
+
+test "a full call and a copied link only inform" {
+    handle("conferenceFull", args: [])
+    expectCall("ui.ask", count: 1)
+    handle("linkCopied", args: [true])
+    expectCall("ui.toast", count: 1)
+    expectCall("ui.done", count: 2)
+}
+
+test "a person who can't be added is named with the reason" {
+    expect(refusedText("notAllowed") == "Sorry, you don't have the necessary permissions for this action.")
+    expect(refusedText("restricted") == "Sorry, you can't add this user to groups.")
+    expect(refusedText("notMutualContact") == "If a person has left the group in the past, you need to be in their Telegram contacts to add them back.\n\nThey can still join via an invite link as long as they are not on the Removed Users list.")
+    expect(refusedText("limitExceeded") == "Sorry, this group is full. You cannot add any more members here.")
+    expect(refusedText("tooMuchJoined") == "Sorry, the target user is a member of too many groups and channels. Please ask them to leave some first.")
+    expect(refusedText("kicked") == "Sorry, you can't add this user because they are on the list of Removed Users and you can't unban them.")
+    expect(refusedText("generic") == "An error occurred. Please try again later.")
+    handle("refused", args: ["limitExceeded"])
+    expectCall("ui.ask", args: [["title": nil, "text": "Sorry, this group is full. You cannot add any more members here.", "ok": "OK", "single": true]], count: 1)
+    expectCall("ui.done", count: 1)
+}
+
+test "a link that can't be loaded is an error, not a copy" {
+    handle("linkCopied", args: [false])
+    expectCall("ui.ask", args: [["title": nil, "text": "An error occurred. Please try again later.", "ok": "OK", "single": true]], count: 1)
+    handle("linkFailed", args: [])
+    expectCall("ui.ask", args: [["title": nil, "text": "An error occurred. Please try again later.", "ok": "OK", "single": true]], count: 2)
+    expectCall("ui.toast", count: 0)
+    expectCall("ui.done", count: 2)
+}

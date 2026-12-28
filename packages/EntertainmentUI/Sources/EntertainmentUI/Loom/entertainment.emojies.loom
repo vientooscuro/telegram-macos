@@ -1,22 +1,42 @@
 title "Telegram.EmojiesController"
+requires account
+meta barHeight = 0
 meta assistantTitle = "Entertainment.Switch.Emoji"
 meta typeFocus = "searchField"
 meta background = "clear"
 meta acceptsFocus = false
 meta widthState = "width"
+meta heightState = "height"
 meta ready = "ready"
 meta structuralAnimation = 0
-meta scrollState = "offset"
-meta lazyGridMargin = 0.5
+meta lazyMargin = 0.25
 meta autoFocus = false
 meta noSwipe = "packTabs,searchBar"
 meta popoverBackgroundState = "popoverBackground"
 
-import emojies
+import stickers
+import account
+import emojiPanel
+import navigate
 import motion
+import scroll
 import ui
+import removals from "telegram:removals"
+import duration from "./entertainment.duration.loom"
+import itemRules from "./entertainment.emoji.item.rules.loom"
+import packs from "./entertainment.emoji.pack.geometry.loom"
+import glyphs from "./entertainment.emoji.glyphs.loom"
+import catalog from "./entertainment.emoji.catalog.loom"
+import search from "./entertainment.emoji.search.loom"
 
 state width = 350
+let unicodeRowHeight = 34
+state height = 450
+state cursor = nil
+state message = ""
+state inserting = false
+state inserted = false
+state hosted = false
 state ready = false
 state query = ""
 state selectedCategory = ""
@@ -33,36 +53,45 @@ state popupMaterial = ""
 state offset = 0
 state appearAt = 0
 state carriedReactions = [:]
-state visible = ["tabId": "", "segmentId": 0] from emojies.visibleSection(offset)
+state pendingPack = ""
+state returnPack = ""
+state returning = false
+state selection = [] from emojiPanel.mediaSelection()
 state data = [
-    "ready": false,
-    "mode": "emoji",
-    "isPremium": false,
-    "userIsPremium": false,
-    "isSelfChat": false,
-    "ignorePremium": false,
-    "isTransparent": false,
-    "isGlass": false,
-    "showsGlassSurface": false,
-    "blackChrome": false,
-    "isFocusSearch": false,
-    "canDrag": false,
-    "canSendLarge": false,
-    "debugFocusFilter": false,
-    "bottomInset": 0,
-    "searchActive": false,
-    "searchLoading": false,
-    "hasMoreSearch": false,
-    "categories": [],
-    "hasRecentTab": true,
-    "hasSegmentsTab": true,
-    "recentTabIcon": "",
-    "recentTabActiveIcon": "",
-    "segments": [],
-    "installedTabs": [],
-    "featuredTabs": [],
-    "sections": []
-] from emojies.state()
+    "ready": false, "mode": "emoji", "isPremium": false, "userIsPremium": false, "ignorePremium": false, "customReactions": true,
+    "isSelfChat": false, "isGlass": false, "showsGlassSurface": false, "dark": false, "customTint": nil, "bottomInset": 0,
+    "canDrag": false, "canSendLarge": false, "debugFocusFilter": false,
+    "packs": [], "previewBudget": 0, "categories": [], "messageEffects": [],
+    "segments": [], "recentEmoji": [], "skins": [], "recentAnimated": [], "topics": [], "topicIcon": nil,
+    "topReactions": [], "recentReactions": [], "reactions": nil,
+    "statusDefaults": [], "recentStatus": [], "featuredStatus": [], "statusSearch": [], "gifts": [], "expirationDate": nil, "timestamp": 0
+] from stickers.emojiWindow()
+state keywords = nil from stickers.emojiKeywords(searchRequest())
+state found = nil from stickers.emojiFound(foundRequest(), foundValues(), search.searchTokens(foundValues()), search.showsUnicode(data.mode))
+
+func searchRequest() = selectedCategory != "" ? "" : glyphs.searchQuery(query)
+func searchActive() = selectedCategory != "" || searchRequest() != ""
+func searchValues() = search.searchValues(searchRequest(), selectedCategory, data.categories, keywords)
+func foundRequest() = searchValues() == nil ? "" : searchRequest()
+func foundValues() = data.mode == "messageEffects" ? [] : searchValues() ?? []
+func searchLoading() = data.mode == "messageEffects" ? searchActive() && searchValues() == nil
+    : search.searchLoading(searchRequest(), selectedCategory, searchValues(), found)
+func freshResults() = search.answers(found, searchRequest(), selectedCategory, searchValues()) ? found : nil
+func hideReactionEmoji() = data.customReactions == false && contains(["reactions", "quickReaction"], data.mode)
+func visibleReactions(items) = hideReactionEmoji() ? filter(items, item => item.kind != "custom") : items
+func browsePacks() = hideReactionEmoji() ? [] : catalog.browsePacks(data.packs, data.previewBudget, data.mode)
+func foundPacks() = hideReactionEmoji() ? [] : search.matchingPacks(freshResults()?.infos ?? [], freshResults()?.entries ?? [], filter(data.packs, pack => pack.kind == "installed"))
+func packTabs() = catalog.packTabs(browsePacks(), data.mode, data.customTint)
+func tints() = catalog.pickerTints(data.mode, data.isGlass && data.mode != "emoji", data.dark, data.customTint)
+func tabTints() = catalog.pickerTints(data.mode, data.isGlass, data.dark, data.customTint)
+func animatedRecents() = hideReactionEmoji() ? [] : catalog.recentAnimated(data.recentAnimated, data.reactions, data.topics, data.topicIcon, data.mode, data.isPremium)
+func reactionMode() = contains(["reactions", "quickReaction", "defaultTags"], data.mode)
+func reactionRows() = reactionMode() ? catalog.reactionSections(catalog.reactionPlan(visibleReactions(data.topReactions), visibleReactions(data.recentReactions), data.reactions, data.mode, data.userIsPremium, data.ignorePremium)) : []
+func statusRows() = data.mode == "status" || data.mode == "backgroundIcon" ? catalog.statusSections(
+    catalog.statusItems(catalog.clearStatus(data.mode), data.statusDefaults, data.recentStatus, data.featuredStatus), data.mode == "status", data.expirationDate, data.timestamp) : []
+func unicodeRows() = hasSegmentsTab() ? catalog.unicodeSections(data.segments, data.recentEmoji, data.skins, count(animatedRecents()) > 0, unicodeColumns()) : []
+func recentRows() = catalog.recentSections(animatedRecents(), hasSegmentsTab())
+func searchRows() = search.searchSections(data.mode, searchValues() ?? [], hideReactionEmoji() ? [] : freshResults()?.items ?? [], hideReactionEmoji() ? [] : freshResults()?.local ?? [], search.matchingLabels(data.statusSearch, searchValues()))
 
 func segmentTitle(id) = l10n([
     "0": "Emoji.RecentNew", "1": "Emoji.SmilesAndPeople", "2": "Emoji.AnimalsAndNature",
@@ -76,41 +105,136 @@ func stickyTitle(section) = section.id == "search_e_stick" ? l10n("Emoji.Search.
 func animatedTitle(section) = section.isCollectibles ? l10n("Emoji.Collectibles")
     : data.mode == "messageEffects" && section.isBig ? l10n("Emojies.MessageEffects.Title")
     : section.title
+func hasRecentTab() = data.mode == "status" ? count(data.recentStatus) > 0 || count(data.featuredStatus) > 0
+    : reactionMode() ? count(visibleReactions(data.recentReactions)) > 0 || count(visibleReactions(data.topReactions)) > 0
+    : data.mode != "messageEffects"
+func hasSegmentsTab() = data.mode == "emoji" || data.mode == "stories"
+func installedTabs() = filter(packTabs(), tab => tab.isInstalled && !tab.isGroup)
+func installedIds() = map(filterEq(data.packs, "kind", "installed"), "id")
+func packRequiresPremium(pack) = packs.requiresPremium(pack, data.mode, data.userIsPremium, data.ignorePremium)
+func packTabBadge(tab) = packRequiresPremium(tab) ? "lock" : tab.isInstalled ? "" : "plus"
+func packHeaderLocked(section) = packs.headerLocked(section, data.mode, data.userIsPremium, data.ignorePremium)
+func packAction(section) = packs.headerAction(section, data.mode, data.userIsPremium, data.ignorePremium)
+func visiblePackId(section) = data.mode == "messageEffects" ? "" : section.packId
+func statusRemaining(expirationDate, timestamp) = expirationDate != nil && expirationDate > timestamp ? expirationDate - timestamp : nil
+func reactionIsLocked(sectionId, item) = !item.placeholder && data.mode == "reactions" && !data.userIsPremium
+    && (sectionId == "reactions_popular" || sectionId == "reactions_recent") && catalog.reactionIsCustom(item)
+func setSearchWindowFocused(focused) {
+    if contains(["reactions", "defaultTags", "messageEffects"], data.mode) {
+        emojiPanel.focusMediaSearch(focused)
+    }
+}
 func inSearch() = searchFocused || query != "" || selectedCategory != ""
 func hideTabs() = inSearch() || data.mode == "messageEffects"
-func isClearBg() = data.isTransparent || data.isGlass
-func popupFill() = popupMaterial == "glass" ? "clear" : popupMaterial == "blur" ? "#ffffff@0.45|card@0.35" : "card"
+func isClearBg() = packs.transparentMode(data.mode) || data.isGlass
+func popupFill() = popupMaterial == "glass" ? "clear" : popupMaterial == "blur" ? "blur" : "card"
+func barFill() = isClearBg() || usesPickerStyle() ? "clear" : "card"
 func rootFill() = popupMaterial != "" ? popupFill() : isClearBg() ? "clear" : "card"
-func usesPickerStyle() = data.isTransparent || menuPanel
-func selectionFill() = usesPickerStyle() || data.isGlass ? color(light: "#858e99", dark: "#808080", opacity: 0.22) : color(.surface)
-func segmentsSelectionFill() = usesPickerStyle() || data.isGlass ? color(light: "#858e99", dark: "#808080", opacity: 0.11) : color(.surface, opacity: 0.9)
+func usesPickerStyle() = packs.transparentMode(data.mode) || menuPanel
+func selectionTone() = usesPickerStyle() || data.isGlass ? "tabGlass" : "tab"
+func selectionFill() = pickerFillInks[selectionTone()]
+func segmentsSelectionTone() = usesPickerStyle() || data.isGlass ? "tabGlassSoft" : "tabSoft"
 func tabBorderColor() = data.mode == "reactions" || data.isGlass ? color(.grayIcon, opacity: 0.1) : color(.separator)
-func searchPillBg() = isClearBg() || usesPickerStyle() ? color(.pickerSearch) : color(.surface)
-func unicodeColumns() = max(1, floor(max(300, width - 20) / 41))
+func searchPillFill() = data.mode != "emoji" && (isClearBg() || usesPickerStyle()) ? "picker" : "surface"
+func unicodeColumns() = packs.gridColumns(width, 20, 40)
+func unicodeCellWidth() = packs.gridCellWidth(width, 20, 40)
 func isPopup() = popupMaterial != ""
-func animatedCellWidth(isBig) = isBig ? (isPopup() ? 64 : 66) : 40
-func animatedColumns(isBig) = max(1, floor(max(300, width - (isPopup() ? 0 : 20)) / animatedCellWidth(isBig)))
+func animatedBaseWidth(isBig) = isBig ? (isPopup() ? 64 : 66) : 40
+func animatedColumns(isBig) = packs.gridColumns(width, packs.gridInset(isPopup()), animatedBaseWidth(isBig))
+func animatedCellWidth(isBig) = packs.gridCellWidth(width, packs.gridInset(isPopup()), animatedBaseWidth(isBig))
+func sectionHeaderLeading() = isPopup() ? 4 : round(10 + max(0, (unicodeCellWidth() - 30) / 2))
 func tabHighlightSize() = isPopup() ? 28 : 36
-func hasResults() = any(data.sections, s => (s.kind == "unicodeBlock" || s.kind == "animatedBlock") && count(s.items) > 0)
-func isRevealed(section) = section.revealId == "" || (revealed[section.revealId] ?? false)
-func collapseThreshold(section) = section.collapseRows > 0 ? animatedColumns(section.isBig) * section.collapseRows : 0
-func isCollapsed(section) = section.collapsible && !isRevealed(section) && collapseThreshold(section) > 0 && (section.isStatusCap ? section.totalCount > collapseThreshold(section) - 1 : section.totalCount > collapseThreshold(section))
-func shownCount(section) = isCollapsed(section) ? max(0, collapseThreshold(section) - 1) : count(section.items)
+func messageEffectSection(id, items, isBig) = [
+    "id": "set_" + id, "kind": "animatedBlock", "packId": id, "title": "", "isBig": isBig,
+    "isInstalled": true, "hasPremium": any(items, i => i.isPremium), "groupEmojiPack": false,
+    "isRecent": false, "isCollectibles": false, "isStatusCap": false, "items": items, "totalCount": count(items)
+]
+func messageEffectSections(effects, searchValues) {
+    let matching = searchValues == nil ? effects : filter(effects, effect => contains(searchValues, itemRules.itemLabel(effect.item)))
+    let animated = map(filterEq(matching, "hasAnimation", true), effect => effect.item)
+    let stickers = map(filterEq(matching, "hasAnimation", false), effect => effect.item)
+    let animatedSections = count(animated) > 0 ? [messageEffectSection("0", animated, false)] : []
+    let stickerSections = count(stickers) > 0 ? [messageEffectSection("1", stickers, true)] : []
+    let gap = count(animated) > 0 && count(stickers) > 0 ? [["id": "gap_1", "kind": "spacer", "height": 10]] : []
+    return animatedSections + gap + stickerSections
+}
+func pickerSections() = entrySections(browsePacks())
+func entrySections(entries) = data.mode == "messageEffects" ? messageEffectSections(data.messageEffects, searchActive() ? searchValues() ?? [] : nil)
+    : searchActive() ? searchRows() + catalog.packSections(foundPacks())
+    : reactionRows() + statusRows() + recentRows() + unicodeRows() + catalog.giftSections(data.gifts) + catalog.packSections(entries)
+func hasResults(sections) = any(sections, s => (s.kind == "unicodeBlock" || s.kind == "animatedBlock") && packs.itemCount(s) > 0)
+func collapseRows(section) = section.isStatusCap ? 5
+    : section.packId != "" && packs.collapsible(section, data.mode, data.userIsPremium, data.ignorePremium) ? packs.packRows() : 0
+func revealKey(section) = section.isStatusCap ? "status_recent" : section.packId
+func collapseThreshold(section) = animatedColumns(section.isBig) * collapseRows(section)
+func isCollapsed(section) {
+    let threshold = collapseThreshold(section)
+    return threshold > 0 && !(revealed[revealKey(section)] ?? false) && section.totalCount > threshold - (section.isStatusCap ? 1 : 0)
+}
+func shownCount(section) = isCollapsed(section) ? max(0, collapseThreshold(section) - 1) : packs.itemCount(section)
 func moreCount(section) = isCollapsed(section) ? max(0, section.totalCount - shownCount(section)) : 0
-func searchShimmerCols() = max(1, floor((width - 32) / 42))
+func animatedHeight(section) {
+    let cell = section.isBig ? 60 : 34
+    let cells = collapseRows(section) == 0 ? packs.itemCount(section) : min(packs.itemCount(section), shownCount(section)) + (moreCount(section) > 0 ? 1 : 0)
+    let titled = animatedTitle(section) != ""
+    return (titled ? (packAction(section) == "" ? 34 : 47) : 0) + ceil(cells / animatedColumns(section.isBig)) * cell
+}
+func sectionHeight(section) = section.kind == "stickyHeader" ? 30 : section.kind == "statusBanner" ? 36 : section.kind == "spacer" ? section.height
+    : section.kind == "unicodeBlock" ? ceil(count(section.items) / unicodeColumns()) * unicodeRowHeight : animatedHeight(section)
+func sectionTab(section) = startsWith(section.id, "set_") ? "pack_" + substring(section.id, 4) : (section.segmentId ?? 0) > 0 ? "segments" : "recent"
+func sectionEdges(sections) {
+    let tops = reduce(sections, [0], (acc, section) => acc + [acc[count(acc) - 1] + sectionHeight(section)])
+    return filter(map(sections, (section, index) => section.kind == "spacer" ? nil
+        : ["top": tops[index], "tab": sectionTab(section), "segment": section.segmentId ?? 0]), edge => edge != nil)
+}
+func edgePosition(edges, y, lower, upper) {
+    let middle = floor((lower + upper) / 2)
+    return lower >= upper ? lower : edges[middle].top <= y ? edgePosition(edges, y, middle + 1, upper) : edgePosition(edges, y, lower, middle)
+}
+func visibleTab(edges, offset) {
+    let edge = edges[max(0, edgePosition(edges, offset > 0 ? offset + 48 : 0, 0, count(edges)) - 1)]
+    return ["tab": edge?.tab ?? "", "segment": edge?.segment ?? 0]
+}
+func searchShimmerCols() = animatedColumns(false)
 func appearScale() = appearAt > 0 ? [0.1, 1] : []
 func appearDelay(order) = 0.35 / 6 * (min(order, 5) + 1)
+func selectionKey(emoji) = replace(replace(emoji, base64Decode("77iP"), ""), base64Decode("77iO"), "")
+func itemFileId(id) = itemRules.fileIdOf(id)
+func unicodeOrderForKey(key, items) = reduce(items, nil, (acc, s) => s.kind == "builtin" && s.order != nil && selectionKey(s.key) == key ? s.order : acc)
+func unicodeOrder(emoji, items) = count(items) == 0 ? nil : unicodeOrderForKey(selectionKey(emoji), items)
+func animatedSelectionMatch(item, items) {
+    let fid = itemFileId(item.id)
+    let hit = fid == "" ? nil : first(filter(items, s => (s.kind == "custom" && s.key == fid) || (s.kind == "builtin" && item.stickerText != nil && s.key == item.stickerText)))
+    return hit != nil ? ["selected": hit.type, "order": hit.order] : ["selected": "", "order": nil]
+}
+func animatedSelection(item, isCollectibles, items) = isCollectibles || item.placeholder || count(items) == 0 ? ["selected": "", "order": nil] : animatedSelectionMatch(item, items)
 
-on willAppear() { emojies.visibility("willAppear") }
-on willDisappear() { emojies.visibility("willDisappear") }
-on hostWillAppear() { emojies.visibility("hostWillAppear") }
-on hostWillDisappear() { emojies.visibility("hostWillDisappear") }
-on prepare() { emojies.visibility("prepare") }
+on willAppear() {
+    emojiPanel.mediaVisibility("willAppear")
+    if returnPack != "" {
+        returning = true
+        if data.ready { returnToPack() }
+    }
+}
+on willDisappear() {
+    cursor = nil
+    emojiPanel.mediaVisibility("willDisappear")
+}
+on hostWillAppear() {
+    hosted = true
+    emojiPanel.mediaVisibility("hostWillAppear")
+}
+on hostWillDisappear() {
+    hosted = false
+    cursor = nil
+    emojiPanel.mediaVisibility("hostWillDisappear")
+}
+on prepare() { emojiPanel.mediaVisibility("prepare") }
 
 on playAppearance(carried, animateNew) {
     carriedReactions = carried ?? [:]
     if animateNew ?? true {
-        let at = emojies.mediaTime()
+        let at = emojiPanel.mediaTime()
         appearAt = at
         after(0.8) { if appearAt == at { appearAt = 0 } }
     }
@@ -120,24 +244,68 @@ on playAppearance(carried, animateNew) {
 }
 
 on change(name) {
-    if name == "visible" {
-        if visible.tabId != "" { activeTab = visible.tabId }
-        if visible.segmentId > 0 { activeSegment = visible.segmentId }
-    } else if name == "data" {
+    if contains(["data", "width", "found", "keywords"], name) { cursor = nil }
+    if name == "data" {
         if data.ready { ready = true }
-        if !data.hasRecentTab && activeTab == "recent" {
-            if data.hasSegmentsTab {
-                activeTab = "segments"
-            } else if count(data.installedTabs) > 0 {
-                activeTab = "pack_" + data.installedTabs[0].id
-            } else if count(data.featuredTabs) > 0 {
-                activeTab = "pack_" + data.featuredTabs[0].id
-            }
+        reconcileTab()
+        if pendingPack != "" && any(installedTabs(), tab => tab.id == pendingPack) {
+            showPack(pendingPack)
+            pendingPack = ""
+        }
+        if returning && data.ready { returnToPack() }
+    }
+}
+
+func reconcileTab() {
+    let tabs = packTabs()
+    let known = activeTab == "recent" ? hasRecentTab() : activeTab == "segments" ? hasSegmentsTab() : any(tabs, tab => activeTab == "pack_" + tab.id)
+    if data.ready && !known {
+        let visible = visibleTab(sectionEdges(pickerSections()), offset)
+        let pack = first(filterEq(tabs, "isInstalled", true)) ?? first(tabs)
+        if hasRecentTab() && visible.tab == "recent" {
+            activeTab = "recent"
+        } else if hasSegmentsTab() {
+            activeTab = "segments"
+        } else if pack != nil {
+            activeTab = startsWith(visible.tab, "pack_") ? visible.tab : "pack_" + pack.id
         }
     }
 }
 
+func showPack(id) {
+    activeTab = "pack_" + id
+    scroll.to("set_" + id, "top", false)
+}
+
+func returnToPack() {
+    let id = returnPack
+    returning = false
+    returnPack = ""
+    if any(packTabs(), tab => tab.id == id) { showPack(id) }
+}
+
+func closeSearch() {
+    cursor = nil
+    selectedCategory = ""
+    query = ""
+    searchFocused = false
+    setSearchWindowFocused(false)
+}
+
+on visibleChanged(visible) {
+    if visible.tab != "" { activeTab = visible.tab }
+    if visible.segment > 0 { activeSegment = visible.segment }
+}
+
+on searchFocus(focused, responder) {
+    searchFieldFocused = focused && !inSearch()
+    if focused || !inSearch() {
+        setSearchWindowFocused(focused)
+    }
+}
+
 on queryChanged(text) {
+    cursor = nil
     query = text
     if text != "" && selectedCategory != "" {
         selectedCategory = ""
@@ -146,89 +314,95 @@ on queryChanged(text) {
     if searchFocused != active {
         searchFocused = active
         searchFieldFocused = false
-        emojies.setSearchFocused(active)
+        if active { setSearchWindowFocused(true) }
         ui.focus("searchField")
     }
-    emojies.search(text, selectedCategory)
 }
 
 on selectCategory(id) {
+    cursor = nil
     let next = selectedCategory == id ? "" : id
     selectedCategory = next
     if next != "" {
         query = ""
         searchFocused = false
-        emojies.setSearchFocused(false)
+        setSearchWindowFocused(false)
     }
-    emojies.search("", next)
-    emojies.scrollTo("top")
+    scroll.to("pickerScroll", "top")
 }
 
 on closeCategory() {
-    selectedCategory = ""
-    query = ""
-    searchFocused = false
-    emojies.setSearchFocused(false)
-    emojies.search("", "")
-    emojies.scrollTo("top")
+    closeSearch()
+    scroll.to("pickerScroll", "top")
 }
 
 on selectRecentTab() {
+    cursor = nil
     activeTab = "recent"
-    emojies.scrollTo("top")
+    scroll.to("pickerScroll", "top")
 }
 
 on selectSegmentsTab() {
+    cursor = nil
     activeTab = "segments"
     activeSegment = 1
-    emojies.scrollTo("seg_1")
+    scroll.to("seg_1", "top")
 }
 
 on selectSegment(id) {
+    cursor = nil
     activeTab = "segments"
     activeSegment = id
-    emojies.scrollTo("seg_" + str(id))
+    scroll.to("seg_" + str(id), "top")
 }
 
 on selectPackTab(packId) {
+    cursor = nil
     activeTab = "pack_" + packId
-    emojies.scrollTo("pack_" + packId)
+    scroll.to("set_" + packId, "top")
 }
 
+func reordered(items, from, to) = from < to ? slice(items, 0, from) + slice(items, from + 1, to + 1) + [items[from]] + slice(items, to + 1, count(items)) : slice(items, 0, to) + [items[from]] + slice(items, to, from) + slice(items, from + 1, count(items))
+
 on movePack(from, to) {
-    if from != to {
-        emojies.reorderPack(from, to)
+    let ids = installedIds()
+    let shown = map(installedTabs(), "id")
+    if from != to && from >= 0 && to >= 0 && from < count(shown) && to < count(shown) {
+        stickers.reorder("emoji", reordered(ids, indexOf(ids, shown[from]), indexOf(ids, shown[to])))
     }
 }
 
 on packTabMenu(tab) {
     let removeItem = ["id": "remove", "title": l10n("Emoji.Context.Remove"), "destructive": true, "icon": tab.archive ? "menu_archive" : "menu_delete"]
-    let devItems = emojies.isControlClick() ? [
+    let devItems = emojiPanel.isControlClick() ? [
         ["id": "devCopyThumb", "title": "Copy thumbnail (Dev.)", "icon": "menu_copy_media"],
         ["id": "devSaveAll", "title": "Save all (Dev.)", "icon": "menu_copy_media"]
     ] : []
-    menuTarget = ["kind": "packTab", "packId": tab.id]
+    menuTarget = ["kind": "packTab", "packId": tab.id, "archive": tab.archive]
     ui.menu("packTabMenuAction", [removeItem] + devItems)
 }
 
 on packTabMenuAction(action) {
     if menuTarget != nil && menuTarget.kind == "packTab" {
         if action == "remove" {
-            emojies.removePack(menuTarget.packId)
+            let target = menuTarget
+            let answer = target.archive ? ["ok": true] : await ui.ask(removals.emojiPack())
+            if answer.ok { stickers.remove("emoji", target.packId, target.archive) }
         } else if action == "devCopyThumb" {
-            emojies.devPackAction("copyThumb", menuTarget.packId)
+            emojiPanel.exportSetAsset("copyThumb", menuTarget.packId)
         } else if action == "devSaveAll" {
-            emojies.devPackAction("saveAll", menuTarget.packId)
+            emojiPanel.exportSetAsset("saveAll", menuTarget.packId)
         }
     }
 }
 
 on unicodeTap(item, elementId) {
-    emojies.sendUnicode(item.emoji, elementId)
+    cursor = nil
+    emojiPanel.insertEmoji(item.emoji, elementId)
 }
 
 on unicodeMenu(item, isRecent) {
-    let variants = emojies.skinVariants(item.unmodified)
+    let variants = glyphs.skinVariants(item.unmodified)
     let skinItems = map(range(count(variants)), i => ["id": "skin_" + str(i), "title": variants[i].emoji])
     let skins = map(range(count(variants)), i => ["id": "skin_" + str(i), "modifier": variants[i].modifier])
     let recentItems = isRecent ? (count(skinItems) > 0 ? [["separator": true]] : []) + [["id": "removeRecent", "title": l10n("Search.RemoveFromRecent"), "destructive": true, "icon": "menu_delete"]] : []
@@ -242,11 +416,11 @@ on unicodeMenu(item, isRecent) {
 on unicodeMenuAction(action) {
     if menuTarget != nil && menuTarget.kind == "unicode" {
         if action == "removeRecent" {
-            emojies.removeRecentUnicode(menuTarget.source)
+            stickers.forgetEmoji(menuTarget.source)
         } else {
             let hit = first(filterEq(menuTarget.skins, "id", action))
             if hit != nil {
-                emojies.setSkinTone(menuTarget.unmodified, hit.modifier, menuTarget.isRecent ? menuTarget.source : "")
+                stickers.setSkinTone(menuTarget.unmodified, hit.modifier, menuTarget.isRecent ? menuTarget.source : "")
             }
         }
     }
@@ -257,21 +431,22 @@ on animatedTap(packId, item, elementId) {
         if (data.mode == "emoji" || data.mode == "stories") && !data.ignorePremium && !data.userIsPremium && item.isPremium && !data.isSelfChat {
             ui.alert(l10n("EmojiPack.PremiumAlert"), "", "unlockPremiumStickers")
         } else {
-            emojies.sendAnimated(item.id, packId, nil, elementId)
+            if hasSegmentsTab() { returnPack = packId }
+            emojiPanel.insertCustomEmoji(item.id, packId, nil, elementId)
         }
     }
 }
 
 on unlockPremiumStickers() {
-    emojies.openPremium("stickers")
+    navigate.premium("premiumStickers")
 }
 
 on animatedLongPress(item, elementId) {
     if !item.placeholder {
         if data.canSendLarge {
-            emojies.sendLarge(item.id, elementId)
+            emojiPanel.sendLargeReaction(item.id, elementId)
         } else {
-            emojies.peek(item.id)
+            emojiPanel.peekEmoji(item.id)
         }
     }
 }
@@ -279,21 +454,21 @@ on animatedLongPress(item, elementId) {
 on animatedDrag(item, dx, dy, ended) {
     if !item.placeholder && data.canDrag {
         if data.userIsPremium || !item.isPremium {
-            emojies.dragItem("animated", item.id, dx, dy, ended)
+            emojiPanel.dragEmoji("animated", item.id, dx, dy, ended)
         }
     }
 }
 
 on animatedMenu(packId, isRecent, item, elementId) {
     if !item.placeholder {
-        let devItems = emojies.isControlClick() && item.isAnimatedSticker ? [["id": "devCopyThumb", "title": "Copy thumbnail (Dev.)", "icon": "menu_copy_media"]] : []
+        let devItems = emojiPanel.isControlClick() && item.isAnimatedSticker ? [["id": "devCopyThumb", "title": "Copy thumbnail (Dev.)", "icon": "menu_copy_media"]] : []
         let choices = data.mode == "reactions" || data.mode == "quickReaction"
             ? devItems + [
                 ["id": "setQuick", "title": l10n("Chat.Context.Reaction.Quick"), "icon": "menu_add_to_favorites"],
                 ["id": "copy", "title": l10n("Context.Copy"), "icon": "menu_copy"]
             ]
             : data.mode == "status"
-                ? devItems + (item.isBundle ? [] : map([3600, 7200, 28800, 86400, 172800], sec => ["id": "timer_" + str(sec), "title": l10n("CustomStatus.Menu.Timer", emojies.duration(sec))]) + (data.debugFocusFilter ? [["separator": true], ["id": "focusFilter", "title": "Apply for Focus Filter"]] : []))
+                ? devItems + (item.isBundle ? [] : map(itemRules.statusTimers(), sec => ["id": "timer_" + str(sec), "title": l10n("CustomStatus.Menu.Timer", duration.formatInterval(sec))]) + (data.debugFocusFilter ? [["separator": true], ["id": "focusFilter", "title": "Apply for Focus Filter"]] : []))
                 : devItems
                     + (data.userIsPremium && item.isCustomEmoji && (data.mode == "emoji" || data.mode == "stories" || data.mode == "selectAvatar") ? [["id": "setStatus", "title": l10n("Emoji.Context.SetStatus"), "icon": "menu_smile"]] : [])
                     + (isRecent && (data.mode == "emoji" || data.mode == "stories") ? [["id": "removeRecent", "title": l10n("Search.RemoveFromRecent"), "destructive": true, "icon": "menu_delete"]] : [])
@@ -302,93 +477,121 @@ on animatedMenu(packId, isRecent, item, elementId) {
                         ["id": "copy", "title": l10n("Context.Copy"), "icon": "menu_copy"]
                     ] : [])
         if count(choices) > 0 {
-            menuTarget = ["kind": "animated", "itemId": item.id, "packId": packId, "elementId": elementId]
+            menuTarget = ["kind": "animated", "itemId": item.id, "packId": packId, "elementId": elementId, "copyText": itemRules.copyText(item), "copyAnimated": item.stickerText == nil, "reaction": item.stickerText != nil ? ["builtin": item.stickerText] : ["custom": itemFileId(item.id)]]
             ui.menu("animatedMenuAction", choices)
         }
     }
 }
 
+on statusUpdated(success) {
+    ui.toast(success ? l10n("Emoji.Context.SetStatus.Success") : l10n("UnknownError"))
+}
+
 on animatedMenuAction(action) {
     if menuTarget != nil && menuTarget.kind == "animated" {
         if action == "devCopyThumb" {
-            emojies.devItemAction("copyThumb", menuTarget.itemId)
+            emojiPanel.exportMediaAsset("copyThumb", menuTarget.itemId)
         } else if action == "setQuick" {
-            emojies.setQuickReaction(menuTarget.itemId)
+            stickers.setQuickReaction(menuTarget.reaction)
         } else if action == "copy" {
-            emojies.copy(menuTarget.itemId, menuTarget.packId)
+            emojiPanel.copyPackEmoji(menuTarget.itemId, menuTarget.packId, menuTarget.copyText, menuTarget.copyAnimated)
         } else if action == "setStatus" {
-            emojies.setStatus(menuTarget.itemId)
+            account.setEmojiStatus("statusUpdated", menuTarget.itemId)
         } else if action == "removeRecent" {
-            emojies.removeRecentAnimated(menuTarget.itemId)
+            stickers.forgetAnimatedEmoji(menuTarget.itemId)
         } else if action == "viewSet" {
-            emojies.viewSet(menuTarget.packId)
+            emojiPanel.openEmojiSet(menuTarget.packId)
         } else if action == "focusFilter" {
-            emojies.applyFocusFilter(menuTarget.itemId)
+            stickers.setFocusEmoji(menuTarget.itemId)
             ui.toast("This emoji will be used for system Focus Mode")
-        } else if action == "timer_3600" {
-            emojies.sendAnimated(menuTarget.itemId, menuTarget.packId, 3600, menuTarget.elementId)
-        } else if action == "timer_7200" {
-            emojies.sendAnimated(menuTarget.itemId, menuTarget.packId, 7200, menuTarget.elementId)
-        } else if action == "timer_28800" {
-            emojies.sendAnimated(menuTarget.itemId, menuTarget.packId, 28800, menuTarget.elementId)
-        } else if action == "timer_86400" {
-            emojies.sendAnimated(menuTarget.itemId, menuTarget.packId, 86400, menuTarget.elementId)
-        } else if action == "timer_172800" {
-            emojies.sendAnimated(menuTarget.itemId, menuTarget.packId, 172800, menuTarget.elementId)
+        } else if startsWith(action, "timer_") && contains(itemRules.statusTimers(), parseInt(substring(action, 6))) {
+            emojiPanel.insertCustomEmoji(menuTarget.itemId, menuTarget.packId, parseInt(substring(action, 6)), menuTarget.elementId)
         }
     }
 }
 
 on headerAction(section) {
-    if section.actionKind == "unlock" || section.actionKind == "restore" {
-        emojies.openPremium("emoji")
-    } else if section.actionKind == "add" && section.packId != "" {
-        emojies.installPack(section.packId)
+    let action = packAction(section)
+    if action == "unlock" || action == "restore" {
+        navigate.premium("premiumEmoji")
+        emojiPanel.closeMediaPicker()
+    } else if action == "add" {
+        pendingPack = section.packId
+        stickers.install([section.packId])
     }
 }
 
 on revealMore(revealId) {
     revealed[revealId] = true
-    emojies.revealSection(revealId)
 }
 
-on loadMore(id) { emojies.loadMoreSearch() }
+on loadMore(id) { stickers.moreEmoji() }
 
 on scrollup() {
-    selectedCategory = ""
-    query = ""
-    searchFocused = false
-    emojies.setSearchFocused(false)
-    emojies.search("", "")
-    emojies.scrollTo("top")
+    closeSearch()
+    scroll.to("pickerScroll", "top")
 }
 
 on toggleSearch() {
     if searchFocused || query != "" || selectedCategory != "" {
-        query = ""
-        selectedCategory = ""
-        searchFocused = false
-        emojies.setSearchFocused(false)
-        emojies.search("", "")
+        closeSearch()
     } else {
         searchFocused = true
-        emojies.setSearchFocused(true)
+        setSearchWindowFocused(true)
         ui.focus("searchField")
     }
 }
 
-on key(name) {
-    if name == "search" {
+on moveCursor(name) {
+    let cols = unicodeColumns()
+    let blocks = filter(pickerSections(), s => s.kind == "unicodeBlock")
+    let rows = reduce(blocks, [], (acc, b) => acc + map(range(ceil(count(b.items) / cols)), i => ["block": b, "start": i * cols]))
+    if count(rows) == 0 {
+        ui.pass()
+        return
+    }
+    let available = height - (hideTabs() ? 0 : 46) - (inSearch() ? 46 : 0) - (data.bottomInset ?? 0)
+    let page = max(1, floor(available / unicodeRowHeight))
+    let delta = name == "pageUp" ? -page : name == "pageDown" ? page : name == "up" ? -1 : name == "down" ? 1 : 0
+    let lastRow = count(rows) - 1
+    let i = name == "home" ? 0 : name == "end" ? lastRow : clamp((cursor.row ?? (delta < 0 ? lastRow + 1 : -1)) + delta, 0, lastRow)
+    let row = rows[i]
+    let lastCol = min(cols, count(row.block.items) - row.start) - 1
+    let col = name == "home" ? 0 : name == "end" ? lastCol : clamp((cursor.col ?? 0) + (name == "left" ? -1 : name == "right" ? 1 : 0), 0, lastCol)
+    let item = catalog.unicodeCells(row.block, row.start + col, row.start + col + 1)[0]
+    cursor = ["row": i, "col": col, "item": item]
+    ui.revealMinimal("u." + item.id, delta < 0 || name == "home" ? "bottom" : "top")
+}
+
+on messageInput(text, clicked) {
+    if clicked || (text != message && !inserting) {
+        cursor = nil
+        inserted = false
+    }
+    message = text
+    inserting = false
+}
+
+on key(name, modifiers, repeated) {
+    if name != "search" && name != "escape" && (count(modifiers ?? []) > 0 || (message != "" && !inserted && cursor == nil)) {
+        ui.pass()
+    } else if data.mode == "emoji" && name == "return" && cursor != nil {
+        if !repeated {
+            inserting = true
+            inserted = true
+            emit("unicodeTap", cursor.item, "u." + cursor.item.id)
+        }
+    } else if data.mode == "emoji" && (contains(["down", "up", "pageDown", "pageUp"], name)
+        || (!inSearch() && !searchFieldFocused && ((!hosted && (name == "home" || name == "end"))
+            || (cursor != nil && (name == "left" || name == "right"))))) {
+        emit("moveCursor", name)
+    } else if name == "search" {
         searchFocused = true
-        emojies.setSearchFocused(true)
+        setSearchWindowFocused(true)
         ui.focus("searchField")
     } else if name == "escape" {
         if selectedCategory != "" || query != "" || searchFocused {
-            selectedCategory = ""
-            query = ""
-            searchFocused = false
-            emojies.setSearchFocused(false)
-            emojies.search("", "")
+            closeSearch()
         } else {
             ui.pass()
         }
@@ -399,63 +602,57 @@ on key(name) {
 
 component PackTabButton(tab, removable) {
     let selected = activeTab == "pack_" + tab.id
-    ZStack {
-        if selected {
-            Rect().fill(selectionFill()).frame(width: tabHighlightSize(), height: tabHighlightSize()).cornerRadius(isPopup() ? 8 : 10, curve: "continuous").matchedGeometry("packsel").animation(duration: 0.2, curve: "easeOut")
-        }
-        Media(tab.media).frame(width: 26, height: 26)
-        if tab.badge != "" {
-            Image("emojies:badge:" + tab.badge).frame(width: 15, height: 15).alignSelf(.bottomTrailing).margin(trailing: 4, bottom: 4)
-        }
-    }.frame(width: 36, height: 36).pixelCenter().id("pack_" + tab.id)
-        .keyframes(scale: appearScale(), duration: 0.35, delay: 0.1, curve: cubicBezier(0.5, 1.4, 0.6, 1), since: appearAt)
-        .pressScale(1.03).pressOpacity(1)
-        .accessibility(tab.title != "" ? tab.title : l10n("VoiceOver.Stickers"), role: "radioButton", value: selected ? "1" : "0")
-        .onTap { emit("selectPackTab", tab.id) }
-        .onMenu { if removable { emit("packTabMenu", tab) } }
+    let badge = packTabBadge(tab)
+    EmojiPackTab(tab: tab, removable: removable, selected: selected, badge: badge, selectionFill: selectionFill(), tabHighlightSize: tabHighlightSize(), isPopup: isPopup(), appearScale: appearScale(), appearAt: appearAt)
 }
 
-component TabsBar() {
-    VStack(spacing: 0) {
+component TabsBar(footer, entries) {
+    let tabs = catalog.packTabs(entries, data.mode, data.customTint)
+    let installed = installedIds()
+    let segments = catalog.segmentTabs(data.segments)
+    PickerSurface(fill: barFill(), footer: footer) { VStack(spacing: 0) {
+        if footer && !usesPickerStyle() {
+            ColorFill(color: tabBorderColor()) {}.frame(height: 1).fillWidth()
+        }
         ScrollView(.horizontal, reveal: activeTab, wheel: "horizontal") {
             Spacer().frame(width: isPopup() ? 4 : 6, height: 36)
-            if data.hasRecentTab {
+            if hasRecentTab() {
                 let selected = activeTab == "recent"
                 ZStack {
                     if selected {
-                        Rect().fill(selectionFill()).frame(width: tabHighlightSize(), height: tabHighlightSize()).cornerRadius(tabHighlightSize() / 2).matchedGeometry("packsel").animation(duration: 0.2, curve: "easeOut")
+                        PickerFill(tone: selectionTone()).frame(width: tabHighlightSize(), height: tabHighlightSize()).matchedGeometry("packsel").animation(duration: 0.2, curve: "easeOut")
                     }
-                    Image(selected ? data.recentTabActiveIcon : data.recentTabIcon).frame(width: 26, height: 26)
+                    TintedIcon(name: catalog.recentTabIcon(), ink: selected ? tabTints().recentActive : tabTints().recent, size: 26)
                 }.frame(width: 36, height: 36).pixelCenter().id("recent")
                     .keyframes(scale: appearScale(), duration: 0.35, delay: 0.1, curve: cubicBezier(0.5, 1.4, 0.6, 1), since: appearAt)
                     .pressScale(1.03).pressOpacity(1)
                     .accessibility(l10n("Emoji.Recent"), role: "radioButton", value: selected ? "1" : "0")
                     .onTap { emit("selectRecentTab") }
             }
-            if data.hasSegmentsTab {
+            if hasSegmentsTab() {
                 let selected = activeTab == "segments"
                 if selected {
                     ZStack {
-                        Rect().fill(segmentsSelectionFill()).fillWidth().frame(height: 36).cornerRadius(18).matchedGeometry("packsel").animation(duration: 0.2, curve: "easeOut")
-                        ScrollView(.horizontal, reveal: "segTab." + str(activeSegment), wheel: "horizontal") {
-                            for seg in data.segments key seg.id {
+                        PickerFill(tone: segmentsSelectionTone()).fillWidth().frame(height: 36).matchedGeometry("packsel").animation(duration: 0.2, curve: "easeOut")
+                        PickerClip { ScrollView(.horizontal, reveal: "segTab." + str(activeSegment), wheel: "horizontal") {
+                            for seg in segments key seg.id {
                                 let segSelected = activeSegment == seg.id
                                 ZStack {
                                     if segSelected {
-                                        Circle().fill(selectionFill()).frame(width: 30, height: 30)
+                                        PickerFill(tone: selectionTone()).frame(width: 30, height: 30).matchedGeometry("segsel").animation(duration: 0.2, curve: "easeOut")
                                     }
-                                    Image(segSelected ? seg.activeIcon : seg.icon).frame(width: 24, height: 24)
+                                    TintedIcon(name: segSelected ? seg.activeIcon : seg.icon, ink: segSelected ? tabTints().activeIcon : tabTints().icon, size: 24)
                                 }.frame(width: 36, height: 36).pixelCenter().id("segTab." + str(seg.id))
                                     .pressOpacity(1)
                                     .accessibility(segmentTitle(seg.id), role: "radioButton", value: segSelected ? "1" : "0")
                                     .onTap { emit("selectSegment", seg.id) }
                             }
-                        }.frame(width: min(count(data.segments), 4) * 36, height: 36).cornerRadius(18).clip()
-                    }.frame(width: min(count(data.segments), 4) * 36, height: 36).id("segments")
+                        }.frame(width: min(count(segments), 4) * 36, height: 36) }.frame(width: min(count(segments), 4) * 36, height: 36)
+                    }.frame(width: min(count(segments), 4) * 36, height: 36).id("segments")
                 } else {
                     ZStack {
-                        if count(data.segments) > 0 {
-                            Image(data.segments[0].icon).frame(width: 24, height: 24)
+                        if count(segments) > 0 {
+                            TintedIcon(name: segments[0].icon, ink: tabTints().icon, size: 24)
                         }
                     }.frame(width: 36, height: 36).pixelCenter().id("segments")
                         .pressScale(1.03).pressOpacity(1)
@@ -463,52 +660,56 @@ component TabsBar() {
                         .onTap { emit("selectSegmentsTab") }
                 }
             }
-            for tab in data.installedTabs key tab.id {
-                PackTabButton(tab: tab, removable: true)
-            }.onMove(hold: true) { emit("movePack", from, to) }
-            for tab in data.featuredTabs key tab.id {
-                PackTabButton(tab: tab, removable: false)
-            }
+            List(.horizontal, spacing: 0) {
+                for tab in filterEq(tabs, "isGroup", true) key tab.id {
+                    PackTabButton(tab: tab, removable: contains(installed, tab.id))
+                }.rowHeight(36)
+                for tab in filter(tabs, tab => tab.isInstalled && !tab.isGroup) key tab.id {
+                    PackTabButton(tab: tab, removable: true)
+                }.onMove(hold: true) { emit("movePack", from, to) }.rowHeight(36)
+                for tab in filterEq(tabs, "isInstalled", false) key tab.id {
+                    PackTabButton(tab: tab, removable: false)
+                }.rowHeight(36)
+            }.frame(height: 36)
             Spacer().frame(width: 6, height: 36)
-        }.frame(height: 36).fillWidth().margin(v: 5).accessibility(role: "tabGroup")
-        if !usesPickerStyle() {
-            Rect().fill(tabBorderColor()).frame(height: 1).fillWidth()
+        }.frame(height: 36).fillWidth().margin(v: footer ? 4 : 5).accessibility(role: "tabGroup")
+        if !footer && !usesPickerStyle() {
+            ColorFill(color: tabBorderColor()) {}.frame(height: 1).fillWidth()
         }
-    }.fillWidth().background(isClearBg() || usesPickerStyle() ? "clear" : "card").id("packTabs")
+    }.fillWidth() }.id("packTabs")
 }
 
 component SearchBar() {
-    let showCategories = count(data.categories) > 0 && (selectedCategory != "" || (!inSearch() && !searchFieldFocused))
-    ZStack {
-        HStack(spacing: 0) {
+    let categories = catalog.categoryTabs(data.categories)
+    let showCategories = count(categories) > 0 && (selectedCategory != "" || (!inSearch() && !searchFieldFocused))
+    PickerSurface(fill: barFill()) {
+        PickerSearchPill(fill: searchPillFill()) {
             if selectedCategory != "" {
-                Button {
-                    Media("lottie:emoji_category_search_to_arrow:once").frame(width: 18, height: 18).color(.grayIcon, opacity: 0.8)
+                let backIcon = "lottie:emoji_category_search_to_arrow:once"
+                IconButtonFrame(image: backIcon) {
+                    TintedMedia(name: backIcon, ink: "grayIcon@0.8").frame(width: 18, height: 18)
                 }.frame(width: 30, height: 30).margin(trailing: 5).pixelCenter().pressScale(1.03).pressOpacity(1)
                     .id("closeCategory").accessibility(l10n("VoiceOver.Common.Back"), role: "button")
                     .onTap { emit("closeCategory") }
             } else {
                 ZStack(alignment: .leading) {
-                    Text(l10n("SearchField.Search")).font(size: 13).lineLimit(1).padding(leading: 25).opacity(0).accessibility(role: "none")
-                    SearchField(l10n("SearchField.Search"), text: $query)
-                        .id("searchField").frame(width: 0).fillWidth().fillHeight().background("#00000000")
-                        .onChange { emit("queryChanged", newValue) }
-                        .onFocus { searchFieldFocused = focused && !inSearch() }
+                    Label(l10n("SearchField.Search")).lineLimit(1).padding(leading: 25).opacity(0).accessibility(role: "none")
+                    PickerSearchInput(text: $query).id("searchField").frame(width: 0).fillWidth().fillHeight()
                 }.padding(leading: showCategories ? 10 : 0).grow(showCategories ? 0 : 1).priority(1).frame(height: 30)
             }
             if showCategories {
                 Spacer()
                 ScrollView(.horizontal, reveal: "cat." + selectedCategory, wheel: "horizontal") {
-                    for cat in data.categories key cat.id {
+                    for cat in categories key cat.id {
                         let isSel = selectedCategory == cat.id
                         ZStack {
                             if isSel {
-                                Circle().fill(selectionFill()).frame(width: 25, height: 25)
+                                PickerFill(tone: selectionTone()).frame(width: 25, height: 25)
                             }
                             if cat.icon != "" {
-                                Image(cat.icon).frame(width: 22, height: 22)
+                                TintedIcon(name: cat.icon, ink: tints().icon, size: 22)
                             } else if cat.media != "" {
-                                Media(cat.media).frame(width: 23, height: 23)
+                                TintedMedia(name: cat.media, ink: tints().media).frame(width: 23, height: 23)
                             }
                         }.frame(width: 30, height: 30).pixelCenter().id("cat." + cat.id)
                             .pressScale(1.03).pressOpacity(1)
@@ -517,106 +718,75 @@ component SearchBar() {
                     }
                 }.frame(height: 30)
             }
-        }.fillWidth().frame(height: 30).background(searchPillBg()).cornerRadius(15).clip()
-    }.padding(h: 8, v: 8).frame(height: 46).fillWidth()
-        .background(isClearBg() || usesPickerStyle() ? "clear" : "card").id("searchBar")
+        }.frame(height: 30).fillWidth()
+    }.padding(h: 8, v: 8).frame(height: 46).fillWidth().id("searchBar")
 }
 
-component UnicodeCell(item, isRecent) {
+component UnicodeCell(item, isRecent, cellW) {
     let cellId = "u." + item.id
+    let order = unicodeOrder(item.emoji, selection)
     ZStack {
-        if item.order != nil {
-            Circle().fill(color(.text, opacity: 0.2)).frame(width: 30, height: 30)
+        if order != nil || cursor.item.id == item.id {
+            PickerFill(tone: "selection").frame(width: 30, height: 30)
         }
-        Text(item.emoji).font(size: 26).scale(item.order != nil ? 0.8 : 1)
-        if item.order != nil {
-            Image("emojies:order:" + str(item.order)).frame(width: 13, height: 13).offset(x: 8.5, y: -8.5)
+        TintedLabel(text: item.emoji, font: 26).scale(order != nil ? 0.8 : 1)
+        if order != nil {
+            OrderBadge(order: order)
         }
-    }.frame(width: 41, height: 34).pixelCenter().id(cellId)
+    }.frame(width: cellW, height: unicodeRowHeight).pixelCenter().id(cellId)
         .pressScale(0.85).pressOpacity(1)
         .accessibility(item.emoji, role: "button")
         .onTap { emit("unicodeTap", item, cellId) }
         .onMenu { emit("unicodeMenu", item, isRecent) }
-        .onDrag { if data.canDrag { emojies.dragItem("unicode", item.emoji, dx, dy, ended) } }
+        .onDrag { if data.canDrag { emojiPanel.dragEmoji("unicode", item.emoji, dx, dy, ended) } }
 }
 
-component AnimatedCell(sectionId, packId, isBig, isRecent, item, order) {
-    let cellId = "a." + sectionId + "." + item.id
-    let carried = carriedReactions[cellId] ?? false
-    let cellW = animatedCellWidth(isBig)
-    let cellH = isBig ? 60 : 34
-    let selected = item.selected != ""
-    let popupReaction = popupMaterial != "" && sectionId == "reactions_popular"
-    let mediaW = popupReaction ? (selected ? 25 : 37) : cellW - 4
-    let mediaH = popupReaction && selected ? 24 : cellH - 4
-    let selBg = item.selected == "transparent" ? color(.vibrant, opacity: 0.14) : color(.accent, opacity: 0.2)
-    ZStack {
-        if selected {
-            if item.order != nil {
-                Circle().fill(selBg).frame(width: 30, height: 30)
-            } else {
-                Rect().fill(selBg).frame(width: 34, height: 33).cornerRadius(10, curve: "continuous")
-            }
-        }
-        if item.placeholder {
-            Rect().fill(color(.grayIcon, opacity: 0.2)).frame(width: mediaW - 4, height: mediaH - 4).cornerRadius(4)
-        } else {
-            Media(item.media).frame(width: mediaW, height: mediaH).margin(trailing: popupReaction ? 1 : 0)
-                .cornerRadius(selected ? 4 : 0, curve: "continuous").clip(!carried).scale(selected && !popupReaction ? 0.8 : 1)
-        }
-        if item.locked {
-            Image("emojies:badge:lock").frame(width: 15, height: 15).alignSelf(.bottomTrailing).margin(trailing: 2, bottom: 2)
-        }
-        if item.order != nil {
-            Image("emojies:order:" + str(item.order)).frame(width: 13, height: 13).offset(x: 8.5, y: -8.5)
-        }
-    }.frame(width: cellW, height: cellH).pixelCenter().id(cellId)
-        .keyframes(scale: carried ? [] : appearScale(), duration: 0.35, delay: appearDelay(order), curve: cubicBezier(0.5, 1.4, 0.6, 1), since: appearAt)
-        .pressScale(0.85).pressOpacity(1)
-        .accessibility(item.label != "" ? item.label : l10n("VoiceOver.Common.Emoji"), role: "button")
-        .onTap { emit("animatedTap", packId, item, cellId) }
-        .onLongPress { emit("animatedLongPress", item, cellId) }
-        .onMenu { emit("animatedMenu", packId, isRecent, item, cellId) }
-        .onDrag { emit("animatedDrag", item, dx, dy, ended) }
-}
+func giftTint(item) = item.giftColors != nil && count(item.giftColors) > 0 ? item.giftColors[0] : nil
+func animatedTint(item, isCollectibles) = giftTint(item) ?? (isCollectibles ? "text" : data.customTint ?? "text")
+
+func animatedCells(section, start, end) = map(packs.cells(section, start, end), item => [...item, "label": itemRules.itemLabel(item), "media": itemRules.itemMedia(item)])
 
 component AnimatedSectionHeader(section, title) {
+    let action = packAction(section)
+    let packId = visiblePackId(section)
     HStack(spacing: 4) {
         HStack(spacing: 4) {
-            if section.lockedHeader {
-                Image("emojies:badge:headerLock").frame(width: 12, height: 12)
+            if packHeaderLocked(section) && action != "" {
+                Icon("theme:Icon_EmojiLock:grayIcon", size: 12)
             }
-            Text(upper(title)).font(size: 12).color(.secondary).lineLimit(1)
+            Label(upper(title), role: "callout", tone: "secondary").lineLimit(1)
             if section.groupEmojiPack {
-                Text(l10n("EmojiSection.GroupEmoji")).font(size: 12).color(.secondary).lineLimit(1)
+                Label(l10n("EmojiSection.GroupEmoji"), role: "callout", tone: "secondary").lineLimit(1)
             }
-        }.id("packHeader." + section.packId).onTap { if section.packId != "" { emojies.viewSet(section.packId) } }
+        }.id("packHeader." + packId).onTap { if packId != "" { emojiPanel.openEmojiSet(packId) } }
         Spacer()
-        if section.actionKind == "unlock" || section.actionKind == "restore" {
-            Button {
-                Text(l10n(section.actionKind == "restore" ? "EmojiPack.Restore" : "EmojiPack.Unlock")).font(size: 12, weight: .medium).color(.white)
-            }.padding(h: 10, v: 5).cornerRadius(11)
-                .gradient(colors: ["#6b93ff", "#976fff", "#e46ace"], angle: 0)
+        if action == "unlock" || action == "restore" {
+            let actionTitle = l10n(action == "restore" ? "EmojiPack.Restore" : "EmojiPack.Unlock")
+            ButtonSurface(variant: .premium, title: actionTitle, radius: 11) {
+                Label(actionTitle, role: "calloutStrong", tone: "onColor")
+            }.padding(h: 10, v: 5)
                 .pressScale(1.03).pressOpacity(1).id("headerAction." + section.packId)
                 .onTap { emit("headerAction", section) }
-        } else if section.actionKind == "add" {
-            Button {
-                Text(l10n("EmojiPack.Add")).font(size: 12, weight: .medium).color(.accentText)
-            }.padding(h: 10, v: 5).background(.accent).mask("capsule")
+        } else if action == "add" {
+            let actionTitle = l10n("Stickers.SearchAdd")
+            ButtonSurface(variant: .picker, title: actionTitle) {
+                Label(actionTitle, role: "calloutStrong", tone: "onAccent")
+            }.padding(h: 10, v: 5)
                 .pressScale(1.03).pressOpacity(1).id("headerAction." + section.packId)
                 .onTap { emit("headerAction", section) }
         }
-    }.padding(leading: isPopup() ? 10 : 20, trailing: isPopup() ? 10 : 15, top: 5, bottom: section.actionKind != "" ? 10 : 7).fillWidth()
+    }.padding(leading: sectionHeaderLeading(), trailing: isPopup() ? 10 : 15, top: 5, bottom: action != "" ? 10 : 7).fillWidth()
 }
 
 component AnimatedSectionBlock(section, order) {
     let title = animatedTitle(section)
     let cols = animatedColumns(section.isBig)
-    let visibleCount = min(count(section.items), shownCount(section))
+    let visibleCount = min(packs.itemCount(section), shownCount(section))
     let more = moreCount(section)
     let rowCount = ceil((visibleCount + (more > 0 ? 1 : 0)) / cols)
     let cellW = animatedCellWidth(section.isBig)
     let cellH = section.isBig ? 60 : 34
+    let popupReaction = popupMaterial != "" && section.id == "reactions_popular"
     VStack(spacing: 0, alignment: .leading) {
         if title != "" {
             AnimatedSectionHeader(section: section, title: title)
@@ -624,123 +794,126 @@ component AnimatedSectionBlock(section, order) {
         LazyGrid(columns: 1, spacing: 0, cellHeight: cellH) {
             for row in range(rowCount) key row {
                 HStack(spacing: 0) {
-                    for item in slice(section.items, row * cols, min((row + 1) * cols, visibleCount)) key item.id {
-                        AnimatedCell(sectionId: section.id, packId: section.packId, isBig: section.isBig, isRecent: section.isRecent, item: item, order: order)
+                    let items = animatedCells(section, row * cols, min((row + 1) * cols, visibleCount))
+                    let selections = map(items, item => animatedSelection(item, section.isCollectibles, selection))
+                    let carried = map(items, item => carriedReactions["a." + section.id + "." + item.id] ?? false)
+                    for item, index in items key item.id {
+                        EmojiCell(
+                            sectionId: section.id, packId: visiblePackId(section), isBig: section.isBig, isRecent: section.isRecent,
+                            item: item, order: order, carried: carried[index], cellW: cellW, sel: selections[index],
+                            popupReaction: popupReaction, animatedTint: animatedTint(item, section.isCollectibles),
+                            reactionIsLocked: reactionIsLocked(section.id, item), appearScale: appearScale(), appearDelay: appearDelay(order), appearAt: appearAt
+                        )
                     }
                     if more > 0 && row == rowCount - 1 {
-                        Button {
-                            Text("+" + str(more)).font(size: 12, weight: .bold).color(.secondary).lineLimit(1)
-                        }.frame(width: cellW - 4, height: cellH - 6).background(.surface).mask("capsule")
-                            .margin(h: 2, v: 3).pressScale(1.03).pressOpacity(1)
-                            .id("more." + section.revealId)
-                            .accessibility("+" + str(more), role: "button")
-                            .onTap { emit("revealMore", section.revealId) }
+                        let moreTitle = "+" + str(more)
+                        let moreW = min(section.isBig ? 62 : 36, cellW - 4)
+                        ZStack {
+                            ButtonSurface(variant: .picker, title: moreTitle, fill: "surface") {
+                                TintedLabel(text: moreTitle, font: 12, ink: "text", weight: "bold").lineLimit(1)
+                            }.frame(width: moreW, height: cellH - 6)
+                                .pressScale(1.03).pressOpacity(1)
+                                .id("more." + revealKey(section))
+                                .accessibility(moreTitle, role: "button")
+                                .onTap { emit("revealMore", revealKey(section)) }
+                        }.frame(width: cellW, height: cellH).pixelCenter()
                     }
-                }.justify(.start).frame(height: cellH)
-            }
-        }.padding(leading: isPopup() ? 0 : 10, bottom: title != "" ? 7 : 0)
+                }.justify(.start).frame(height: cellH).fillWidth()
+            }.rowHeight(cellH)
+        }.padding(h: isPopup() ? 0 : 10, bottom: title != "" ? 7 : 0).fillWidth()
     }.fillWidth().id(section.id)
 }
 
 component UnicodeSectionBlock(section) {
     let cols = unicodeColumns()
-    VStack(spacing: 0, alignment: .leading) {
+    let cellW = unicodeCellWidth()
+    LazyGrid(columns: 1, spacing: 0, cellHeight: unicodeRowHeight) {
         for row in range(ceil(count(section.items) / cols)) key row {
             HStack(spacing: 0) {
-                for item in slice(section.items, row * cols, min((row + 1) * cols, count(section.items))) key item.id {
-                    UnicodeCell(item: item, isRecent: section.isRecent)
+                for item in catalog.unicodeCells(section, row * cols, (row + 1) * cols) key item.id {
+                    UnicodeCell(item: item, isRecent: section.isRecent, cellW: cellW)
                 }
-            }.frame(height: 34)
-        }
-    }.padding(leading: 10).fillWidth().id(section.id)
+            }.justify(.start).frame(height: unicodeRowHeight).fillWidth()
+        }.rowHeight(unicodeRowHeight)
+    }.padding(h: 10).fillWidth().id(section.id)
 }
 
 component SearchStatusOverlay() {
-    if data.searchLoading {
-        let cols = searchShimmerCols()
-        VStack(spacing: 16) {
-            for row in range(4) key row {
-                HStack(spacing: 16) {
-                    for col in range(cols) key col {
-                        Rect().frame(width: 28, height: 28).cornerRadius(14)
-                            .gradient(type: "shimmer", colors: [color(.grayIcon, opacity: 0.08), color(.grayIcon, opacity: 0.2), color(.grayIcon, opacity: 0.08)])
-                    }
-                }
-            }
-        }.padding(top: 20).fillWidth().fillHeight().accessibility(l10n("VoiceOver.Common.Loading"), role: "staticText").id("searchLoading")
-    } else {
-        VStack(spacing: 8) {
-            Spacer()
-            Media(reduceMotion ? "lottie:duck_empty:still" : "lottie:duck_empty:once").frame(width: 120, height: 120)
-            Text(l10n("RequestJoin.List.SearchEmpty.Header")).font(size: 15, weight: .medium).color(.text).textAlign(.center).padding(h: 24, top: 8)
-            if query != "" {
-                Text(l10n("RequestJoin.List.SearchEmpty", substring(query, 0, 80))).font(size: 13).color(.secondary).textAlign(.center).padding(h: 24)
-            }
-            Spacer()
-        }.fillWidth().fillHeight().padding(bottom: 56).id("searchEmpty")
-    }
+    EmojiSearchStatus(data: ["searchLoading": searchLoading()], searchShimmerCols: searchShimmerCols(), reduceMotion: reduceMotion, query: query)
 }
 
-component PickerBody() {
+component PickerBody(footer) {
+    let entries = browsePacks()
     VStack(spacing: 0) {
-        if !hideTabs() {
-            TabsBar()
+        if !footer && !hideTabs() {
+            TabsBar(footer: false, entries: entries)
         }
         if inSearch() {
             SearchBar()
         }
+        let sections = entrySections(entries)
+        let edges = sectionEdges(sections)
         ZStack {
-            ScrollView {
+            ScrollView(offset: $offset) {
                 if !inSearch() {
                     SearchBar()
                 }
                 List(spacing: 0) {
-                    for section, order in data.sections key section.id {
+                    for section, order in sections key section.id {
                         if section.kind == "statusBanner" {
+                            let remaining = statusRemaining(section.expirationDate, section.timestamp)
                             HStack {
                                 Spacer()
-                                Text(upper(section.remainingSeconds != nil ? l10n("CustomStatus.Expires", emojies.duration(section.remainingSeconds)) : l10n("CustomStatus.Expires.Promo"))).font(size: 13).color(.secondary).textAlign(.center)
+                                Label(upper(remaining != nil ? l10n("CustomStatus.Expires", duration.formatInterval(remaining)) : l10n("CustomStatus.Expires.Promo")), role: "secondary").textAlign(.center).id("statusBannerText")
                                 Spacer()
                             }.padding(h: 16, v: 10).fillWidth().id(section.id)
                         } else if section.kind == "stickyHeader" {
-                            HStack(spacing: 8) {
-                                Text(upper(stickyTitle(section))).font(size: 12, weight: .medium).color(.secondary).lineLimit(1)
+                            PickerSurface(fill: barFill()) { HStack(spacing: 8) {
+                                Label(upper(stickyTitle(section)), role: "calloutStrong", tone: "secondary").lineLimit(1)
                                 Spacer()
                                 if section.clearable {
-                                    Button {
-                                        Image("emojies:clear").frame(width: 16, height: 16)
+                                    let clearIcon = "icon.stickerPanelClear"
+                                    IconButtonFrame(image: clearIcon) {
+                                        Icon(clearIcon, size: 16)
                                     }.frame(width: 24, height: 24).pixelCenter().pressScale(1.03).pressOpacity(1)
                                         .id("clearRecentReactions")
                                         .accessibility(l10n("VoiceOver.Common.Clear"), role: "button")
-                                        .onTap { emojies.clearRecentReactions() }
+                                        .onTap { stickers.clearReactions() }
                                 }
-                            }.padding(leading: isPopup() ? 10 : 20, trailing: isPopup() ? 8 : 16).frame(height: 30).fillWidth()
-                                .background(isClearBg() || usesPickerStyle() ? "clear" : "card")
+                            }.padding(leading: sectionHeaderLeading(), trailing: isPopup() ? 8 : 16).frame(height: 30).fillWidth() }
                                 .id(section.id)
                         } else if section.kind == "unicodeBlock" {
                             UnicodeSectionBlock(section: section)
                         } else if section.kind == "animatedBlock" {
                             AnimatedSectionBlock(section: section, order: order)
                         } else if section.kind == "spacer" {
-                            Rect().fill("clear").frame(height: section.height).fillWidth().id(section.id)
+                            ColorFill(color: "clear") {}.frame(height: section.height).fillWidth().id(section.id)
                         }
-                    }
-                }.loadMore(threshold: 200, hasMore: data.hasMoreSearch, loading: data.searchLoading, token: count(data.sections))
-                Rect().fill("clear").frame(height: 56 + data.bottomInset).fillWidth()
-            }.fillWidth().fillHeight().bendsBottom(popupMaterial != "")
-            if data.searchActive && !hasResults() {
+                    }.rowHeight(sectionHeight(section))
+                }.loadMore(threshold: 200, hasMore: freshResults()?.more == true, loading: searchLoading(), token: count(freshResults()?.items ?? []))
+                ColorFill(color: "clear") {}.frame(height: footer ? 8 : 56 + data.bottomInset).fillWidth()
+            }.id("pickerScroll").fillWidth().fillHeight().bendsBottom(popupMaterial != "")
+                .onChange(of: visibleTab(edges, offset)) { emit("visibleChanged", newValue) }
+            if searchActive() && !hasResults(sections) {
                 SearchStatusOverlay()
             }
         }.fillWidth().fillHeight()
+        if footer && !hideTabs() {
+            TabsBar(footer: true, entries: entries)
+        }
     }.fillWidth().fillHeight()
 }
 
+component PickerPage() {
+    PickerPacksDock(tabbed: data.bottomInset > 0) {
+        slot page(footer) { PickerBody(footer: footer) }
+    }
+}
+
 if data.showsGlassSurface {
-    ZStack {
-        ZStack {
-            PickerBody()
-        }.fillWidth().fillHeight().cornerRadius(18, curve: "continuous").clip()
-    }.fillWidth().fillHeight().glass(radius: 18, tint: "card", tintAlpha: 0.55, shadow: false, border: true)
+    PickerGlassPanel {
+        PickerPage()
+    }.fillWidth().fillHeight()
 } else {
-    PickerBody().background(rootFill())
+    PickerSurface(fill: rootFill()) { PickerPage() }
 }

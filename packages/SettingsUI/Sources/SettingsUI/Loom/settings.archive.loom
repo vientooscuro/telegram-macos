@@ -1,4 +1,6 @@
 title "Archive.Title"
+meta host = "SettingsUI.ArchiveSettingsLoomLibrary"
+requires account
 meta backKeyPassThrough = true
 meta swipeBackUsesDistanceThreshold = true
 
@@ -7,73 +9,53 @@ import archive
 import navigate
 import ui
 
-state settings = nil from archive.settings()
-state newChatsAvailable = true from archive.newChatsAvailable()
-state premium = false from account.isPremium()
 state lockStatus = "unavailable" from archive.lockStatus()
 state biometrics = ["available": false, "enabled": false] from archive.biometrics()
 state hiddenAccounts = [] from archive.hiddenAccounts()
+state settings = nil from archive.settings()
+state newChatsAvailable = true from account.config("autoarchive_setting_available")
+state premium = false from account.isPremium()
+state sending = [] from account.privacySending()
 
 func keepUnmuted() = settings.keepArchivedUnmuted ?? false
 func keepFolders() = settings.keepArchivedFolders ?? false
 func archiveNewChats() = settings.automaticallyArchiveAndMuteNonContacts ?? false
 
+func field(id) = id == "unmuted" ? "keepArchivedUnmuted" : id == "folders" ? "keepArchivedFolders" : "automaticallyArchiveAndMuteNonContacts"
+
+on toggle(id) {
+    if id == "touch-id" { archive.lockAction(biometrics.enabled ? "disableBiometrics" : "enableBiometrics") }
+    else if startsWith(id, "archive:hidden:") {
+        let account = first(hiddenAccounts, item => item.id == substring(id, 15))
+        if account != nil { archive.setAccountHidden(account.id, !account.hidden) }
+    } else { archive.set(field(id), !(id == "unmuted" ? keepUnmuted() : id == "folders" ? keepFolders() : archiveNewChats())) }
+}
+on open(id) {
+    let action = ["set-password": "set", "change-password": "change", "remove-password": "remove", "lock-now": "lock", "unlock-archive": "unlock"][id]
+    if action != nil { archive.lockAction(action) }
+}
+on disabled(id) { ui.alert(l10n("Archive.NewChats.Premium"), l10n("Alert.LearnMore"), "learnPremium") }
 on learnPremium() { navigate.premium() }
 
-Screen {
-    SectionGap()
-    Header(text: l10n("Archive.UnmutedChats.Title"))
-    Card { SwitchRow(title: l10n("Archive.UnmutedChats.Text"), on: keepUnmuted(), id: "unmuted").onTap { archive.set("unmuted", !keepUnmuted()) } }
-    Footer(text: l10n("Archive.UnmutedChats.Desc"))
-    SectionGap()
-    Header(text: l10n("Archive.Folders.Title"))
-    Card { SwitchRow(title: l10n("Archive.Folders.Text"), on: keepFolders(), id: "folders").onTap { archive.set("folders", !keepFolders()) } }
-    Footer(text: l10n("Archive.Folders.Desc"))
-    if newChatsAvailable {
-        SectionGap()
-        Header(text: l10n("Archive.NewChats.Title"))
+SettingsPage(sections: [
+    ["hidden": lockStatus == "unavailable", "header": l10n("Archive.Lock.Title"), "footer": l10n("Archive.Lock.Info"), "rows": [
+        ["kind": "link", "id": "set-password", "title": l10n("Archive.Lock.Set"), "hidden": lockStatus != "disabled"],
+        ["kind": "link", "id": "change-password", "title": l10n("Archive.Lock.Change"), "hidden": lockStatus == "disabled"],
+        ["kind": "switch", "id": "touch-id", "title": l10n("Archive.Lock.TouchID"), "controlled": true, "on": biometrics.enabled, "hidden": lockStatus == "disabled" || !biometrics.available],
+        ["kind": "link", "id": "remove-password", "title": l10n("Archive.Lock.Remove"), "hidden": lockStatus == "disabled"],
+        ["kind": "link", "id": "lock-now", "title": l10n("Archive.Lock.LockNow"), "hidden": lockStatus != "unlocked"],
+        ["kind": "link", "id": "unlock-archive", "title": l10n("Archive.Lock.Password"), "hidden": lockStatus != "locked"]]],
+    ["hidden": lockStatus != "unlocked" || count(hiddenAccounts) == 0, "header": l10n("HiddenChats.Accounts.Title"), "footer": l10n("Archive.Lock.AccountsInfo"), "id": "hiddenAccounts"],
+    ["header": l10n("Archive.UnmutedChats.Title"), "rows": [["kind": "switch", "id": "unmuted", "title": l10n("Archive.UnmutedChats.Text"), "on": keepUnmuted(), "pending": contains(sending, field("unmuted"))]], "footer": l10n("Archive.UnmutedChats.Desc")],
+    ["header": l10n("Archive.Folders.Title"), "rows": [["kind": "switch", "id": "folders", "title": l10n("Archive.Folders.Text"), "on": keepFolders(), "pending": contains(sending, field("folders"))]], "footer": l10n("Archive.Folders.Desc")],
+    ["hidden": !newChatsAvailable, "header": l10n("Archive.NewChats.Title"), "rows": [["kind": "switch", "id": "newChats", "title": l10n("Archive.NewChats.Text"), "on": archiveNewChats(), "enabled": premium, "pending": contains(sending, field("newChats"))]], "footer": l10n("Archive.NewChats.Desc")]
+]) {
+    slot section(s) {
         Card {
-            SwitchRow(title: l10n("Archive.NewChats.Text"), on: archiveNewChats(), id: "newChats", enabled: premium).onTap {
-                if premium { archive.set("newChats", !archiveNewChats()) } else { ui.alert(l10n("Archive.NewChats.Premium"), l10n("Alert.LearnMore"), "learnPremium") }
-            }
-        }
-        Footer(text: l10n("Archive.NewChats.Desc"))
-    }
-    if lockStatus != "unavailable" {
-        SectionGap()
-        Header(text: l10n("Archive.Lock.Title"))
-        Card {
-            if lockStatus == "disabled" {
-                LinkRow(title: l10n("Archive.Lock.Set"), id: "set-password").onTap { archive.lockAction("set") }
-            } else {
-                LinkRow(title: l10n("Archive.Lock.Change"), id: "change-password").onTap { archive.lockAction("change") }
-                RowSeparator()
-                if biometrics.available {
-                    SwitchRow(title: l10n("Archive.Lock.TouchID"), on: biometrics.enabled, id: "touch-id", controlled: true)
-                        .onTap { archive.lockAction(biometrics.enabled ? "disableBiometrics" : "enableBiometrics") }
-                    RowSeparator()
-                }
-                ActionRow(title: l10n("Archive.Lock.Remove"), id: "remove-password", color: "red").onTap { archive.lockAction("remove") }
-                RowSeparator()
-                if lockStatus == "unlocked" {
-                    ActionRow(title: l10n("Archive.Lock.LockNow"), id: "lock-now").onTap { archive.lockAction("lock") }
-                } else {
-                    LinkRow(title: l10n("Archive.Lock.Password"), id: "unlock-archive").onTap { archive.lockAction("unlock") }
-                }
-            }
-        }
-        Footer(text: l10n("Archive.Lock.Info"))
-    }
-    if lockStatus == "unlocked" && count(hiddenAccounts) > 0 {
-        SectionGap()
-        Header(text: l10n("HiddenChats.Accounts.Title"))
-        Card {
-            for account, index in hiddenAccounts key account.id {
+            for item, index in hiddenAccounts key item.id {
                 if index > 0 { RowSeparator() }
-                SwitchRow(title: account.title, on: account.hidden, id: "archive:hidden:" + account.id, controlled: true)
-                    .onTap { archive.setAccountHidden(account.id, !account.hidden) }
+                SwitchRow(title: item.title, on: item.hidden, controlled: true, id: "archive:hidden:" + item.id)
             }
         }
-        Footer(text: l10n("Archive.Lock.AccountsInfo"))
     }
 }

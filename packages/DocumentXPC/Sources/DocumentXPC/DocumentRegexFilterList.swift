@@ -20,7 +20,7 @@ public struct DocumentRegexFilterList: Codable {
 public extension DocumentClient {
     @discardableResult
     func parseRegexFilterList(_ data: Data, completion: @escaping (DocumentRegexFilterList?) -> Void) -> DocumentCancellation {
-        return parseNativeValue(data: data, kind: .regexFilterList, decode: { data in
+        return parseNative(data: data, kind: .regexFilterList, decode: { data in
             guard let result = DocumentWire.decode(DocumentRegexFilterList.self, data: data), result.isValid else { return nil }
             return result
         }, completion: completion)

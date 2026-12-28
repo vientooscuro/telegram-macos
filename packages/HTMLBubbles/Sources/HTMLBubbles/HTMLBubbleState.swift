@@ -1,10 +1,10 @@
-import Cocoa
-import HostedRows
-import TGUIKit
+import ChatModeTypes
+import Foundation
+import HTMLBubblePolicy
+import PlatformServices; import TelegramTheme
 import WidgetSandbox
 import SwiftSignalKit
 import WidgetRenderXPC
-import Localization
 import LockdownMode
 import LoomAssetClient
 import LoomAssetWire
@@ -29,7 +29,7 @@ public enum HTMLWidgetAction {
     case openTelegramLink(URL)
 }
 
-public final class HTMLBubbleState: NSObject {
+public final class HTMLBubbleState {
     public var source: String {
         lock.lock()
         defer { lock.unlock() }
@@ -44,7 +44,6 @@ public final class HTMLBubbleState: NSObject {
     public let conversationId: String?
     public let engine: HTMLRenderEngine
     public let selfContained: Bool
-    let renderStats = HTMLRenderStats()
 
     public var linkHandler: ((HTMLBubbleState, String) -> Void)?
     public var widgetRequestHandler: ((WidgetRequest, @escaping (Result<WidgetRequestAnswer, WidgetRequestFailure>) -> Void) -> Void)?
@@ -71,25 +70,18 @@ public final class HTMLBubbleState: NSObject {
             return
         }
         currentContentSafeArea = area
-        twidgetLayouts.removeAll()
+        twidgetHeights.forget()
         let prepared = twidgetPrepared?.value.host
         lock.unlock()
-        let update = { [weak self] in
-            guard let self else { return }
-            let current = self.widgetContentSafeArea
-            prepared?.setContentSafeArea(current)
-            self.twidgetBubble?.setContentSafeArea(current)
+        HTMLBubbleLayoutPolicy.deliverLatest(\.widgetContentSafeArea, of: self) { state, area in
+            prepared?.setContentSafeArea(area)
+            state.twidgetBubble?.setContentSafeArea(area)
         }
-        if Thread.isMainThread { update() } else { DispatchQueue.main.async(execute: update) }
     }
 
     static func widgetContentSafeArea(timestampSize: CGSize, overlays: Bool, rightToLeft: Bool) -> WidgetContentSafeArea {
-        guard overlays, timestampSize.width > 0, timestampSize.height > 0 else {
-            return WidgetContentSafeArea()
-        }
-        let bottom = min(64, ceil(timestampSize.height + 8))
-        let corner = min(200, ceil(timestampSize.width + 8))
-        return WidgetContentSafeArea(bottom: Double(bottom), cornerLeft: rightToLeft ? Double(corner) : 0, cornerRight: rightToLeft ? 0 : Double(corner))
+        let safeArea = HTMLBubbleLayoutPolicy.contentSafeArea(timestampWidth: Double(timestampSize.width), timestampHeight: Double(timestampSize.height), overlays: overlays, rightToLeft: rightToLeft)
+        return WidgetContentSafeArea(bottom: safeArea.bottom, cornerLeft: safeArea.cornerLeft, cornerRight: safeArea.cornerRight)
     }
 
     public internal(set) var isProfilePage = false
@@ -108,6 +100,12 @@ public final class HTMLBubbleState: NSObject {
         return currentViewportHeight
     }
 
+    private var widgetLayout: (viewport: Double, safeArea: WidgetSafeArea, contentSafeArea: WidgetContentSafeArea) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (currentViewportHeight, currentSafeArea, currentContentSafeArea)
+    }
+
     public func configureProfilePage(viewportHeight: CGFloat, safeArea: WidgetSafeArea, contentSafeArea: WidgetContentSafeArea) {
         let viewport = Double(max(viewportHeight, 0))
         lock.lock()
@@ -122,19 +120,17 @@ public final class HTMLBubbleState: NSObject {
         currentViewportHeight = viewport
         currentSafeArea = safeArea
         currentContentSafeArea = contentSafeArea
-        twidgetLayouts.removeAll()
+        twidgetHeights.forget()
         let prepared = twidgetPrepared?.value.host
         lock.unlock()
-        let update = { [weak self] in
-            guard let self else { return }
-            prepared?.setViewportHeight(viewport)
-            prepared?.setSafeArea(safeArea)
-            prepared?.setContentSafeArea(contentSafeArea)
-            self.twidgetBubble?.setViewportHeight(viewport)
-            self.twidgetBubble?.setSafeArea(safeArea)
-            self.twidgetBubble?.setContentSafeArea(contentSafeArea)
+        HTMLBubbleLayoutPolicy.deliverLatest(\.widgetLayout, of: self) { state, layout in
+            prepared?.setViewportHeight(layout.viewport)
+            prepared?.setSafeArea(layout.safeArea)
+            prepared?.setContentSafeArea(layout.contentSafeArea)
+            state.twidgetBubble?.setViewportHeight(layout.viewport)
+            state.twidgetBubble?.setSafeArea(layout.safeArea)
+            state.twidgetBubble?.setContentSafeArea(layout.contentSafeArea)
         }
-        if Thread.isMainThread { update() } else { DispatchQueue.main.async(execute: update) }
     }
 
     var widgetData: WidgetData {
@@ -159,10 +155,10 @@ public final class HTMLBubbleState: NSObject {
     public var heightHint: CGFloat = 0
     public internal(set) var fixedHeight: CGFloat?
     var requestedHeight: CGFloat?
-    public var maximumWidgetHeight: CGFloat = HTMLWidgetPayload.maximumHeight {
+    public var maximumWidgetHeight: CGFloat = HTMLWidgetSize.maximumHeight {
         didSet {
             if let requestedHeight {
-                heightHint = HTMLWidgetPayload.clampedHeight(requestedHeight, maximum: maximumWidgetHeight)
+                heightHint = HTMLWidgetSize.clampedHeight(requestedHeight, maximum: maximumWidgetHeight)
                 fixedHeight = heightHint
             }
         }
@@ -172,7 +168,7 @@ public final class HTMLBubbleState: NSObject {
     private var widgetStorageGeneration = 0
     private var liveHostDied = false
     private weak var deadHost: WidgetHost?
-    private var engineRestarts: [CFTimeInterval] = []
+    private var recovery = HTMLWidgetRecovery(hostStops: HTMLWidgetStops.hostStops)
     private weak var restartingHost: WidgetHost?
     static var stoppedLabel: String {
         return L.htmlBubble.stateWidgetStopped
@@ -183,7 +179,6 @@ public final class HTMLBubbleState: NSObject {
 
     private let lock = NSLock()
     private var keys: [String]
-    private var body: String
     private var version: Int = 0
     private var payloadGeneration = 0
     private var loadingPayload = false
@@ -201,7 +196,7 @@ public final class HTMLBubbleState: NSObject {
         didSet { wireTwidgetSelection() }
     }
 
-    public var twidgetSelectionColor: NSColor? {
+    public var twidgetSelectionColor: PlatformColor? {
         didSet { wireTwidgetSelection() }
     }
 
@@ -221,7 +216,7 @@ public final class HTMLBubbleState: NSObject {
                 self?.twidgetSelectionChanged?(selected)
             }
             if let color = self.twidgetSelectionColor {
-                renderer.textSelectionColor = color
+                renderer.setSelectionColor(color)
             }
         }
         if Thread.isMainThread {
@@ -231,19 +226,12 @@ public final class HTMLBubbleState: NSObject {
         }
     }
     private var twidgetRendererExecutor: WidgetExecutor?
-    private struct TwidgetLayout {
-        let height: CGFloat
-        let resizeAnchor: WidgetResizeAnchor
-    }
-    private var twidgetLayout = TwidgetLayout(height: 0, resizeAnchor: .top)
-    private var twidgetLayouts: [String: TwidgetLayout] = [:]
+    private var twidgetHeights = HTMLBubbleHeights()
     private var twidgetPrepared: (key: String, value: WidgetPrepared)?
     private var remotePrepared: (key: String, host: WidgetHost, renderer: TwidgetRendering)?
-    private var twidgetLiveKey: String?
     private var twidgetHasHost = false
     private var twidgetMeasured: [() -> Void] = []
-    var twidgetHostChanged: (() -> Void)?
-    weak var twidgetHostChangedOwner: AnyObject?
+    weak var twidgetHostChangedOwner: HTMLBubbleRendererOwner?
     private let twidgetTimeout = MetaDisposable()
 
     private var observers: [Int: () -> Void] = [:]
@@ -272,9 +260,7 @@ public final class HTMLBubbleState: NSObject {
         let summary = summary ?? HTMLBubbleSummary(html)
         self.summary = summary
         self.keys = activeKeys
-        self.body = html
         self.conversationId = conversationId
-        super.init()
         lockdownObserver = NotificationCenter.default.addObserver(forName: LockdownMode.changed, object: nil, queue: .main) { [weak self] _ in
             self?.lockdownPolicyChanged()
         }
@@ -286,7 +272,7 @@ public final class HTMLBubbleState: NSObject {
             lock.lock()
             let prepared = twidgetPrepared?.value
             twidgetPrepared = nil
-            twidgetLayouts.removeAll()
+            twidgetHeights.forget()
             version += 1
             lock.unlock()
             prepared?.discard()
@@ -299,30 +285,37 @@ public final class HTMLBubbleState: NSObject {
         notify()
     }
 
-    func loadWidgetPayload(_ payload: Data) {
+    public var pageFailed: Bool { lock.lock(); defer { lock.unlock() }; return failed }
+    private var failed = false
+    public var failureHandler: (() -> Void)? {
+        didSet { if pageFailed { DispatchQueue.main.async { [weak self] in self?.failureHandler?() } } }
+    }
+
+    func loadPage(_ load: (@escaping (String?) -> Void) -> Void) {
         lock.lock()
         payloadGeneration += 1
         let generation = payloadGeneration
         loadingPayload = true
         lock.unlock()
-        HTMLWidgetPayload.decode(payload) { [weak self] html in
-            let html = html ?? "<p>\(L.htmlWidget.storeWidgetUnavailable)</p>"
+        load { [weak self] page in
+            let html = page ?? "<p>\(L.htmlWidget.storeWidgetUnavailable)</p>"
             let summary = HTMLBubbleSummary(html)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.lock.lock()
                 guard self.payloadGeneration == generation else { self.lock.unlock(); return }
                 self.loadingPayload = false
+                self.failed = page == nil && !self.isWidgetMessage
                 self.currentSource = html
-                self.body = html
                 self.summary = summary
                 self.version += 1
-                self.twidgetLayouts.removeAll()
+                self.twidgetHeights.forget()
                 let prepared = self.twidgetPrepared
                 self.twidgetPrepared = nil
                 self.lock.unlock()
                 prepared?.value.discard()
                 self.dropRemotePrepared()
+                if self.pageFailed { self.failureHandler?() }
                 if let bubble = self.twidgetBubble {
                     bubble.slot.drop?()
                     bubble.clearSnapshot()
@@ -391,52 +384,37 @@ public final class HTMLBubbleState: NSObject {
         return version
     }
 
-    public var activeKeys: [String] {
-        lock.lock()
-        defer { lock.unlock() }
-        return keys
-    }
-
-    public func layout(width: CGFloat, appearance: HTMLBubbleAppearance) -> NSSize {
+    public func layout(width: CGFloat, appearance _: HTMLBubbleAppearance) -> CGSize {
         return twidgetSize(width: width)
     }
 
-    func twidgetSize(width: CGFloat) -> NSSize {
+    func twidgetSize(width: CGFloat) -> CGSize {
         lock.lock()
         defer { lock.unlock() }
-        let measured = cachedTwidgetLayout(width: width)?.height
-        let fallback = twidgetLayout.height > 0 ? twidgetLayout.height : max(heightHint, engine == .webKit ? 320 : 0)
+        let height = twidgetHeights.expected(width: Double(width), hint: Double(heightHint), webKit: engine == .webKit)
         if isProfilePage {
-            return NSSize(width: width, height: CGFloat(WidgetSurface.profile.height(content: Double(measured ?? fallback), viewport: currentViewportHeight)))
+            return CGSize(width: width, height: CGFloat(WidgetSurface.profile.height(content: height, viewport: currentViewportHeight)))
         }
         if isWidgetMessage {
-            return NSSize(width: width, height: fixedHeight ?? HTMLWidgetPayload.clampedHeight(measured ?? fallback, maximum: maximumWidgetHeight))
+            return CGSize(width: width, height: fixedHeight ?? HTMLWidgetSize.clampedHeight(CGFloat(height), maximum: maximumWidgetHeight))
         }
-        return NSSize(width: width, height: max(measured ?? fallback, 60))
-    }
-
-    private func cachedTwidgetLayout(width: CGFloat) -> TwidgetLayout? {
-        let prefix = "\(Int(width))|"
-        if let key = twidgetLiveKey, key.hasPrefix(prefix), let layout = twidgetLayouts[key] {
-            return layout
-        }
-        return twidgetLayouts.first { $0.key.hasPrefix(prefix) }?.value
+        return CGSize(width: width, height: CGFloat(max(height, HTMLBubbleLayoutPolicy.documentMinimumHeight)))
     }
 
     func needsTwidgetPrepare(width: CGFloat) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        return !twidgetHasHost && twidgetPrepared == nil && !twidgetLayouts.keys.contains { $0.hasPrefix("\(Int(width))|") }
+        return !twidgetHasHost && twidgetPrepared == nil && twidgetHeights.height(width: Double(width)) == nil
     }
 
     func knowsTwidgetHeight(width: CGFloat) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        return twidgetLayouts.keys.contains { $0.hasPrefix("\(Int(width))|") }
+        return twidgetHeights.height(width: Double(width)) != nil
     }
 
     private static func twidgetKey(width: CGFloat, theme: String) -> String {
-        return "\(Int(width))|\(theme)"
+        return HTMLBubbleLayoutPolicy.twidgetKey(width: Double(width), theme: theme)
     }
 
     private static let twidgetShells: Void = {
@@ -456,7 +434,7 @@ public final class HTMLBubbleState: NSObject {
         }
         lock.lock()
         defer { lock.unlock() }
-        return "<style>\(appearance.css)</style>" + wrap(currentSource, appearance: appearance)
+        return "<style>\(appearance.css)</style>" + HTMLBubbleMarkup.wrap(currentSource, dark: appearance.dark, outgoing: outgoing, activeKeys: keys)
     }
 
     static let sandboxFeatures: Set<String> = ["binaryOps", "canvasWords", "webAnimations", "morphUpdates"]
@@ -484,9 +462,10 @@ public final class HTMLBubbleState: NSObject {
             options.locale = widgetPreviewLocale
         }
         options.data = widgetData
-        options.contentSafeArea = widgetContentSafeArea
-        options.safeArea = widgetSafeArea
-        options.viewportHeight = widgetViewportHeight
+        let layout = widgetLayout
+        options.contentSafeArea = layout.contentSafeArea
+        options.safeArea = layout.safeArea
+        options.viewportHeight = layout.viewport
         options.maximumHeight = isWidgetMessage ? fixedHeight ?? maximumWidgetHeight : 16_384
         options.asyncValidation = true
         options.sharedValidatorThread = true
@@ -604,6 +583,14 @@ public final class HTMLBubbleState: NSObject {
         }
     }
 
+    private func preparationState(for key: String) -> (readyOrLive: Bool, running: WidgetPrepared?) {
+        lock.lock()
+        defer { lock.unlock() }
+        let known = twidgetHeights.isKnown(key)
+        let running = twidgetPrepared?.key == key ? twidgetPrepared?.value : nil
+        return (known || twidgetHasHost, running)
+    }
+
     /// Boots the widget off the main thread (any thread but main), runs its load-time script and lays it out,
     /// waiting up to `wait` for the exact height. The bubble adopts the prepared host when it goes live.
     @discardableResult
@@ -624,16 +611,12 @@ public final class HTMLBubbleState: NSObject {
         }
         let theme = appearance.dark ? "dark" : "light"
         let key = HTMLBubbleState.twidgetKey(width: width, theme: theme)
-        lock.lock()
-        let known = twidgetLayouts[key] != nil
-        let running = twidgetPrepared?.key == key ? twidgetPrepared?.value : nil
-        let live = twidgetHasHost
-        lock.unlock()
-        if known || live {
+        let (readyOrLive, running) = preparationState(for: key)
+        if readyOrLive {
             return true
         }
         let budget = TwidgetPrepareBudget.take(wait)
-        let started = CACurrentMediaTime()
+        let started = ProcessInfo.processInfo.systemUptime
         let prepared: WidgetPrepared
         if let running = running {
             prepared = running
@@ -643,14 +626,14 @@ public final class HTMLBubbleState: NSObject {
         } else if let made = startTwidgetPrepare(appearance: appearance, width: width) {
             prepared = made
         } else {
-            TwidgetPrepareBudget.spent(CACurrentMediaTime() - started)
+            TwidgetPrepareBudget.spent(ProcessInfo.processInfo.systemUptime - started)
             TwidgetDeferredPrepare.enqueue(self, appearance: appearance, width: width)
             return false
         }
-        let ready = prepared.wait(timeout: max(0, budget - (CACurrentMediaTime() - started)))
-        TwidgetPrepareBudget.spent(CACurrentMediaTime() - started)
+        let ready = prepared.wait(timeout: max(0, budget - (ProcessInfo.processInfo.systemUptime - started)))
+        TwidgetPrepareBudget.spent(ProcessInfo.processInfo.systemUptime - started)
         if ready {
-            recordPrepared(prepared, key: key)
+            recordTwidgetHeight(prepared.height, key: key)
         }
         return ready
     }
@@ -660,12 +643,8 @@ public final class HTMLBubbleState: NSObject {
         guard payloadReady, engine == .twidget, !widgetStopped, !usesRemoteRenderer else { return nil }
         let theme = appearance.dark ? "dark" : "light"
         let key = HTMLBubbleState.twidgetKey(width: width, theme: theme)
-        lock.lock()
-        let known = twidgetLayouts[key] != nil
-        let running = twidgetPrepared?.key == key ? twidgetPrepared?.value : nil
-        let live = twidgetHasHost
-        lock.unlock()
-        if known || live {
+        let (readyOrLive, running) = preparationState(for: key)
+        if readyOrLive {
             return nil
         }
         if let running = running {
@@ -690,26 +669,18 @@ public final class HTMLBubbleState: NSObject {
         return made
     }
 
-    private func recordPrepared(_ prepared: WidgetPrepared, key: String) {
-        let height = prepared.height
+    @discardableResult
+    private func recordTwidgetHeight(_ height: CGFloat, key: String) -> HTMLBubbleHeights.Change {
         guard height > 0 else {
-            return
+            return .none
         }
         lock.lock()
-        let layout = TwidgetLayout(height: height, resizeAnchor: prepared.host.diagnostics.resizeAnchor)
-        twidgetLayouts[key] = layout
-        if twidgetLayout.height == 0 {
-            twidgetLayout = layout
-        }
-        lock.unlock()
+        defer { lock.unlock() }
+        return twidgetHeights.prepare(Double(height), key: key)
     }
 
     private func twidgetPrepareReady(_ prepared: WidgetPrepared, key: String) {
-        lock.lock()
-        let had = twidgetLayouts[key]
-        lock.unlock()
-        recordPrepared(prepared, key: key)
-        if had == nil, prepared.height > 0 {
+        if recordTwidgetHeight(prepared.height, key: key) == .first {
             notify()
         }
     }
@@ -735,18 +706,20 @@ public final class HTMLBubbleState: NSObject {
         var options = twidgetOptions()
         options.visible = false
         guard let host = try? WidgetHost(html: twidgetHTML(appearance: appearance), theme: appearance.widgetTheme, width: width, options: options, rendererFactory: { _, theme, width in
-            let renderer: Renderer = TwidgetRemoteRendering.make(theme: theme, width: width) ?? TwidgetUnavailableRenderer(width: width)
-            made = renderer as? TwidgetRendering
+            let renderer: Renderer & TwidgetRendering = TwidgetRemoteRendering.make(theme: theme, width: width) ?? TwidgetUnavailableRenderer(width: width)
+            made = renderer
             return renderer
         }), let renderer = made else {
             return false
         }
         observeStorageCommits(host)
         host.onChange = { [weak self, weak host] diagnostics in
-            guard let self = self, let host = host, diagnostics.height > 0, self.remotePrepared?.host === host else {
+            guard let self = self, let host = host, self.remotePrepared?.host === host else {
                 return
             }
-            self.recordRemoteLayout(key: key, height: diagnostics.height, resizeAnchor: diagnostics.resizeAnchor)
+            if self.recordTwidgetHeight(diagnostics.height, key: key) != .none {
+                self.notify()
+            }
         }
         let previous = remotePrepared
         remotePrepared = (key, host, renderer)
@@ -760,20 +733,6 @@ public final class HTMLBubbleState: NSObject {
         let prepared = remotePrepared
         remotePrepared = nil
         prepared?.host.destroy()
-    }
-
-    private func recordRemoteLayout(key: String, height: CGFloat, resizeAnchor: WidgetResizeAnchor) {
-        lock.lock()
-        let had = twidgetLayouts[key]
-        let layout = TwidgetLayout(height: height, resizeAnchor: resizeAnchor)
-        twidgetLayouts[key] = layout
-        if twidgetLayout.height == 0 {
-            twidgetLayout = layout
-        }
-        lock.unlock()
-        if had == nil || had?.height != height {
-            notify()
-        }
     }
 
     private func takeRemotePrepared(width: CGFloat, theme: String) -> (host: WidgetHost, renderer: TwidgetRendering)? {
@@ -813,20 +772,6 @@ public final class HTMLBubbleState: NSObject {
         return twidgetBubble?.host
     }
 
-    #if DEBUG
-    static func debugPointerClickMessage(_ message: String) -> String {
-        guard var object = try? JSONSerialization.jsonObject(with: Data(message.utf8)) as? [String: Any], object["type"] as? String == "event", object["trusted"] as? Bool == true, var event = object["ev"] as? [String: Any], event["type"] as? String == "click" else {
-            return message
-        }
-        event["detail"] = 1
-        object["ev"] = event
-        guard let data = try? JSONSerialization.data(withJSONObject: object) else {
-            return message
-        }
-        return String(decoding: data, as: UTF8.self)
-    }
-    #endif
-
     func twidgetBubble(appearance: HTMLBubbleAppearance, width: CGFloat) -> WidgetBubble {
         assert(Thread.isMainThread)
         let theme = appearance.dark ? "dark" : "light"
@@ -836,37 +781,25 @@ public final class HTMLBubbleState: NSObject {
             onTwidgetRenderer { $0.colorMatrix = matrix }
             return bubble
         }
-        let html: String
-        if selfContained {
-            html = source
-        } else {
-            lock.lock()
-            html = "<style>\(appearance.css)</style>" + wrap(currentSource, appearance: appearance)
-            lock.unlock()
-        }
+        let html = twidgetHTML(appearance: appearance)
         _ = HTMLBubbleState.widgetWarmup
-        _ = HTMLBubbleMenus.installed
         var options = twidgetOptions()
         if engine == .webKit {
             options.sharedWebKit = true
             options.recyclesRenderers = true
-            RendererPool.shared.width = width
-            RendererPool.shared.theme = theme
-            RendererPool.shared.targetSize = 2
+            HTMLWidgetSystem.prepareWebKitPool(width: width, theme: theme)
         }
         var made: ((TwidgetRendering) -> Void)?
         let remoteAllowed = usesRemoteRenderer
         let inProcess = TwidgetRemoteRendering.inProcess
         let factory: RendererFactory? = engine == .webKit ? nil : { [weak self] _, theme, width in
-            if self?.serviceSuspended == true {
+            if self?.recovery.isSuspended == true {
                 let placeholder = TwidgetUnavailableRenderer(width: width)
                 made?(placeholder)
                 return placeholder
             }
             if remoteAllowed, let remote = TwidgetRemoteRendering.make(theme: theme, width: width) {
-                if let rendering = remote as? TwidgetRendering {
-                    made?(rendering)
-                }
+                made?(remote)
                 return remote
             }
             if !remoteAllowed, let inProcess = inProcess {
@@ -918,13 +851,13 @@ public final class HTMLBubbleState: NSObject {
         }
         let create = bubble.slot.create
         bubble.slot.create = { [weak self] in
-            guard let self, !self.widgetStopped else { return false }
+            guard let self, HTMLWidgetSystem.runsWidgets, !self.widgetStopped else { return false }
             guard self.engine != .twidget || !TwidgetRemoteRendering.inServiceBackoff else { return false }
             return create?() ?? false
         }
         bubble.configure = { [weak self, weak bubble] host in
             host.stoppedLabel = HTMLWidgetStops.needsScript(self?.source ?? "") ? HTMLBubbleState.stoppedLabel : ""
-            if self?.followsWidgetResizeAnchor == true, let renderer = host.rendererObject as? TwidgetRendering {
+            if self?.isWidgetMessage == true, let renderer = host.rendererObject as? TwidgetRendering {
                 host.executor.async { [weak host, weak renderer] in
                     guard let host = host, let renderer = renderer else {
                         return
@@ -941,7 +874,7 @@ public final class HTMLBubbleState: NSObject {
             host.onChange = { [weak self, weak host, weak bubble] diagnostics in
                 onChange?(diagnostics)
                 if diagnostics.rendered, let bubble = bubble {
-                    self?.twidgetChanged(height: bubble.height, resizeAnchor: bubble.resizeAnchor)
+                    self?.twidgetChanged(height: bubble.height)
                 }
                 if diagnostics.dead != nil, let host = host {
                     self?.widgetDied(host)
@@ -980,11 +913,11 @@ public final class HTMLBubbleState: NSObject {
                 self.twidgetRendererExecutor = nil
                 self.flushWidgetStorage()
                 if !self.liveHostDied, let key = self.widgetCrashKey {
-                    HTMLWidgetStore.resetCrashes(key)
+                    HTMLWidgetStore.crashes.reset(key)
                 }
             }
             self.widgetWatchHandler?()
-            self.twidgetHostChanged?()
+            self.twidgetHostChangedOwner?.refreshRenderer()
         }
         bubble.onPauseChange = { [weak self] paused in
             self?.onTwidgetRenderer { $0.keepsTilesWhileHidden = paused }
@@ -1005,7 +938,7 @@ public final class HTMLBubbleState: NSObject {
             guard let self = self, let bubble = bubble else {
                 return
             }
-            self.twidgetChanged(height: bubble.height, resizeAnchor: bubble.resizeAnchor)
+            self.twidgetChanged(height: bubble.height)
         }
         bubble.onContent = { [weak self] in
             self?.flushTwidgetMeasured()
@@ -1017,18 +950,18 @@ public final class HTMLBubbleState: NSObject {
             bubble.captureSnapshotAsync = { [weak bubble] completion in
                 guard let host = bubble?.host else { return completion(nil) }
                 host.snapshot { image in
-                    completion(image.flatMap { HTMLTwidgetSnapshot.capture($0) })
+                    completion((image as AnyObject as? PlatformBitmapSnapshotSource).flatMap(HTMLTwidgetSnapshot.capture))
                 }
             }
         }
         bubble.onSnapshotChange = { [weak self] in
-            self?.twidgetHostChanged?()
+            self?.twidgetHostChangedOwner?.refreshRenderer()
         }
         bubble.onHostContent = { [weak self] in
-            self?.twidgetHostChanged?()
+            self?.twidgetHostChangedOwner?.refreshRenderer()
         }
         lock.lock()
-        twidgetLiveKey = HTMLBubbleState.twidgetKey(width: width, theme: theme)
+        twidgetHeights.liveKey = HTMLBubbleState.twidgetKey(width: width, theme: theme)
         lock.unlock()
         bubbleStorageGeneration = widgetStorageGeneration
         twidgetBubble = bubble
@@ -1052,7 +985,7 @@ public final class HTMLBubbleState: NSObject {
         guard let key = widgetCrashKey else {
             return false
         }
-        return HTMLWidgetStore.crashCount(key) >= HTMLWidgetStore.crashLimit
+        return HTMLWidgetStore.crashes.reachedLimit(key)
     }
 
     private var widgetLogName: String {
@@ -1074,53 +1007,51 @@ public final class HTMLBubbleState: NSObject {
     private func retryRemoteRenderer(_ placeholder: TwidgetUnavailableRenderer) {
         HTMLWidgetStops.log("\(widgetLogName) shows the unavailable placeholder: the widget service is not available")
         DispatchQueue.main.asyncAfter(deadline: .now() + TwidgetRemoteRendering.retryDelay) { [weak self, weak placeholder] in
-            guard let self = self, let placeholder = placeholder, !self.serviceSuspended, self.twidgetRenderer === placeholder, let bubble = self.twidgetBubble, let host = bubble.host, TwidgetRemoteRendering.canMake else {
+            guard let self = self, let placeholder = placeholder, !self.recovery.isSuspended, self.twidgetRenderer === placeholder, let bubble = self.twidgetBubble, bubble.host != nil, TwidgetRemoteRendering.canMake else {
                 return
             }
-            let now = CACurrentMediaTime()
-            guard HTMLWidgetStops.allowsEngineRestart(after: self.engineRestarts, now: now) else {
+            guard self.recovery.restart(at: ProcessInfo.processInfo.systemUptime) else {
                 return
             }
-            self.engineRestarts = self.engineRestarts.filter { now - $0 < HTMLWidgetStops.engineRestartWindow } + [now]
-            guard bubble.host === host else {
-                return
-            }
-            bubble.slot.drop?()
-            bubble.slot.markLive(false)
-            bubble.slot.setNeedsUpdate()
+            HTMLBubbleState.rebuild(bubble)
         }
     }
 
-    private var serviceSuspended = false
-    private var serviceBackoff: TimeInterval = 0
-    static var serviceBackoffStart: TimeInterval = 10
-    static let serviceBackoffLimit: TimeInterval = 300
+    static var serviceBackoffStart = HTMLBubbleLayoutPolicy.serviceBackoffStart
 
     var isRenderServiceSuspended: Bool {
-        return serviceSuspended
+        return recovery.isSuspended
+    }
+
+    private static func rebuild(_ bubble: WidgetBubble) {
+        bubble.slot.drop?()
+        bubble.slot.markLive(false)
+        bubble.slot.setNeedsUpdate()
+    }
+
+    private func rebuildLater(_ bubble: WidgetBubble, host: WidgetHost) {
+        DispatchQueue.main.async { [weak bubble, weak host] in
+            guard let bubble = bubble, let host = host, bubble.host === host else {
+                return
+            }
+            HTMLBubbleState.rebuild(bubble)
+        }
     }
 
     private func suspendRenderService(_ bubble: WidgetBubble, reason: String) {
-        serviceSuspended = true
-        serviceBackoff = serviceBackoff == 0 ? HTMLBubbleState.serviceBackoffStart : min(serviceBackoff * 2, HTMLBubbleState.serviceBackoffLimit)
-        HTMLWidgetStops.log("\(widgetLogName) shows the unavailable placeholder: the widget service stopped it (\(reason)); retrying in \(Int(serviceBackoff)) s")
-        let rebuild: (WidgetBubble) -> Void = { bubble in
-            bubble.slot.drop?()
-            bubble.slot.markLive(false)
-            bubble.slot.setNeedsUpdate()
-        }
+        let backoff = recovery.suspend(start: HTMLBubbleState.serviceBackoffStart)
+        HTMLWidgetStops.log("\(widgetLogName) shows the unavailable placeholder: the widget service stopped it (\(reason)); retrying in \(Int(backoff)) s")
         DispatchQueue.main.async { [weak bubble] in
             if let bubble = bubble {
-                rebuild(bubble)
+                HTMLBubbleState.rebuild(bubble)
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + serviceBackoff) { [weak self, weak bubble] in
-            guard let self = self, let bubble = bubble, self.serviceSuspended, self.twidgetBubble === bubble else {
+        DispatchQueue.main.asyncAfter(deadline: .now() + backoff) { [weak self, weak bubble] in
+            guard let self = self, let bubble = bubble, self.recovery.isSuspended, self.twidgetBubble === bubble else {
                 return
             }
-            self.serviceSuspended = false
-            self.engineRestarts.removeAll()
-            rebuild(bubble)
+            self.recovery.resume()
+            HTMLBubbleState.rebuild(bubble)
         }
     }
 
@@ -1134,65 +1065,44 @@ public final class HTMLBubbleState: NSObject {
             return
         }
         restartingHost = host
-        let now = CACurrentMediaTime()
-        guard HTMLWidgetStops.allowsEngineRestart(after: engineRestarts, now: now) else {
+        guard recovery.restart(at: ProcessInfo.processInfo.systemUptime) else {
             suspendRenderService(bubble, reason: reason)
             return
         }
-        engineRestarts = engineRestarts.filter { now - $0 < HTMLWidgetStops.engineRestartWindow } + [now]
-        HTMLWidgetStops.log("\(widgetLogName) restarts after the render service ended (\(reason); \(engineRestarts.count) in \(Int(HTMLWidgetStops.engineRestartWindow)) s)")
-        DispatchQueue.main.async { [weak bubble, weak host] in
-            guard let bubble = bubble, let host = host, bubble.host === host else {
-                return
-            }
-            bubble.slot.drop?()
-            bubble.slot.markLive(false)
-            bubble.slot.setNeedsUpdate()
-        }
+        HTMLWidgetStops.log("\(widgetLogName) restarts after the render service ended (\(reason); \(recovery.restartCount) in \(Int(HTMLWidgetRecovery.restartWindow)) s)")
+        rebuildLater(bubble, host: host)
     }
 
     private func widgetDied(_ host: WidgetHost) {
         assert(Thread.isMainThread)
-        guard deadHost !== host, twidgetBubble?.host === host else {
+        guard deadHost !== host, let bubble = twidgetBubble, bubble.host === host else {
             return
         }
         deadHost = host
         let diagnostics = host.diagnostics
         HTMLWidgetStops.log(HTMLWidgetStops.describe(diagnostics, widget: widgetLogName))
-        let now = CACurrentMediaTime()
-        if HTMLWidgetStops.isEngineLoss(diagnostics.dead), restartingHost === host {
-            return
-        }
-        let outcome = HTMLWidgetStops.outcome(of: diagnostics.dead, restarts: engineRestarts, now: now)
-        if outcome == .restart, let bubble = twidgetBubble {
+        switch recovery.step(after: diagnostics.dead, restarting: restartingHost === host, at: ProcessInfo.processInfo.systemUptime) {
+        case .wait:
+            break
+        case .restart:
             restartingHost = host
-            engineRestarts = engineRestarts.filter { now - $0 < HTMLWidgetStops.engineRestartWindow } + [now]
-            HTMLWidgetStops.log("\(widgetLogName) restarts after the engine service ended (\(engineRestarts.count) in \(Int(HTMLWidgetStops.engineRestartWindow)) s)")
-            DispatchQueue.main.async { [weak bubble, weak host] in
-                guard let bubble, let host, bubble.host === host else {
-                    return
-                }
-                bubble.slot.drop?()
-                bubble.slot.markLive(false)
-                bubble.slot.setNeedsUpdate()
-            }
-            return
-        }
-        if outcome == .suspend, let bubble = twidgetBubble {
+            HTMLWidgetStops.log("\(widgetLogName) restarts after the engine service ended (\(recovery.restartCount) in \(Int(HTMLWidgetRecovery.restartWindow)) s)")
+            rebuildLater(bubble, host: host)
+        case .suspend:
             restartingHost = host
             suspendRenderService(bubble, reason: diagnostics.dead ?? "")
-            return
+        case .crash:
+            liveHostDied = true
+            guard let key = widgetCrashKey else {
+                return
+            }
+            let crashes = HTMLWidgetStore.crashes.record(key)
+            guard crashes >= HTMLWidgetCrashes.limit else {
+                return
+            }
+            HTMLWidgetStops.log("\(widgetLogName) reached the crash limit (\(crashes) of \(HTMLWidgetCrashes.limit)); it is not started again")
+            bubble.slot.create = { false }
         }
-        liveHostDied = true
-        guard let key = widgetCrashKey else {
-            return
-        }
-        let crashes = HTMLWidgetStore.recordCrash(key)
-        guard crashes >= HTMLWidgetStore.crashLimit else {
-            return
-        }
-        HTMLWidgetStops.log("\(widgetLogName) reached the crash limit (\(crashes) of \(HTMLWidgetStore.crashLimit)); it is not started again")
-        twidgetBubble?.slot.create = { false }
     }
 
     private func observeStorageCommits(_ host: WidgetHost) {
@@ -1243,7 +1153,7 @@ public final class HTMLBubbleState: NSObject {
     }
 
     public func twidgetSlot(appearance: HTMLBubbleAppearance, width: CGFloat, locate: @escaping () -> CGRect?) -> WidgetFeedSlot? {
-        guard engine.usesWidgetSandbox, width > 0 else {
+        guard width > 0 else {
             return nil
         }
         let slot = twidgetBubble(appearance: appearance, width: width).slot
@@ -1251,18 +1161,16 @@ public final class HTMLBubbleState: NSObject {
         return slot
     }
 
-    func twidgetAttachedRect(in document: NSView) -> CGRect? {
-        guard let view = twidgetHostChangedOwner as? HTMLBubbleView, view.state === self, view.window != nil, view.window === document.window else {
-            return nil
-        }
-        return view.convert(view.bounds, to: document)
+    func twidgetAttachedRect(in history: HTMLTwidgetHistory) -> CGRect? {
+        guard let owner = twidgetHostChangedOwner as? HTMLBubbleRenderMount, owner.state === self else { return nil }
+        let view = owner.widgetHostView
+        guard let window = view.hostWindow, window === history.twidgetWindow else { return nil }
+        return history.twidgetRect(for: view)
     }
 
     func twidgetShown(outside scrollView: HTMLTwidgetHistory) -> Bool {
-        guard let view = twidgetHostChangedOwner as? HTMLBubbleView, view.state === self else {
-            return false
-        }
-        return view.isTwidgetShown(outside: scrollView)
+        guard let owner = twidgetHostChangedOwner as? HTMLBubbleRenderMount, owner.state === self else { return false }
+        return owner.isWidgetHostDisplayed && HTMLTwidgetHistories.history(of: owner.widgetHostView) !== scrollView
     }
 
     var twidgetSnapshot: HTMLTwidgetSnapshot? {
@@ -1271,33 +1179,6 @@ public final class HTMLBubbleState: NSObject {
 
     func captureTwidgetSnapshot() -> HTMLTwidgetSnapshot? {
         return twidgetRenderer?.captureSnapshot()?.snapshot as? HTMLTwidgetSnapshot
-    }
-
-    public var canMorph: Bool {
-        assert(Thread.isMainThread)
-        return engine.usesWidgetSandbox && selfContained && twidgetBubble?.host != nil
-    }
-
-    public func morph(html: String, completion: @escaping (Bool) -> Void) {
-        assert(Thread.isMainThread)
-        guard canMorph, let bubble = twidgetBubble else {
-            completion(false)
-            return
-        }
-        bubble.morph(html: html) { [weak self] applied in
-            guard let self = self, applied else {
-                completion(false)
-                return
-            }
-            self.lock.lock()
-            self.currentSource = html
-            self.body = html
-            let prepared = self.twidgetPrepared
-            self.twidgetPrepared = nil
-            self.lock.unlock()
-            prepared?.value.discard()
-            completion(true)
-        }
     }
 
     var twidgetReady: Bool {
@@ -1314,7 +1195,7 @@ public final class HTMLBubbleState: NSObject {
 
     func measureTwidget(appearance: HTMLBubbleAppearance, width: CGFloat, timeout: Double, completion: @escaping () -> Void) {
         assert(Thread.isMainThread)
-        guard !widgetStopped, twidgetBubble(appearance: appearance, width: width).ensureHost() != nil else {
+        guard HTMLWidgetSystem.runsWidgets, !widgetStopped, twidgetBubble(appearance: appearance, width: width).ensureHost() != nil else {
             completion()
             return
         }
@@ -1342,7 +1223,7 @@ public final class HTMLBubbleState: NSObject {
         case .ready, .haptic:
             return
         }
-        guard HTMLBubbleUserAction.allow(now: CACurrentMediaTime(), sinceInput: HTMLBubbleUserAction.inputAge()) else {
+        guard HTMLBubbleUserAction.allow(now: ProcessInfo.processInfo.systemUptime, sinceInput: HTMLBubbleUserAction.inputAge()) else {
             return
         }
         if !isWidgetMessage, let linkHandler = linkHandler {
@@ -1372,34 +1253,13 @@ public final class HTMLBubbleState: NSObject {
         return engine == .twidget && TwidgetRemoteRendering.inProcess == nil
     }
 
-    private var followsWidgetResizeAnchor: Bool {
-        return isWidgetMessage && !HTMLWidgetTestMode.usesPreviousBehavior
-    }
-
-    public func twidgetMessageResizeAnchor(width: CGFloat, oldHeight: CGFloat, newHeight: CGFloat) -> HostedRowResizeAnchor? {
-        guard followsWidgetResizeAnchor else {
-            return nil
-        }
-        lock.lock()
-        let layout = cachedTwidgetLayout(width: width) ?? twidgetLayout
-        lock.unlock()
-        return layout.resizeAnchor == .bottom ? .bottom(oldHeight: oldHeight, newHeight: newHeight) : .top
-    }
-
     var twidgetRendererStats: (frames: Int, update: Double, draw: Double, composited: Int)? {
         return twidgetRenderer?.stats
     }
 
-    private func twidgetChanged(height: CGFloat, resizeAnchor: WidgetResizeAnchor) {
+    private func twidgetChanged(height: CGFloat) {
         lock.lock()
-        let changed = height > 0 && abs(height - twidgetLayout.height) > 0.5
-        if height > 0 {
-            let layout = TwidgetLayout(height: height, resizeAnchor: resizeAnchor)
-            twidgetLayout = layout
-            if let key = twidgetLiveKey {
-                twidgetLayouts[key] = layout
-            }
-        }
+        let changed = twidgetHeights.show(Double(height))
         lock.unlock()
         if changed {
             notifyHeightChange()
@@ -1427,14 +1287,6 @@ public final class HTMLBubbleState: NSObject {
         }
     }
 
-    public func renderKey(width: CGFloat, appearance: HTMLBubbleAppearance, scale: CGFloat) -> String {
-        return renderKey(version: contentVersion, width: width, appearance: appearance, scale: scale)
-    }
-
-    public func renderKey(version: Int, width: CGFloat, appearance: HTMLBubbleAppearance, scale: CGFloat) -> String {
-        return "\(version)|\(appearance.key)|\(Int(width))|\(scale)"
-    }
-
     public func addObserver(_ observer: @escaping () -> Void) -> Int {
         assert(Thread.isMainThread)
         nextObserver += 1
@@ -1453,68 +1305,12 @@ public final class HTMLBubbleState: NSObject {
         }
     }
 
-    static let contentLinkSchemes: Set<String> = ["https"]
-
     static func contentLink(_ url: String) -> String? {
-        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines.union(.controlCharacters))
-        guard let colon = trimmed.firstIndex(of: ":"), contentLinkSchemes.contains(trimmed[..<colon].lowercased()), !trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
-            return nil
-        }
-        return trimmed
-    }
-
-    static func containsBodyTag(_ text: String) -> Bool {
-        let scan: (UnsafeBufferPointer<UInt8>) -> Bool = { bytes in
-            let count = bytes.count
-            if count < 5 {
-                return false
-            }
-            var i = 0
-            while i <= count - 5 {
-                if bytes[i] == 0x3C, bytes[i + 1] | 0x20 == 0x62, bytes[i + 2] | 0x20 == 0x6F, bytes[i + 3] | 0x20 == 0x64, bytes[i + 4] | 0x20 == 0x79 {
-                    return true
-                }
-                i += 1
-            }
-            return false
-        }
-        if let result = text.utf8.withContiguousStorageIfAvailable(scan) {
-            return result
-        }
-        return Array(text.utf8).withUnsafeBufferPointer(scan)
-    }
-
-    private func wrap(_ body: String, appearance: HTMLBubbleAppearance) -> String {
-        if HTMLBubbleState.containsBodyTag(body) {
-            return body.drop(while: { $0.isWhitespace }).range(of: "<!doctype", options: [.caseInsensitive, .anchored]) == nil ? "<!doctype html>" + body : body
-        }
-        var classes = [appearance.dark ? "lc-dark" : "lc-light", outgoing ? "lc-out" : "lc-in"]
-        classes.append(contentsOf: keys.map { "on-\($0)" })
-        return "<!doctype html><body class=\"\(classes.joined(separator: " "))\">" + body
-    }
-
-    public static func parseChatLink(_ url: String) -> (String, [String: String])? {
-        guard url.hasPrefix("chat:") else {
-            return nil
-        }
-        let rest = "chat://x/" + url.dropFirst(5)
-        let components = URLComponents(string: rest) ?? rest.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed).flatMap { URLComponents(string: $0) }
-        guard let components = components else {
-            return nil
-        }
-        var params: [String: String] = [:]
-        for item in components.queryItems ?? [] {
-            params[item.name] = item.value ?? ""
-        }
-        let command = (components.path as NSString).lastPathComponent
-        return (command, params)
+        return HTMLBubbleLinks.contentLink(url)
     }
 
     public static func escape(_ text: String) -> String {
-        return text.replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
-            .replacingOccurrences(of: "\n", with: "<br>")
+        return HTMLBubbleMarkup.escape(text)
     }
 
     public static func plainText(from html: String) -> String {
@@ -1528,30 +1324,24 @@ public final class HTMLBubbleState: NSObject {
     public static func looksLikeHTML(_ text: String) -> Bool {
         HTMLPreview(text).hasMarkup
     }
-
 }
 
 enum HTMLBubbleUserAction {
-    static let inputWindow: CFTimeInterval = 2
-    static let minimumInterval: CFTimeInterval = 0.7
-    private static var lastAllowed: CFTimeInterval = -.infinity
-    static var inputAge: () -> CFTimeInterval = { secondsSinceUserInput }
+    static let inputWindow: TimeInterval = HTMLBubbleUserActionGate.defaultInputWindow
+    static let minimumInterval: TimeInterval = HTMLBubbleUserActionGate.defaultMinimumInterval
+    private static var gate = HTMLBubbleUserActionGate()
+    static var inputAge: () -> TimeInterval = { secondsSinceUserInput }
 
-    static var secondsSinceUserInput: CFTimeInterval {
-        let types: [CGEventType] = [.leftMouseUp, .keyDown, .rightMouseUp, .otherMouseUp]
-        return types.map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min() ?? .infinity
+    static var secondsSinceUserInput: TimeInterval {
+        return Platform.current.input.hardwareClickOrKeyIdleTime
     }
 
-    static func allow(now: CFTimeInterval, sinceInput: CFTimeInterval = secondsSinceUserInput) -> Bool {
+    static func allow(now: TimeInterval, sinceInput: TimeInterval = secondsSinceUserInput) -> Bool {
         assert(Thread.isMainThread)
-        guard sinceInput >= 0, sinceInput <= inputWindow, now - lastAllowed >= minimumInterval else {
-            return false
-        }
-        lastAllowed = now
-        return true
+        return gate.allow(now: now, sinceInput: sinceInput)
     }
 
     static func reset() {
-        lastAllowed = -.infinity
+        gate.reset()
     }
 }

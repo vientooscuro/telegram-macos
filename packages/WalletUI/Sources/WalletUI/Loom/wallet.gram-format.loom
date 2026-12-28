@@ -1,0 +1,3 @@
+import amounts from "telegram:amounts"
+
+func gramAmount(balance, decimalSeparator, groupingSeparator, precision) = amounts.gramAmount(balance, decimalSeparator, groupingSeparator, precision)

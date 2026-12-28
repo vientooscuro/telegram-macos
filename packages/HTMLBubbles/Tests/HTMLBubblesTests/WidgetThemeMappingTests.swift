@@ -1,11 +1,11 @@
-import XCTest
-import Cocoa
+import Foundation
+import Colors; import XCTest
 import WidgetSandbox
 import TelegramTheme
 import ColorPalette
 @testable import HTMLBubbles
 
-final class WidgetThemeMappingTests: NovaTestCase {
+final class WidgetThemeMappingTests: WidgetTestCase {
     private let palette = dayClassicPalette
 
     private func theme(incoming: Bool, fontSize: CGFloat = 14) -> WidgetTheme {
@@ -16,10 +16,10 @@ final class WidgetThemeMappingTests: NovaTestCase {
         let chat = TelegramChatColors(palette, true)
         let incoming = theme(incoming: true)
         let outgoing = theme(incoming: false)
-        XCTAssertEqual(incoming.params["bg_color"], hex(chat.bubbleBackgroundColor(true, true)))
-        XCTAssertEqual(outgoing.params["bg_color"], hex(chat.bubbleBackgroundColor(false, true)))
+        XCTAssertEqual(incoming.params["bg_color"], hex(chat.bubble(true, true).bubbleBackground))
+        XCTAssertEqual(outgoing.params["bg_color"], hex(chat.bubble(false, true).bubbleBackground))
         XCTAssertNotEqual(incoming.params["bg_color"], outgoing.params["bg_color"])
-        XCTAssertEqual(outgoing.params["text_color"], hex(chat.textColor(false, true)))
+        XCTAssertEqual(outgoing.params["text_color"], hex(chat.bubble(false, true).text))
         XCTAssertEqual(outgoing.params["section_bg_color"], outgoing.params["bg_color"])
         XCTAssertEqual(WidgetThemeMappingTests.keys.filter { outgoing.params[$0] == nil }, [])
         XCTAssertEqual(WidgetThemeMappingTests.keys.filter { incoming.params[$0] == nil }, [])
@@ -42,9 +42,9 @@ final class WidgetThemeMappingTests: NovaTestCase {
         "section_bg_color", "section_header_text_color", "section_separator_color", "header_bg_color", "bottom_bar_bg_color",
     ]
 
-    private func hex(_ color: NSColor) -> String {
-        let base = palette.background.usingColorSpace(.sRGB) ?? palette.background
-        let rgb = color.usingColorSpace(.sRGB) ?? color
+    private func hex(_ color: PlatformColor) -> String {
+        let base = palette.background.sRGB
+        let rgb = color.sRGB
         let alpha = rgb.alphaComponent
         let mix: (CGFloat, CGFloat) -> Int = { value, under in
             return Int((max(0, min(1, value * alpha + under * (1 - alpha))) * 255).rounded())

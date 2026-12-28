@@ -1,0 +1,19 @@
+state items = []
+
+on quick(m) {
+    items = [["title": l10n("Chat.Context.Reaction.Quick"), "icon": "menu_add_to_favorites", "id": "quick"]]
+}
+
+on tag(m) {
+    let filterTag = m.current ? [] : [["title": l10n("Chat.Reaction.Context.FilterByTag"), "icon": "menu_tag_filter", "id": "filter"]]
+    let edit = ["title": m.label != nil ? l10n("Chat.Reaction.Context.EditTag") : l10n("Chat.Reaction.Context.AddLabel"), "icon": "menu_tag_rename", "id": "rename"]
+    items = (m.premium ? filterTag + [edit, ["separator": true]] : [])
+        + [["title": l10n("Chat.Reaction.Context.RemoveTag"), "icon": "menu_tag_remove", "id": "remove", "destructive": true]]
+}
+
+on people(m) {
+    items = map(range(0, m.count), i => ["custom": "peer", "index": i])
+        + (m.pack ? [["separator": true], ["title": l10n("Chat.Context.Message.ContainsEmoji_other", 1), "icon": "menu_smile", "full": true, "height": 39, "textTop": 4, "id": "pack"]] : [])
+}
+
+VStack {}

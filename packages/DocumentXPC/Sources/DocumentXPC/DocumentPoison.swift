@@ -1,0 +1,94 @@
+import ContentDigest
+import DocumentRecords
+import Foundation
+import PlatformServices
+
+struct DocumentIdentity {
+    let request: Data
+    let source: Data
+
+    init(request: Data, source: Data? = nil) {
+        self.request = request
+        self.source = source ?? request
+    }
+}
+
+final class DocumentPoison {
+    private let lock = NSLock()
+    private let file: URL?
+    private var loaded: FailureLedger?
+
+    init(file: URL?) { self.file = file }
+
+    private var ledger: FailureLedger {
+        lock.withLock {
+            let ledger = loaded ?? FailureLedger(file: file)
+            loaded = ledger
+            return ledger
+        }
+    }
+
+    func denies(_ identity: () -> DocumentIdentity?) -> Bool {
+        guard !ledger.isEmpty else { return false }
+        guard let identity = identity() else { return true }
+        return ledger.contains(identity.request) || ledger.contains(identity.source)
+    }
+
+    func record(_ key: Data) { ledger.record(key) }
+}
+
+extension DocumentRequest.Kind {
+    private static let sharedSourceKinds: Set<DocumentNativeKind> = [.sizedImage, .favicon, .wallpaper, .preparedSVG, .boundedImage]
+
+    func identity(_ data: Data, image: PlatformImage?) -> DocumentIdentity? {
+        switch self {
+        case .warmUp: return nil
+        case .receivedPDF:
+            return DocumentIdentity(request: DocumentDigest.bytes(data, prefix: "received-pdf"), source: DocumentDigest.bytes(data, prefix: "pdf"))
+        case let .naturalPDF(page, includeText):
+            let source = DocumentDigest.bytes(data, prefix: "pdf")
+            return DocumentIdentity(request: DocumentDigest.bytes(source, prefix: "pdf-request:\(page):0:0" + (includeText ? "" : ":image")), source: source)
+        case let .text(format, _):
+            return DocumentIdentity(request: DocumentDigest.bytes(data, prefix: "text:\(format.rawValue)"), source: DocumentDigest.bytes(data, prefix: "text"))
+        case let .native(kind):
+            let content = kind.content(of: data), digest = DocumentDigest.bytes(content, prefix: "native:\(kind.rawValue)")
+            return DocumentIdentity(request: digest, source: Self.sharedSourceKinds.contains(kind) ? DocumentDigest.bytes(content, prefix: "pdf") : nil)
+        case .recognize: return image.flatMap { DocumentDigest.pixels($0, prefix: "vision:\($0.width):\($0.height)") }.map { DocumentIdentity(request: $0) }
+        case .liftSubject: return image.flatMap { DocumentDigest.pixels($0, prefix: "subject:\($0.width):\($0.height)") }.map { DocumentIdentity(request: $0) }
+        }
+    }
+}
+
+extension DocumentNativeKind {
+    func content(of data: Data) -> Data {
+        switch self {
+        case .favicon, .sizedImage, .preparedSVG, .boundedImage:
+            guard let input = DocumentWire.decode(DocumentFaviconInput.self, data: data), input.isValid else { return data }
+            return input.data
+        case .wallpaper:
+            guard let input = DocumentWire.decode(DocumentWallpaperInput.self, data: data), input.isValid else { return data }
+            return input.data
+        default: return data
+        }
+    }
+}
+
+enum DocumentDigest {
+    private static func start(_ prefix: String) -> SHA256Digest {
+        var digest = SHA256Digest()
+        digest.update(Array(prefix.utf8) + [0])
+        return digest
+    }
+
+    static func bytes(_ data: Data, prefix: String) -> Data {
+        var digest = start(prefix)
+        digest.update(data)
+        return Data(digest.finalize())
+    }
+
+    static func pixels(_ image: PlatformImage, prefix: String) -> Data? {
+        guard let layout = DocumentPixelLayout(image) else { return nil }
+        var digest = start(prefix)
+        return strips(of: image, rows: layout.stripRows) { digest.update($0) } ? Data(digest.finalize()) : nil
+    }
+}

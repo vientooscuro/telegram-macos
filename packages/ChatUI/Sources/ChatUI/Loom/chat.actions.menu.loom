@@ -1,0 +1,132 @@
+import "./chat.menu.shared.loom"
+import timer from "telegram:timer"
+
+state items = []
+
+on menu(m) {
+    items = actionsMenu(m)
+}
+
+on topicMenu(m) {
+    let create = m.hasForum && m.managed
+    let manage = m.topic && (m.owner || m.manageTopics)
+    let direct = !m.topic && m.user
+    let remove = direct || (m.topic && !m.general && (m.owner || m.deleteMessages))
+    items = present([
+        create ? entry(l10n("ChatMonoforum.NewChat"), "menu_create_group", "new") : nil,
+        create && m.item ? separator() : nil,
+        manage ? entry(l10n("Navigation.Edit"), "menu_edit", "edit") : nil,
+        (m.topic || direct) && m.unread ? entry(l10n("ChatList.Context.MaskAsRead"), "menu_read", "read") : nil,
+        direct && m.paid && !m.feeRemoved && m.current ? entry(l10n("Chat.Context.ReturnMessageFee"), "menu_plus", "fee") : nil,
+        direct || (m.topic && m.canPin) ? toggle(m.pinned, l10n("ChatList.Context.Unpin"), "menu_unpin", l10n("ChatList.Context.Pin"), "menu_pin", "pin") : nil,
+        m.topic || direct ? toggle(m.muted, l10n("ChatList.Context.Unmute"), "menu_unmuted", l10n("ChatList.Context.Mute"), "menu_mute", "mute") : nil,
+        manage && !m.general ? toggle(m.closed, l10n("ChatList.Context.Start"), "menu_play", l10n("ChatList.Context.Pause"), "menu_pause", "close") : nil,
+        remove ? separator() : nil,
+        remove ? danger(l10n("ChatList.Context.Delete"), "menu_delete", "delete") : nil
+    ])
+}
+
+func editItem() = entry(l10n("Chat.Context.Edit1"), "menu_edit", "edit")
+
+func timerIcon(value) = value == 86400 ? "menu_autodelete_1d"
+    : value == 604800 ? "menu_autodelete_1w"
+    : value == 2592000 || value == 2678400 ? "menu_autodelete_1m"
+    : value == 0 ? "menu_autodelete_never"
+    : "menu_autodelete_customize"
+
+func timerRow(selected, value) = ["title": value == 0 ? l10n("AutoremoveMessages.Never") : timer.periodTitle(value), "icon": timerIcon(value),
+    "id": ["timer", value], "checked": selected == value]
+
+func autoDeleteItem(selected) = ["title": l10n("Chat.Context.AutoDelete"), "icon": selected == 0 ? "menu_secret_chat" : timerIcon(selected),
+    "items": map(timer.offered(timer.autoDeleteChoices(), selected), value => timerRow(selected, value))]
+
+func leaveItem(kind) = kind == "group" ? danger(l10n("ChatList.Context.DeleteAndExit"), "menu_delete", "leave")
+    : kind == "channel" ? danger(l10n("ChatList.Context.LeaveChannel"), "menu_leave", "leave")
+    : kind == "supergroup" ? danger(l10n("ChatList.Context.LeaveGroup"), "menu_leave", "leave")
+    : danger(l10n("ChatList.Context.DeleteChat"), "menu_delete", "leave")
+
+func personalItems(p) = !p.user || p.me ? [] : present([
+    !p.bot && !p.servicePeer && !p.deleted ? entry(l10n("PeerInfo.Action.VideoCall"), "menu_video_call", "videoCall") : nil,
+    !p.servicePeer && !p.deleted ? entry(l10n("Chat.Context.CreateGroup"), "menu_create_group", "createGroup") : nil,
+    !p.servicePeer && !p.deleted && !p.paidMessages ? entry(l10n("PeerInfo.ChatBackground"), "menu_change_colors", "background") : nil
+])
+
+func peerHead(m, p) = present([
+    p.voiceChat ? entry(p.liveStream ? l10n("PeerInfo.Action.LiveStream") : l10n("PeerInfo.Action.VoiceChat"), "menu_video_chat", "voiceChat") : nil
+]) + personalItems(p) + (p.exportTitle != nil ? [entry(p.exportTitle, "menu_file", "export")] : [])
+
+func peerTail(p) = present([
+    p.timer != nil ? autoDeleteItem(p.timer.selected) : nil,
+    p.clearHistory ? entry(l10n("Chat.Context.ClearHistory"), "menu_clear_history", "clearHistory") : nil,
+    leaveItem(p.kind)
+])
+
+func infoTitle(m) = !m.desktop || m.peer == nil || m.peer.me ? l10n("Chat.Context.Info")
+    : m.peer.user || m.peer.kind == "chat" ? l10n("StoryList.Context.ViewProfile")
+    : m.peer.kind == "channel" ? l10n("ChannelEventFilter.ChannelInfo")
+    : l10n("ChannelEventFilter.GroupInfo")
+
+func desktopLinks(m, p) = !m.desktop ? [] : present([
+    p.discussion ? entry(l10n("PeerInfo.Directory.Discussion"), "menu_view_replies", "discussion") : nil
+])
+
+func desktopReport(m, p) = m.desktop && !p.user && p.kind != "chat" && !p.creator ? [entry(l10n("PeerInfo.Report"), "menu_report", "report")] : []
+
+func historyHead(m) = (m.forumTab.createTopics ? [entry(l10n("ForumTopic.Context.New"), "menu_plus", "newTopic"), separator()] : [])
+    + (m.locationPeer ? present([
+        m.desktop ? nil : editItem(),
+        m.repliesChat ? nil : entry(infoTitle(m), "menu_show_info", "info"),
+        m.muted == nil ? nil : toggle(m.muted, l10n("Chat.Context.DisableNotifications"), "menu_unmuted", l10n("Chat.Context.EnableNotifications"), "menu_mute", "notifications")
+    ]) : [])
+
+func historyItems(m) {
+    let head = historyHead(m)
+    let p = m.peer
+    return p == nil || !m.locationPeer ? head : groups([head + desktopLinks(m, p) + peerHead(m, p) + desktopReport(m, p), peerTail(p)])
+}
+
+func threadItems(m) {
+    let t = m.thread
+    let manages = t != nil && (t.owned || t.manageTopics)
+    return [editItem()] + (manages && !t.savedThread && !t.general
+        ? [toggle(t.closed, l10n("ChatList.Context.Start"), "menu_play", l10n("ChatList.Context.Pause"), "menu_pause", "toggleTopic"), separator()] : [])
+        + (t != nil && !t.general && (t.owned || t.deleteMessages) ? [danger(l10n("ChatList.Context.Delete"), "menu_delete", "deleteTopic")] : [])
+}
+
+func customItems(m) = groups([m.headerItems ? [["custom": "header"]] : [], m.assistant ? [] : [editItem()]])
+
+func modeItems(m) = m.mode == "scheduled" ? [entry(l10n("Chat.Context.ClearScheduled"), "menu_schedule_message", "clearScheduled")]
+    : m.mode == "history" ? historyItems(m)
+    : m.mode == "pinned" ? [editItem()]
+    : m.mode == "thread" ? threadItems(m)
+    : m.mode == "custom" ? customItems(m)
+    : m.mode == "customLink" ? [entry(l10n("Chat.Context.BusinessLink.EditName"), "menu_edit", "editLinkName")]
+    : []
+
+func sidebarItems(s) = present([
+    toggle(s.muted, l10n("ChatList.Context.Unmute"), "menu_unmuted", l10n("ChatList.Context.Mute"), "menu_mute", "muteAll"),
+    s.messages ? entry(l10n("ChatList.Context.MaskAsRead"), "menu_read", "readAll") : nil,
+    s.createTopics ? entry(l10n("ForumTopic.Title.Create"), "menu_edit", "createForumTopic") : nil,
+    s.inviteMembers ? entry(l10n("Chat.Controller.AddMembers"), "menu_add_member", "addMembers") : nil
+])
+
+func withSidebar(m, items) = m.sidebar == nil ? items : groups([sidebarItems(m.sidebar), items])
+
+func withTranslation(m, items) = !m.translation ? items : groups([[["custom": "translation"]], items])
+
+func withPlugins(m, items) = count(items) == 0 ? [] : !m.plugins || m.mode != "history" ? items : groups([items, [["custom": "plugins"]]])
+
+export func botForumMenu(b) = present([
+    entry(l10n("Context.Menu.Search"), "menu_search", "search"),
+    b.managedByUser ? entry(l10n("ForumTopic.Title.Create"), "menu_edit", "createTopic") : nil
+])
+
+func extraChatActions(m) = present([
+    m.deletedArchive ? entry(l10n("Chat.DeletedArchive.Title"), "menu_archive", "deletedArchive") : nil,
+    m.jumpToStart ? entry(l10n("Chat.ContextJumpToStart"), "menu_sort_up", "jumpToStart") : nil
+])
+
+export func actionsMenu(m) = m.botForum != nil ? botForumMenu(m.botForum) + extraChatActions(m)
+    : withPlugins(m, withTranslation(m, withSidebar(m, extraChatActions(m) + modeItems(m))))
+
+VStack {}

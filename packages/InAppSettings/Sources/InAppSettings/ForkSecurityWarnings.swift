@@ -1,4 +1,5 @@
 import Foundation
+import PlatformServices
 
 public enum ForkSecurityWarnings {
     public static func mayImpersonateSupport(name: String, verified: Bool, serviceAccount: Bool, ownAccount: Bool) -> Bool {
@@ -17,7 +18,7 @@ public enum ForkSecurityWarnings {
     }
 
     private static func claim(key: String, account: Int64, peer: Int64) -> Bool {
-        let defaults = UserDefaults.standard
+        let defaults = UserDefaults.settings
         var shown = defaults.stringArray(forKey: key) ?? []
         let item = "\(account):\(peer)"
         guard !shown.contains(item) else { return false }

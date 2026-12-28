@@ -1,3 +1,5 @@
+import ChatCore
+import ChatInputPanel
 import Foundation
 import HiddenChats
 import InAppSettings
@@ -10,7 +12,7 @@ import TelegramContext
 import TelegramCore
 import TelegramUtils
 
-enum MessageBookmarksLoomLibrary {
+final class MessageBookmarksLoomLibrary: LoomBoundLibrary {
     private static let key = applicationSpecificPreferencesKey(28)
 
     static func canBookmark(_ message: Message, cachedData: CachedPeerData?, context: any AccountContextProtocol) -> Bool {
@@ -30,23 +32,22 @@ enum MessageBookmarksLoomLibrary {
         })
     }
 
-    static func make(context: any AccountContextProtocol, editing messageId: MessageId?, initialGeneration: UInt64?, scope: BookmarkAccessScope?) -> LoomLibraries {
-        let session = Session(context: context, editing: messageId, initialGeneration: initialGeneration, scope: scope ?? BookmarkAccessScope(context: context))
+    private let session: Session
+
+    init?(_ arguments: LoomScreenArguments) {
+        guard let context = arguments.context else { return nil }
+        session = Session(context: context, editing: arguments.native("messageId"), initialGeneration: arguments.native("archiveGeneration"), scope: arguments.native("accessScope") ?? BookmarkAccessScope(context: context))
+    }
+
+    func bind(_ screen: inout LoomScreenConfiguration) {
+        let session = self.session
         let libraries = LoomLibraries([LoomTelegramLibraries.messageBookmarks])
-        libraries.implementSource("messageBookmarks.state") { _, _, update in session.observe(update) }
-        libraries.implementAction("messageBookmarks.edit") { args, _ in
-            if let id = args.first?.asString { session.edit(id) }
-        }
-        libraries.implementAction("messageBookmarks.cancel") { args, _ in
-            if let token = args.first?.asString { session.cancel(token) }
-        }
-        libraries.implementAction("messageBookmarks.save") { args, _ in
-            if args.count >= 2, let tags = args[0].asString, let token = args[1].asString { session.save(tags, token: token) }
-        }
-        libraries.implementAction("messageBookmarks.remove") { args, _ in
-            if let id = args.first?.asString { session.remove(id) }
-        }
-        return libraries
+        libraries.bindSource("messageBookmarks.state") { session.observe($0.update) }
+        libraries.bindAction("messageBookmarks.edit") { (id: String, _: LoomCall) in session.edit(id) }
+        libraries.bindAction("messageBookmarks.cancel") { (id: String, _: LoomCall) in session.cancel(id) }
+        libraries.bindAction("messageBookmarks.save") { (tags: String, token: String, _: LoomCall) in session.save(tags, token: token) }
+        libraries.bindAction("messageBookmarks.remove") { (id: String, _: LoomCall) in session.remove(id) }
+        screen.libraries = libraries
     }
 
     private static func archiveAccess(_ session: ArchiveLockSession, accountId: AccountRecordId, generation: UInt64? = nil) -> Bool {
@@ -57,7 +58,7 @@ enum MessageBookmarksLoomLibrary {
         guard let archive = AppActions.perform(.archiveLockSession, context),
               archiveAccess(archive, accountId: context.account.id, generation: generation),
               FastSettings.messageBookmarks, context.isCurrent, !context.isFrozen,
-              ChatUIHooks.shared.appIsLockedValue() == false,
+              !context.sharedContext.lockState.isLocked,
               let visibility = HiddenChatsContext.context(for: context.account).currentIfLoaded else { return false }
         return peerId.map(visibility.isVisible) ?? true
     }
@@ -91,7 +92,7 @@ enum MessageBookmarksLoomLibrary {
             guard let (bookmark, flags) = result, scope.permits(accessToken), canAccess(context, peerId: bookmark.id.message.peerId, generation: generation) else { return }
             let messageId = bookmark.id.message
             if flags.contains(.isForum), let threadId = bookmark.threadId {
-                guard let openTopic = ChatHistoryUIHooks.shared.openTopicAuthorized else { return }
+                guard let openTopic = ChatHistoryUIHooks.openTopicAuthorized else { return }
                 _ = openTopic(threadId, messageId.peerId, context, messageId, {
                     scope.permits(accessToken) && canAccess(context, peerId: messageId.peerId, generation: generation)
                 }).startStandalone()
@@ -103,7 +104,7 @@ enum MessageBookmarksLoomLibrary {
                     location = .peer(messageId.peerId)
                 }
                 guard let target = ChatFocusTarget(messageId: messageId) else { return }
-                ChatHistoryUIHooks.shared.navigateToChatAuthorized?(context, location, target, {
+                ChatHistoryUIHooks.navigateToChatAuthorized?(context, location, target, {
                     scope.permits(accessToken) && canAccess(context, peerId: messageId.peerId, generation: generation)
                 })
             }
@@ -157,7 +158,7 @@ enum MessageBookmarksLoomLibrary {
             let postbox = context.account.postbox
             let hidden = HiddenChatsContext.context(for: context.account)
             let visibility = hidden.visibilityWhenLoaded
-            let locked = ChatUIHooks.shared.appIsLocked() ?? .single(true)
+            let locked = context.sharedContext.lockStates |> map(\.isLocked) |> distinctUntilChanged
             let selectedAccount = context.sharedContext.activeAccounts |> map { $0.primary?.id } |> distinctUntilChanged
             let archive = AppActions.perform(.archiveLockSession, context)
             let archiveChanges: Signal<ArchiveLockSession.State?, NoError> = archive.map { $0.changes |> map(Optional.some) } ?? .single(nil)

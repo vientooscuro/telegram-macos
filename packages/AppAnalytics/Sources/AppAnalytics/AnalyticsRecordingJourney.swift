@@ -1,4 +1,3 @@
-import Foundation
 import SwiftSignalKit
 
 public enum AnalyticsRecordingEnqueueResult {
@@ -7,10 +6,10 @@ public enum AnalyticsRecordingEnqueueResult {
     case rejected
 }
 
-public final class AnalyticsRecordingJourney: AnalyticsRevocable {
+public final class AnalyticsRecordingJourney: AnalyticsStagedFlowJourney {
     public typealias Spec = AnalyticsFlows.ChatRecording
 
-    private enum Stage {
+    enum Stage {
         case attempt
         case recording
         case paused
@@ -21,9 +20,9 @@ public final class AnalyticsRecordingJourney: AnalyticsRevocable {
         case submittingText
     }
 
-    private let scope: AnalyticsScope?
-    private var flow: AnalyticsFlow<Spec>?
-    private var stage: Stage?
+    let scope: AnalyticsScope?
+    var flow: AnalyticsFlow<Spec>?
+    var stage: Stage?
     private var kind: Spec.RecordingKind?
     private var locked = false
     private var reviewed = false
@@ -31,29 +30,21 @@ public final class AnalyticsRecordingJourney: AnalyticsRevocable {
     private var oneTime = false
 
     public init(context: AnalyticsContext, kind: Spec.RecordingKind, surface: Spec.Surface, initialMode: Spec.InitialMode, via: AnalyticsValues.Via? = nil, source: AnalyticsScreen? = nil) {
-        self.scope = source?.isAnalyticsExcluded == true ? nil : context.scope
-        scope?.perform {
-            guard let analytics = context.analytics, !context.isExcluded else { return }
-            let flow = AnalyticsFlow<Spec>(analytics: analytics, scope: scope, source: source)
-            flow.set(recordingKind: kind)
-            flow.set(surface: surface)
-            flow.set(initialMode: initialMode)
-            flow.set(via: via)
-            flow.step(.attempt)
-            guard scope?.isValid == true else { return }
-            self.flow = flow
+        self.scope = Self.eligibleScope(for: context, source: source)
+        start(context: context, source: source, prepare: {
+            $0.set(recordingKind: kind)
+            $0.set(surface: surface)
+            $0.set(initialMode: initialMode)
+            $0.set(via: via)
+            $0.step(.attempt)
+        }, activate: { _ in
             self.kind = kind
             self.locked = initialMode == .locked
             self.stage = .attempt
-            scope?.observe(self)
-        }
+        })
     }
 
-    fileprivate func restrict(to context: AnalyticsContext) {
-        scope?.policy.sync {
-            if context.isExcluded || context.scope !== scope { discard() }
-        }
-    }
+    fileprivate func restrict(to context: AnalyticsContext) { restrictScope(to: context) }
 
     public func permissionResolved(granted: Bool) {
         scope?.perform {
@@ -62,13 +53,7 @@ public final class AnalyticsRecordingJourney: AnalyticsRevocable {
         }
     }
 
-    public func started() {
-        scope?.perform {
-            guard stage == .attempt else { return }
-            stage = .recording
-            flow?.step(.start)
-        }
-    }
+    public func started() { transition(from: .attempt, to: .recording, step: .start) }
 
     public func lock() {
         scope?.perform {
@@ -79,12 +64,9 @@ public final class AnalyticsRecordingJourney: AnalyticsRevocable {
     }
 
     public func paused() {
-        scope?.perform {
-            guard stage == .recording else { return }
-            stage = .paused
+        transition(when: { stage == .recording }, to: .paused, step: .pause) { _ in
             reviewed = false
             pendingTrimChange = false
-            flow?.step(.pause)
         }
     }
 
@@ -117,12 +99,9 @@ public final class AnalyticsRecordingJourney: AnalyticsRevocable {
     }
 
     public func resumed() {
-        scope?.perform {
-            guard stage == .paused else { return }
-            stage = .recording
+        transition(when: { stage == .paused }, to: .recording, step: .resume) { _ in
             reviewed = false
             pendingTrimChange = false
-            flow?.step(.resume)
         }
     }
 
@@ -136,24 +115,16 @@ public final class AnalyticsRecordingJourney: AnalyticsRevocable {
     }
 
     public func beginTranscription() {
-        scope?.perform {
-            guard kind == .voice, stage == .recording || stage == .paused else { return }
-            stage = .transcribing
+        transition(when: { kind == .voice && (stage == .recording || stage == .paused) }, to: .transcribing, step: .transcribe) {
             reviewed = false
             pendingTrimChange = false
             oneTime = false
-            flow?.set(oneTime: nil)
-            flow?.step(.transcribe)
+            $0.set(oneTime: nil)
         }
     }
 
     public func draftInserted() {
-        scope?.perform {
-            guard stage == .transcribing else { return }
-            flow?.set(result: .draftInserted)
-            flow?.step(.draftInserted)
-            finish(.success)
-        }
+        finishStep(from: .transcribing, step: .draftInserted, outcome: .success) { $0.set(result: .draftInserted) }
     }
 
     public func step(_ step: Spec.Step) {
@@ -180,28 +151,13 @@ public final class AnalyticsRecordingJourney: AnalyticsRevocable {
     }
 
     public func fail(_ reason: Spec.LastBlocker) {
-        scope?.perform {
-            guard isInteractive || isPreparing else { return }
-            flow?.set(lastBlocker: reason)
-            flow?.step(.blocked)
-            finish(.fail)
-        }
+        finishStep(when: { isInteractive || isPreparing }, step: .blocked, outcome: .fail) { $0.set(lastBlocker: reason) }
     }
 
-    public func cancel() {
-        scope?.perform {
-            guard isInteractive else { return }
-            flow?.step(.cancel)
-            finish(.cancelled)
-        }
-    }
+    public func cancel() { finishStep(when: { isInteractive }, step: .cancel, outcome: .cancelled) }
 
     public func prepareSubmission(via: Spec.SubmitVia) -> AnalyticsRecordingRequest? {
-        return prepareSubmission(via: via, recordPreparation: true)
-    }
-
-    private func prepareSubmission(via: Spec.SubmitVia, recordPreparation: Bool) -> AnalyticsRecordingRequest? {
-        return scope?.perform {
+        scope?.perform {
             guard stage == .recording || stage == .paused || stage == .transcribing else { return nil }
             if via == .durationLimit, kind != .video || stage != .recording {
                 return nil
@@ -211,17 +167,13 @@ public final class AnalyticsRecordingJourney: AnalyticsRevocable {
             pendingTrimChange = false
             flow?.set(submitVia: via)
             flow?.set(oneTime: isText ? nil : oneTime)
-            if recordPreparation { flow?.step(.prepareSubmission) }
+            flow?.step(.prepareSubmission)
             return AnalyticsRecordingRequest(journey: self)
         } ?? nil
     }
 
-    public func beginSubmission(via: Spec.SubmitVia, scheduled: Bool) -> AnalyticsRecordingSubmission? {
-        return prepareSubmission(via: via, recordPreparation: false)?.commit(scheduled: scheduled)
-    }
-
     fileprivate func commit(scheduled: Bool) -> AnalyticsRecordingSubmission? {
-        return scope?.perform {
+        scope?.perform {
             guard isPreparing else { return nil }
             stage = stage == .preparingText ? .submittingText : .submittingMedia
             flow?.set(scheduled: scheduled)
@@ -242,29 +194,9 @@ public final class AnalyticsRecordingJourney: AnalyticsRevocable {
         }
     }
 
-    fileprivate func cancelPreparation() {
-        scope?.perform {
-            guard isPreparing else { return }
-            flow?.step(.cancel)
-            finish(.cancelled)
-        }
-    }
-
-    fileprivate func failPreparation(_ reason: Spec.LastBlocker) {
-        scope?.perform {
-            guard isPreparing else { return }
-            flow?.set(lastBlocker: reason)
-            flow?.step(.blocked)
-            finish(.fail)
-        }
-    }
-
-    fileprivate func endPreparation() {
-        scope?.policy.sync {
-            guard isPreparing else { return }
-            discard()
-        }
-    }
+    fileprivate func cancelPreparation() { finishStep(when: { isPreparing }, step: .cancel, outcome: .cancelled) }
+    fileprivate func failPreparation(_ reason: Spec.LastBlocker) { finishStep(when: { isPreparing }, step: .blocked, outcome: .fail) { $0.set(lastBlocker: reason) } }
+    fileprivate func endPreparation() { discardIf { isPreparing } }
 
     private var isPreparing: Bool {
         return stage == .preparingMedia || stage == .preparingText
@@ -282,23 +214,18 @@ public final class AnalyticsRecordingJourney: AnalyticsRevocable {
             }
             switch result {
             case .accepted:
-                flow?.set(result: stage == .submittingText ? .textAccepted : .mediaAccepted)
-                flow?.step(.accepted)
-                finish(.success)
+                finish(step: .accepted, .success) { $0.set(result: stage == .submittingText ? .textAccepted : .mediaAccepted) }
             case .partiallyAccepted:
-                guard stage == .submittingText else {
-                    discard()
-                    return
+                guard stage == .submittingText else { return discard() }
+                finish(step: .partiallyAccepted) {
+                    $0.set(result: .textPartiallyAccepted)
+                    $0.set(lastBlocker: .enqueueRejected)
                 }
-                flow?.set(result: .textPartiallyAccepted)
-                flow?.set(lastBlocker: .enqueueRejected)
-                flow?.step(.partiallyAccepted)
-                finish(.fail)
             case .rejected:
-                flow?.set(result: .rejected)
-                flow?.set(lastBlocker: .enqueueRejected)
-                flow?.step(.rejected)
-                finish(.fail)
+                finish(step: .rejected) {
+                    $0.set(result: .rejected)
+                    $0.set(lastBlocker: .enqueueRejected)
+                }
             }
         }
     }
@@ -307,25 +234,12 @@ public final class AnalyticsRecordingJourney: AnalyticsRevocable {
         return stage != nil && !isPreparing && stage != .submittingMedia && stage != .submittingText
     }
 
-    private func finish(_ outcome: AnalyticsFlowOutcome) {
-        let flow = self.flow
-        self.flow = nil
-        revokeAnalytics()
-        scope?.removeObserver(self)
-        flow?.finish(outcome)
-    }
-
     public func discard() {
-        scope?.policy.sync {
-            revokeAnalytics()
-            scope?.removeObserver(self)
-        }
+        endObservation()
     }
 
     func revokeAnalytics() {
-        flow?.discard()
-        flow = nil
-        stage = nil
+        resetStagedFlow()
         kind = nil
         locked = false
         reviewed = false
@@ -333,30 +247,7 @@ public final class AnalyticsRecordingJourney: AnalyticsRevocable {
         oneTime = false
     }
 
-    var retainedStateCount: Int {
-        return scope?.policy.sync { () -> Int in
-            var count: Int = flow?.storedStepCount ?? 0
-            if stage != nil {
-                count += 1
-            }
-            if kind != nil {
-                count += 1
-            }
-            if locked {
-                count += 1
-            }
-            if reviewed {
-                count += 1
-            }
-            if pendingTrimChange {
-                count += 1
-            }
-            if oneTime {
-                count += 1
-            }
-            return count
-        } ?? 0
-    }
+    var retainedStateCount: Int { retained([stage != nil, kind != nil, locked, reviewed, pendingTrimChange, oneTime]) }
 
     deinit {
         discard()

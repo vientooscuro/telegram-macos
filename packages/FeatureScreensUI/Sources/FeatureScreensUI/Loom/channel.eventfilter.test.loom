@@ -1,0 +1,117 @@
+test "a group checkbox toggles all its events and the title expands it" {
+    tap("messages.check")
+    expect(!contains(state("events"), "deletedMessages"))
+    expect(!contains(state("events"), "pinnedMessages"))
+    tap("messages")
+    expect(contains(state("expanded"), "messages"))
+    tap("deletedMessages")
+    expect(contains(state("events"), "deletedMessages"))
+    tap("messages.check")
+    expect(contains(state("events"), "editedMessages"))
+}
+
+test "admins can be excluded one by one or all at once" {
+    tap("admins")
+    scroll(100)
+    tap("101")
+    expect(state("excludedAdmins") == ["101"])
+    tap("admins.check")
+    expect(count(state("excludedAdmins")) == 0)
+    tap("admins.check")
+    expect(count(state("excludedAdmins")) == 3)
+}
+
+test "done returns the filter" {
+    tap("admins")
+    handle("primary")
+    expectCall("ui.done", count: 1)
+}
+
+test "administrator titles are assembled from raw names" {
+    expect(adminTitle(["user": ["firstName": "Maya", "lastName": "Stone"]]) == "Maya Stone")
+    expect(adminTitle(["user": ["firstName": "", "phone": "123"]]) == "123")
+}
+
+test "returning to filters restores the draft only once" {
+    set(selection: ["events": ["deletedMessages"], "expanded": ["messages", "admins"], "excludedAdmins": ["101"]])
+    handle("appear")
+    expect(state("expanded") == ["messages", "admins"])
+    expect(state("excludedAdmins") == ["101"])
+    expect(state("events") == ["deletedMessages"])
+    tap("editedMessages")
+    handle("appear")
+    expect(state("events") == ["deletedMessages", "editedMessages"])
+}
+
+test "An administrator record with only a number keeps the number" {
+    expect(adminTitle(["deleted": true, "title": "", "phone": "+1555"]) == "+1555")
+}
+
+test "channel settings keep invite links when the log is narrowed" {
+    scenario("channel")
+    expect(element("invites").exists)
+    tap("members.check")
+    tap("messages.check")
+    tap("groupInfo")
+    tap("voiceChats")
+    handle("primary")
+    expectCall("ui.done", args: [["events": ["invites"], "expanded": ["settings"], "full": false, "selectedEvents": ["invites"],
+        "allAdmins": ["100", "101"], "excludedAdmins": [], "selectedAdmins": nil]], count: 1)
+}
+
+test "clearing every event in a group waits for a visible choice" {
+    tap("members.check")
+    tap("settings.check")
+    tap("messages.check")
+    handle("primary")
+    expectCall("ui.done", count: 0)
+    expect(count(events) == 0)
+    tap("members")
+    tap("restrictions")
+    handle("primary")
+    expectCall("ui.done", args: [["events": ["restrictions"], "expanded": ["members"], "full": false, "selectedEvents": ["restrictions"],
+        "allAdmins": ["100", "101", "102"], "excludedAdmins": [], "selectedAdmins": nil]], count: 1)
+}
+
+test "a channel can clear the last event and restore all visible sections" {
+    scenario("channel")
+    tap("members.check")
+    tap("messages.check")
+    tap("settings.check")
+    handle("primary")
+    expectCall("ui.done", count: 0)
+    tap("settings.check")
+    tap("messages.check")
+    tap("members.check")
+    expect(count(events) == 9 && !contains(events, "restrictions"))
+    handle("primary")
+    expectCall("ui.done", args: [["events": events, "expanded": ["settings"], "full": true, "selectedEvents": events,
+        "allAdmins": ["100", "101"], "excludedAdmins": [], "selectedAdmins": nil]], count: 1)
+}
+
+test "all admins acts on the current roster after the excluded admin has left" {
+    set(model: ["ready": true, "channel": false, "admins": [["id": "100", "title": "Anna", "creator": true]]])
+    set(selection: ["events": ["editedMessages"], "expanded": ["admins"], "excludedAdmins": ["101"]])
+    handle("appear")
+    tap("admins.check")
+    expect(excludedAdmins == ["100"])
+    tap("admins.check")
+    expect(excludedAdmins == [])
+}
+
+test "a departed admin does not leave a filter on all remaining admins" {
+    set(selection: ["events": ["deletedMessages"], "expanded": [], "excludedAdmins": ["404"]])
+    handle("appear")
+    handle("primary")
+    expectCall("ui.done", args: [["events": ["deletedMessages"], "expanded": [], "full": false, "selectedEvents": ["deletedMessages"],
+        "allAdmins": ["100", "101", "102"], "excludedAdmins": [], "selectedAdmins": nil]], count: 1)
+}
+
+test "reopening keeps exclusions for admins still listed and drops unavailable events" {
+    scenario("channel")
+    set(selection: ["events": ["restrictions", "sendMessages", "invites"], "expanded": [], "excludedAdmins": ["404", "101"]])
+    handle("appear")
+    handle("primary")
+    expectCall("ui.done", args: [["events": ["invites"], "expanded": [], "full": false, "selectedEvents": ["invites"],
+        "allAdmins": ["100", "101"], "excludedAdmins": ["101"], "selectedAdmins": ["100"]]], count: 1)
+}

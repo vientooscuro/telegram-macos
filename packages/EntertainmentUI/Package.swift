@@ -1,64 +1,66 @@
 // swift-tools-version:5.9
 
 import PackageDescription
-import Foundation
 
-let benchSettings: [SwiftSetting] = ProcessInfo.processInfo.environment["LOOM_BENCH"] == "1" ? [.define("LOOM_BENCH")] : []
-
-let deps: [(String, String)] = [
-    ("MessageTextUtils", "../MessageTextUtils"),
-    ("AppAnalytics", "../AppAnalytics"),
-    ("SharedCore", "../SharedCore"),
-    ("TelegramTheme", "../TelegramTheme"),
-    ("TelegramContext", "../TelegramContext"),
-    ("TelegramUtils", "../TelegramUtils"),
-    ("LottiePlayer", "../LottiePlayer"),
-    ("SoftwareVideoPlayer", "../SoftwareVideoPlayer"),
-    ("TelegramMediaUtils", "../TelegramMediaUtils"),
-    ("InlineStickers", "../InlineStickers"),
-    ("InlineMediaGrid", "../InlineMediaGrid"),
-    ("InputDataUI", "../InputDataUI"),
-    ("FeatureNavigation", "../FeatureNavigation"),
-    ("FilePanelHooks", "../FilePanelHooks"),
-    ("ShortPeerRow", "../ShortPeerRow"),
-    ("ChatModeTypes", "../ChatModeTypes"),
-    ("DocumentXPC", "../DocumentXPC"),
-    ("StickerSemanticIndex", "../../submodules/telegram-ios/submodules/StickerSemanticIndex"),
-    ("InlineStickerLayer", "../InlineStickerLayer"),
-    ("PerfLab", "../PerfLab"),
+let pickerTargets: [Target] = [
+    .target(name: "PickerHitTest"), .testTarget(name: "PickerHitTestTests", dependencies: ["PickerHitTest"]),
+    .target(name: "GifPickerState"), .testTarget(name: "GifPickerStateTests", dependencies: ["GifPickerState"]),
+    .target(name: "PickerLifecycle", dependencies: [.product(name: "LoomCore", package: "Loom")]),
+    .testTarget(name: "PickerLifecycleTests", dependencies: ["PickerLifecycle", .product(name: "LoomCompiler", package: "Loom"), .product(name: "LoomCore", package: "Loom")],
+                linkerSettings: [.unsafeFlags(["-Xlinker", "/STACK:8388608"], .when(platforms: [.windows]))]),
 ]
 
-let package = Package(
+#if os(macOS)
+let portableOnly = Context.environment["LOOM_PORTABLE"] == "1"
+#else
+let portableOnly = true
+#endif
+let hasEngine = Context.environment["TELEGRAM_ENGINE"]?.isEmpty == false
+
+let macIndexFiles = [
+    "PanelStickerAtomicPages.swift", "PanelStickerAtomicShards.swift", "PanelStickerDescriptionProvider.swift",
+    "PanelStickerFrameExporter.swift", "PanelStickerFrameRenderer.swift", "PanelStickerIndexBuilder.swift",
+    "PanelStickerIndexReembedding.swift", "PanelStickerIndexWorker.swift", "PanelStickerJSONLEmbeddings.swift",
+    "PanelStickerJSONLInbox.swift", "PanelStickerJSONLSelection.swift", "PanelStickerPageCatalog.swift",
+    "PanelStickerPageHeader.swift", "PanelStickerPageMutationPlan.swift", "PanelStickerPagePartition.swift",
+    "PanelStickerPageUpdates.swift", "PanelStickerPowerSource.swift", "PanelStickerRankMerge.swift",
+    "PanelStickerReembeddingScratch.swift", "PanelStickerSearchTerms.swift", "PanelStickerSemanticActions.swift",
+    "PanelStickerSemanticSearch.swift", "PanelStickerShardBuilder.swift", "PanelStickerWorkerWritePermit.swift",
+    "StickerIndexAccountsCoordinator.swift",
+]
+
+let package: Package
+if !portableOnly || hasEngine {
+package = Package(
     name: "EntertainmentUI",
     platforms: [.macOS(.v10_13)],
-    products: [
-        .library(name: "EntertainmentUI", targets: ["EntertainmentUI"]),
-    ],
+    products: [.library(name: "EntertainmentUI", targets: ["EntertainmentUI"])],
     dependencies: [
-        .package(name: "Loom", path: "../Loom"),
-        .package(name: "LoomTelegram", path: "../LoomTelegram"),
-    ] + deps.map { .package(name: $0.0, path: $0.1) },
-    targets: [
-        .target(
-            name: "EntertainmentUI",
-            dependencies: [
-                .product(name: "ChatPermissions", package: "ChatModeTypes"),
-                .product(name: "LoomCore", package: "Loom"),
-                .product(name: "LoomTelegram", package: "LoomTelegram"),
-                .product(name: "LoomUI", package: "Loom"),
-            ] + deps.map { .product(name: $0.0, package: $0.0, condition: nil) },
-            path: "Sources/EntertainmentUI",
-            exclude: ["Loom"],
-            swiftSettings: benchSettings, plugins: [.plugin(name: "LoomScreensPlugin", package: "LoomTelegram")]),
-        .testTarget(
-            name: "EntertainmentUITests",
-            dependencies: [
-                "EntertainmentUI",
-                .product(name: "SharedCore", package: "SharedCore"),
-                .product(name: "TelegramContext", package: "TelegramContext"),
-                .product(name: "TelegramUtils", package: "TelegramUtils"),
-                .product(name: "AppAnalytics", package: "AppAnalytics"),
-                .product(name: "ChatModeTypes", package: "ChatModeTypes"),
-            ]),
+        .package(name: "PlatformServices", path: "../PlatformServices"),
+        .package(path: "../EmojiCatalog"), .package(path: "../Loom"), .package(path: "../LoomTelegram"), .package(path: "../LoomTelegramAPI"),
+        .package(path: "../AppAnalytics"), .package(path: "../SharedCore"), .package(path: "../TelegramTheme"),
+        .package(path: "../TelegramContext"), .package(path: "../TelegramUtils"), .package(path: "../LottiePlayer"),
+        .package(path: "../TelegramMedia"), .package(path: "../InlineStickerLayer"), .package(path: "../InputDataUI"),
+        .package(path: "../FeatureNavigation"), .package(path: "../ChatModeTypes"), .package(path: "../TelegramHelpers"),
+        .package(name: "InputView", path: "../InputView"),
+    ] + (portableOnly ? [] : [
+        .package(name: "LoomAppKit", path: "../LoomAppKit"), .package(path: "../DocumentXPC"),
+        .package(path: "../../submodules/telegram-ios/submodules/StickerSemanticIndex"),
+    ]),
+    targets: pickerTargets + [
+        .target(name: "EntertainmentUI", dependencies: [
+            .product(name: "EmojiCatalog", package: "EmojiCatalog"), "GifPickerState", "PickerHitTest", "PickerLifecycle", "LoomTelegram", "LoomTelegramAPI", "AppAnalytics", "SharedCore", "TelegramTheme",
+            "TelegramContext", "TelegramUtils", "LottiePlayer", "TelegramMedia", "InlineStickerLayer", "InputDataUI",
+            "FeatureNavigation", "ChatModeTypes", "TelegramHelpers", .product(name: "ChatPermissions", package: "ChatModeTypes"),
+            .product(name: "LoomCore", package: "Loom"), .product(name: "LoomUI", package: "Loom"), .product(name: "InputView", package: "InputView"), .product(name: "PlatformServices", package: "PlatformServices"),
+        ] + (portableOnly ? [] : [.product(name: "DocumentXPC", package: "DocumentXPC"), .product(name: "StickerSemanticIndex", package: "StickerSemanticIndex")]),
+                exclude: ["Loom"] + (portableOnly ? macIndexFiles : []), swiftSettings: portableOnly ? [] : [.define("STICKER_SEMANTIC_INDEX")], plugins: [.plugin(name: "LoomScreensPlugin", package: "LoomTelegram")]),
+        .testTarget(name: "EntertainmentUITests", dependencies: [
+            "EntertainmentUI", .product(name: "EmojiCatalog", package: "EmojiCatalog"), "SharedCore", "TelegramContext", "TelegramHelpers", "TelegramUtils", "AppAnalytics", "ChatModeTypes", "TelegramMedia",
+        ] + (portableOnly ? [] : [.product(name: "LoomAppKit", package: "LoomAppKit")]),
+                    exclude: portableOnly ? ["EntertainmentHostedPageViewMacTests.swift", "ReactionsWindowContentViewTests.swift"] : []),
     ]
 )
+} else {
+package = Package(name: "EntertainmentUI", dependencies: [.package(path: "../Loom")], targets: pickerTargets)
+}

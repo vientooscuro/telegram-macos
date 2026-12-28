@@ -1,117 +1,136 @@
-import Cocoa
-import TGUIKit
+import LocalAnimations; import Foundation
+import PlatformServices; import FoundationUtils
 import SwiftSignalKit
 import InAppSettings
 import TelegramContext
 import TelegramCore
+import TelegramTheme
+import TelegramUtils
 import InputDataUI
 import LoomCore
 import LoomUI
 
-final class ChatListLoomFoldersView: View, HorizontalScrollConsuming {
+final class ChatListLoomFolders {
     private(set) var item: ChatListRevealItem?
-    var forwardListScroll: ((NSEvent) -> Void)?
+    var forwardListScroll: ((PlatformInputEvent) -> Void)?
     let menus = ChatListRowLoomMenu()
     let menuDisposable = MetaDisposable()
-    private let badgeVisibility = MetaDisposable()
-    private let folderText = ChatListFolderStripText()
-    private var screen: LoomScreenController?
+    private(set) var menuProgress: LoomSpinnerBinding?
+    let folderText = ChatListFolderStripText()
+    private(set) var screen: LoomScreenController?
     private var didLayout = false
-    private var lastFolders: ChatListChromeLoomLibrary.Folders?
-    private var lastSelection: ChatListRevealItem.SelectedFolder?
-    private var folderDrop: ChatListFolderDropTarget?
+    private var lastFolders: [Value] = []
+    private var folderDrop: ChatListFolderDropTarget?, folderDropHost: AnyObject?
 
-    required init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        layer?.masksToBounds = false
-        let options: Set<ForkChatDiagnosticPreference> = [.hideFolderUnreadCount, .compactFolderNames]
-        let visibility = ForkChatDiagnosticPreference.changed |> map { $0.intersection(options) } |> distinctUntilChanged |> deliverOnMainQueue
-        badgeVisibility.set(visibility.start(next: { [weak self] _ in
-            guard let self, let item = self.item else { return }
-            self.set(item: item, animated: false, refreshBadges: true)
-        }))
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override var wantsDefaultClipping: Bool { false }
-
-    func set(item: ChatListRevealItem, animated: Bool, refreshBadges: Bool = false) {
-        guard self.item !== item || screen == nil || refreshBadges else { return }
+    private let preferences = MetaDisposable()
+    func set(item: ChatListRevealItem, refresh: Bool = false) {
+        guard self.item !== item || screen == nil || refresh else { return }
         self.item = item
         guard let context = item.context else { return }
         if screen == nil {
-            let state: [String: Value] = ["smoothText": .bool((window ?? context.window).backingScaleFactor == 1)]
-            let arguments = LoomScreenArguments(account: context, state: state, native: ["folders": self])
-            guard let environment = (context as? LoomUIContextProviding)?.loomUI,
-                  let entry = LoomScreenRegistry.entry("chatlist.folders", trust: .app),
-                  let configuration = entry.makeConfiguration?(environment, context, arguments),
-                  let screen = LoomScreens.make(
-                    entry.source, environment: configuration.environment ?? environment, account: context,
-                    state: configuration.state.merging(state) { _, caller in caller }, libraries: configuration.libraries,
-                    images: configuration.images, hostTextRegistry: folderText.registry
-                  ) as? LoomScreenController else { return }
-            configuration.configure?(screen)
+            let state: [String: Value] = ["smoothText": .bool(context.window.backingScaleFactor == 1)]
+            guard let screen = LoomScreens.controller("chatlist.folders", context: context, state: state, native: ["images": ChatListRowLoomMenu.emojiImages(context: context)]) as? LoomScreenController else { return }
+            screen.isEmbeddedPage = true
             self.screen = screen
-            addSubview(screen.view)
-            registerForDraggedTypes([ChatListFolderDrop.pasteboardType])
+            preferences.set((ForkChatDiagnosticPreference.changed
+                |> map { $0.intersection([.hideFolderUnreadCount, .compactFolderNames]) }
+                |> distinctUntilChanged |> deliverOnMainQueue).start(next: { [weak self] _ in
+                    if let item = self?.item { self?.set(item: item, refresh: true) }
+                }))
+            screen.onEvent = { [weak self] event, args in
+                guard let self, let value = args.first, let item = self.item else { return }
+                if event == "pickFolderAction" {
+                    guard self.menuProgress?.isActive != true else { return }
+                    LoomSpinnerBinding.during(self.menuProgress) { self.menus.pick(value) }
+                    return
+                }
+                guard let index = value.asInt, item.tabs.indices.contains(index) else { return }
+                let tab = item.tabs[index]
+                if event == "openFolder" { item.action?(tab) }
+                if event == "showFolderMenu" {
+                    let pointer = self.screen?.loomView?.menuInput ?? Platform.current.input.currentEvent
+                    let unread = tab == .allChats ? nil : item.counters.count(for: tab)?.count
+                    self.menuDisposable.set(item.menuItems(for: tab, unreadCount: unread).start(next: { [weak self] in
+                        self?.showMenu($0, tab: tab, event: pointer)
+                    }))
+                }
+            }
+            screen.loadViewIfNeeded()
             if let view = screen.loomView {
-                folderDrop = ChatListFolderDropTarget(context: context, view: view, scrollId: "folderStrip", horizontal: true, targets: { [weak self, weak view] in
-                    guard let self, let view, let item = self.item else { return [] }
-                    return ChatListFolderDropTarget.stripTargets(item.tabs, in: view)
-                })
+                attach(view, context: context)
             }
-            screen.loomView?.shouldScroll = { [weak self] event in
-                self?.forwardStoryScrollIfTracking(event) != true
-            }
-            needsLayout = true
         }
-        let folders = ChatListChromeLoomLibrary.folders(tabs: item.tabs, selected: item.selected, counters: item.counters,
-                                                      isPremium: context.isPremium, presentation: item.presentation, text: folderText)
-        let selection = item.selectedFolder
-        let shouldReveal = didLayout && selection != nil && selection != lastSelection
-        lastSelection = selection
-        if folders != lastFolders || shouldReveal {
-            lastFolders = folders
-            _ = screen?.handle("folders", folders.arguments + [.bool(didLayout), .bool(shouldReveal)])
+        if let view = screen?.loomView, view.window != nil, view.bounds.width > 0 { didLayout = true }
+        let colors = item.presentation.colors
+        let appearance = folderText.appearanceRevision(colors: [colors.border, colors.accent, colors.grayText, colors.text])
+        let tabs = item.tabs.map { tab -> Value in
+            let id = String(tab.folderSharingId), badge = ForkChatDiagnosticPreference.hideFolderUnreadCount.isEnabled ? nil : item.counters.count(for: tab)
+            return ["id": .string(id), "title": .string(tab.title), "icon": .string(FolderIcon(tab).emoticon.iconName), "entities": LoomInputRichText.displayRecords(tab.entities),
+                    "all": .bool(tab == .allChats), "compactName": .bool(ForkChatDiagnosticPreference.compactFolderNames.isEnabled), "animatesEmoji": .bool(tab.enableAnimations), "isAgents": .bool(ChatListAgentsFolder.isAgents(tab)),
+                    "matchesSelection": .bool(tab == item.selected), "unreadCount": badge.map { .int($0.count) } ?? .null,
+                    "hasUnmutedUnread": .bool(badge?.hasUnmutedUnread == true),
+                    "badgeFilterRevision": badge.map { .int(folderText.badgeFilterRevision($0.filter, id: id)) } ?? .null]
+        }
+        folderText.retain(titles: Set(item.tabs.map { String($0.folderSharingId) }))
+        let facts: [Value] = [.list(tabs), .bool(context.isPremium), .int(appearance)]
+        guard facts != lastFolders else { return }
+        lastFolders = facts
+        screen?.handle("folders", [facts[0], facts[1], .bool(didLayout), facts[2]])
+    }
+
+    private func attach(_ view: LoomView, context: any AccountContextProtocol) {
+        let drop = ChatListFolderDropTarget(context: context, view: view, scrollId: "folderStrip", horizontal: true, targets: { [weak self, weak view] in
+            guard let self, let view, let item = self.item else { return [] }
+            return ChatListFolderDropTarget.stripTargets(item.tabs, in: view)
+        })
+        (folderDrop, folderDropHost) = (drop, Hosts.current.acceptDrops(drop, on: view))
+        view.shouldScroll = { [weak self] event in
+            event.platformEvent.flatMap { self?.forwardStoryScrollIfTracking($0) } != true
+        }
+        view.onHostScrollWheel = { [weak self] event in
+            guard let event = event.platformEvent, abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX), let forward = self?.forwardListScroll else { return false }
+            forward(event)
+            return true
+        }
+        view.horizontalScrollClaim = { [weak view] point in
+            guard let view else { return false }
+            return view.bounds.contains(view.convert(point, from: nil))
+        }
+        view.onHostHide = { [weak self] in
+            self?.folderDrop?.exit()
+        }
+        view.onWindowChange = { [weak self] change in
+            guard let self else { return }
+            switch change {
+            case let .backingProperties(window):
+                self.screen?.set("smoothText", .bool(window.backingScaleFactor == 1))
+            case .attachment(nil):
+                self.menuProgress?.cancel()
+                self.folderDrop?.exit()
+            case .attachment:
+                break
+            }
         }
     }
 
-    func showMenu(_ items: [ContextMenuItem], tab: ChatListFilter, event: NSEvent?) {
-        guard let screen, let view = screen.loomView else { return }
-        let id = "folder." + String(ChatListUIHooks.shared.chatListFilterId(tab))
+    func showMenu(_ items: [ContextMenuItem], tab: ChatListFilter, event: PlatformInputEvent?) {
+        guard menuProgress?.isActive != true, let screen, let view = screen.loomView else { return }
+        let key = String(tab.folderSharingId)
+        let id = "folder." + key
+        menuProgress = LoomSpinnerBinding { [weak view] pending in
+            view?.publish("pendingFolder", .string(pending ? key : ""))
+        }
         let options = LoomMenuOptions(event: event, anchor: view.popoverAnchor(id: id))
         menus.present(items, in: view, options: options) { records in
             _ = screen.handle("folderMenuItems", [records])
         }
     }
 
-    override func layout() {
-        super.layout()
-        screen?.view.frame = NSMakeRect(0, -10, bounds.width, bounds.height + 10)
-        if screen != nil, bounds.width > 0 { didLayout = true }
+    func updatePagingPosition(_ position: CGFloat, animated: Bool) {
+        _ = screen?.handle("page", [.double(Double(position)), .bool(animated)])
     }
 
-    override func viewDidChangeBackingProperties() {
-        super.viewDidChangeBackingProperties()
-        if let window { screen?.set("smoothText", .bool(window.backingScaleFactor == 1)) }
-    }
-
-    override func scrollWheel(with event: NSEvent) {
-        if let forwardListScroll {
-            forwardListScroll(event)
-        } else {
-            super.scrollWheel(with: event)
-        }
-    }
-
-    func consumesHorizontalScroll(atWindowPoint point: NSPoint) -> Bool {
-        bounds.contains(convert(point, from: nil))
-    }
-
-    private func forwardStoryScrollIfTracking(_ event: NSEvent) -> Bool {
+    private func forwardStoryScrollIfTracking(_ event: PlatformInputEvent) -> Bool {
         guard let state = item?.getCurrentStoriesState(), case .progress = state, let forwardListScroll else {
             return false
         }
@@ -119,25 +138,10 @@ final class ChatListLoomFoldersView: View, HorizontalScrollConsuming {
         return true
     }
 
-    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { folderDrop?.update(sender) ?? [] }
-    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { folderDrop?.update(sender) ?? [] }
-    override func draggingExited(_ sender: NSDraggingInfo?) { folderDrop?.exit() }
-    override func draggingEnded(_ sender: NSDraggingInfo) { folderDrop?.exit() }
-    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { !(folderDrop?.update(sender).isEmpty ?? true) }
-    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool { folderDrop?.perform(sender) ?? false }
-
-    override var isHidden: Bool {
-        didSet { if isHidden { folderDrop?.exit() } }
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if window == nil { folderDrop?.exit() }
-    }
-
     deinit {
-        badgeVisibility.dispose()
+        preferences.dispose()
         folderDrop?.exit()
+        menuProgress?.cancel()
         menuDisposable.dispose()
     }
 }

@@ -1,15 +1,39 @@
+requires account
+meta host = "PeerMediaUI.PeerMediaTab"
 meta ready = "data"
 meta background = "clear"
 meta structuralAnimation = 0
 meta widthState = "width"
+meta heightState = "height"
+meta liftsContentOverMedia = true
 
-import peerMediaPhotos
+import media
+import scroll
+import "./peermedia.window.loom"
+import account
+import app
 import ui
+import sizes from "telegram:sizes"
 
 state width = 600
-state data = ["ready": false, "loading": true, "query": "", "external": false, "selected": nil, "tile": 92, "columns": 4, "embedded": false, "dateColor": nil, "rows": []] from peerMediaPhotos.state()
+state height = 400
+state batch = 0
+state viewport = nil
+state window = nil
+state hint = nil
+state scrollY = 0
+state session = ""
+state appLocale = nil from app.locale()
+state sensitivity = nil from media.sensitivity(session)
+state needVerification = false from account.config("need_age_video_verification")
+state verificationCountry = "" from account.config("verify_age_country")
+state data = ["ready": false, "loading": true, "query": "", "external": false, "selected": nil, "embedded": false, "section": nil, "items": []] from media.shared(session)
 state pending = ""
 state paintSelected = false
+state dateRows = nil
+state dateSections = nil
+state scrollStamp = nil
+state dateShown = false
 
 func menuItem(item, action, title, icon, destructive) = [
     "id": ["action": action, "message": item.id, "quality": nil],
@@ -18,52 +42,127 @@ func menuItem(item, action, title, icon, destructive) = [
     "destructive": destructive
 ]
 
-func qualitySize(value, unit) = value >= 1024 && unit < 4
-    ? qualitySize(value / 1024, unit + 1)
-    : fixed(value, value == floor(value) ? 0 : 1) + " " + ["B", "KB", "MB", "GB", "TB"][unit]
-
-func qualityItem(item, index, label, bytes) = [
-    "id": ["action": "save", "message": item.id, "quality": index],
-    "title": "\(label) (\(qualitySize(bytes, 0)))"
+func qualityItem(item, height, label, bytes) = [
+    "id": ["action": "save", "message": item.id, "quality": height],
+    "title": "\(label) (\(sizes.text(bytes)))"
 ]
+
+func standardQuality(size) = reduce([480, 720, 1080, 1440, 2160], 360, (best, q) => abs(q - size) < abs(best - size) ? q : best)
 
 func saveItem(item) {
     let hls = item.qualities
     let original = hls.premium && hls.originalBytes != nil ? [qualityItem(item, -1, l10n("Gallery.Context.Original"), hls.originalBytes)] : []
-    let variants = map(sortBy(hls.variants ?? [], "height"), (q, index) => q.bytes != nil ? qualityItem(item, index, "\(q.standardHeight)p", q.bytes) : nil)
+    let variants = map(sortBy(hls.variants ?? [], "height"), q => q.bytes != nil ? qualityItem(item, q.height, "\(standardQuality(q.height))p", q.bytes) : nil)
     let choices = original + filter(variants, choice => choice != nil)
     return count(choices) > 0 ? ["title": l10n("Gallery.Context.SaveVideo"), "icon": "menu_save_as", "items": choices] : menuItem(item, "save", "Context.SaveMedia", "menu_save_as", false)
 }
 
-func searching() = data.query != ""
+func profileMonths() = profileMediaList == 1 && !data.embedded && !data.external
 
-on scrollEnd() {
-    if searching() {
-        peerMediaPhotos.searchMore()
-    } else if !data.external {
-        peerMediaPhotos.page("older")
+func monthRows(rows, includeFirst) {
+    let row = first(rows)
+    let stamp = includeFirst && row.timestamp == nil ? first(row.items ?? []).timestamp : nil
+    return stamp == nil ? rows : [["id": "date.first", "timestamp": stamp, "items": []]] + rows
+}
+
+func showYear(stamp, now) {
+    let date = dateParts(stamp)
+    let today = dateParts(now)
+    let distance = (today.year - date.year) * 12 + today.month - date.month
+    return date.year != today.year && abs(distance) > 3
+}
+
+func monthTitle(stamp, now) {
+    let title = formatDate(stamp, showYear(stamp, now) ? "yMMMM" : ["pattern": "LLLL"], appLocale.language)
+    return upper(substring(title, 0, 1)) + substring(title, 1)
+}
+
+func dayTitle(stamp, now) = formatDate(stamp, showYear(stamp, now) ? "yMMMMd" : "MMMMd", appLocale.language)
+
+let mediaTop = 6
+let monthHeight = 30
+
+func gridRows() = mediaGridRows(data, mediaColumns(width), hint)
+func grid() = mediaGrid(width, profileMonths())
+
+on appear() {
+    if window == nil { regroup() }
+    batch = mediaCapacity(width, height) + 3 * mediaColumns(width)
+    if session != "" { media.page(session, "history") }
+}
+
+func regroup() {
+    let rows = gridRows()
+    let layout = grid()
+    window = mediaWindow(window, data.query ?? "", data.loading, viewport, rows, layout.tile)
+    viewport = nil
+    if count(rows) > 0 { hint = mediaHint(rows, layout.columns, data.query) }
+    dateSections = nil
+    if window.reset { scroll.toOffset("shared", 0, false) }
+    if window.target != nil { scroll.to(window.target.id, "top", false, window.target.offset) }
+}
+
+func sectionOffsets(rows, lineHeight) {
+    let firstLine = first(rows).timestamp == nil ? 0 : 1
+    let starts = filter(range(count(rows)), i => rows[i].timestamp == nil && (i == 0 || rows[i - 1].timestamp != nil))
+    return map(starts, (i, n) => ["line": i, "top": (i - firstLine - n) * lineHeight + n * monthHeight])
+}
+
+func topPhoto(rows, sections, lineHeight, y) {
+    let section = last(filter(sections, s => s.top <= y))
+    let index = section.line + max(0, floor((y - section.top - monthHeight) / lineHeight))
+    return section == nil ? nil : first(rows[min(index, count(rows) - 1)].items ?? []).timestamp
+}
+
+on liveScroll(phase, y, id, t) {
+    if profileMonths() && phase != "ended" {
+        if y <= 0 || count(data.items) == 0 {
+            dateShown = false
+        } else {
+            let grid = grid()
+            if dateSections == nil {
+                dateRows = gridRows()
+                dateSections = sectionOffsets(dateRows, grid.line)
+            }
+            let stamp = topPhoto(dateRows, dateSections, grid.line, max(0, y - mediaTop))
+            if stamp != scrollStamp { scrollStamp = stamp }
+            if dateShown != (stamp != nil) { dateShown = stamp != nil }
+            debounce("scrollDate", 1) { dateShown = false }
+        }
+    }
+}
+
+func photoPhase() = mediaPhase(data.ready, data.loading, data.query ?? "", data.items)
+func searching() = (data.query ?? "") != ""
+
+on loadMore(id) {
+    if data.ready && !data.loading && !data.external {
+        batch = mediaCapacity(width, height) * 4
+        media.page(session, searching() ? "search" : "older")
     }
 }
 
 on scrollTop() {
-    if !searching() && !data.external { peerMediaPhotos.page("newer") }
+    if data.ready && !data.loading && !searching() && !data.external {
+        batch = mediaCapacity(width, height) * 4
+        media.page(session, "newer")
+    }
 }
 
 on press(item) {
     if data.selected != nil {
         paintSelected = data.selected[item.id] != true
-        peerMediaPhotos.select(item.id)
+        ui.publish(["action": "select", "id": item.id])
     } else {
         emit("open", item)
     }
 }
 
 on open(item) {
-    let sensitivity = peerMediaPhotos.sensitivity()
     if !item.sensitive || sensitivity.enabled {
-        peerMediaPhotos.open(item.id)
-    } else if sensitivity.canAdjust && sensitivity.needVerification {
-        peerMediaPhotos.verifyAge()
+        ui.publish(["action": "open", "id": item.id])
+    } else if sensitivity.canAdjust && needVerification {
+        ui.modal("account.verifyage", ["country": verificationCountry ?? ""], "verificationClosed")
     } else {
         pending = item.id
         if sensitivity.canAdjust {
@@ -74,13 +173,15 @@ on open(item) {
     }
 }
 
+on verificationClosed(result) {}
+
 on sensitiveChecked(checked) {
-    if checked { peerMediaPhotos.showSensitive() }
+    if checked { media.enableSensitive(session) }
     emit("sensitiveAccepted")
 }
 
 on sensitiveAccepted() {
-    peerMediaPhotos.open(pending)
+    ui.publish(["action": "open", "id": pending])
     pending = ""
 }
 
@@ -97,14 +198,31 @@ on menu(item) {
 
 on menuPicked(picked) {
     if picked.action == "forward" {
-        peerMediaPhotos.forward(picked.message)
+        ui.publish(["action": "forward", "id": picked.message])
     } else if picked.action == "showMessage" {
-        peerMediaPhotos.showMessage(picked.message)
+        ui.publish(["action": "showMessage", "id": picked.message])
     } else if picked.action == "save" {
-        peerMediaPhotos.save(picked.message, picked.quality)
+        save(picked)
     } else if picked.action == "delete" {
-        peerMediaPhotos.delete(picked.message)
+        ui.publish(["action": "delete", "id": picked.message])
     }
+}
+
+func save(picked) {
+    let status = await media.save(session, picked.message, picked.quality)
+    if status == "downloaded" {
+        ui.toast(l10n("Gallery.Context.Alert.Downloaded"), nil, ["tap": "revealSaved", "value": picked])
+    } else if status == "downloading" {
+        ui.toast(l10n("Gallery.Context.Alert.Downloading"), nil, ["tap": "openDownloads"])
+    }
+}
+
+on revealSaved(picked) {
+    ui.publish(["action": "reveal", "id": picked.message, "quality": picked.quality])
+}
+
+on openDownloads() {
+    ui.publish(["action": "downloads"])
 }
 
 func signedHourCount(hours) {
@@ -121,118 +239,138 @@ func videoDuration(seconds) {
 }
 
 component Duration(item) {
-    Text(videoDuration(item.seconds)).font(size: 10).color(.white).lineLimit(1)
-        .padding(h: 6, v: 3).background(.black, opacity: 0.6)
-        .cornerRadius(item.streamable ? 8 : 9.5).margin(leading: 5, top: 5).zIndex(1).id("duration.\(item.id)")
+    MediaTileDuration(text: videoDuration(item.seconds), streamable: item.streamable).margin(leading: 5, top: 5).zIndex(1).id("duration.\(item.id)")
 }
 
-component Tile(item, tile, labels) {
+func needsPlaceholder(item) = !item.spoiler && !item.secret && (item.image || item.seconds != nil)
+func sensitiveLabel(item, enabled) = item.sensitive && !enabled ? l10n("Chat.SensitiveContent") : nil
+
+func thumbnail(item) = (item.seconds != nil || item.image) && !(item.animated && item.video)
+    && ((!item.spoiler && !item.sensitive) || (item.image && data.embedded && item.spoiler && !item.secret && !item.sensitive && !item.copyProtected && !item.imageVideo))
+
+component Tile(item, tile, art, labels, preview = thumbnail(item)) {
     ZStack(alignment: .topLeading) {
-        if item.thumbnail {
+        if needsPlaceholder(item) { ContentTile(variant: .placeholder) {}.frame(width: art, height: tile).id("placeholder.\(item.id)") }
+        if preview {
             if item.spoilerWidth != nil {
                 if item.spoilerWidth != item.spoilerHeight {
-                    Image("media:\(item.id)").contentMode("fill").frame(width: tile, height: tile)
-                        .anchor(.leading).scale(x: (tile - 1) / tile).id("spoilerUnderlay.\(item.id)")
-                    ZStack(alignment: .topLeading) {
-                        Image("media:\(item.id)").contentMode("stretch").frame(width: tile, height: tile)
-                            .anchor(.leading).scale(x: (tile - 1) / tile).id("art.\(item.id)")
-                        Rect().frame(width: tile - 1, height: tile)
-                            .particles(style: "spoiler", revealed: false).id("dust.\(item.id)")
-                    }.frame(width: tile - 1, height: tile).cornerRadius(4, curve: "continuous").clip()
+                    Picture(name: "media:\(item.id)").contentMode("fill").frame(width: tile, height: tile)
+                        .anchor(.leading).scale(x: art / tile).id("spoilerUnderlay.\(item.id)")
+                    ContentTile(variant: .thumbnail) {
+                        Picture(name: "media:\(item.id)").contentMode("stretch").frame(width: tile, height: tile)
+                            .anchor(.leading).scale(x: art / tile).id("art.\(item.id)")
+                        SpoilerDust().frame(width: art, height: tile).id("dust.\(item.id)")
+                    }.frame(width: art, height: tile)
                 } else {
-                    Image("media:\(item.id)").contentMode("stretch").frame(width: tile - 1, height: tile).id("art.\(item.id)")
-                    Rect().frame(width: tile - 1, height: tile).cornerRadius(4).clip().particles(style: "spoiler", revealed: false).id("dust.\(item.id)")
+                    Picture(name: "media:\(item.id)").contentMode("stretch").frame(width: art, height: tile).id("art.\(item.id)")
+                    SpoilerDust(rounded: true).frame(width: art, height: tile).id("dust.\(item.id)")
                 }
             } else {
-                Image("media:\(item.id)").frame(width: tile - 1, height: tile).id("art.\(item.id)")
+                Picture(name: "media:\(item.id)").frame(width: art, height: tile).id("art.\(item.id)")
                 if item.seconds != nil {
                     Duration(item: item)
-                } else if item.imageVideo && !item.secret {
-                    Image("icon.storySearchLivePhoto").margin(leading: 5, top: 5)
+                } else if item.imageVideo && !item.spoiler && !item.secret {
+                    Icon(name: "icon.storySearchLivePhoto").margin(leading: 5, top: 5)
                 }
             }
-            if data.selected != nil {
-                Checkbox(selected: data.selected[item.id] == true, selectedImage: "icon.chatGroupToggleSelected", unselectedImage: "icon.chatGroupToggleUnselected")
-                    .alignSelf(.topTrailing).margin(top: 5, trailing: 5).transition("bounce")
-            }
         } else if item.seconds != nil || item.spoilerWidth != nil {
-            Media("peermedia:\(item.id)").value(data.selected != nil ? (data.selected[item.id] == true ? 2 : 1) : 0)
-                .frame(width: tile, height: tile).id("art.\(item.id)")
+            ColorFill(color: item.sensitive ? "black" : "clear") {
+                ZStack(alignment: .topLeading) {
+                    if item.animated && item.video {
+                        Media("peermedia:\(item.id)").frame(width: tile, height: tile).tapOnPress(data.selected != nil).offset(x: -0.5).id("art.\(item.id)")
+                    } else {
+                        Picture(name: "media:\(item.id)").contentMode("fill").frame(width: tile, height: tile)
+                            .anchor(.leading).scale(x: art / tile).id("art.\(item.id)")
+                        if item.seconds != nil {
+                            MediaTileDuration(text: videoDuration(item.seconds), streamable: item.streamable).margin(leading: 5, top: 5).id("duration.\(item.id)")
+                        }
+                    }
+                    if item.spoiler || item.sensitive {
+                        ContentTile(variant: .thumbnail) {
+                            Picture(name: "media:\(item.id).ink").contentMode("stretch").frame(width: tile, height: tile)
+                                .anchor(.leading).scale(x: art / tile).id("ink.\(item.id)")
+                            SensitiveDust(text: sensitiveLabel(item, data.sensitiveEnabled)).frame(width: art, height: tile).id("dust.\(item.id)")
+                        }.frame(width: art, height: tile)
+                    }
+                }.frame(width: art, height: tile)
+            }.frame(width: art, height: tile)
         } else {
-            Text(l10n("MediaCell.Unsupported")).font(size: 12, weight: .italic).color(.listGray).lineLimit(1)
+            UnsupportedMediaNote(text: l10n("MediaCell.Unsupported")).lineLimit(1)
                 .frame(maxWidth: tile - 10).alignSelf(.center)
+        }
+        if data.selected != nil && (preview || item.seconds != nil || item.spoilerWidth != nil) {
+            Checkbox(selected: data.selected[item.id] == true, selectedImage: "icon.chatGroupToggleSelected", unselectedImage: "icon.chatGroupToggleUnselected")
+                .alignSelf(.topTrailing).margin(top: 5, trailing: 5).transition("bounce")
         }
     }.frame(width: tile, height: tile).pressOpacity(1).tapOnPress(data.selected != nil)
         .accessibility(item.animated ? labels.gif : item.video ? labels.video : labels.photo,
-                       value: data.selected != nil ? data.selected[item.id] == true : item.date,
+                       value: data.selected != nil ? data.selected[item.id] == true : formatDate(item.timestamp, "longDateTime", appLocale.language),
                        role: data.selected != nil ? "checkBox" : "button")
         .onTap { emit("press", item) }
-        .onDrag { if data.selected != nil && !ended { peerMediaPhotos.dragSelection(paintSelected) } }
+        .onDrag { if data.selected != nil && !ended { ui.publish(["action": "dragSelection", "selected": paintSelected]) } }
+        .dragThreshold(profileMonths() && data.selected == nil ? 10 : nil)
         .onMenu { emit("menu", item) }.id(item.id)
 }
 
-component DateHeader(text) {
-    HStack(spacing: 0) {
-        Text(upper(text)).font(size: 12).color(data.dateColor ?? "listGray").lineLimit(1)
-        Spacer()
-    }.padding(leading: 12).frame(height: 30).fillWidth()
-        .background(data.dateColor != nil ? "clear" : "background", opacity: data.dateColor != nil ? 1 : 0.8)
-}
-
-component Empty() {
-    VStack(spacing: 0) {
-        VStack(spacing: 0) {
-            Spacer()
-            Image("icon.peerMediaEmpty").offset(x: 1)
-        }.fillWidth().grow()
-        VStack(spacing: 0) {
-            Text(l10n("Peer.Media.SharedMediaEmptyList")).font(size: 15).color(data.dateColor ?? "secondary")
-                .textAlign(.center).frame(maxWidth: width - 60).padding(top: 16).offset(x: 1)
-            Spacer()
-        }.fillWidth().grow()
-    }.fillWidth().fillHeight().background(data.dateColor != nil ? "clear" : "background").id("empty")
-}
-
 component SkeletonGrid() {
-    let cols = max(1, data.columns ?? 4)
-    let tile = data.tile
-    let rowW = cols * tile
-    let totalH = 3 * (tile + 1)
+    let grid = grid()
+    let cols = grid.columns
+    let rowW = cols * grid.step
+    let totalH = 3 * grid.line
     VStack(spacing: 0) {
         for r in [0, 1, 2] key r {
             HStack(spacing: 0) {
                 for c in slice([0, 1, 2, 3, 4, 5, 6], 0, cols) key c {
-                    ShimmerBlock(radius: 0, background: "clear", within: [rowW, totalH], at: [c * tile, r * (tile + 1)])
-                        .frame(width: tile - 1, height: tile).margin(trailing: 1)
+                    ShimmerBlock(radius: 0, background: "clear", within: [rowW, totalH], at: [c * grid.step, r * grid.line])
+                        .frame(width: grid.art, height: grid.tile).margin(trailing: grid.step - grid.art)
                 }
-            }.justify(.start).align(.top).frame(height: tile + 1).fillWidth()
+            }.justify(.start).align(.top).padding(leading: grid.left).frame(height: grid.line).fillWidth()
         }
-    }.fillWidth().id("skeleton")
+    }.padding(top: profileMonths() ? mediaTop + monthHeight : 0).fillWidth().id("skeleton")
 }
 
 ZStack {
-    ScrollView {
-        if data.ready && !data.loading && count(data.rows) == 0 {
-            Empty()
-        } else if count(data.rows) == 0 && (!data.ready || data.loading) && !searching() {
+    if !data.embedded && data.section == nil {
+        Surface(role: .card).fillWidth().fillHeight()
+    }
+    ScrollView(offset: $scrollY) {
+        if photoPhase() == "empty" || photoPhase() == "noResults" {
+            if searching() {
+                SearchEmpty(query: data.query).id("searchEmpty")
+            } else if data.section == nil {
+                Surface(role: .page) { MediaEmpty(available: width) }.fillWidth().fillHeight()
+            } else {
+                MediaEmpty(available: width, ink: data.section)
+            }
+        } else if photoPhase() == "loading" {
             SkeletonGrid()
         } else {
-            let tile = data.tile
+            let grid = grid()
             let labels = ["gif": l10n("Chat.List.GIF"), "video": l10n("VoiceOver.Common.Video"), "photo": l10n("VoiceOver.Common.Photo")]
+            let months = profileMonths()
             List(spacing: 0) {
-                for row in data.rows key row.id {
-                    if row.date != "" {
-                        DateHeader(text: row.date).id(row.id)
+                if months { Spacer().frame(height: mediaTop).id("media.top") }
+                for row in monthRows(gridRows(), months) key row.id {
+                    if row.timestamp != nil {
+                        MediaMonthHeader(text: months ? monthTitle(row.timestamp, floor(app.now())) : formatDate(row.timestamp, "yMMMM", appLocale.language), ink: mediaSection(data),
+                                         fill: "clear", tinted: data.section != nil, grid: true).margin(bottom: months ? 2 : 0).id(row.id)
                     } else {
                         HStack(spacing: 0) {
-                            if row.gap > 0 { Spacer().frame(width: row.gap * tile) }
-                            for item in row.items key item.id {
-                                Tile(item: item, tile: tile, labels: labels)
+                            if row.gap > 0 { Spacer().frame(width: row.gap * grid.step) }
+                            for item in slice(row.items, 0, 7) key item.id {
+                                Tile(item: item, tile: grid.tile, art: grid.art, labels: labels).margin(trailing: grid.gap)
                             }
-                        }.justify(.start).align(.top).frame(height: tile + 1).fillWidth().clip().id(row.id)
+                        }.justify(.start).align(.top).padding(leading: grid.left).frame(height: grid.line).fillWidth().clip().id(row.id)
                     }
                 }
             }.fillWidth()
         }
-    }.fillWidth().fillHeight()
-}.fillWidth().fillHeight().background(data.embedded || data.dateColor != nil ? "clear" : "card").id("root")
+    }.fillWidth().fillHeight().id("shared")
+        .loadMore(threshold: searching() ? 1500 : grid().step * 2, loading: data.loading, token: [data.query, count(data.items), first(data.items).id, last(data.items).id])
+        .onChange(of: [width, data.query, data.items, data.loading, data.laterMonth, data.earlierMonth, data.holeLater, data.holeEarlier]) { regroup() }
+        .onChange(of: scrollY) { if scrollY < oldValue && scrollY <= height && scrollY >= 0 { emit("scrollTop") } }
+    if profileMonths() {
+        let title = scrollStamp == nil ? "" : dayTitle(scrollStamp, floor(app.now()))
+        DatePill(row: ["mediaDate": true, "title": title, "shown": dateShown], f: nil, counter: nil, motion: 0.2, glass: false).alignSelf(.top).aboveNatives().hitThrough().id("media.scrollDate")
+    }
+}.fillWidth().fillHeight().id("root")

@@ -10,6 +10,7 @@ private extension String {
 private final class ControllerMetadata {
     let basePath: String
     var challenge: PostboxAccessChallengeData
+    var answersAtOnce = false
     private var pending: [() -> Void] = []
 
     init(root: URL, challenge: PostboxAccessChallengeData) {
@@ -21,10 +22,11 @@ private final class ControllerMetadata {
     func setAccessChallengeData(_ value: PostboxAccessChallengeData) { challenge = value }
     func transaction<T>(_ body: @escaping (ControllerMetadata) -> T) -> Signal<T, NoError> {
         return Signal { subscriber in
-            self.pending.append {
+            let answer = {
                 subscriber.putNext(body(self))
                 subscriber.putCompletion()
             }
+            if self.answersAtOnce { DispatchQueue.global().sync(execute: answer) } else { self.pending.append(answer) }
             return EmptyDisposable
         }
     }
@@ -36,56 +38,43 @@ private final class ControllerMetadata {
     }
 }
 
-final class ControllerInput {
-    var failures = 0
-    func shake() { failures += 1 }
-}
+final class LockEvents {
+    let model: ColdStartLockModel
+    private(set) var rejections = 0, focuses = 0, unlocks = 0
 
-final class ControllerView {
-    var isShowingRecovery = false
-    var recoveryText: String?
-    var isVerifying = false
-    var retry: (() -> Void)?
-    var actions: [(title: String, action: () -> Void)] = []
-    var isLogoutVisible = true
-    var showsPasscodeEntry: Bool { !isShowingRecovery }
-    func setVerifying(_ value: Bool, animated: Bool) { isVerifying = value }
-    func showRecovery(text: String, retryTitle: String?, retry: (() -> Void)?, actions: [(title: String, action: () -> Void)] = []) {
-        recoveryText = text
-        isShowingRecovery = true
-        isVerifying = false
-        self.retry = retryTitle == nil ? nil : retry
-        self.actions = actions
+    init(_ model: ColdStartLockModel) {
+        self.model = model
+        model.onEvent = { [weak self] event in
+            switch event {
+            case .rejected: self?.rejections += 1
+            case .focus: self?.focuses += 1
+            case .unlocked: self?.unlocks += 1
+            case .cleared: break
+            }
+        }
     }
-    func hideRecovery() { isShowingRecovery = false; retry = nil; actions = [] }
-    func action(_ title: String) -> (() -> Void)? { actions.first(where: { $0.title == title })?.action }
-    let input = ControllerInput()
-    func rejectPasscode() { isVerifying = false; input.shake() }
-    var focused = 0
-    func focusInput() { focused += 1 }
 }
 
-final class ControllerWindow {
-    var focused = false
-    func makeFirstResponder(_ responder: ControllerInput?) { focused = responder != nil }
-}
-
-class ControllerBase {
-    func viewWillDisappear(_ animated: Bool) {}
+func makeLockModel(coldStart: Bool = false) -> ColdStartLockModel {
+    ColdStartLockModel(coldStart: coldStart, clock: { 0 }, schedule: { _, action in action() })
 }
 
 private final class ControllerFixture {
     let accountManager: ControllerMetadata
-    let genericView = ControllerView()
+    let lockModel = makeLockModel()
+    lazy var events = LockEvents(lockModel)
     let legacyCheckDisposable = MetaDisposable()
     let deviceKeyCheckDisposable = MetaDisposable()
     let clock = RecoveryClock()
     lazy var deviceKeyRecovery = DeviceKeyRecovery(now: { [clock] in clock.time }, schedule: clock.schedule)
     var passcodeCheckGeneration: UInt64 = 0
     let passcodeVerificationQueue = Queue(name: "ControllerFixture.verification")
-    var completed = 0
+    var completed = 0, dismissQuestion: (() -> Void)?
 
-    init(accountManager: ControllerMetadata) { self.accountManager = accountManager }
+    init(accountManager: ControllerMetadata) {
+        self.accountManager = accountManager
+        _ = events
+    }
     func unlock() { completed += 1 }
     func stopTouchIdObserver() {}
     func enter(_ passcode: String) { checkNextValue(passcode) }
@@ -114,6 +103,12 @@ final class ActualPasscodeControllerTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
+    private func modernLock() -> (ControllerMetadata, ControllerFixture) {
+        XCTAssertTrue(AppEncryptionParameters(path: directory.path).change("1234"))
+        let metadata = ControllerMetadata(root: directory, challenge: .plaintextPassword(value: ""))
+        return (metadata, ControllerFixture(accountManager: metadata))
+    }
+
     private func deliver(_ metadata: ControllerMetadata, _ controller: ControllerFixture) {
         for _ in 0 ..< 3 {
             controller.passcodeVerificationQueue.sync {}
@@ -125,55 +120,49 @@ final class ActualPasscodeControllerTests: XCTestCase {
     }
 
     func testDeviceKeyRetryResumesPendingPasscodeCheck() throws {
-        XCTAssertTrue(AppEncryptionParameters(path: directory.path).change("1234"))
+        let (metadata, controller) = modernLock()
         IntegrationDeviceKeys.keychain.copyFailure = errSecInteractionNotAllowed
-        let metadata = ControllerMetadata(root: directory, challenge: .plaintextPassword(value: ""))
-        let controller = ControllerFixture(accountManager: metadata)
         controller.submit("1234")
         deliver(metadata, controller)
-        XCTAssertFalse(controller.genericView.isShowingRecovery)
+        XCTAssertFalse(controller.lockModel.isShowingRecovery)
         controller.clock.advance(12)
         deliver(metadata, controller)
-        XCTAssertTrue(controller.genericView.isShowingRecovery)
+        XCTAssertTrue(controller.lockModel.isShowingRecovery)
         IntegrationDeviceKeys.keychain.copyFailure = nil
-        controller.genericView.retry?()
+        controller.lockModel.runRetry()
         deliver(metadata, controller)
         deliver(metadata, controller)
-        XCTAssertFalse(controller.genericView.isShowingRecovery)
+        XCTAssertFalse(controller.lockModel.isShowingRecovery)
         XCTAssertEqual(controller.completed, 1)
     }
 
     func testRepeatedDeviceKeyFailuresKeepTheOriginalCheck() throws {
-        XCTAssertTrue(AppEncryptionParameters(path: directory.path).change("1234"))
+        let (metadata, controller) = modernLock()
         IntegrationDeviceKeys.keychain.copyFailure = errSecInteractionNotAllowed
-        let metadata = ControllerMetadata(root: directory, challenge: .plaintextPassword(value: ""))
-        let controller = ControllerFixture(accountManager: metadata)
         controller.submit("0000")
         deliver(metadata, controller)
         controller.clock.advance(12)
         deliver(metadata, controller)
-        controller.genericView.retry?()
+        controller.lockModel.runRetry()
         deliver(metadata, controller)
-        XCTAssertTrue(controller.genericView.isShowingRecovery)
+        XCTAssertTrue(controller.lockModel.isShowingRecovery)
         IntegrationDeviceKeys.keychain.copyFailure = nil
-        controller.genericView.retry?()
+        controller.lockModel.runRetry()
         deliver(metadata, controller)
         deliver(metadata, controller)
         XCTAssertEqual(controller.completed, 0)
-        XCTAssertEqual(controller.genericView.input.failures, 1)
-        XCTAssertFalse(controller.genericView.isVerifying)
+        XCTAssertEqual(controller.events.rejections, 1)
+        XCTAssertFalse(controller.lockModel.isVerifying)
     }
 
     func testDisappearingInvalidatesAVisibleDeviceKeyRetry() throws {
-        XCTAssertTrue(AppEncryptionParameters(path: directory.path).change("1234"))
+        let (metadata, controller) = modernLock()
         IntegrationDeviceKeys.keychain.copyFailure = errSecInteractionNotAllowed
-        let metadata = ControllerMetadata(root: directory, challenge: .plaintextPassword(value: ""))
-        let controller = ControllerFixture(accountManager: metadata)
         controller.submit("1234")
         deliver(metadata, controller)
         controller.clock.advance(12)
         deliver(metadata, controller)
-        let retry = controller.genericView.retry
+        let retry = controller.lockModel.retry
         controller.disappear()
         IntegrationDeviceKeys.keychain.copyFailure = nil
         retry?()
@@ -183,40 +172,36 @@ final class ActualPasscodeControllerTests: XCTestCase {
     }
 
     func testUnavailableDuringPasscodeVerificationResumesThePendingCode() throws {
-        XCTAssertTrue(AppEncryptionParameters(path: directory.path).change("1234"))
-        let metadata = ControllerMetadata(root: directory, challenge: .plaintextPassword(value: ""))
-        let controller = ControllerFixture(accountManager: metadata)
+        let (metadata, controller) = modernLock()
         IntegrationDeviceKeys.keychain.copyFailure = errSecInteractionNotAllowed
         controller.enter("1234")
         deliver(metadata, controller)
         XCTAssertTrue(controller.deviceKeyRecovery.isActive)
-        XCTAssertEqual(controller.genericView.input.failures, 0)
-        XCTAssertFalse(controller.genericView.isShowingRecovery)
+        XCTAssertEqual(controller.events.rejections, 0)
+        XCTAssertFalse(controller.lockModel.isShowingRecovery)
         IntegrationDeviceKeys.keychain.copyFailure = nil
         controller.clock.advance(0.25)
         deliver(metadata, controller)
         deliver(metadata, controller)
         XCTAssertEqual(controller.completed, 1)
-        XCTAssertEqual(controller.genericView.input.failures, 0)
+        XCTAssertEqual(controller.events.rejections, 0)
     }
 
     func testQuietUnlockRecoversOnThirdAttemptWithoutAnotherSubmission() throws {
-        XCTAssertTrue(AppEncryptionParameters(path: directory.path).change("1234"))
-        let metadata = ControllerMetadata(root: directory, challenge: .plaintextPassword(value: ""))
-        let controller = ControllerFixture(accountManager: metadata)
+        let (metadata, controller) = modernLock()
         IntegrationDeviceKeys.keychain.copyFailure = errSecInteractionNotAllowed
         controller.submit("1234")
         deliver(metadata, controller)
         controller.clock.advance(0.25)
         deliver(metadata, controller)
-        XCTAssertFalse(controller.genericView.isShowingRecovery)
+        XCTAssertFalse(controller.lockModel.isShowingRecovery)
         XCTAssertEqual(controller.completed, 0)
         IntegrationDeviceKeys.keychain.copyFailure = nil
         controller.clock.advance(0.5)
         deliver(metadata, controller)
         deliver(metadata, controller)
         XCTAssertEqual(controller.completed, 1)
-        XCTAssertFalse(controller.genericView.isShowingRecovery)
+        XCTAssertFalse(controller.lockModel.isShowingRecovery)
         XCTAssertEqual(controller.clock.pending, 0)
     }
 
@@ -226,7 +211,7 @@ final class ActualPasscodeControllerTests: XCTestCase {
         controller.enter(AppEncryptionParameters.defaultKey())
         deliver(metadata, controller)
         XCTAssertEqual(controller.completed, 0)
-        XCTAssertEqual(controller.genericView.input.failures, 1)
+        XCTAssertEqual(controller.events.rejections, 1)
         XCTAssertEqual(metadata.challenge, .numericalPassword(value: "1234"))
         XCTAssertEqual(AppEncryptionParameters(path: directory.path).decrypt()?.key, originalKey)
     }
@@ -239,7 +224,7 @@ final class ActualPasscodeControllerTests: XCTestCase {
         deliver(metadata, controller)
         deliver(metadata, controller)
         XCTAssertEqual(controller.completed, 1)
-        XCTAssertEqual(controller.genericView.input.failures, 0)
+        XCTAssertEqual(controller.events.rejections, 0)
         XCTAssertEqual(metadata.challenge, .plaintextPassword(value: ""))
         let protected = AppEncryptionParameters(path: directory.path)
         protected.applyPasscode("1234")
@@ -253,7 +238,7 @@ final class ActualPasscodeControllerTests: XCTestCase {
         controller.disappear()
         deliver(metadata, controller)
         XCTAssertEqual(controller.completed, 0)
-        XCTAssertEqual(controller.genericView.input.failures, 0)
+        XCTAssertEqual(controller.events.rejections, 0)
         XCTAssertEqual(metadata.challenge, .plaintextPassword(value: "old password"))
         let encryption = AppEncryptionParameters(path: directory.path)
         XCTAssertFalse(encryption.hasPasscode())
@@ -261,18 +246,16 @@ final class ActualPasscodeControllerTests: XCTestCase {
     }
 
     func testModernPasscodeIsVerifiedOffTheCallerAndHandsOverTheVerifiedEnvelope() throws {
-        XCTAssertTrue(AppEncryptionParameters(path: directory.path).change("1234"))
         var handed: AppEncryptionParameters?
         var hooks = PasscodeCredentialHooks()
         hooks.passcodeUnlocked = { _, encryption in handed = encryption }
         PasscodeCredentialHooks.install(hooks)
-        let metadata = ControllerMetadata(root: directory, challenge: .plaintextPassword(value: ""))
-        let controller = ControllerFixture(accountManager: metadata)
+        let (metadata, controller) = modernLock()
         controller.enter("1234")
         XCTAssertEqual(controller.completed, 0)
         deliver(metadata, controller)
         XCTAssertEqual(controller.completed, 1)
-        XCTAssertEqual(controller.genericView.input.failures, 0)
+        XCTAssertEqual(controller.events.rejections, 0)
         let before = AppEncryptionParameters.keyDerivationCount()
         XCTAssertEqual(try XCTUnwrap(handed).decrypt()?.key, originalKey)
         XCTAssertEqual(AppEncryptionParameters.keyDerivationCount(), before)
@@ -282,12 +265,16 @@ final class ActualPasscodeControllerTests: XCTestCase {
     func testWrongModernPasscodeShakesWithoutCompleting() throws {
         XCTAssertTrue(AppEncryptionParameters(path: directory.path).change("1234"))
         let metadata = ControllerMetadata(root: directory, challenge: .plaintextPassword(value: ""))
-        let controller = ControllerFixture(accountManager: metadata)
-        controller.enter("0000")
-        deliver(metadata, controller)
-        deliver(metadata, controller)
-        XCTAssertEqual(controller.completed, 0)
-        XCTAssertEqual(controller.genericView.input.failures, 1)
+        for answersAtOnce in [false, true] {
+            metadata.answersAtOnce = answersAtOnce
+            let controller = ControllerFixture(accountManager: metadata)
+            controller.submit("0000")
+            deliver(metadata, controller)
+            deliver(metadata, controller)
+            XCTAssertEqual(controller.completed, 0)
+            XCTAssertEqual(controller.events.rejections, 1)
+            XCTAssertFalse(controller.lockModel.isVerifying, "the lock screen takes no other code")
+        }
     }
 
     func testPublicDefaultKeyIsRejectedBeforeAnyVerification() throws {
@@ -295,7 +282,7 @@ final class ActualPasscodeControllerTests: XCTestCase {
         let controller = ControllerFixture(accountManager: metadata)
         let before = AppEncryptionParameters.keyDerivationCount()
         controller.enter(AppEncryptionParameters.defaultKey())
-        XCTAssertEqual(controller.genericView.input.failures, 1)
+        XCTAssertEqual(controller.events.rejections, 1)
         deliver(metadata, controller)
         XCTAssertEqual(controller.completed, 0)
         XCTAssertEqual(AppEncryptionParameters.keyDerivationCount(), before)

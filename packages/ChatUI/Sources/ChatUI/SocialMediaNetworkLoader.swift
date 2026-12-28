@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import DocumentXPC
 
 final class SocialMediaNetworkLoader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {

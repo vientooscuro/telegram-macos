@@ -1,0 +1,26 @@
+meta background = "clear"
+meta acceptsFocus = false
+
+state output = nil
+
+on stamp(stars, messages, privateChat) {
+    output = privateChat ? nil : ["text": str(stars * messages)]
+}
+
+on media(amount, preview, admin, symbol) {
+    output = preview ? ["kind": "unlock", "text": l10nPlural("PaidMedia.UnlockFor", amount)]
+        : admin ? ["kind": "price", "text": symbol + " " + str(amount)]
+        : ["kind": "purchased", "text": l10n("PaidMedia.Status.Purchased")]
+}
+
+on mediaOverlay(content, text, unlock) {
+    let width = text[0] + (unlock ? 20 : 12)
+    let height = unlock ? 30 : text[1] + 4
+    let x = unlock ? content[0] + round((content[2] - width) / 2) : content[0] + content[2] - width - 5
+    let y = content[1] + (unlock ? round((content[3] - height) / 2) : 5)
+    let textX = x + (unlock ? 10 : round((width - text[0]) / 2))
+    let textY = y + round((height - text[1]) / 2)
+    output = ["plate": ["x": x, "y": y, "w": width, "h": height], "text": ["x": textX, "y": textY, "w": text[0], "h": text[1]], "radius": height / 2]
+}
+
+Spacer()

@@ -1,43 +1,60 @@
 title "Contacts.AddContact"
+meta titleState = "heading"
 meta presentation = "modal"
 meta button = "Modal.Create"
+meta buttonState = "button"
 meta closeButton = true
 meta returnKey = "primary"
-meta width = 300
+meta width = accountInfoLayout == 1 ? 364 : 300
 meta height = 300
 meta analytics = "contacts.add"
 
+import amounts from "telegram:amounts"
+import app
 import contacts
+import typedName from "telegram:typedName"
 import navigate
 import text
 import ui
 
+state layout = accountInfoLayout
+state heading = accountInfoLayout == 1 ? "NewContact.Title" : ""
 state firstName = ""
 state lastName = ""
 state phone = ""
 state note = ""
 state noteEntities = []
 state phoneError = ""
-state attempt = 0
-state request = nil
-state importResult = nil from contacts.importPhone("imported", request)
+state saving = false
+state submitted = nil
+state unsaved = false from ui.unsaved(hasDraft())
+state button = ["loading": false]
 
+func hasDraft() = !saving && firstName + lastName + phone + note != ""
 func phoneInput(raw) {
-    let value = str(raw)
+    let value = amounts.latinDigits(str(raw))
     let characters = map(range(count(value)), index => substring(value, index, index + 1))
     return join(filter(characters, character => contains("0123456789+ ", character)), "")
 }
 
 on input(id, raw, list) {
-    if id == "phone" { phone = contacts.formatPhone(phoneInput(raw)) }
+    if saving {
+        firstName = submitted.first
+        lastName = submitted.last
+        phone = submitted.phone
+        note = submitted.note
+        return
+    }
+    if id == "phone" { phone = app.formatPhone(phoneInput(raw)) }
     if id == "note" { noteEntities = list } else { phoneError = "" }
 }
 
 on submit(id) { emit("primary") }
 
 on primary() {
-    if request == nil {
-        let missingName = trim(firstName) == ""
+    if !saving {
+        let name = typedName.person(firstName, lastName)
+        let missingName = name.first == ""
         let missingPhone = text.digits(phone) == ""
         let longNote = utf16(note) > 128
         if missingName { ui.shake("firstName") }
@@ -53,41 +70,58 @@ on primary() {
         } else if longNote {
             ui.focus("note")
         } else {
-            attempt += 1
-            request = ["id": attempt, "firstName": firstName, "lastName": lastName, "phone": phone, "note": note, "noteEntities": noteEntities]
-        }
-    }
-}
-
-on imported(id, peerId, cancelled) {
-    if request != nil && request.id == id {
-        let submittedPhone = request.phone
-        request = nil
-        if !cancelled {
-            if peerId != nil {
-                navigate.chat(peerId)
-                ui.done()
-            } else if phone == submittedPhone {
-                phoneError = "Contacts.PhoneNumber.NotRegistred"
+            submitted = ["first": firstName, "last": lastName, "phone": phone, "note": note]
+            saving = true
+            button = ["loading": true]
+            try {
+                let peerId = await contacts.import(["firstName": name.first, "lastName": name.last, "phone": phone, "note": note, "noteEntities": noteEntities])
+                if peerId != nil {
+                    navigate.chat(peerId)
+                    ui.done()
+                } else {
+                    saving = false
+                    button = ["loading": false]
+                    phoneError = "Contacts.PhoneNumber.NotRegistred"
+                }
+            } catch err {
+                if err != "cancelled" {
+                    saving = false
+                    button = ["loading": false]
+                    ui.info(l10n("UnknownError"))
+                }
             }
         }
     }
 }
 
-Screen {
-    SectionGap().frame(height: 10)
-    Card {
-        InputRow(text: $firstName, id: "firstName", placeholder: l10n("Contacts.FirstName.Placeholder"), limit: 255)
-        RowSeparator()
-        InputRow(text: $lastName, id: "lastName", placeholder: l10n("Contacts.LastName.Placeholder"), limit: 255)
-        RowSeparator()
-        InputRow(text: $phone, id: "phone", placeholder: l10n("Contacts.PhoneNumber.Placeholder"), limit: 30)
+func nameKind() = layout == 1 ? "person" : "input"
+
+FormPage(sections: [
+    ["rows": [
+        ["kind": nameKind(), "id": "firstName", "value": $firstName, "placeholder": l10n("Contacts.FirstName.Placeholder"), "limit": typedName.personLimit()],
+        ["kind": nameKind(), "id": "lastName", "value": $lastName, "placeholder": l10n("Contacts.LastName.Placeholder"), "limit": typedName.personLimit()],
+        ["kind": nameKind(), "id": "phone", "value": $phone, "placeholder": l10n("Contacts.PhoneNumber.Placeholder"), "limit": 30]]],
+    ["id": "phoneError", "gap": 0, "hidden": phoneError == ""],
+    ["trailing": 0, "rows": [["kind": "note", "id": "note"]]]
+]) {
+    slot row(r) {
+        if r.kind != "person" {
+            RichInputRow(text: $note, id: r.id, entities: noteEntities, placeholder: l10n("AddContact.AddNotesPlaceholder"), limit: 128, counter: true, emoji: true)
+        } else if r.id == "firstName" {
+            ZStack(alignment: .topLeading) {
+                InputRow(text: $firstName, id: r.id, placeholder: r.placeholder ?? "", limit: r.limit ?? 0).padding(leading: 73)
+                SettingsSectionIcon(image: "account-name", name: "").padding(leading: 21, top: 44).id("nameIcon")
+            }.fillWidth()
+        } else if r.id == "lastName" {
+            InputRow(text: $lastName, id: r.id, placeholder: r.placeholder ?? "", limit: r.limit ?? 0).padding(leading: 73)
+        } else {
+            ZStack(alignment: .topLeading) {
+                InputRow(text: $phone, id: r.id, placeholder: r.placeholder ?? "", limit: r.limit ?? 0).padding(leading: 73)
+                SettingsSectionIcon(image: "account-phone", name: "").padding(leading: 21, top: 44).id("phoneIcon")
+            }.fillWidth()
+        }
     }
-    if phoneError != "" {
-        InputError(text: l10n(phoneError)).padding(leading: headerInset, top: 2, bottom: 2, trailing: 6)
-    }
-    SectionGap()
-    Card(trailing: 0) {
-        RichInputRow(text: $note, id: "note", entities: noteEntities, placeholder: l10n("AddContact.AddNotesPlaceholder"), limit: 128, counter: true, emoji: true)
+    slot section(s) {
+        InputError(text: l10n(phoneError)).padding(leading: layout == 1 ? 73 : headerInset, top: 2, bottom: 2, trailing: 6)
     }
 }

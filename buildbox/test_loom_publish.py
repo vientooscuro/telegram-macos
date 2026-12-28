@@ -1,3 +1,4 @@
+import base64
 import contextlib
 import http.server
 import importlib.util
@@ -6,8 +7,10 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -92,6 +95,7 @@ class Fixture:
         self.write("packages/Loom/Sources/LoomCore/README.md", b"docs\n")
         self.write("packages/LoomTelegram/Sources/LoomTelegram/TelegramLibraries.swift", b"let declarations = []\n")
         self.write("packages/LoomTelegram/Sources/LoomTelegram/Resources/prelude.loom", b"component Card { }\n")
+        self.write("packages/LoomTelegram/Sources/LoomTelegram/Resources/families/chat.loom", b"component ChatCard { }\n")
         self.write("packages/ChatUI/Sources/ChatUI/Loom/chat.info.loom", b'Screen { Text(l10n("Chat.Title")) Text(l10nPlural("Chat.Members", 2)) }\n')
         self.write("packages/ChatUI/Sources/ChatUI/Loom/chat.row.loom", b"Screen { }\n")
         self.write("packages/ChatUI/Sources/ChatUI/Loom/chat.drawn.part.loom", b"component Part { }\n")
@@ -110,8 +114,8 @@ class Fixture:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
 
-    def write_strings(self, keys):
-        text = "﻿" + "".join('"%s" = "text";\n' % key for key in keys)
+    def write_strings(self, keys, values=None):
+        text = "﻿" + "".join('"%s" = "%s";\n' % (key, (values or {}).get(key, "text")) for key in keys)
         self.write("Telegram-Mac/en.lproj/Localizable.strings", text.encode("utf-16-le"))
 
     def commit(self, message):
@@ -119,12 +123,18 @@ class Fixture:
         run(self.repository, "commit", "-q", "--allow-empty", "-m", message)
         return run(self.repository, "rev-parse", "HEAD")
 
-    def write_app(self, abi, screens, flavour="beta"):
+    def write_app(self, abi, screens, flavour="beta", features=None, skins=None):
         contents = self.app / "Contents"
         if self.app.exists():
             shutil.rmtree(self.app)
         (contents / "Resources").mkdir(parents=True)
-        (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleVersion": "100", "TGLoomABI": abi, "TGLoomFlavour": flavour}))
+        for identifier, data in (skins or {}).items():
+            (contents / "Resources" / "OfficialSkins").mkdir(exist_ok=True)
+            (contents / "Resources" / "OfficialSkins" / (identifier + ".tgskin")).write_bytes(data)
+        info = {"CFBundleVersion": "100", "TGLoomABI": abi, "TGLoomFlavour": flavour}
+        if features is not None:
+            info["TGLoomUpdateFeatures"] = list(features)
+        (contents / "Info.plist").write_bytes(plistlib.dumps(info))
         for identifier, data in screens.items():
             package = {"chat": "ChatUI", "auth": "AuthUI", "wallet": "WalletUI"}[identifier.split(".")[0]]
             folder = contents / "Resources" / ("%s_%s.bundle" % (package, package)) / "Contents" / "Resources" / "Loom"
@@ -142,6 +152,7 @@ class Fixture:
             (folder / (identifier + ".loomb")).write_bytes(data)
 
 
+@unittest.skipUnless(shutil.which("xcrun"), "the publisher signs with a helper built by xcrun swiftc (CryptoKit): needs a Mac")
 class LoomPublishTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -223,6 +234,7 @@ class LoomPublishTests(unittest.TestCase):
         self.assertEqual((stamped["TGLoomFlavour"], len(abi)), ("beta", 64))
         self.fixture.write("packages/ChatUI/Sources/ChatUI/Loom/chat.info.loom", b"Screen { Text(\"x\") }\n")
         self.fixture.write("packages/LoomTelegram/Sources/LoomTelegram/Resources/prelude.loom", b"component Card { Text(\"y\") }\n")
+        self.fixture.write("packages/LoomTelegram/Sources/LoomTelegram/Resources/families/chat.loom", b"component ChatCard { Text(\"y\") }\n")
         self.fixture.write("packages/Loom/Sources/LoomCore/README.md", b"more docs\n")
         self.fixture.commit("content")
         self.assertEqual(publish.abi_of(publish.abi_inputs(str(self.fixture.repository))), abi)
@@ -252,6 +264,57 @@ class LoomPublishTests(unittest.TestCase):
         run(repository, "commit", "-qm", "bump engine")
         self.assertNotEqual(publish.abi_inputs(str(repository)), inputs)
 
+    def test_official_skin_signature_requires_the_skin_domain_and_exact_file(self):
+        folder = self.fixture.repository / "skins" / "OfficialSkins"
+        folder.mkdir(parents=True)
+        package = folder / "desktop.tgskin"
+        package.write_bytes(b'{"screens":{"drawer":"Text(1)"}}')
+        status, output = self.main("sign-skins", str(folder))
+        self.assertEqual(status, 0, output)
+        raw = (folder / "desktop.tgskin.sig").read_bytes()
+        self.assertEqual(len(raw), 64)
+        signature = base64.b64encode(raw).decode()
+        payload = b"Telegram macOS Official Skin v1\0" + package.read_bytes()
+        self.verify(payload, signature)
+        with self.assertRaises(publish.PublishError):
+            self.verify(package.read_bytes(), signature)
+        with self.assertRaises(publish.PublishError):
+            self.verify(payload + b" ", signature)
+        self.assertEqual(self.sent(), [])
+
+    def test_official_skin_signing_refuses_a_stale_or_ungated_package(self):
+        folder = self.fixture.repository / "skins" / "OfficialSkins"
+        folder.mkdir(parents=True)
+        source = self.fixture.repository / "skins" / "desktop"
+        source.mkdir()
+        (source / "skin.json").write_text('{"manifest": {"id": "desktop"}}')
+        for name in ("skins/pack.py", "tools/skins/contracts.py", "packages/LoomTelegram/Sources/LoomTelegram/Resources/contracts.json"):
+            (self.fixture.repository / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(HERE.parent / name, self.fixture.repository / name)
+        contracts = runpy.run_path(str(HERE.parent / "tools/skins/contracts.py"))["read_contracts"]
+        checked = len(contracts(HERE.parent / "packages/LoomTelegram/Sources/LoomTelegram/Resources/contracts.json"))
+        report = json.dumps({"passed": True, "conditional": {}, "checked": checked})
+        for name, text in (("tools/loom/loom", "#!/bin/sh\nif [ \"$1\" = contract-test ]; then echo '%s'; fi\n" % report),
+                           ("tools/skins/contract-coverage.json", '{"builtin": {}}')):
+            (self.fixture.repository / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.fixture.repository / name).write_text(text)
+        (self.fixture.repository / "tools/loom/loom").chmod(0o755)
+        package = folder / "desktop.tgskin"
+        package.write_bytes(b'{"stale": true}')
+        status, output = self.main("sign-skins", str(folder))
+        self.assertNotEqual(status, 0)
+        self.assertIn("goldens", output)
+        (self.fixture.repository / "skins" / "goldens").mkdir()
+        (self.fixture.repository / "skins" / "goldens" / "desktop.json").write_text("{}")
+        status, output = self.main("sign-skins", str(folder))
+        self.assertNotEqual(status, 0)
+        self.assertIn("not packed", output)
+        self.assertFalse((folder / "desktop.tgskin.sig").exists())
+        subprocess.run([sys.executable, "-B", str(self.fixture.repository / "skins" / "pack.py"), str(source)], check=True)
+        status, output = self.main("sign-skins", str(folder))
+        self.assertEqual(status, 0, output)
+        self.assertTrue((folder / "desktop.tgskin.sig").exists())
+
     def test_baseline_then_update_publish_signed_archives_and_a_signed_index(self):
         self.publish_baseline()
         sent = self.sent()
@@ -265,6 +328,7 @@ class LoomPublishTests(unittest.TestCase):
         self.assertEqual((manifest["format"], manifest["revision"], manifest["appBuild"]), ("telegram-loom-sources-v1", 0, "100"))
         self.assertIn("sources/packages/ChatUI/Sources/ChatUI/Loom/chat.info.loom", sources.namelist())
         self.assertIn("sources/packages/LoomTelegram/Sources/LoomTelegram/Resources/prelude.loom", sources.namelist())
+        self.assertIn("sources/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/chat.loom", sources.namelist())
         index = self.signed_index(sent[1]["document"]["data"])
         build = index["builds"][0]
         self.assertEqual((index["format"], index["flavour"], build["flavour"], build["appBuild"], build["baseline"]["message"]), ("telegram-loom-index-v1", "beta", "beta", "100", 41))
@@ -344,6 +408,108 @@ class LoomPublishTests(unittest.TestCase):
         status, output = self.publish_update()
         self.assertEqual(status, publish.NEEDS_APP_BUILD, output)
         self.assertIn("Chat.Subtitle", output)
+
+    def taking_new_screens(self):
+        abi = publish.abi_of(publish.abi_inputs(str(self.fixture.repository)))
+        self.fixture.write_app(abi, {"chat.info": b"chat-v1", "chat.row": b"row-v1", "auth.phone": b"auth-v1", "wallet.send": b"wallet-v1"}, features=publish.UPDATE_FEATURES)
+        self.publish_baseline()
+
+    def update_manifest(self):
+        archive = zipfile.ZipFile(io.BytesIO(self.sent()[3]["document"]["data"]))
+        return archive, json.loads(archive.read("manifest.json"))
+
+    def test_the_stamp_names_what_the_build_takes_from_updates(self):
+        plist = Path(self.directory.name) / "Features.plist"
+        plist.write_bytes(plistlib.dumps({"CFBundleVersion": "100"}))
+        self.assertEqual(self.main("stamp", "--flavour", "beta", str(plist))[0], 0)
+        self.assertEqual(plistlib.loads(plist.read_bytes())["TGLoomUpdateFeatures"], ["addedScreens", "strings", "skins"])
+
+    def test_a_build_that_takes_new_screens_gets_them_with_the_strings_they_need(self):
+        self.taking_new_screens()
+        self.fixture.write("packages/ChatUI/Sources/ChatUI/Loom/chat.digest.loom", b'Screen { Text(l10n("Chat.Digest")); Text(l10nPlural("Chat.Stories", 2)) }\n')
+        self.fixture.write("packages/ChatUI/Sources/ChatUI/Loom/chat.secret.loom", b"meta sensitive = true\nScreen { }\n")
+        self.fixture.write("packages/AuthUI/Sources/AuthUI/Loom/auth.extra.loom", b"Screen { }\n")
+        self.fixture.write_strings(["Chat.Title", "Chat.Members_countable", "Chat.Members_one", "Chat.Digest", "Chat.Stories_one", "Chat.Stories_other"],
+                                   {"Chat.Digest": 'Your \\"digest\\"', "Chat.Stories_other": "%d stories"})
+        self.fixture.commit("digest")
+        self.fixture.compile({"chat.info": b"chat-v1", "chat.row": b"row-v1", "auth.phone": b"auth-v1", "wallet.send": b"wallet-v1",
+                              "chat.digest": b"digest", "chat.secret": b"secret", "auth.extra": b"extra"})
+        status, output = self.publish_update()
+        self.assertEqual(status, 0, output)
+        self.assertIn("chat.secret (sensitive", output)
+        self.assertIn("auth.extra (protected", output)
+        archive, manifest = self.update_manifest()
+        self.assertEqual(manifest["files"], [{"id": "chat.digest", "sha256": publish.sha256(b"digest"), "size": 6, "added": True}])
+        self.assertEqual(manifest["strings"], {"Chat.Digest": 'Your "digest"', "Chat.Stories_one": "text", "Chat.Stories_other": "%d stories"})
+        self.assertFalse(manifest["revert"])
+        self.assertEqual(archive.namelist(), ["manifest.json", "chat.digest.loomb"])
+        self.assertIn("(1 new), 3 strings", self.sent()[3]["caption"])
+        sources = json.loads(zipfile.ZipFile(io.BytesIO(self.sent()[4]["document"]["data"])).read("manifest.json"))
+        self.assertNotIn("strings", sources)
+
+    def test_an_older_build_still_needs_an_app_build_for_new_strings_and_skips_new_screens(self):
+        self.publish_baseline()
+        self.fixture.write("packages/ChatUI/Sources/ChatUI/Loom/chat.digest.loom", b"Screen { }\n")
+        self.fixture.commit("digest")
+        self.fixture.compile({"chat.info": b"chat-v1", "chat.row": b"row-v1", "auth.phone": b"auth-v1", "wallet.send": b"wallet-v1", "chat.digest": b"digest"})
+        status, output = self.publish_update()
+        self.assertIn("chat.digest (new screen: beta 100 takes new screens only with an app build)", output)
+        self.assertEqual(status, publish.NEEDS_APP_BUILD, output)
+        self.assertIn("takes no new screens from updates (chat.digest)", output)
+
+    def skins_folder(self, skins, signed=True):
+        folder = Path(tempfile.mkdtemp(prefix="skins-", dir=self.directory.name))
+        for identifier, data in skins.items():
+            (folder / (identifier + ".tgskin")).write_bytes(data)
+            if signed:
+                (folder / (identifier + ".tgskin.sig")).write_bytes(b"s" * 64)
+        return folder
+
+    def test_changed_official_skins_ship_signed_and_unchanged_ones_stay_bundled(self):
+        abi = publish.abi_of(publish.abi_inputs(str(self.fixture.repository)))
+        self.fixture.write_app(abi, {"chat.info": b"chat-v1", "chat.row": b"row-v1", "auth.phone": b"auth-v1", "wallet.send": b"wallet-v1"},
+                               features=publish.UPDATE_FEATURES, skins={"desktop": b"desktop-v1", "flat": b"flat-v1"})
+        self.publish_baseline()
+        status, output = self.publish_update("--skins", str(self.skins_folder({"desktop": b"desktop-v2", "flat": b"flat-v1"}, signed=False)))
+        self.assertEqual(status, 1, output)
+        self.assertIn("desktop skin is not signed", output)
+        status, output = self.publish_update("--skins", str(self.skins_folder({"desktop": b"desktop-v2", "flat": b"flat-v1"})))
+        self.assertEqual(status, 0, output)
+        archive, manifest = self.update_manifest()
+        self.assertEqual(manifest["skins"], [{"id": "desktop", "sha256": publish.sha256(b"desktop-v2"), "size": 10}])
+        self.assertEqual((manifest["files"], manifest["revert"]), ([], False))
+        self.assertEqual(archive.namelist(), ["manifest.json", "skins/desktop.tgskin", "skins/desktop.tgskin.sig"])
+        self.assertEqual(archive.read("skins/desktop.tgskin.sig"), b"s" * 64)
+        self.assertIn("skin desktop", self.sent()[3]["caption"])
+        status, output = self.publish_update("--skins", str(self.skins_folder({"desktop": b"desktop-v2", "flat": b"flat-v1"})))
+        self.assertIn("already has these screens", output)
+
+    def test_an_older_build_skips_skins(self):
+        abi = publish.abi_of(publish.abi_inputs(str(self.fixture.repository)))
+        self.fixture.write_app(abi, {"chat.info": b"chat-v1", "chat.row": b"row-v1", "auth.phone": b"auth-v1", "wallet.send": b"wallet-v1"}, skins={"desktop": b"desktop-v1"})
+        self.publish_baseline()
+        status, output = self.publish_update("--skins", str(self.skins_folder({"desktop": b"desktop-v2"})))
+        self.assertEqual(status, 0, output)
+        self.assertIn("skipping skins desktop", output)
+        self.assertIn("nothing to publish", output)
+
+    def test_changed_english_ships_without_a_screen_change(self):
+        self.taking_new_screens()
+        self.fixture.write_strings(["Chat.Title", "Chat.Members_countable", "Chat.Members_one"], {"Chat.Title": "Chat info"})
+        self.fixture.write("packages/ChatUI/Sources/ChatUI/Loom/chat.info.loom", b'Screen { Text(l10n("Chat.Title")) }\n')
+        self.fixture.commit("english")
+        status, output = self.publish_update()
+        self.assertEqual(status, 0, output)
+        archive, manifest = self.update_manifest()
+        self.assertEqual((manifest["files"], manifest["strings"], manifest["revert"]), ([], {"Chat.Title": "Chat info"}, False))
+        self.assertIn("strings or skins only", self.sent()[3]["caption"])
+        status, output = self.publish_update()
+        self.assertIn("already has these screens", output)
+        status, output = self.publish_update("--revert")
+        self.assertEqual(status, 0, output)
+        reverted = json.loads(zipfile.ZipFile(io.BytesIO(self.sent()[-3]["document"]["data"])).read("manifest.json"))
+        self.assertTrue(reverted["revert"])
+        self.assertNotIn("strings", reverted)
 
     def test_a_dry_run_prepares_everything_and_sends_nothing(self):
         self.publish_baseline()
@@ -458,6 +624,44 @@ class LoomPublishTests(unittest.TestCase):
         manifest = {"files": [{"id": "chat.info", "sha256": publish.sha256(b"x"), "size": 1}]}
         with self.assertRaises(publish.PublishError):
             publish.pack_update(manifest, {"chat.info": b"y"})
+
+
+class LoomPublishStringsTests(unittest.TestCase):
+    def test_missing_exact_key_is_not_satisfied_by_prefixed_key(self):
+        used = publish.keys_in_source('Screen { Text(l10n("Chat.New")) }')
+        patterns = publish.missing_string_patterns(used, {"Chat.Title"})
+        absent, shipped = publish.resolve_missing_strings(patterns, {"Chat.New_hint": "Hint"})
+        self.assertEqual(absent, ["Chat.New"])
+        self.assertEqual(shipped, {})
+
+        absent, shipped = publish.resolve_missing_strings(patterns, {"Chat.New": "New", "Chat.New_hint": "Hint"})
+        self.assertEqual(absent, [])
+        self.assertEqual(shipped, {"Chat.New": "New"})
+
+        plural_used = publish.keys_in_source('Screen { Text(l10nPlural("Chat.New", 2)) }')
+        plural_patterns = publish.missing_string_patterns(plural_used, {"Chat.Title"})
+        absent, shipped = publish.resolve_missing_strings(plural_patterns, {"Chat.New_one": "1 new", "Chat.New_other": "%d new"})
+        self.assertEqual(absent, [])
+        self.assertEqual(shipped, {"Chat.New_one": "1 new", "Chat.New_other": "%d new"})
+
+    def test_commented_entries_do_not_override_live_strings(self):
+        source = (
+            '"Chat.Title" = "Live";\n'
+            '"Chat.Link" = "https://example.org /* keep */";\n'
+            '/*\n'
+            '"Chat.Title" = "Old";\n'
+            '"Ghost" = "ghost";\n'
+            '*/\n'
+            '// "Commented" = "nope";\n'
+        )
+        for encoding in ("utf-16", "utf-8"):
+            with self.subTest(encoding=encoding):
+                data = source.encode(encoding)
+                self.assertEqual(publish.string_keys(data), {"Chat.Title", "Chat.Link"})
+                self.assertEqual(publish.string_values(data), {
+                    "Chat.Title": "Live",
+                    "Chat.Link": "https://example.org /* keep */",
+                })
 
 
 if __name__ == "__main__":

@@ -1,48 +1,23 @@
-import AppAnalytics
-import Cocoa
 import FeatureNavigation
 import InputDataUI
+import LoomCore
+import LoomUI
+import PlatformServices
 import TelegramContext
-import TelegramCore
-import TGUIKit
+import TelegramTheme
 
 public enum PremiumLoomScreens {
     public static func register() {
-        LoomScreenRegistry.register("premium.lock", bundle: .module)
-        LoomScreenRegistry.register("premium.limit", bundle: .module) { context, arguments in
-            let type = arguments.native("type", as: PremiumLimitController.LimitType.self) ?? .channels
-            let analyticsContext = arguments.native("analyticsContext", as: AnalyticsContext.self)
-            return PremiumLimitLoomLibrary.make(context: context, type: type, analyticsContext: analyticsContext)
-        }
-        AppActions.register(.featureShowPremiumBoardingPrompt) { context, input in
-            let source: PremiumLogEventsSource
-            switch input.1 {
-            case .settings: source = .settings
-            case .todo: source = .todo
-            case .uploadLimit: source = .upload_limit
-            case .businessIntro: source = .business_intro
-            case .sendAs: source = .send_as
-            case .richFormatting: source = .rich_formatting
-            }
-            prem(
-                with: PremiumBoardingController(
-                    context: context,
-                    source: source,
-                    openFeatures: input.2,
-                    analyticsContext: input.3
-                ),
-                for: input.0,
-                morphSource: input.4
-            )
-        }
-        AppActions.register(.featureMakePremiumShowReadStatusModal) { context, peer in
-            PremiumShowStatusController(context: context, peer: peer, source: .read)
-        }
-        AppActions.register(.featureFileSizeLimitExceed) { context, fileSize in
-            fileSizeLimitExceed(context: context, fileSize: fileSize)
-        }
-        AppActions.register(.featureShowFileLimit) { context, fileSize in
-            showFileLimit(context: context, fileSize: fileSize)
+        AppActions.register(.featureFileSizeLimitExceed) { fileSizeLimitExceed(context: $0, fileSize: $1) }
+        AppActions.register(.featureShowFileLimit) { showFileLimit(context: $0, fileSize: $1) }
+    }
+
+    public static func install(_ libraries: LoomLibraries, window: @escaping (LoomCall) -> PlatformWindow?, account: @escaping (LoomCall) -> (any AccountContextProtocol)?) {
+        libraries.implementAction("navigate.premium") { args, call in
+            guard let context = account(call), let window = window(call) else { return }
+            let anchor: LoomModalSource? = args.count > 3 ? (call.origin as? LoomView).map { .element(args[3].text, in: $0) } : nil
+            context.showPremium(PremiumLogEventsSource(loomName: args.first?.text ?? ""), features: args.count > 1 && args[1].isTruthy, in: window,
+                                theme: args.count > 2 && args[2].text == "dark" ? darkAppearance : theme, analyticsContext: call.ownerScreen?.analyticsContext, from: anchor ?? .automatic)
         }
     }
 }

@@ -42,6 +42,7 @@ final class SimulatedEnvironment: HLSPlaybackEnvironment {
     private(set) var now: Double = 0.0
     private var scheduled: [Scheduled] = []
     private var nextScheduledId = 0
+    var scheduledCount: Int { self.nextScheduledId }
     
     var bandwidth: Double = 10_000_000.0
     var latency: Double = 0.05
@@ -469,6 +470,59 @@ final class ControllerHarness {
         }
     }
     
+    func configureNetwork(bandwidth: Double, bandwidthForLevel: [Int: Double]? = nil, progressChunk: Int64? = nil) {
+        self.environment.bandwidth = bandwidth
+        if let bandwidthForLevel {
+            self.environment.bandwidthForLevel = bandwidthForLevel
+        }
+        self.environment.progressChunk = progressChunk
+    }
+
+    func start(bandwidth: Double? = nil, cache: (level: Int, seconds: Double)? = nil, failingLoads: Int? = nil, except missing: Set<Int> = [], manualLevel: Int? = nil, progressChunk: Int64? = nil, bandwidthForLevel: [Int: Double]? = nil, seekTo: Double? = nil, playback: (position: Double, isPlaying: Bool, rate: Double)? = nil) {
+        if let bandwidth {
+            self.environment.bandwidth = bandwidth
+        }
+        if let failingLoads {
+            self.environment.failingLoads = failingLoads
+        }
+        if let cache {
+            self.cache(level: cache.level, seconds: cache.seconds)
+        }
+        if let progressChunk {
+            self.environment.progressChunk = progressChunk
+        }
+        if let bandwidthForLevel {
+            self.environment.bandwidthForLevel = bandwidthForLevel
+        }
+        if let seekTo {
+            self.controller.seek(to: seekTo)
+        }
+        if let playback {
+            self.controller.updatePlayback(position: playback.position, isPlaying: playback.isPlaying, rate: playback.rate)
+        }
+        if let manualLevel {
+            self.controller.setManualLevel(manualLevel)
+        }
+        self.setPlaylists(except: missing)
+        self.controller.start()
+    }
+
+    func switchLevelDuringAppend(file: StaticString = #filePath, line: UInt = #line) {
+        environment.appendDelay = 0.5
+        start(cache: (level: 2, seconds: 20.0))
+        XCTAssertEqual(environment.appends.count, 1, file: file, line: line)
+        controller.setManualLevel(3)
+        environment.advance(by: 0.6)
+
+        XCTAssertTrue(environment.removedKeys.contains(HLSSegmentKey(level: 2, index: 0)), file: file, line: line)
+    }
+
+    func setPlaylists(_ levels: Int...) {
+        for level in levels {
+            self.controller.setPlaylist(self.playlists[level], level: level)
+        }
+    }
+
     func setPlaylists(except missing: Set<Int> = []) {
         for (level, playlist) in self.playlists.enumerated() where !missing.contains(level) {
             self.controller.setPlaylist(playlist, level: level)

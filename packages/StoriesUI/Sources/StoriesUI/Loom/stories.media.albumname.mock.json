@@ -1,0 +1,63 @@
+{
+  "state": {
+    "renaming": false,
+    "appearance": {"monochrome": false, "dark": false},
+    "name": ""
+  },
+  "scenarios": {
+    "renaming": {
+      "state": {
+        "renaming": true,
+        "name": "Summer 2026"
+      }
+    },
+    "card": {
+      "state": {
+        "appearance": {"monochrome": true, "dark": false},
+        "name": "Trips"
+      }
+    },
+    "typed": {
+      "actions": [
+        {
+          "type": [
+            "name",
+            "Holidays"
+          ]
+        }
+      ]
+    },
+    "error": {
+      "actions": [
+        {
+          "type": [
+            "name",
+            "Holidays"
+          ]
+        },
+        {
+          "handle": "primary"
+        },
+        {
+          "handle": "failed"
+        }
+      ]
+    },
+    "done": {
+      "actions": [
+        {
+          "type": [
+            "name",
+            "Holidays"
+          ]
+        },
+        {
+          "handle": "primary"
+        },
+        {
+          "handle": "saved"
+        }
+      ]
+    }
+  }
+}

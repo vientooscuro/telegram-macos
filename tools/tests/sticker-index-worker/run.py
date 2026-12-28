@@ -10,7 +10,7 @@ with tempfile.TemporaryDirectory() as temporary:
     directory = Path(temporary)
     subprocess.run(["swiftc", "-emit-library", "-emit-module", "-module-name", "SwiftSignalKit", "-emit-module-path", str(directory / "SwiftSignalKit.swiftmodule"), "-o", str(directory / "libSwiftSignalKit.dylib"), *map(str, sorted(signals.glob("*.swift")))], check=True)
     worker = (ui / "PanelStickerIndexWorker.swift").read_text()
-    for module in ("Postbox", "TelegramCore", "StickerSemanticIndex", "DocumentXPC"):
+    for module in ("Postbox", "TelegramCore", "StickerSemanticIndex", "DocumentXPC", "PlatformServices"):
         worker = worker.replace(f"import {module}\n", "")
     source = directory / "Worker.swift"
     source.write_text(worker)

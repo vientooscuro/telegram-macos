@@ -1,85 +1,31 @@
-#if canImport(UIKit)
 import XCTest
-import UIKit
+import Foundation
 @testable import RichTextEditorViews
 import RichTextEditorCore
 
 @available(macOS 12, *)
-final class CanvasSelectionMenuTests: XCTestCase {
-    func cell(_ id: String, _ t: String) -> Cell {
-        Cell(id: BlockID(id), blocks: [.paragraph(ParagraphBlock(id: BlockID(id + "p"), runs: [TextRun(text: t)]))])
-    }
-    /// [ paragraph "Hello world", table( "Alpha" | "Beta" ) ]
-    func canvas() -> DocumentCanvasView {
-        let v = DocumentCanvasView()
-        v.setBlocks([
-            .paragraph(ParagraphBlock(id: BlockID("h"), runs: [TextRun(text: "Hello world")])),
-            .table(TableBlock(id: BlockID("t"), columns: [ColumnSpec(width: 120), ColumnSpec(width: 120)],
-                rows: [Row(id: BlockID("r0"), cells: [cell("a", "Alpha"), cell("b", "Beta")])])),
-        ], width: 320)
-        v.frame = CGRect(x: 0, y: 0, width: 320, height: 600); v.layoutIfNeeded()
+final class CanvasSelectionMenuTests: AppKitTestCase {
+    func canvas() -> DocumentCanvasSession {
+        let v = makeCanvas([
+            para("h", "Hello world"),
+            .table(TableBlock(id: BlockID("t"), columns: [ColumnSpec(width: 120), ColumnSpec(width: 120)], rows: [Row(id: BlockID("r0"), cells: [cell("a", "Alpha"), cell("b", "Beta")])]))
+        ], width: 320, height: 600)
         return v
     }
-    func region(_ v: DocumentCanvasView, _ id: String) -> LeafTextRegion {
+    func region(_ v: DocumentCanvasSession, _ id: String) -> LeafTextRegion {
         v.allLeafRegions().first { $0.ref == .paragraph(BlockID(id)) }!
     }
 
-    func test_tapOutcome_onCaret_togglesMenu() {
-        let v = canvas()
-        let r = region(v, "h"); v.anchor = r.globalStart + 3; v.head = r.globalStart + 3
-        XCTAssertEqual(v.tapOutcome(forResolvedPosition: r.globalStart + 3), .toggleMenu)
-    }
-    func test_tapOutcome_elsewhere_movesCaret() {
-        let v = canvas()
-        let r = region(v, "h"); v.anchor = r.globalStart + 3; v.head = r.globalStart + 3
-        XCTAssertEqual(v.tapOutcome(forResolvedPosition: r.globalStart + 6), .setCaret(r.globalStart + 6))
-    }
-    func test_tapOutcome_insideSelection_togglesMenu() {
-        let v = canvas()
-        let r = region(v, "h"); v.anchor = r.globalStart; v.head = r.globalStart + 5   // "Hello" selected
-        // A tap INSIDE the selection toggles the menu and KEEPS the selection (does not collapse).
-        XCTAssertEqual(v.tapOutcome(forResolvedPosition: r.globalStart + 2), .toggleMenu)
-    }
-    func test_tapOutcome_outsideSelection_setsCaret() {
-        let v = canvas()
-        let r = region(v, "h"); v.anchor = r.globalStart; v.head = r.globalStart + 3   // "Hel" selected
-        // A tap OUTSIDE the selection collapses to a caret there.
-        XCTAssertEqual(v.tapOutcome(forResolvedPosition: r.globalStart + 6), .setCaret(r.globalStart + 6))
-    }
-    /// Repro for the reported bug: tapping the MIDPOINT of the selection's highlight must NOT collapse it.
-    /// Exercises the full single-tap handler (closestGlobalPosition → tapOutcome → toggle/setCaret), not
-    /// just the pure tapOutcome. If this passes but the live app still collapses, the cause is the
-    /// framework calling our selectedTextRange setter (not our handler).
-    func test_performSingleTap_insideSelection_keepsSelection() {
-        let v = canvas()
-        let r = region(v, "h"); v.anchor = r.globalStart; v.head = r.globalStart + 5   // "Hello" selected
-        let rects = v.selectionRects(globalFrom: v.selFrom, globalTo: v.selTo)
-        XCTAssertFalse(rects.isEmpty, "selection should have a highlight rect")
-        let mid = CGPoint(x: rects[0].midX, y: rects[0].midY)
-        v.performSingleTap(at: mid)
-        XCTAssertEqual(v.selFrom, r.globalStart, "tap inside the selection must keep it (not collapse)")
-        XCTAssertEqual(v.selTo, r.globalStart + 5)
-    }
-    /// Flicker fix: a toggle-tap presents only when the menu is neither showing nor just-dismissed. The
-    /// system auto-dismisses the menu on the tap (willDismiss → justDismissed) before our delayed handler
-    /// runs, so `(menuVisible:false, justDismissed:true)` MUST dismiss (not re-present = the flicker).
-    func test_menuToggleAction_suppressesRepresentRightAfterDismiss() {
-        let v = canvas()
-        XCTAssertEqual(v.menuToggleAction(menuVisible: false, justDismissed: false), .present)  // caret, no menu → show
-        XCTAssertEqual(v.menuToggleAction(menuVisible: true,  justDismissed: false), .dismiss)  // menu up → hide
-        XCTAssertEqual(v.menuToggleAction(menuVisible: false, justDismissed: true),  .dismiss)  // this tap closed it → don't reopen
-        XCTAssertEqual(v.menuToggleAction(menuVisible: true,  justDismissed: true),  .dismiss)
-    }
     func test_selectWord_atCaret_selectsWord() {
         let v = canvas()
-        let r = region(v, "h"); v.selectWord(at: r.globalStart + 2)   // inside "Hello"
+        let r = region(v, "h"); v.selectWord(at: r.globalStart + 2)
         XCTAssertEqual(v.selFrom, r.globalStart + 0)
         XCTAssertEqual(v.selTo, r.globalStart + 5)
     }
     func test_selectWord_insideCell() {
         let v = canvas()
         let a = region(v, "ap")
-        v.selectWord(at: a.globalStart + 1)   // inside "Alpha"
+        v.selectWord(at: a.globalStart + 1)
         XCTAssertEqual(v.selFrom, a.globalStart)
         XCTAssertEqual(v.selTo, a.globalStart + 5)
     }
@@ -87,64 +33,18 @@ final class CanvasSelectionMenuTests: XCTestCase {
         let v = canvas()
         let r = region(v, "h"); v.selectParagraph(at: r.globalStart + 4)
         XCTAssertEqual(v.selFrom, r.globalStart)
-        XCTAssertEqual(v.selTo, r.globalStart + r.length)   // "Hello world"
-    }
-
-    // MARK: Tap latency fix — manual multi-tap escalation (no `require(toFail:)` gate → instant caret).
-    // handleTap counts taps itself with an injected timestamp, so caret/word/paragraph is deterministic.
-    private func tapPoint(_ v: DocumentCanvasView, _ r: LeafTextRegion, offset: Int) -> CGPoint {
-        let caret = v.caretRect(for: DocumentTextPosition(r.globalStart + offset))
-        return CGPoint(x: caret.midX, y: caret.midY)
-    }
-    func test_handleTap_singleTap_placesCollapsedCaret() {
-        let v = canvas()
-        let r = region(v, "h")
-        v.handleTap(at: tapPoint(v, r, offset: 2), time: 100)
-        XCTAssertEqual(v.selFrom, v.selTo, "a single tap is a collapsed caret")
-        XCTAssertGreaterThanOrEqual(v.selFrom, r.globalStart)
-        XCTAssertLessThanOrEqual(v.selFrom, r.globalStart + r.length)
-    }
-    func test_handleTap_quickSecondTap_selectsWord() {
-        let v = canvas()
-        let r = region(v, "h")
-        let p = tapPoint(v, r, offset: 2)
-        v.handleTap(at: p, time: 100)
-        v.handleTap(at: p, time: 100.1)   // within multiTapWindow, same point → escalate to word
-        XCTAssertEqual(v.selFrom, r.globalStart, "the quick second tap selects the word 'Hello'")
-        XCTAssertEqual(v.selTo, r.globalStart + 5)
-    }
-    func test_handleTap_slowSecondTap_isFreshCaretNotWord() {
-        let v = canvas()
-        let r = region(v, "h")
-        let p = tapPoint(v, r, offset: 2)
-        v.handleTap(at: p, time: 100)
-        v.handleTap(at: p, time: 100 + DocumentCanvasView.multiTapWindow + 0.5)   // past the window
-        XCTAssertEqual(v.selFrom, v.selTo, "a tap past the multi-tap window is a fresh caret, not a word")
-    }
-    func test_handleTap_tripleTap_selectsParagraph() {
-        let v = canvas()
-        let r = region(v, "h")
-        let p = tapPoint(v, r, offset: 4)
-        v.handleTap(at: p, time: 100)
-        v.handleTap(at: p, time: 100.1)
-        v.handleTap(at: p, time: 100.2)   // third quick tap → whole paragraph
-        XCTAssertEqual(v.selFrom, r.globalStart)
         XCTAssertEqual(v.selTo, r.globalStart + r.length)
     }
+
     func test_selectAllText_selectsRenderableBounds() {
         let v = canvas()
         v.selectAllText()
-        XCTAssertEqual(v.selFrom, (v.beginningOfDocument as! DocumentTextPosition).offset)
-        XCTAssertEqual(v.selTo, (v.endOfDocument as! DocumentTextPosition).offset)
+        XCTAssertEqual(v.selFrom, v.boxes.first?.nodeStart)
+        XCTAssertEqual(v.selTo, v.lastRenderableGlobal())
         XCTAssertLessThan(v.selFrom, v.selTo)
     }
     func test_selectWordParagraph_atImageGap_isNoOp() throws {
-        let v = DocumentCanvasView()
-        v.setBlocks([
-            .paragraph(ParagraphBlock(id: BlockID("p"), runs: [TextRun(text: "Hi")])),
-            .media(MediaBlock(id: BlockID("img"), kind: .image, mediaID: "x", naturalSize: Size2D(width: 40, height: 40))),
-        ], width: 320)
-        v.frame = CGRect(x: 0, y: 0, width: 320, height: 600); v.layoutIfNeeded()
+        let v = makeCanvas([.core(para("p", "Hi")), .media(MediaBlock(id: BlockID("img"), kind: .image, mediaID: "x"))], width: 320, height: 600)
         let gap = try XCTUnwrap(v.boxes.first { $0 is MediaBlockBox }).nodeStart
         v.anchor = gap; v.head = gap
         v.selectWord(at: gap)
@@ -153,57 +53,98 @@ final class CanvasSelectionMenuTests: XCTestCase {
         XCTAssertEqual(v.selFrom, gap); XCTAssertEqual(v.selTo, gap)
     }
 
-    func test_canPerformAction_select_onlyWhenCollapsedWithText() {
-        let v = canvas()
-        let r = region(v, "h"); v.anchor = r.globalStart + 2; v.head = r.globalStart + 2   // collapsed
-        XCTAssertTrue(v.canPerformAction(#selector(UIResponderStandardEditActions.select(_:)), withSender: nil))
-        v.anchor = r.globalStart; v.head = r.globalStart + 5                                 // selection
-        XCTAssertFalse(v.canPerformAction(#selector(UIResponderStandardEditActions.select(_:)), withSender: nil))
-    }
-    func test_canPerformAction_select_disabledOnImageGap() throws {
-        let v = DocumentCanvasView()
-        v.setBlocks([
-            .paragraph(ParagraphBlock(id: BlockID("p"), runs: [TextRun(text: "Hi")])),
-            .media(MediaBlock(id: BlockID("img"), kind: .image, mediaID: "x", naturalSize: Size2D(width: 40, height: 40))),
-        ], width: 320)
-        v.frame = CGRect(x: 0, y: 0, width: 320, height: 600); v.layoutIfNeeded()
-        let gap = try XCTUnwrap(v.boxes.first { $0 is MediaBlockBox }).nodeStart
-        v.anchor = gap; v.head = gap
-        XCTAssertFalse(v.canPerformAction(#selector(UIResponderStandardEditActions.select(_:)), withSender: nil),
-                       "Select is meaningless at an image gap (no word)")
-    }
-    func test_canPerformAction_selectAll_whenNotAllSelected() {
-        let v = canvas()
-        let r = region(v, "h"); v.anchor = r.globalStart; v.head = r.globalStart + 2
-        XCTAssertTrue(v.canPerformAction(#selector(UIResponderStandardEditActions.selectAll(_:)), withSender: nil))
-        v.selectAllText()
-        XCTAssertFalse(v.canPerformAction(#selector(UIResponderStandardEditActions.selectAll(_:)), withSender: nil))
-    }
-    func test_selectAction_selectsWordAtCaret() {
-        let v = canvas()
-        let r = region(v, "h"); v.anchor = r.globalStart + 8; v.head = r.globalStart + 8   // inside "world"
-        v.select(nil)
-        XCTAssertEqual(v.selFrom, r.globalStart + 6)   // "world" starts after "Hello "
-        XCTAssertEqual(v.selTo, r.globalStart + 11)
-    }
     func test_selectAllText_emptyDocument_doesNotCrashAndCollapses() {
-        let v = DocumentCanvasView()
+        let v = DocumentCanvasSession()
         v.setBlocks([], width: 320)
-        v.frame = CGRect(x: 0, y: 0, width: 320, height: 600); v.layoutIfNeeded()
+        v.frame = CGRect(x: 0, y: 0, width: 320, height: 600)
+        v.layoutSubtreeIfNeeded()
         v.selectAllText()
-        XCTAssertEqual(v.selFrom, v.selTo)   // nothing renderable to select
+        XCTAssertEqual(v.selFrom, v.selTo)
     }
 
-    func test_nearerSelectionEndpoint_picksByDistance() {
-        let v = canvas()
-        let r = region(v, "h"); v.anchor = r.globalStart + 2; v.head = r.globalStart + 8
-        XCTAssertEqual(v.nearerSelectionEndpoint(toGlobal: r.globalStart + 7), .head)
-        XCTAssertEqual(v.nearerSelectionEndpoint(toGlobal: r.globalStart + 3), .anchor)
+}
+
+@available(macOS 12, *)
+final class CanvasEditMenuActionTests: AppKitTestCase {
+    private let click = CGPoint(x: 31, y: 47)
+
+    private func openMenu(_ canvas: DocumentCanvasSession) throws -> (String) -> Void {
+        canvas.pasteboard = FakePasteboard()
+        var pick: ((String) -> Void)?
+        canvas.menuPresenter = { pick = $0.pick }
+        XCTAssertEqual(canvas.view.onHostSecondaryPointer?(pointerEvent(.rightMouseDown, at: click, in: nil), click), true)
+        return try XCTUnwrap(pick)
     }
-    func test_nearerSelectionEndpoint_nilWhenCollapsed() {
-        let v = canvas()
-        let r = region(v, "h"); v.anchor = r.globalStart + 4; v.head = r.globalStart + 4
-        XCTAssertNil(v.nearerSelectionEndpoint(toGlobal: r.globalStart + 4))
+
+    func testActionsUseCurrentSelectionAndWindowButKeepTheOriginalClickForSharing() throws {
+        let canvas = makeCanvas([para("p", "Hello world")])
+        let first = hostInWindow(canvas)
+        let start = try XCTUnwrap(canvas.allLeafRegions().first).globalStart
+        canvas.anchor = start
+        canvas.head = start + 5
+        var definitions: [(String, CGPoint, AnyObject)] = []
+        var shares: [(String, CGPoint, AnyObject)] = []
+        canvas.selectionActions.lookUp = { definitions.append(($0, $1, $2)) }
+        canvas.selectionActions.share = { shares.append(($0, $1, $2)) }
+
+        func check(_ pick: (String) -> Void, text: String, from: Int, window: TestWindow) throws {
+            let rect = canvas.caretRect(forGlobal: from)
+            let corner = CGPoint(x: rect.minX, y: rect.maxY)
+            let content = try XCTUnwrap(window.contentView)
+            let expected = canvas.view.convert(corner, to: content)
+            pick("lookUp")
+            XCTAssertEqual(definitions.count, 1)
+            XCTAssertTrue(shares.isEmpty)
+            let definition = try XCTUnwrap(definitions.first)
+            XCTAssertEqual(definition.0, text)
+            XCTAssertEqual(content.convert(definition.1, from: nil), expected)
+            XCTAssertTrue(definition.2 === window)
+            pick("share")
+            XCTAssertEqual(shares.count, 1)
+            XCTAssertEqual(definitions.count, 1)
+            let share = try XCTUnwrap(shares.first)
+            XCTAssertEqual(share.0, text)
+            XCTAssertEqual(share.1, click)
+            XCTAssertTrue(share.2 === window)
+            definitions.removeAll()
+            shares.removeAll()
+        }
+
+        try check(openMenu(canvas), text: "Hello", from: start, window: first)
+        let pick = try openMenu(canvas)
+        let second = hostInWindow(canvas)
+        moveContent(of: second, by: CGPoint(x: 7, y: 13))
+        canvas.view.setFrameOrigin(CGPoint(x: 40, y: 60))
+        canvas.anchor = start + 11
+        canvas.head = start + 6
+        try check(pick, text: "world", from: start + 6, window: second)
+    }
+
+    func testActionsIgnoreEmptyTextAndDetachedCanvas() throws {
+        let canvas = DocumentCanvasSession()
+        let photo = MediaBlock(id: BlockID("photo"), kind: .image, mediaID: "x", caption: [TextRun(text: "caption")])
+        canvas.setModelBlocks([.core(para("p", "Hello")), .media(photo)], width: 320)
+        let window = hostInWindow(canvas)
+        let start = try XCTUnwrap(canvas.allLeafRegions().first).globalStart
+        canvas.selectionActions.lookUp = { _, _, _ in XCTFail("Unexpected definition") }
+        canvas.selectionActions.share = { _, _, _ in XCTFail("Unexpected share") }
+        canvas.anchor = start
+        canvas.head = start + 5
+        let pick = try openMenu(canvas)
+        canvas.setCaret(global: start)
+        pick("lookUp")
+        pick("share")
+        canvas.selectMediaBlock(id: photo.id)
+        XCTAssertLessThan(canvas.selFrom, canvas.selTo)
+        XCTAssertEqual(canvas.text(inGlobalRange: canvas.selFrom, canvas.selTo), "")
+        XCTAssertTrue(canvas.window === window)
+        pick("lookUp")
+        pick("share")
+        canvas.anchor = start
+        canvas.head = start + 5
+        canvas.view.removeFromSuperview()
+        XCTAssertNil(canvas.window)
+        pick("lookUp")
+        pick("share")
     }
 }
-#endif

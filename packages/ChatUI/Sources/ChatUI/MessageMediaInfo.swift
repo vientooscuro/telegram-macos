@@ -1,7 +1,6 @@
-import CoreServices
 import Foundation
 import ImageDecodeXPC
-import ImageIO
+import PlatformServices
 import MediaDecodeXPC
 import Postbox
 import SwiftSignalKit
@@ -65,7 +64,7 @@ enum MessageMediaInfo {
             var declaredCodec: String?
             for attribute in file.attributes {
                 switch attribute {
-                case let .Video(_, _, _, _, _, codec):
+                case let .Video(_, _, _, _, _, codec, _):
                     video = true
                     declaredCodec = codec
                 case .Audio: audio = true
@@ -83,10 +82,7 @@ enum MessageMediaInfo {
 
         var pathExtension: String? {
             guard isTimed else { return nil }
-            return UTTypeCreatePreferredIdentifierForTag(kUTTagClassMIMEType, file.mimeType as CFString, nil)
-                .map { $0.takeRetainedValue() }
-                .flatMap { UTTypeCopyPreferredTagWithClass($0, kUTTagClassFilenameExtension)?.takeRetainedValue() as String? }
-                ?? (video ? "mp4" : "m4a")
+            return Platform.current.filePanels.filenameExtension(forMIMEType: file.mimeType) ?? (video ? "mp4" : "m4a")
         }
 
         func report(path: String?, metadata: MediaDecodeMetadata?) -> String {
@@ -131,13 +127,13 @@ enum MessageMediaInfo {
     }
 
     private static func imageMetadata(at path: String) -> (resolution: String?, format: String?)? {
-        guard let source = remoteImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil) else { return nil }
+        guard let source = remoteImageSourceCreateWithURL(URL(fileURLWithPath: path)) else { return nil }
         let type = remoteImageSourceGetType(source)
-        let format = type.flatMap { UTTypeCopyPreferredTagWithClass($0, kUTTagClassFilenameExtension)?.takeRetainedValue() as String? }?.uppercased() ?? type.map { $0 as String }
-        let details = remoteImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]
-        var width = (details?[kCGImagePropertyPixelWidth as String] as? NSNumber)?.intValue
-        var height = (details?[kCGImagePropertyPixelHeight as String] as? NSNumber)?.intValue
-        if let orientation = (details?[kCGImagePropertyOrientation as String] as? NSNumber)?.intValue, (5 ... 8).contains(orientation) {
+        let format = type.flatMap { Platform.current.application.preferredFilenameExtension(forTypeIdentifier: $0) }?.uppercased() ?? type
+        let details = remoteImageSourceCopyPropertiesAtIndex(source, 0)
+        var width = (details?["PixelWidth"] as? NSNumber)?.intValue
+        var height = (details?["PixelHeight"] as? NSNumber)?.intValue
+        if let orientation = (details?["Orientation"] as? NSNumber)?.intValue, (5 ... 8).contains(orientation) {
             swap(&width, &height)
         }
         return (resolution(width: width, height: height), format)
@@ -164,12 +160,9 @@ enum MessageMediaInfo {
     }
 
     private static func durationString(_ duration: Double) -> String? {
-        guard duration.isFinite, duration > 0 else { return nil }
-        let formatter = DateComponentsFormatter()
-        formatter.allowedUnits = [.hour, .minute, .second]
-        formatter.unitsStyle = .positional
-        formatter.zeroFormattingBehavior = .pad
-        return formatter.string(from: duration)
+        guard duration.isFinite, duration > 0, duration < Double(Int32.max) else { return nil }
+        let seconds = Int(duration)
+        return String(format: "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
     }
 
     private static func averageBitRate(bytes: Int64?, duration: Double?) -> Double? {

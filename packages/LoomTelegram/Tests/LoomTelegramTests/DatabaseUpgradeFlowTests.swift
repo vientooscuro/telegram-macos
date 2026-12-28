@@ -20,7 +20,7 @@ final class DatabaseUpgradeFlowTests: XCTestCase {
     private func makeRuntime(reduceMotion: Bool = false) throws -> (LoomRuntime, Sink) {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<4 { root.deleteLastPathComponent() }
-        let source = try String(contentsOf: root.appendingPathComponent("PasscodeUI/Sources/PasscodeUI/Loom/passcode.database-upgrade.loom"), encoding: .utf8)
+        let source = try String(contentsOf: root.appendingPathComponent("InputDataUI/Sources/InputDataUI/Loom/passcode.database-upgrade.loom"), encoding: .utf8)
         let libraries = LoomTelegramLibraries.registry()
         let doc = try Document(data: LoomCompiler.compile(source, prelude: LoomPrelude.telegram, libraries: libraries, trust: .app).encoded())
         let environment = DefaultEnvironment(strings: [
@@ -35,13 +35,6 @@ final class DatabaseUpgradeFlowTests: XCTestCase {
         runtime.activateSources()
         _ = runtime.flush()
         return (runtime, sink)
-    }
-
-    private func find(_ runtime: LoomRuntime, _ id: String) -> Element? {
-        var found: Element?
-        func visit(_ e: Element) { if found == nil { if e.style.id == id { found = e } else { e.children.forEach(visit) } } }
-        visit(runtime.root)
-        return found
     }
 
     override func tearDown() {

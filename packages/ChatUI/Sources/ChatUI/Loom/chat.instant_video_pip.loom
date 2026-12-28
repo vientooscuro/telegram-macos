@@ -1,72 +1,111 @@
+import "./chat.video_message.layout.loom"
 meta background = "clear"
 meta acceptsFocus = false
+meta keepsTimers = true
+meta widthState = "width"
+meta heightState = "height"
 meta structuralAnimation = 0
 
-import videoPip
-
-state ring = ["state": "none", "progress": 0, "force": false] from videoPip.ring()
+state ring = ["state": "none", "progress": 0, "force": false]
+state videoSource = "videoPip:video"
+state videoLayout = nil
+state eventIndex = nil
+state width = 0
+state height = 0
 state corner = "topRight"
-state startX = 0
-state startY = 0
+state outside = true
+state drag = nil
 state opacity = 1
+state leaving = nil
 
 func isRight(c) = c == "topRight" || c == "bottomRight"
 func isTop(c) = c == "topRight" || c == "topLeft"
 func cornerX(c, w) = isRight(c) ? w - 200 - 20 : 20
-func cornerY(c, h) = isTop(c) ? h - 200 - 130 : 100
+func cornerY(c, h) = isTop(c) ? 130 : h - 200 - 100
 func outsideX(c, w) = isRight(c) ? w : -200
+func bubbleX() = outside ? outsideX(corner, width) : drag == nil ? cornerX(corner, width) : drag[0]
+func bubbleY() = drag == nil ? cornerY(corner, height) : drag[1]
 func edgeOpacity(x, w) = x + 200 > w ? 1 - (x + 200 - w) / 200 : (x < 0 ? 1 - abs(x) / 200 : 1)
-func nearestCorner(x, y, w, h) = x + 100 > w / 2 ? (y + 100 > h / 2 ? "topRight" : "bottomRight") : (y + 100 > h / 2 ? "topLeft" : "bottomLeft")
-func ringMedia(playback) {
+func nearestCorner(x, y, w, h) = x + 100 > w / 2 ? (y + 100 < h / 2 ? "topRight" : "bottomRight") : (y + 100 < h / 2 ? "topLeft" : "bottomLeft")
+func playbackRing(playback) {
     let active = playback.phase == "playing" || playback.phase == "paused"
-    let state = playback.state ?? (active ? "impossible" : "none")
-    let progress = active || playback.state != nil ? playback.progress : 0
-    let force = playback.force ?? (playback.phase == "paused")
-    return "videoPip:video:\(state):\(progress):\(force)"
+    let visible = (playback.state ?? (active ? "impossible" : "none")) == "impossible"
+    let progress = visible ? clamp(playback.progress ?? 0, 0, 1) : 0
+    let force = visible && (playback.force ?? (playback.phase == "paused"))
+    return ["visible": visible, "progress": progress, "force": force]
 }
 
-on show(w, h, placed, animated) {
-    if !placed {
-        videoPip.place(outsideX(corner, w), cornerY(corner, h), false)
+on videoChanged(source, layout) {
+    videoSource = source
+    videoLayout = layout
+    eventIndex = nil
+}
+
+on videoIndex(index) {
+    eventIndex = index > 0 ? index : nil
+}
+
+on playback(value) {
+    ring = value
+}
+
+on show(animated) {
+    leaving.cancel()
+    if animated { withAnimation(0.2) { outside = false } } else { outside = false }
+}
+
+on hide(animated) {
+    if animated && !outside {
+        withAnimation(0.2) { outside = true drag = nil }
+        leaving = after(0.2) { emit("left") }
+    } else if !animated {
+        leaving.cancel()
+        outside = true
+        drag = nil
+        emit("left")
     }
-    videoPip.place(cornerX(corner, w), cornerY(corner, h), animated)
 }
 
-on hide(w, h, animated) {
-    videoPip.slideOut(outsideX(corner, w), cornerY(corner, h), animated)
-}
+on dragged(dx, dy, ended) { move(dx, dy, ended) }
 
-on pointerDown(x, y) {
-    startX = x
-    startY = y
-}
-
-on pointerDrag(dx, dy, w, h) {
-    let x = startX + dx
-    videoPip.place(x, startY + dy, false)
-    opacity = edgeOpacity(x, w)
-    videoPip.fade(opacity, false)
-}
-
-on pointerUp(x, y, w, h) {
-    if x == startX && y == startY {
-        videoPip.playOrPause()
+func move(dx, dy, ended) {
+    if !outside {
+        let x = cornerX(corner, width) + dx
+        let y = cornerY(corner, height) + dy
+        if !ended {
+            drag = [x, y]
+            opacity = edgeOpacity(x, width)
+        } else if edgeOpacity(x, width) < 0.5 {
+            emit("stop")
+            withAnimation(0.2) { opacity = 1 }
+        } else {
+            withAnimation(0.2) {
+                corner = nearestCorner(x, y, width, height)
+                drag = nil
+                opacity = 1
+            }
+        }
     }
-    if opacity < 0.5 {
-        videoPip.stop()
-    } else {
-        corner = nearestCorner(x, y, w, h)
-        videoPip.place(cornerX(corner, w), cornerY(corner, h), true)
-    }
-    opacity = 1
-    videoPip.fade(1, true)
 }
 
-ZStack {
-    //TODOLOOM(E-191) the bubble is placed and dragged through the host's window mouse handlers, and the round video with its ring is legacy native media drawn above Loom layers, until Loom has a floating window overlay
-    Media(ringMedia(ring))
+ZStack(alignment: .topLeading) {
+    ZStack {
+        let frame = videoMessageFrameAt(videoLayout, eventIndex)
+        let progress = playbackRing(ring)
+        VideoMessagePicture(source: videoSource, side: 200, layout: frame).id("video")
+        VideoPipProgress(progress: [...progress, "shape": frame.shape ?? 0])
+            .aboveNatives()
+            .accessibility(progress.visible ? l10n("VoiceOver.Common.Loading") : "",
+                           role: progress.visible ? "progressIndicator" : "none", value: "\(round(progress.progress * 100))%")
+            .id("progress")
+    }
         .frame(width: 200, height: 200)
-        .id("video")
+        .onTap { emit("playOrPause") }
+        .onDrag { move(dx, dy, ended) }
+        .dragThreshold(4)
+        .opacity(opacity)
+        .offset(x: bubbleX(), y: bubbleY())
+        .id("bubble")
 }
-    .frame(width: 200, height: 200)
-    .id("bubble")
+    .frame(width: width, height: height)
+    .layoutDirection(.leftToRight)

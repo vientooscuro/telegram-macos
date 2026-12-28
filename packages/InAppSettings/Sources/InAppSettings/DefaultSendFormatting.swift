@@ -1,4 +1,5 @@
 import Foundation
+import PlatformServices
 
 public enum DefaultSendFormatting: Int, CaseIterable {
     case off
@@ -9,7 +10,7 @@ public enum DefaultSendFormatting: Int, CaseIterable {
     case spoiler
 
     public static var current: Self {
-        get { Self(rawValue: UserDefaults.standard.integer(forKey: "DefaultSendFormatting")) ?? .off }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: "DefaultSendFormatting") }
+        get { Self(rawValue: UserDefaults.settings.integer(forKey: "DefaultSendFormatting")) ?? .off }
+        set { UserDefaults.settings.set(newValue.rawValue, forKey: "DefaultSendFormatting") }
     }
 }

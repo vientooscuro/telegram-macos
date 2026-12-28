@@ -39,7 +39,7 @@ public struct EditHistoryRelayClient {
             case let .failure(error):
                 deliver(.failure(error))
             case let .success(data):
-                let parse = documentClient.parseNativeValue(data: data, kind: .relayEditHistory,
+                let parse = documentClient.parseNative(data: data, kind: .relayEditHistory,
                                                             decode: DocumentRelayEditHistoryWire.decode) { page in
                     guard let page, page.matches(accountId: accountId, peerId: peerId, messageId: messageId,
                                                   afterVersion: afterVersion, limit: limit) else {

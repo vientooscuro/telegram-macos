@@ -1,0 +1,704 @@
+requires account
+meta host = "FeatureScreensUI.ShareHost"
+meta typeFocus = "search"
+meta autoFocus = false
+meta presentation = "modal"
+meta header = false
+meta width = 360
+meta height = 400
+meta heightState = "viewportHeight"
+meta size = "fixed"
+meta sizeToWindow = "modalSize"
+meta structuralAnimation = 0
+meta background = "card"
+meta modalBackground = "card"
+meta buttonEnabled = "canConfirm"
+meta buttonState = "buttonState"
+meta returnKey = "returnPressed"
+meta ready = "ready"
+
+import amounts from "telegram:amounts"
+import "./feature.shared.loom"
+import share
+import text
+import ui
+import scroll
+import navigate
+import names from "telegram:names"
+import searchField from "telegram:searchfield"
+import usernames from "telegram:usernames"
+import actions from "./sidebar.folder.actions.loom"
+import timer from "telegram:timer"
+import nameMark from "telegram:peerStatus"
+
+let recipientHeight = 49
+state modalSize = nil
+state viewportHeight = 400
+state collectible = nil
+state autoremove = nil
+state buttonState = [:]
+state hasLink = false
+state hasFolders = true
+state hasCaptionView = true
+state blockCaptionView = false
+state multipleSelection = true
+state mutableSelection = true
+state alwaysEnableDone = false
+state selectTopics = true
+state canSelectCommunity = false
+state isForward = false
+state messagesCount = 1
+state limit = 0
+state placeholderKey = "ShareModal.Search.Placeholder"
+state comment = ""
+state commentBox = ["width": 0]
+state givenComment = ""
+state preview = false
+state commentEntities = []
+state query = ""
+state searchText = ""
+state searchFocused = false
+state searchBlur = nil
+state tokenText = ""
+state folderId = 0
+state destinations = []
+state tokens = []
+state pickedIds = [:]
+state failedTokenIds = []
+state threadIds = [:]
+state defaultsApplied = false
+state submitting = false
+state paymentHeader = ""
+state paymentInfo = ""
+state paymentButton = ""
+state hasDefaultSelection = false
+state canConfirm = false
+state ready = false
+state highlighted = ""
+state highlightIndex = 0
+state sendsNow = false
+
+state foldersData = ["ready": false, "folders": []] from share.folders()
+state defaultsData = ["ready": false, "selected": []] from share.defaults()
+state paneMotion = "forward"
+state shownFolder = 0
+state items = ["ready": false, "rows": [], "communityChildren": [:], "scope": ""] from share.items(usernames.searched(query), searchFocused, folderId, count(destinations) > 0 ? last(destinations).kind : "", count(destinations) > 0 ? last(destinations).peerId : "", count(destinations) > 0 ? last(destinations).monoforum : false, multipleSelection)
+
+func showCaption() = multipleSelection && !blockCaptionView
+func rowStatus(row) = autoremove == nil ? row.status
+    : row.autoDeletion != nil ? l10n("GlobalTimer.Select.StatusEnabled", timer.timerPeriod(row.autoDeletion)) : l10n("GlobalTimer.Select.StatusDisabled")
+func rowStatusColor(row) = (autoremove == nil ? row.statusActive && !row.isSelf : row.autoDeletion != nil) ? "accent" : "secondary"
+func searchPlaceholder() = autoremove == nil ? l10n(placeholderKey) : l10n("ChatList.Add.Placeholder")
+func inDestination() = count(destinations) > 0
+func activeFolderIndex() = max(0, findIndex(foldersData.folders, f => f.id == folderId))
+func folderTabs() = map(foldersData.folders, f => count(f.entities ?? []) == 0
+    ? (f.title ?? l10n("ChatList.Filter.AllChats"))
+    : ["title": f.title, "spans": actions.titleRuns(f.title, f.entities, f.animated)])
+func showFolders() = hasFolders && !inDestination() && query == "" && !(searchFocused && !multipleSelection) && any(foldersData.folders, folder => folder.id != 0)
+func isPicked(row) = count(pickedIds) == 0 ? false
+    : row.isCommunity && selectTopics && !canSelectCommunity
+        ? any(items.communityChildren[row.peerId] ?? [], cid => pickedIds[cid] == true)
+        : pickedIds[row.peerId] == true
+func recipientAvatar(row) = row.isSelf ? "peerLook:saved" : row.avatar ?? ""
+func recipientTitle(peer, title) = peer.isSelf ? l10n("Peer.SavedMessages") : title
+func rowMarks(row) = row.isSelf ? [:] : nameMark.row(row, row.peerId)
+func filtersByTitle() = query != "" && inDestination() && (last(destinations).kind == "forum" || last(destinations).kind == "community")
+func sectionHeader(section, index) = ["id": "sep:" + str(index), "kind": "separator", "section": section, "title": "", "peerId": "", "avatar": "", "isSelf": false, "isCommunity": false, "selectable": false, "separator": false]
+let popularLimit = 5
+func sectionRows(rows, popular) = map(range(count(rows)), i => mergeRecord(rows[i], ["separator": popular ? i + 1 < popularLimit : true]))
+func groupedRows(rows) {
+    let top = slice(filter(rows, r => r.section == "popular"), 0, popularLimit)
+    let recent = filter(rows, r => r.section == "recent" && !any(top, t => t.peerId == r.peerId))
+    return count(top) + count(recent) == 0 ? rows
+        : map(filter(rows, r => r.section != "popular" && r.section != "recent"), r => mergeRecord(r, ["separator": false]))
+            + (count(top) > 0 ? [sectionHeader("popular", 1)] + sectionRows(top, true) : [])
+            + (count(recent) > 0 ? [sectionHeader("recent", count(top) > 0 ? 2 : 1)] + sectionRows(recent, false) : [])
+}
+func listRows() = filtersByTitle() ? names.matching(items.rows, "title", query) : groupedRows(items.rows)
+func shareCells() = map(listRows(), r => ["id": r.id, "kind": r.kind, "avatar": recipientAvatar(r), "title": r.kind == "separator" ? "" : recipientTitle(r, r.title), "picked": isPicked(r), "list": isForward, "row": r])
+func tokenItems() = map(tokens, t => ["id": t.id, "title": t.title])
+func headerHeight() = 50 + (showFolders() ? 30 : 0)
+func destinationScope() = inDestination() ? last(destinations).kind + ":" + last(destinations).peerId : ""
+func findRow(id) = paneScope() == destinationScope() ? first(listRows(), r => r.id == id) : nil
+func opening(row) = inDestination() && paneScope() != destinationScope() && row.peerId == last(destinations).peerId
+func keyboardRows() = paneScope() == destinationScope() && (inDestination() || (items.query ?? "") == usernames.searched(query)) ? listRows() : []
+func firstActionableRow() = first(keyboardRows(), r => r.kind != "separator")
+func pastSeparator(rows, index, delta, current) {
+    let rest = delta > 0 ? slice(rows, index + 1, count(rows)) : reverse(slice(rows, 0, index))
+    let distance = findIndex(rest, r => r.kind != "separator")
+    return distance < 0 ? current : index + delta * (distance + 1)
+}
+func highlightedRow() = highlighted == "" ? nil : first(keyboardRows(), r => r.id == highlighted)
+func countsForLimit(list) = count(filter(list, t => t.countsTowardLimit))
+func paneScope() = items.scope ?? ""
+func paneKey() = paneScope() + ":" + str(shownFolder)
+func paneTransition() = paneMotion == "back" ? "slideLeftFade/0.3/spring|slideRightFade/0.3/spring" : "slideRightFade/0.3/spring|slideLeftFade/0.3/spring"
+
+func hasDraft() = !submitting && trim(comment) != "" && (comment != givenComment || count(commentEntities) > 0)
+
+on appear() {
+    givenComment = comment
+    canConfirm = alwaysEnableDone || count(tokens) > 0 || (!defaultsApplied && hasDefaultSelection)
+    if autoremove != nil { buttonState = ["title": l10n("GlobalTimer.Select.Apply", timer.timerPeriod(autoremove))] }
+}
+
+on windowSize(width, height) { modalSize = [min(360, max(1, width - 16)), min(600, max(400, height - 100), height - 60)] }
+
+on change(name) {
+    if name == "items" && items.ready && shownFolder != folderId {
+        shownFolder = folderId
+        highlighted = ""
+    }
+    if name == "defaultsData" && defaultsData.ready && !defaultsApplied {
+        defaultsApplied = true
+        if count(defaultsData.selected) > 0 {
+            tokens = map(defaultsData.selected, t => ["id": t.id, "title": recipientTitle(t, t.title), "countsTowardLimit": t.countsTowardLimit])
+            pickedIds = [:]
+            for t in tokens { pickedIds[t.id] = true }
+        }
+        canConfirm = count(tokens) > 0 || alwaysEnableDone
+    }
+    if name == "foldersData" && foldersData.ready {
+        if count(foldersData.folders) > 0 && !any(foldersData.folders, f => f.id == folderId) {
+            folderId = foldersData.folders[0].id
+        }
+    }
+    if (name == "items" || name == "defaultsData") && items.ready && defaultsData.ready {
+        ready = true
+    }
+}
+
+on clearSearch() {
+    highlighted = ""
+    query = ""
+    tokenText = ""
+    searchText = ""
+}
+
+on cancelPending() {
+    submitting = false
+    share.resetPending()
+}
+
+on pushDest(kind, peerId, title, monoforum) {
+    emit("cancelPending")
+    paneMotion = "forward"
+    destinations.append(["kind": kind, "peerId": peerId, "title": title, "monoforum": monoforum])
+    share.navigated(kind)
+    emit("clearSearch")
+}
+
+on popDest() {
+    if count(destinations) > 0 {
+        emit("cancelPending")
+        paneMotion = "back"
+        destinations = slice(destinations, 0, count(destinations) - 1)
+        share.navigated("back")
+        emit("clearSearch")
+    }
+}
+
+on dismissTapped() {
+    if inDestination() {
+        emit("popDest")
+    } else if hasDraft() {
+        ui.confirm("discarded", l10n("ChatList.Filter.Discard.Header"), l10n("ChatList.Filter.Discard.Text"), l10n("ChatList.Filter.Discard.OK"))
+    } else {
+        ui.done(false)
+    }
+}
+
+on discarded() { ui.done(false) }
+
+on close() { emit("dismissTapped") }
+
+on select(id, index) {
+    if id == "folders" && index >= 0 && index < count(foldersData.folders) {
+        paneMotion = index >= activeFolderIndex() ? "forward" : "back"
+        folderId = foldersData.folders[index].id
+    }
+}
+
+func applySearchQuery(value) {
+    let next = trim(value ?? "")
+    if next != query { highlighted = "" }
+    query = next
+}
+
+on searchChanged(value) { applySearchQuery(value) }
+
+on searchFocus(focused) {
+    searchBlur.cancel()
+    if focused {
+        searchFocused = true
+    } else {
+        searchBlur = after(0.35) { searchFocused = false }
+    }
+}
+
+on tokenTextChanged(value) {
+    applySearchQuery(value)
+    emit("cancelPending")
+}
+
+func removePickedPeer(id) {
+    withAnimation(0.2) { tokens = filter(tokens, t => t.id != id) }
+    if count(tokens) == 0 { pickedIds = [:] } else { pickedIds[id] = false }
+    failedTokenIds = filter(failedTokenIds, x => x != id)
+}
+
+func finishSelectionChange() {
+    canConfirm = count(tokens) > 0 || alwaysEnableDone
+    emit("cancelPending")
+    if showCaption() {
+        share.updateMentions("mentionPicked", comment, commentEntities, map(tokens, "id"), "commentBar")
+    }
+}
+
+on removeToken(removed) {
+    removePickedPeer(str(removed))
+    finishSelectionChange()
+}
+
+on togglePeer(peerId, title, countsTowardLimit, threadId, secret) {
+    if pickedIds[peerId] == true {
+        removePickedPeer(peerId)
+    } else if limit > 0 && countsTowardLimit && countsForLimit(tokens) >= limit {
+        share.limitReached()
+    } else {
+        withAnimation(0.2) { tokens.append(["id": peerId, "title": title, "countsTowardLimit": countsTowardLimit, "secret": secret == true]) }
+        pickedIds[peerId] = true
+        if threadId != "" { threadIds[peerId] = threadId }
+        if query != "" { emit("clearSearch") }
+    }
+    finishSelectionChange()
+}
+
+func selectPeerRow(row, forceMultiple, activation) {
+    let title = recipientTitle(row, row.tokenTitle)
+    if row.isCommunity && selectTopics {
+        emit("pushDest", "community", row.peerId, title, false)
+    } else if row.isForum && selectTopics && !((forceMultiple || multipleSelection) && isPicked(row)) {
+        if forceMultiple { multipleSelection = true }
+        emit("pushDest", "forum", row.peerId, title, row.isMonoforum)
+    } else if row.premiumRequired {
+        emit("premiumRequired", row)
+    } else if forceMultiple || (multipleSelection && row.selectable) {
+        if forceMultiple { multipleSelection = true }
+        emit("togglePeer", row.peerId, title, row.countsTowardLimit, "", row.kind == "secret")
+    } else if !forceMultiple && !submitting {
+        submitting = true
+        share.selectRecipient("recipientDone", row.peerId, "", comment, commentEntities, activation)
+    }
+}
+
+on activateRow(rowId, activation) {
+    let row = findRow(rowId)
+    if row != nil {
+        if row.kind == "ai" {
+            if !submitting {
+                submitting = true
+                share.sendToAI("aiSent", row.aiId, trim(comment))
+            }
+        } else if row.kind == "topic" {
+            if inDestination() {
+                let dest = last(destinations)
+                if multipleSelection {
+                    emit("togglePeer", dest.peerId, dest.title, true, row.threadId)
+                    emit("popDest")
+                } else if !submitting {
+                    submitting = true
+                    share.selectRecipient("recipientDone", dest.peerId, row.threadId, comment, commentEntities, activation)
+                }
+            }
+        } else if row.kind == "peer" || row.kind == "secret" {
+            selectPeerRow(row, false, activation)
+        }
+    }
+}
+
+on open(id) { emit("activateRow", id, "rowAction") }
+on pick(id) { emit("activateRow", id, "rowAction") }
+
+on menu(id) {
+    let row = findRow(id)
+    if row != nil && row.kind == "peer" && mutableSelection {
+        ui.menu("rowMenu", [featureMenuEntry(l10n("ShareModal.Select"), id, "menu_select_messages")])
+    }
+}
+
+on rowMenu(rowId) {
+    let row = findRow(rowId)
+    if row != nil && mutableSelection { selectPeerRow(row, true, "rowAction") }
+}
+
+on shareMenu(choice) {
+    if choice == "copy" && hasLink {
+        share.copyLink()
+        ui.toast(l10n("Share.Link.Copied"))
+    }
+}
+
+on commentChanged(text, entities) {
+    comment = text
+    commentEntities = entities
+    emit("cancelPending")
+    if showCaption() {
+        share.updateMentions("mentionPicked", comment, commentEntities, map(tokens, "id"), "commentBar")
+    }
+}
+
+on mentionPicked(newComment, newEntities) {
+    comment = newComment
+    commentEntities = newEntities
+    emit("cancelPending")
+}
+
+on shareSendOptions() {
+    if canConfirm {
+        ui.menu("sendMenu", [featureMenuEntry(l10n("Chat.Send.WithoutSound"), "silent", "menu_mute")]
+            + (any(tokens, t => t.secret == true) ? [] : [featureMenuEntry(l10n("Chat.Send.ScheduledMessage"), "schedule", "menu_schedule_message")]))
+    }
+}
+
+on sendMenu(choice) {
+    if canConfirm {
+        if choice == "silent" {
+            emit("doSubmit", "silent", 0, "sendMenu")
+        } else if choice == "schedule" {
+            share.pickScheduleDate("schedulePicked", count(tokens) == 1 ? tokens[0].id : "0")
+        }
+    }
+}
+
+on schedulePicked(timestamp) {
+    if timestamp != nil && timestamp > 0 {
+        emit("doSubmit", "schedule", timestamp, "sendMenu")
+    }
+}
+
+on doSubmit(mode, scheduleDate, activation) {
+    if !submitting && (count(tokens) > 0 || alwaysEnableDone) {
+        submitting = true
+        failedTokenIds = []
+        share.submit("submitDone", map(tokens, "id"), threadIds, comment, commentEntities, mode, scheduleDate, activation)
+    }
+}
+
+on primary() {
+    emit("doSubmit", "normal", 0, "sendButton")
+}
+
+on fieldKey(name, id, send) {
+    sendsNow = send
+    ui.pass()
+}
+
+func multilineComment() = contains(comment, "\n") || (commentBox.width > 0 && text.measure(comment, 13, commentBox.width, 2)[2] > 1)
+
+on key(name, modifiers, repeated) {
+    let height = viewportHeight - headerHeight() - (showCaption() ? 50 : 0) - (preview ? 104 : 0)
+    let step = searchField.resultStep(name, query != "" || searchText != "" || tokenText != "", height, recipientHeight)
+    if name == "return" && focusedField == "search" && showCaption() && (query != "" || highlightedRow() != nil || (canConfirm && (comment == "" || sendsNow))) {
+        if !repeated { emit("returnPressed") }
+    } else if name == "escape" && (query != "" || searchText != "" || tokenText != "") && count(modifiers ?? []) == 0 {
+        emit("clearSearch")
+    } else if step == 0 || count(modifiers ?? []) > 0 || (focusedField == "comment" && ((name != "down" && name != "up") || multilineComment())) {
+        ui.pass()
+    } else {
+        if name == "home" || name == "end" { highlighted = "" }
+        emit("moveHighlight", step)
+    }
+}
+
+on moveHighlight(delta) {
+    let rows = keyboardRows()
+    let n = count(rows)
+    if n > 0 {
+        let i = highlighted == "" ? -1
+            : rows[highlightIndex].id == highlighted && rows[highlightIndex].kind != "separator" ? highlightIndex
+            : findIndex(rows, r => r.id == highlighted && r.kind != "separator")
+        let next = searchField.resultIndex(i, delta, n)
+        let target = rows[next].kind == "separator" ? pastSeparator(rows, next, delta > 0 ? 1 : -1, i) : next
+        if target >= 0 {
+            highlightIndex = target
+            highlighted = rows[target].id
+            ui.revealMinimal(highlighted, delta > 0 ? "top" : "bottom")
+        }
+    }
+}
+
+on returnPressed() {
+    if highlightedRow() != nil && !(focusedField == "comment" && count(tokens) > 0) {
+        emit("activateRow", highlighted, "returnKey")
+    } else if focusedField != "comment" && (query != "" || (count(tokens) == 0 && !alwaysEnableDone && isForward)) {
+        let first = firstActionableRow()
+        if first != nil { emit("activateRow", first.id, "returnKey") }
+    } else if count(tokens) > 0 || alwaysEnableDone {
+        emit("doSubmit", "normal", 0, "returnKey")
+    }
+}
+
+on submitFailed() {
+    share.resetPending()
+    ui.toast(l10n("UnknownError"))
+}
+
+on aiSent(status) {
+    submitting = false
+    if status == "failed" {
+        emit("submitFailed")
+    } else {
+        ui.done(true)
+    }
+}
+
+on paymentQuote(users, stars, messages) {
+    paymentHeader = l10n("Chat.PayStars.Confirm.Title")
+    paymentInfo = l10n("Share.Pay.Confirm.Text", l10n("Share.Pay.Confirm.UserCount_other", users), amounts.starsLabel(stars), l10n("Chat.PayStars.Confirm.Messages_other", messages))
+    paymentButton = l10n("Chat.PayStars.Confirm.Pay_other", messages)
+}
+
+on premiumRequired(row) {
+    share.premiumRequired(row.peerId, l10n("Peer.Forward.PremiumRequired", row.tokenTitle), l10n("Alert.LearnMore"))
+}
+
+func handleDeliveryStatus(status, toast) {
+    submitting = false
+    if status == "done" {
+        if (toast ?? "") != "" { ui.toast(toast) }
+        ui.done(true)
+    } else if status == "incomplete" {
+        ui.info(l10n("Share.IncompleteDelivery"))
+        ui.done(false)
+    } else if status == "restricted" {
+        share.resetPending()
+    } else if status == "busy" || status == "failed" {
+        emit("submitFailed")
+    }
+}
+
+on recipientDone(status) { handleDeliveryStatus(status, "") }
+
+on submitDone(result) {
+    let status = result.status ?? ""
+    handleDeliveryStatus(status, result.toast)
+    if status == "blocked" {
+        failedTokenIds = result.failedIds ?? []
+        let target = result.target ?? ""
+        if target == "comment" {
+            ui.shake("comment")
+            let reason = l10n("SlowMode.ForwardComment.Error")
+            if reason != "" {
+                share.tooltip("commentSeparator", reason)
+            }
+        } else if target == "token" {
+            let seconds = result.waitSeconds
+            let reason = seconds == nil ? l10n("SlowMode.Multiple.Error")
+                : l10n("Channel.SlowMode.ToolTip", padStart(str(floor(seconds / 60)), 2, "0"), padStart(str(seconds % 60), 2, "0"))
+            if reason != "" {
+                share.tooltip("search", reason, result.targetId ?? "")
+            }
+        }
+    }
+}
+
+component SecretPeerRow(row, picked, metrics = nil) {
+    PressRow(kind: .none) { HStack(spacing: 0) {
+        if row.isSelf { SavedMessagesAvatar(size: metrics.photo ?? 36) } else { Avatar(image: row.avatar, size: metrics.photo ?? 36) }
+        VStack(spacing: 1, alignment: .leading) {
+            Label(text: row.title, role: .title, tone: .accent).lineLimit(1)
+            let status = lower(l10n("Compose.Select.SecretChat"))
+            if status != "" {
+                Label(status, role: "secondary").lineLimit(1)
+            }
+        }.padding(leading: metrics.gap ?? 10)
+        Spacer()
+        if multipleSelection && row.selectable {
+            Checkbox(selected: picked).transition("bounce").padding(leading: 10)
+        }
+    }.padding(leading: metrics.inset ?? 10, top: 2, trailing: metrics.inset ?? 10).frame(height: metrics.height ?? 47).fillWidth() }.fillWidth()
+        .onTap { emit("open", row.id) }.id(row.id)
+}
+
+component TopicRow(row) {
+    VStack(spacing: 0) {
+        PressRow(kind: .none) { HStack(spacing: 0) {
+            if row.topicMedia != "" {
+                Media(row.topicMedia).frame(width: 30, height: 30)
+            } else {
+                Avatar(image: row.avatar, size: 30)
+            }
+            Label(text: row.title, role: .headline).lineLimit(1).padding(leading: 10)
+            Spacer()
+        }.pixelCenter().padding(h: 10).frame(height: recipientHeight).fillWidth() }.fillWidth()
+            .onTap { emit("open", row.id) }.id(row.id)
+        Separator().padding(leading: 50)
+    }.fillWidth()
+}
+
+component ShareListRow(row, metrics = nil) {
+    if row.kind == "separator" {
+        Surface(role: .surface) {
+            HStack(spacing: 0) {
+                let title = row.section == "popular" ? upper(l10n("Search.Separator.Popular"))
+                    : row.section == "recent" ? upper(l10n("Search.Separator.Recent")) : row.title
+                Label(text: title, role: .callout, tone: .secondary).lineLimit(1)
+                Spacer()
+            }.pixelCenter().padding(h: 10).frame(height: 20).fillWidth()
+        }.fillWidth().id(row.id)
+    } else if row.kind == "topic" {
+        TopicRow(row: row)
+    } else if row.kind == "secret" {
+        VStack(spacing: 0) {
+            SecretPeerRow(row: row, picked: isPicked(row), metrics: metrics)
+            if metrics == nil { if row.separator { Separator().padding(leading: 56) } else { Spacer().frame(height: 1) } }
+        }.fillWidth()
+    } else if row.kind == "ai" {
+        VStack(spacing: 0) {
+            ZStack(alignment: .leading) {
+                PeerRow(id: row.id, avatar: row.avatar, title: row.title, status: row.status, statusColor: "secondary", height: recipientHeight - 1, photo: 36, inset: 10)
+                if row.photoBadge != "" {
+                    AvatarBadge(kind: .ai, ring: row.photoBadge).offset(x: 32, y: 9).hitThrough().accessibility(role: "none").id("aiBadge." + row.id)
+                }
+            }.fillWidth()
+            Separator().padding(leading: 56)
+        }.fillWidth()
+    } else {
+        VStack(spacing: 0) {
+            let mark = rowMarks(row)
+            PeerRow(id: row.id, avatar: recipientAvatar(row), title: recipientTitle(row, row.title), status: rowStatus(row), statusColor: rowStatusColor(row), badge: mark.badge ?? "", mark: mark.mark ?? "", markWidth: mark.markWidth ?? 16, leftMark: mark.leftMark ?? "", trust: mark.trust ?? "", height: metrics.row ?? recipientHeight - 1, photo: metrics.photo ?? 36, inset: metrics.inset ?? 10, select: row.selectable && multipleSelection ? "right" : "", picked: isPicked(row), photoBadge: row.premiumRequired ? "icon.premiumRequiredForward" : row.photoBadge, paidStars: row.isSelf || messagesCount == 0 ? 0 : row.paidStars, monoforum: row.isMonoforum, pending: opening(row))
+            if metrics == nil { if row.separator { Separator().padding(leading: 56) } else { Spacer().frame(height: 1) } }
+        }.fillWidth()
+    }
+}
+
+component ShareBody(layout) {
+Surface(role: .card) { VStack(spacing: 0) {
+    Surface(role: .card) {
+      VStack(spacing: 0) {
+        ZStack(alignment: .topLeading) {
+            if !layout.footer {
+                HStack(spacing: 0) {
+                    ImageButton(image: inDestination() ? "icon.chatNavigationBack" : "icon.shareModalClose", width: 30, height: 30)
+                        .id("dismiss")
+                        .accessibility(l10n(inDestination() ? "VoiceOver.Common.Back" : "VoiceOver.Common.Close"))
+                        .onTap { emit("dismissTapped") }
+                }.padding(leading: 10, top: 10)
+            }
+
+            HStack(spacing: 0) {
+                if showCaption() {
+                    RecipientInput(placeholder: layout.placeholder ?? l10n(placeholderKey), text: $tokenText, tokens: tokenItems(), failed: failedTokenIds, changed: "tokenTextChanged")
+                        .fillWidth()
+                } else {
+                    SearchInputFrame(placeholder: layout.placeholder ?? searchPlaceholder(), filled: searchText != "") {
+                        slot input(hint, insets) {
+                            if insets == nil {
+                                SearchInput(text: $searchText, placeholder: hint).frame(height: 30).fillWidth().id("search")
+                                    .onChange { emit("searchChanged", newValue) }
+                                    .onFocus { emit("searchFocus", focused) }
+                                    .onTap { emit("returnPressed") }
+                            } else {
+                                BareSearchInput(text: $searchText, insets: insets).frame(height: 30).fillWidth().id("search")
+                                    .onChange { emit("searchChanged", newValue) }
+                                    .onFocus { emit("searchFocus", focused) }
+                                    .onTap { emit("returnPressed") }
+                            }
+                        }
+                    }
+                }
+            }.padding(leading: layout.footer ? 0 : 50, top: layout.fieldInset, bottom: layout.fieldInset, trailing: layout.footer ? 0 : (hasLink ? 50 : 10)).fillWidth()
+
+            if hasLink && !layout.footer {
+                HStack(spacing: 0) {
+                    ImageButton(image: "icon.modalShare", width: 30, height: 30)
+                        .id("shareButton")
+                        .accessibility(l10n("VoiceOver.Common.Share"))
+                        .onTap { ui.menu("shareMenu", [featureMenuEntry(l10n("Modal.CopyLink"), "copy", "menu_copy_link")]) }
+                }.padding(top: 10, trailing: 10).alignSelf(.topTrailing)
+            }
+        }.fillWidth()
+
+        if collectible != nil && !inDestination() && query == "" && count(tokens) == 0 {
+            VStack(spacing: 4, alignment: .center) {
+                Label(text: l10n("CollectibleItemInfo.ShareUsername", collectible.subject, collectible.date, collectible.crypto, collectible.fiat), role: .primary).markdown("bold").textAlign(.center)
+                Label(text: l10n("CollectibleItemInfo.ButtonOpenInfo"), role: .headline, tone: .accent)
+            }.padding(h: 16, top: 4, bottom: 10).fillWidth().id("share_collectible")
+                .onTap { navigate.link(collectible.url) }
+        }
+        if showFolders() {
+            TabStrip(tabs: folderTabs(), selected: activeFolderIndex(), height: 30, left: 10, right: 10, top: 0, bottom: 5, size: 13, weight: "regular", active: "text", inactive: "secondary", selector: "accent", border: "separator", id: "folders")
+        } else {
+            Separator().fillWidth().id("topSeparator")
+        }
+      }.fillWidth()
+    }.fillWidth().id("topBar")
+
+    ZStack(alignment: .topLeading) {
+        for pane in [paneKey()] key pane {
+            ScrollView {
+                if items.ready && count(listRows()) == 0 {
+                    VStack(spacing: 8) {
+                        Spacer()
+                        Media("lottie:duck_empty:once").frame(width: 120, height: 120)
+                        SearchEmptyWords(query: query)
+                        Spacer()
+                    }.fillWidth().frame(height: max(240, 400 - headerHeight() - (showCaption() ? 50 : 0))).id("empty")
+                } else {
+                    ShareTargetGrid(cells: shareCells(), highlighted: highlighted) {
+                        slot row(cell) { ShareListRow(row: cell.row, metrics: cell.metrics) }
+                    }
+                }
+            }.fillWidth().fillHeight().transition(paneTransition()).id("listScroll").onChange(of: query) { scroll.to("listScroll", "top", false) }
+        }
+    }.fillWidth().grow().clip().id("listPane")
+
+    if preview {
+        Surface(role: .card) {
+            VStack(spacing: 0) {
+                Picture(name: "share:preview").frame(height: 104).fillWidth().id("preview")
+            }.padding(h: 10, v: 8).fillWidth().alignSelf(.topLeading)
+            Separator().fillWidth().alignSelf(.topLeading).id("previewSeparator")
+        }.fillWidth().id("previewBar")
+    }
+
+    if showCaption() && (!layout.footer || count(tokens) > 0) {
+        Surface(role: .card) {
+            HStack(spacing: 0, alignment: .bottom) {
+                VStack(spacing: 0) {
+                    TextFieldFrame(focused: focusedField == "comment", composer: true, placeholder: l10n("PreviewSender.CommentPlaceholder"), filled: comment != "") {
+                        slot input(fill, hint) {
+                            PlainTextInput(text: $comment, placeholder: hint, fill: fill)
+                                .rich(["entities": commentEntities, "transforms": true, "selectOnShake": false, "measurementWidth": "available"])
+                                .frame(minHeight: 50, maxHeight: layout.commentMax).fillWidth().id("comment")
+                                .onChange { emit("commentChanged", comment, newValue.entities ?? commentEntities) }
+                                .onTap { emit("returnPressed") }
+                        }
+                    }
+                }.geometry($commentBox).padding(leading: layout.commentInset).fillWidth()
+                HStack(spacing: 20) {
+                    ImageButton(image: "icon.chatEntertainment")
+                        .id("emojiButton")
+                        .accessibility(l10n("VoiceOver.Common.Emoji"))
+                        .onHover { if hovering { share.showEmoji("comment", "emojiButton") } }
+                        .onTap { share.showEmoji("comment", "emojiButton") }
+                    if !layout.footer {
+                        ImageButton(image: "icon.chatSendMessage", enabled: canConfirm)
+                            .id("sendButton")
+                            .accessibility(l10n("VoiceOver.MessageContextSend"))
+                            .opacity(canConfirm ? 1 : 0.6)
+                            .onTap { if canConfirm { emit("doSubmit", "normal", 0, "sendButton") } }
+                            .onMenu { emit("shareSendOptions") }
+                    }
+                }.pixelCenter().padding(trailing: layout.footer ? 10 : 20).frame(height: 50)
+            }.fillWidth().alignSelf(.topLeading)
+            Separator().fillWidth().alignSelf(.topLeading).id("commentSeparator")
+        }.fillWidth().id("commentBar")
+    }
+}.fillWidth().fillHeight() }.fillWidth().fillHeight()
+}
+
+SharePanel(caption: showCaption() && hasCaptionView, destination: inDestination(), selected: count(tokens) > 0 || alwaysEnableDone, link: hasLink, heading: isForward ? l10n("ShareModal.Search.ForwardPlaceholder") : "") {
+    slot body(layout) { ShareBody(layout: layout) }
+}

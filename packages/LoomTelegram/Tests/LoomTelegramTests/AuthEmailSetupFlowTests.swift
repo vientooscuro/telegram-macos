@@ -2,20 +2,11 @@ import XCTest
 @testable import LoomCore
 import LoomCompiler
 import LoomTelegram
+#if !LOOM_PORTABLE
 import LoomUI
+#endif
 
 final class AuthEmailSetupFlowTests: XCTestCase {
-    static let legacyBehaviour = [
-        "Next or Return with a trimmed address that is not empty and contains @ calls takeNext(trimmed): authEmailSetup.submit",
-        "Next or Return with any other text shakes the field",
-        "locked: Next and Return do nothing and Next is grey and inactive",
-        "every edit calls takeError: authEmailSetup.edit()",
-        "error limitExceeded / invalidEmail / emailNotAllowed / codeExpired / generic or timeout: Login.FloodWait / AuthEmailSetup.ErrorInvalidEmail / AuthEmailSetup.ErrorEmailNotAllowed / PHONE_CODE_EXPIRED / UnknownError, and the field shakes",
-        "no error: the error label fades out",
-        "the placeholder AuthEmailSetup.Placeholder shows while the field is empty",
-        "the server call (sendLoginEmailCode) stays in AuthController's unchanged closure",
-    ]
-
     private var calls: [String] = []
     private var update: ((Value) -> Void)?
 
@@ -28,13 +19,11 @@ final class AuthEmailSetupFlowTests: XCTestCase {
         for _ in 0..<4 { root.deleteLastPathComponent() }
         let source = try String(contentsOf: root.appendingPathComponent("AuthUI/Sources/AuthUI/Loom/auth.emailsetup.loom"), encoding: .utf8)
         let libraries = LoomTelegramLibraries.registry()
-        libraries.implementSource("authEmailSetup.state") { [unowned self] _, _, update in
-            self.update = update
-            update(initial)
-            return {}
+        libraries.implementSource("auth.step") { [unowned self] args, _, update in
+            XCTAssertEqual(args.first, .string("emailSetup")); self.update = update; update(initial); return {}
         }
-        libraries.implementAction("authEmailSetup.submit") { [unowned self] args, _ in self.calls.append("submit:" + (args.first?.text ?? "")) }
-        libraries.implementAction("authEmailSetup.edit") { [unowned self] _, _ in self.calls.append("edit") }
+        libraries.implementAction("auth.submitEmail") { [unowned self] args, _ in self.calls.append("submit:" + (args.first?.text ?? "")) }
+        libraries.implementAction("auth.clearError") { [unowned self] args, _ in XCTAssertEqual(args.first, .string("emailSetup")); self.calls.append("edit") }
         libraries.implementAction("ui.shakeWhole") { [unowned self] args, _ in self.calls.append("shake:" + (args.first?.text ?? "")) }
         let doc = try Document(data: LoomCompiler.compile(source, prelude: LoomPrelude.telegram, libraries: libraries, trust: .app).encoded())
         XCTAssertEqual(doc.meta["analytics"], .string("auth.email_setup"))
@@ -46,26 +35,6 @@ final class AuthEmailSetupFlowTests: XCTestCase {
         return runtime
     }
 
-    private func find(_ runtime: LoomRuntime, _ id: String) -> Element? {
-        var found: Element?
-        func visit(_ e: Element) { if found == nil { if e.style.id == id { found = e } else { e.children.forEach(visit) } } }
-        visit(runtime.root)
-        return found
-    }
-
-    private func texts(_ runtime: LoomRuntime) -> [String] {
-        var out: [String] = []
-        func visit(_ e: Element) { if !e.style.text.isEmpty { out.append(e.style.text) }; e.children.forEach(visit) }
-        visit(runtime.root)
-        return out
-    }
-
-    private func tap(_ runtime: LoomRuntime, _ id: String) throws {
-        let element = try XCTUnwrap(find(runtime, id), id)
-        runtime.perform(action: try XCTUnwrap(element.style.onTap), on: element)
-        _ = runtime.flush()
-    }
-
     private func type(_ runtime: LoomRuntime, _ text: String) throws {
         let field = try XCTUnwrap(find(runtime, "email"))
         runtime.writeBinding(field, .string(text))
@@ -74,7 +43,12 @@ final class AuthEmailSetupFlowTests: XCTestCase {
 
     func testNextSendsTheTrimmedAddress() throws {
         let runtime = try makeRuntime(state())
-        LayoutEngine(measurer: TextSystem(theme: .light)).layout(runtime.root, in: CGSize(width: 380, height: 600))
+        #if !LOOM_PORTABLE
+        let measurer = TextSystem(theme: .light)
+        #else
+        let measurer = FixedMeasurer()
+        #endif
+        LayoutEngine(measurer: measurer).layout(runtime.root, in: CGSize(width: 380, height: 600))
         let field = try XCTUnwrap(find(runtime, "email"))
         XCTAssertEqual(field.frame, CGRect(x: 10, y: 10, width: 260, height: 18))
         XCTAssertEqual(field.style.placeholder, "AuthEmailSetup.Placeholder")
@@ -87,8 +61,7 @@ final class AuthEmailSetupFlowTests: XCTestCase {
     func testReturnInTheFieldSubmitsToo() throws {
         let runtime = try makeRuntime(state())
         try type(runtime, "me@example.com")
-        XCTAssertTrue(runtime.handle("fieldKey", [.string("return"), .string("email"), .bool(false)]))
-        _ = runtime.flush()
+        try tap(runtime, "email")
         XCTAssertEqual(calls, ["edit", "submit:me@example.com"])
     }
 
@@ -107,8 +80,7 @@ final class AuthEmailSetupFlowTests: XCTestCase {
         _ = runtime.flush()
         XCTAssertTrue(try XCTUnwrap(find(runtime, "email")).style.disabled)
         try tap(runtime, "next")
-        XCTAssertTrue(runtime.handle("fieldKey", [.string("return"), .string("email"), .bool(false)]))
-        _ = runtime.flush()
+        try tap(runtime, "email")
         XCTAssertEqual(calls, ["edit"])
     }
 
@@ -119,10 +91,10 @@ final class AuthEmailSetupFlowTests: XCTestCase {
         update?(state(locked: true, error: "invalidEmail", errorRevision: 2))
         _ = runtime.flush()
         XCTAssertEqual(calls, ["shake:emailBox", "shake:emailBox"])
-        XCTAssertTrue(texts(runtime).contains("AuthEmailSetup.ErrorInvalidEmail"))
+        XCTAssertTrue(texts(runtime).contains("Email.InvalidEmailError"))
         update?(state())
         _ = runtime.flush()
-        XCTAssertTrue(texts(runtime).contains("AuthEmailSetup.ErrorInvalidEmail"))
+        XCTAssertTrue(texts(runtime).contains("Email.InvalidEmailError"))
         update?(state(error: "limitExceeded", errorRevision: 3))
         _ = runtime.flush()
         XCTAssertEqual(calls, ["shake:emailBox", "shake:emailBox", "shake:emailBox"])
@@ -132,11 +104,11 @@ final class AuthEmailSetupFlowTests: XCTestCase {
     func testEveryErrorKindHasItsText() throws {
         let expected = [
             "limitExceeded": "Login.FloodWait",
-            "invalidEmail": "AuthEmailSetup.ErrorInvalidEmail",
-            "emailNotAllowed": "AuthEmailSetup.ErrorEmailNotAllowed",
+            "invalidEmail": "Email.InvalidEmailError",
+            "emailNotAllowed": "Email.EmailNotAllowedError",
             "codeExpired": "PHONE_CODE_EXPIRED",
             "generic": "UnknownError",
-            "timeout": "UnknownError",
+            "timeout": "Email.NetworkError",
         ]
         for (kind, text) in expected {
             let runtime = try makeRuntime(state(error: kind))

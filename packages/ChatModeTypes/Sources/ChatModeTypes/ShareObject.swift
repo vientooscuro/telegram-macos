@@ -1,150 +1,84 @@
-import Cocoa
-import ChatPermissions
+import Foundation
 import TelegramUtils
-import InputView
-import TGUIKit
+import ChatInputText
 import SwiftSignalKit
 import TelegramCore
 import Postbox
-import Localization
 import InAppSettings
 import TelegramContext
-import TelegramTheme
 
 public final class ShareAdditionItem {
-    public let peer: Peer
-    public let status: String?
+    public let peer: Peer, status: String?
     public init(peer: Peer, status: String?) {
-        self.peer = peer
-        self.status = status
+        (self.peer, self.status) = (peer, status)
     }
 }
 
 public final class ShareAdditionItems {
-    public let items: [ShareAdditionItem]
-    public let topSeparator: String
-    public let bottomSeparator: String
-    public let selectable: Bool
+    public let items: [ShareAdditionItem], topSeparator: String, bottomSeparator: String, selectable: Bool
     public init(items: [ShareAdditionItem], topSeparator: String, bottomSeparator: String, selectable: Bool = true) {
-        self.items = items
-        self.topSeparator = topSeparator
-        self.bottomSeparator = bottomSeparator
-        self.selectable = selectable
+        (self.items, self.topSeparator, self.bottomSeparator, self.selectable) = (items, topSeparator, bottomSeparator, selectable)
     }
 }
 
+public enum ShareRequest {
+    case messages(Message, group: [Message], copied: (() -> Void)?)
+    case forward([Message], lookup: ([MessageId], Bool) -> Signal<[Message], NoError>)
+    case reply(Message, EngineMessageReplySubject, reset: () -> Void)
+    case story(Media, StoryId, hasLink: Bool, repost: () -> Void)
+    case recipients(([PeerId]) -> Void)
+    case chat(ReplyMarkupButtonAction.PeerTypes, (PeerId) -> Void)
+    case topic([String], (PeerId, Int64?) -> Void)
+}
+
+public protocol ShareAutoDeletionPicker: AnyObject { var autoDeletionTimeout: Int32 { get } }
 
 open class ShareObject {
+    public let context: any AccountContextProtocol, additionTopItems: ShareAdditionItems?
+    public let excludePeerIds: Set<PeerId>, defaultSelectedIds: Set<PeerId>, limit: Int?
     
-    public let additionTopItems:ShareAdditionItems?
-    public var presentation: TelegramPresentationTheme?
-    public let context: any AccountContextProtocol
-    public let emptyPerformOnClose: Bool
-    public let excludePeerIds: Set<PeerId>
-    public let defaultSelectedIds:Set<PeerId>
-    public let limit: Int?
-    
-    open var appearance: TelegramPresentationTheme {
-        return presentation ?? theme
-    }
-    
-    open var messagesCount: Int {
-        return 0
-    }
+    open var messagesCount: Int { 0 }
     
     public var withoutSound: Bool = false
-    public var scheduleDate: Date? = nil
-    
+    public var scheduleDate: Date? = nil, scheduleRepeatPeriod: Int32? = nil
     public var threadIds: [PeerId : Int64] = [:]
     
-    public init(_ context:any AccountContextProtocol, emptyPerformOnClose: Bool = false, excludePeerIds:Set<PeerId> = [], defaultSelectedIds: Set<PeerId> = [], additionTopItems:ShareAdditionItems? = nil, limit: Int? = nil) {
-        self.limit = limit
-        self.context = context
-        self.emptyPerformOnClose = emptyPerformOnClose
-        self.excludePeerIds = excludePeerIds
-        self.additionTopItems = additionTopItems
-        self.defaultSelectedIds = defaultSelectedIds
+    public init(_ context:any AccountContextProtocol, excludePeerIds:Set<PeerId> = [], defaultSelectedIds: Set<PeerId> = [], additionTopItems:ShareAdditionItems? = nil, limit: Int? = nil) {
+        (self.context, self.excludePeerIds, self.defaultSelectedIds, self.additionTopItems, self.limit) = (context, excludePeerIds, defaultSelectedIds, additionTopItems, limit)
     }
     
-    open var multipleSelection: Bool {
-        return true
-    }
-    open var hasCaptionView: Bool {
-        return true
-    }
-    open var blockCaptionView: Bool {
-        return false
-    }
-    open var interactionOk: String {
-        return L.modal.ok
-    }
-    open var mutableSelection: Bool {
-        return true
-    }
-    open var hasInteraction: Bool {
-        return true
-    }
-    open var selectTopics: Bool {
-        return true
-    }
-    open var canSelectCommunity: Bool {
-        return false
-    }
-    
+    open var multipleSelection: Bool { true }
+    open var hasCaptionView: Bool { true }
+    open var blockCaptionView: Bool { false }
+    open var interactionOk: String { L.modal.ok }
+    open var mutableSelection: Bool { true }
+    open var hasInteraction: Bool { true }
+    open var selectTopics: Bool { true }
+    open var canSelectCommunity: Bool { false }
     open func attributes(_ peerId: PeerId, sendPaidMessageStars: StarsAmount?) -> [MessageAttribute] {
         var attributes:[MessageAttribute] = []
         if FastSettings.isChannelMessagesMuted(peerId) || withoutSound {
             attributes.append(NotificationInfoMessageAttribute(flags: [.muted]))
         }
         if let date = scheduleDate {
-            attributes.append(OutgoingScheduleInfoMessageAttribute(scheduleTime: Int32(date.timeIntervalSince1970), repeatPeriod: nil))
+            attributes.append(OutgoingScheduleInfoMessageAttribute(scheduleTime: Int32(date.timeIntervalSince1970), repeatPeriod: scheduleRepeatPeriod))
         }
         if let sendPaidMessageStars = sendPaidMessageStars, peerId != context.peerId {
             attributes.append(PaidStarsMessageAttribute(stars: sendPaidMessageStars, postponeSending: false))
         }
-        
         return attributes
     }
     
-    open var searchPlaceholderKey: String {
-        return "ShareModal.Search.Placeholder"
-    }
-
-    open var alwaysEnableDone: Bool {
-        return false
-    }
+    open var searchPlaceholderKey: String { "ShareModal.Search.Placeholder" }
+    open var alwaysEnableDone: Bool { false }
+    open func perform(to peerIds:[PeerId], threadId: Int64?, comment: ChatTextInputState? = nil, sendPaidMessageStars:[PeerId: StarsAmount] = [:]) -> Signal<Never, String> { .complete() }
+    open func limitReached() {}
+    open var successText: String { "Success!" }
+    open var hasLink: Bool { false }
+    open var hasFolders: Bool { true }
+    open func shareLink() {}
     
-    open func perform(to peerIds:[PeerId], threadId: Int64?, comment: ChatTextInputState? = nil, sendPaidMessageStars:[PeerId: StarsAmount] = [:]) -> Signal<Never, String> {
-        return .complete()
-    }
-    open func limitReached() {
-        
-    }
-    
-    open var successText: String {
-        return "Success!"
-    }
-    
-    open var hasLink: Bool {
-        return false
-    }
-    open var hasFolders: Bool {
-        return true
-    }
-    
-    open func shareLink() {
-        
-    }
-    
-    open func possibilityPerformTo(_ peer:Peer) -> Bool {
-        return peer.canSendMessage(false) && !self.excludePeerIds.contains(peer.id)
-    }
-    open func statusString(_ peer: Peer, presence: PeerStatusStringResult?, autoDeletion: Int32?) -> String? {
-        return peer.id == context.peerId ? (multipleSelection ? nil : L.forward.toSavedMessages) : presence?.status.string
-    }
-    open func statusStyle(_ peer: Peer, presence: PeerStatusStringResult?, autoDeletion: Int32?) -> ControlStyle {
-        let color = presence?.status.string.isEmpty == false ? presence?.status.attribute(NSAttributedString.Key.foregroundColor, at: 0, effectiveRange: nil) as? NSColor : nil
-        let theme = presentation ?? theme
-        return ControlStyle(font: .normal(.text), foregroundColor: peer.id == context.peerId ? theme.colors.grayText : color ?? theme.colors.grayText)
-    }
+    open func possibilityPerformTo(_ peer:Peer) -> Bool { peer.canSendMessage(false) && !self.excludePeerIds.contains(peer.id) }
+    open func statusString(_ peer: Peer, presence: PeerStatusStringResult?, autoDeletion: Int32?) -> String? { peer.id == context.peerId ? (multipleSelection ? nil : L.forward.toSavedMessages) : presence?.status }
+    open var showsPresence: Bool { true }
 }

@@ -1,4 +1,3 @@
-import Foundation
 
 // The listener-to-speaker handoff rule that GroupInstanceCustomImpl applied inside tgcalls (GroupInstanceCustomImpl.cpp
 // 2266-2290, 2464-2520, 2837-2953), for PresentationGroupCall and the testbench runner to drive now that the engine
@@ -102,11 +101,10 @@ public final class BroadcastHandoffCoordinator {
             guard let self, !self.isStopped else {
                 return
             }
-            if self.mode == .broadcast || self.isKept {
-                if !self.isBroadcastConnected {
-                    self.isBroadcastConnected = true
-                    self.update()
-                }
+            if !self.isBroadcastConnected && (self.mode == .broadcast || self.isKept) {
+                self.isBroadcastConnected = true
+                self.update()
+                guard !self.isStopped else { return }
             }
             self.scheduleTick(after: BroadcastHandoffCoordinator.statusTickInterval)
         })

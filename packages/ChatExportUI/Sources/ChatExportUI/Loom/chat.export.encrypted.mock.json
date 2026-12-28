@@ -1,0 +1,26 @@
+{
+  "scenarios": {
+    "copied": {
+      "state": {
+        "secret": "x7Kd-29Qa-mP4e-Lw8Z",
+        "viewerName": "Telegram Export Viewer",
+        "dataFolderName": "ChatExport_2026-12-15",
+        "saved": true
+      }
+    },
+    "loading": {
+      "state": {
+        "viewerName": "",
+        "dataFolderName": "",
+        "saved": false,
+        "secret": null
+      }
+    }
+  },
+  "state": {
+    "secret": "x7Kd-29Qa-mP4e-Lw8Z",
+    "viewerName": "Telegram Export Viewer",
+    "dataFolderName": "ChatExport_2026-12-15",
+    "saved": false
+  }
+}

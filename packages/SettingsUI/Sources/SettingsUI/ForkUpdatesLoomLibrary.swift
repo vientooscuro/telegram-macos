@@ -1,14 +1,14 @@
-import AppKit
+import InputDataUI
+import PlatformServices
 import DocumentXPC
 import Foundation
 import LoomCore
 import LoomTelegram
 import LoomUI
-import Security
 import SwiftSignalKit
 
 private struct ForkUpdatesPreferences {
-    private let defaults = UserDefaults.standard
+    private let defaults = UserDefaults.settings
     var automatically: Bool {
         get { defaults.bool(forKey: "ForkMacUpdates.automatic") }
         nonmutating set { defaults.set(newValue, forKey: "ForkMacUpdates.automatic") }
@@ -32,30 +32,19 @@ private struct ForkUpdatesPreferences {
 }
 
 private enum ForkUpdatesCredential {
-    private static var query: [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "\(Bundle.main.bundleIdentifier ?? "org.fork.Telegram").github-updates",
-         kSecAttrAccount as String: "releases"]
-    }
+    private static var service: String { "\(Bundle.main.bundleIdentifier ?? "org.fork.Telegram").github-updates" }
     static func read() -> String? {
-        var query = self.query
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
+        guard let data = try? Platform.current.secrets.read(service: service, account: "releases") else { return nil }
         return String(data: data, encoding: .utf8)
     }
     static func save(_ token: String) -> Bool {
         guard !token.isEmpty, token.utf8.count <= 512,
               token.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 95 }),
               let data = token.data(using: .utf8) else { return false }
-        let attrs: [String: Any] = [kSecValueData as String: data, kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
-        let status = SecItemUpdate(query as CFDictionary, attrs as CFDictionary)
-        return status == errSecItemNotFound ? SecItemAdd(query.merging(attrs) { _, new in new } as CFDictionary, nil) == errSecSuccess : status == errSecSuccess
+        return (try? Platform.current.secrets.save(data, service: service, account: "releases")) != nil
     }
     static func remove() -> Bool {
-        let status = SecItemDelete(query as CFDictionary)
-        return status == errSecSuccess || status == errSecItemNotFound
+        (try? Platform.current.secrets.remove(service: service, account: "releases")) != nil
     }
 }
 
@@ -67,7 +56,7 @@ public enum ForkUpdatesAutomatic {
     private static var checking = false
     private static var timer: Foundation.Timer?
     public static func start() {
-        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in check() }
+        NotificationCenter.default.addObserver(forName: Platform.current.application.notification(.didBecomeActive), object: nil, queue: .main) { _ in check() }
         timer = Foundation.Timer.scheduledTimer(withTimeInterval: 900, repeats: true) { _ in check() }
         check()
     }
@@ -84,23 +73,28 @@ public enum ForkUpdatesAutomatic {
             checking = false
             guard ForkUpdatesPolicy.acceptsResponse(requestRevision: revision, currentRevision: preferences.revision, requestedPrereleases: prereleases, currentPrereleases: preferences.prereleases, enabled: preferences.automatically) else { return }
             switch result {
-            case .noReleases, .unrecognized, .upToDate, .available: preferences.lastCheck = now
-            case .inaccessible, .failed: break
+            case .noReleases, .unrecognized, .upToDate: preferences.lastCheck = now
+            case .available, .inaccessible, .failed: break
             }
             guard case let .available(release) = result, let url = forkReleaseURL(release) else { return }
-            let alert = NSAlert()
-            alert.messageText = release.title
-            alert.informativeText = release.notes
-            alert.addButton(withTitle: "Open")
-            alert.addButton(withTitle: "Later")
-            if alert.runModal() == .alertFirstButtonReturn { NSWorkspace.shared.open(url) }
+            guard let window = Platform.current.application.keyWindow as? PlatformWindow else { return }
+            preferences.lastCheck = now
+            LoomAppUI.confirmed(release.notes, title: release.title, ok: "Open", for: window).startStandalone(next: { accepted in
+                if accepted { Platform.current.workspace.open(url) }
+            })
         }
     }
 }
 
-enum ForkUpdatesLoomLibrary {
+final class ForkUpdatesLoomLibrary: LoomBoundLibrary {
+    private let libraries: LoomLibraries
+    init?(_ arguments: LoomScreenArguments) {
+        libraries = Self.make()
+    }
+    func bind(_ screen: inout LoomScreenConfiguration) { screen.libraries = screen.libraries?.merged(with: libraries) ?? libraries }
+
     static func make() -> LoomLibraries {
-        let libraries = LoomLibraries([LoomTelegramLibraries.forkUpdates])
+        let libraries = LoomLibraries([LoomTelegramLibraries.library("forkUpdates")])
         let prefs = ForkUpdatesPreferences()
         let promise = ValuePromise(Value.record([:]), ignoreRepeated: true)
         var status = ""
@@ -145,7 +139,7 @@ enum ForkUpdatesLoomLibrary {
             }
         }
         libraries.implementAction("forkUpdates.openRelease") { _, _ in
-            if let release, let url = forkReleaseURL(release) { NSWorkspace.shared.open(url) }
+            if let release, let url = forkReleaseURL(release) { Platform.current.workspace.open(url) }
         }
         libraries.implementAction("forkUpdates.saveToken") { args, call in
             guard let event = args.first?.text, let view = call.origin as? LoomView else { return }

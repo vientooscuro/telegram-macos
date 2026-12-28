@@ -1,0 +1,128 @@
+test "an exclusion that loads after the picker opens survives confirmation" {
+    set(draft: ["enabled": true, "recipientMode": "all", "exclude": ["100", "200"]])
+    set(recipients: [["id": "100"]])
+    expect(pickOptions("all").selected == ["100"])
+    handle("open", args: ["exclude_chats"])
+    set(recipients: [["id": "100"], ["id": "200"]])
+    handle("peersPicked", args: [["300"]])
+    expect(saveDraft().ids == ["300", "200"])
+}
+
+test "saved nil gives the disabled defaults matches the old Swift state" {
+    set(kind: "away")
+    set(draft: nil, data: ["saved": nil, "shortcut": nil])
+    handle("change", args: ["data"])
+    expect(state("draft") == ["enabled": false, "shortcutId": nil, "recipientMode": "all", "include": [], "exclude": [], "schedule": "always", "start": nil, "end": nil, "offline": true, "period": 7])
+    expect(!state("changed"))
+}
+
+test "away always excluding chats matches the old Swift state" {
+    set(kind: "away")
+    set(draft: nil, data: ["saved": ["shortcutId": 21, "exclude": true, "ids": ["30064771076", "101"], "schedule": "always", "offline": true], "shortcut": ["id": 21, "avatar": "peer:1", "title": "Me", "preview": ["text": "Hi", "marks": []], "count": 1]])
+    handle("change", args: ["data"])
+    expect(state("draft") == ["enabled": true, "shortcutId": 21, "recipientMode": "all", "include": [], "exclude": ["30064771076", "101"], "schedule": "always", "start": nil, "end": nil, "offline": true, "period": 7])
+    expect(!state("changed"))
+}
+
+test "away outside hours including chats matches the old Swift state" {
+    set(kind: "away")
+    set(draft: nil, data: ["saved": ["shortcutId": 22, "exclude": false, "ids": ["30064771074", "201"], "schedule": "outside", "offline": false], "shortcut": ["id": 22, "avatar": "peer:1", "title": "Me", "preview": ["text": "Hi", "marks": []], "count": 1]])
+    handle("change", args: ["data"])
+    expect(state("draft") == ["enabled": true, "shortcutId": 22, "recipientMode": "selected", "include": ["30064771074", "201"], "exclude": [], "schedule": "outside", "start": nil, "end": nil, "offline": false, "period": 7])
+    expect(!state("changed"))
+}
+
+test "away custom schedule with no chats matches the old Swift state" {
+    set(kind: "away")
+    set(draft: nil, data: ["saved": ["shortcutId": 23, "exclude": true, "ids": [], "schedule": "custom", "start": 1800003600, "end": 1800007200, "offline": false], "shortcut": ["id": 23, "avatar": "peer:1", "title": "Me", "preview": ["text": "Hi", "marks": []], "count": 1]])
+    handle("change", args: ["data"])
+    expect(state("draft") == ["enabled": true, "shortcutId": 23, "recipientMode": "all", "include": [], "exclude": [], "schedule": "custom", "start": 1800003600, "end": 1800007200, "offline": false, "period": 7])
+    expect(!state("changed"))
+}
+
+test "greeting including chats after 14 days matches the old Swift state" {
+    set(kind: "greetings")
+    set(draft: nil, data: ["saved": ["shortcutId": 30, "exclude": false, "ids": ["201", "202"], "period": 14], "shortcut": ["id": 30, "avatar": "peer:1", "title": "Me", "preview": ["text": "Hi", "marks": []], "count": 1]])
+    handle("change", args: ["data"])
+    expect(state("draft") == ["enabled": true, "shortcutId": 30, "recipientMode": "selected", "include": ["201", "202"], "exclude": [], "schedule": "always", "start": nil, "end": nil, "offline": true, "period": 14])
+    expect(!state("changed"))
+}
+
+test "greeting excluding chats after 28 days matches the old Swift state" {
+    set(kind: "greetings")
+    set(draft: nil, data: ["saved": ["shortcutId": 31, "exclude": true, "ids": ["30064771073", "30064771080", "101"], "period": 28], "shortcut": ["id": 31, "avatar": "peer:1", "title": "Me", "preview": ["text": "Hi", "marks": []], "count": 1]])
+    handle("change", args: ["data"])
+    expect(state("draft") == ["enabled": true, "shortcutId": 31, "recipientMode": "all", "include": [], "exclude": ["30064771073", "30064771080", "101"], "schedule": "always", "start": nil, "end": nil, "offline": true, "period": 28])
+    expect(!state("changed"))
+}
+
+test "only the away message offers a schedule" {
+    set(kind: "greetings")
+    set(draft: nil, data: ["saved": ["shortcutId": 30, "exclude": true, "ids": [], "period": 7], "shortcut": ["id": 30, "avatar": "peer:1", "title": "Me", "preview": ["text": "Hi", "marks": []], "count": 1]])
+    handle("change", args: ["data"])
+    expect(element("recipient_all").exists)
+    expect(!element("schedule_always").exists && !element("schedule_outside").exists && !element("schedule_custom").exists)
+    set(kind: "away")
+    expect(element("schedule_outside").exists)
+}
+
+test "the bar title follows the message kind" {
+    set(kind: "away")
+    handle("appear")
+    expect(barTitle == "Business.AwayMessage.Title")
+    set(kind: "greetings")
+    handle("appear")
+    expect(barTitle == "Business.GreetingMessage.Title")
+}
+
+test "the custom schedule formats its dates in the document" {
+    expect(contains(dateLabel(1800086400), "tomorrow at "))
+    expect(dateLabel(nil) == "")
+}
+
+test "a greeting waits for the answer" {
+    set(data: ["saved": nil, "shortcut": ["id": 5, "count": 1]])
+    handle("shortcutRemoved", args: [5])
+    expectCall("ui.ask", count: 1)
+    expectCall("business.deleteQuickReplies", count: 0)
+}
+
+test "a greeting goes after a yes" {
+    scenario("confirmed")
+    set(data: ["saved": nil, "shortcut": ["id": 5, "count": 1]])
+    handle("shortcutRemoved", args: [5])
+    expectCall("business.deleteQuickReplies", args: [[5]], count: 1)
+}
+
+test "the chosen dates are still there after another schedule was tried" {
+    set(kind: "away")
+    set(draft: nil, data: ["saved": ["shortcutId": 30, "exclude": true, "ids": [], "schedule": "custom", "start": 1783000000, "end": 1784200000], "shortcut": ["id": 30, "avatar": "peer:1", "title": "Me", "preview": ["text": "Hi", "marks": []], "count": 1]])
+    handle("change", args: ["data"])
+    expect(draft.start == 1783000000 && draft.end == 1784200000)
+    handle("open", args: ["schedule_always"])
+    handle("open", args: ["schedule_custom"])
+    expect(draft.start == 1783000000 && draft.end == 1784200000)
+    expect(!changed)
+}
+
+test "a first custom schedule starts now and lasts a week" {
+    set(kind: "away")
+    set(draft: nil, data: ["saved": ["shortcutId": 30, "exclude": true, "ids": [], "schedule": "always"], "shortcut": ["id": 30, "avatar": "peer:1", "title": "Me", "preview": ["text": "Hi", "marks": []], "count": 1]])
+    handle("change", args: ["data"])
+    handle("open", args: ["schedule_custom"])
+    expect(draft.start != nil && draft.end == draft.start + 604800)
+}
+
+test "the page waits for the server and keeps a refused change" {
+    scenario("refused")
+    set(changed: true)
+    handle("done")
+    handle("done")
+    expect(saving.loading)
+    expectCall("ui.toast", count: 0)
+    advance(400)
+    expect(!saving.loading && changed)
+    expectCall("business.setMessage", count: 1)
+    expectCall("ui.info", count: 1)
+    expectCall("ui.done", count: 0)
+}

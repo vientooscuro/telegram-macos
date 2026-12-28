@@ -1,0 +1,130 @@
+{
+  "width": 360,
+  "height": 640,
+  "state": {
+    "peerId": "42", "messageId": 9,
+    "quiz": false,
+    "total": 6,
+    "ballot": [
+      {
+        "id": "AQ==",
+        "text": "River trail",
+        "entities": [],
+        "votes": 6
+      }
+    ]
+  },
+  "libraries": {
+    "messages.pollVoters": {
+      "value": {
+        "question": {"text": "Which route?", "entities": []},
+        "canCopy": true,
+        "now": 1797508800,
+        "dates": {"h12": false, "monthFirst": false, "separator": "."},
+        "pages": {
+          "AQ==": {
+            "count": 6,
+            "loaded": true,
+            "loading": false,
+            "canLoadMore": false,
+            "voters": [
+              {"id": "1", "name": "Scam User", "date": 1797501600, "scam": true, "fake": false, "verified": true, "premium": false, "emojiStatus": true, "verificationIcon": false},
+              {"id": "2", "name": "Fake User", "date": 1797501660, "scam": false, "fake": true, "verified": false, "premium": false, "emojiStatus": false, "verificationIcon": false},
+              {"id": "3", "name": "Verified User", "date": 1797501720, "scam": false, "fake": false, "verified": true, "premium": false, "emojiStatus": false, "verificationIcon": false},
+              {"id": "4", "name": "Premium User", "date": 1797501780, "scam": false, "fake": false, "verified": false, "premium": true, "emojiStatus": false, "verificationIcon": false},
+              {"id": "5", "name": "Emoji User", "date": 1797501840, "scam": false, "fake": false, "verified": true, "premium": true, "emojiStatus": true, "verificationIcon": false},
+              {"id": "6", "name": "Left Verified", "date": 1797501900, "scam": false, "fake": false, "verified": false, "premium": false, "emojiStatus": false, "verificationIcon": true}
+            ]
+          }
+        }
+      }
+    }
+  },
+  "scenarios": {
+    "twelveVoters": {
+      "height": 900,
+      "libraries": {
+        "messages.pollVoters": {
+          "value": {
+            "question": {"text": "Which route?", "quiz": false, "total": 12, "options": [{"id": "AQ==", "text": "River trail", "votes": 12}]},
+            "now": 1797508800,
+            "dates": {"h12": false, "monthFirst": false, "separator": "."},
+            "pages": {
+              "AQ==": {
+                "count": 12, "loaded": true, "loading": false, "canLoadMore": false,
+                "voters": [
+                  {"id": "1", "name": "Ada", "date": 1797501600},
+                  {"id": "2", "name": "Mia", "date": 1797501660},
+                  {"id": "3", "name": "Leo", "date": 1797501720},
+                  {"id": "4", "name": "Tom", "date": 1797501780},
+                  {"id": "5", "name": "Lisa", "date": 1797501840},
+                  {"id": "6", "name": "Ali", "date": 1797501900},
+                  {"id": "7", "name": "Noa", "date": 1797501960},
+                  {"id": "8", "name": "Hugo", "date": 1797502020},
+                  {"id": "9", "name": "Omar", "date": 1797502080},
+                  {"id": "10", "name": "Mira", "date": 1797502140},
+                  {"id": "11", "name": "Nora", "date": 1797502200},
+                  {"id": "12", "name": "Tim", "date": 1797502260}
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "partialVoters": {
+      "state": {
+        "total": 8,
+        "ballot": [
+          {"id": "AQ==", "text": "River trail", "entities": [], "votes": 6},
+          {"id": "Ag==", "text": "Pine ridge", "entities": [], "votes": 2}
+        ]
+      },
+      "libraries": {
+        "messages.pollVoters": {
+          "value": {
+            "question": {"text": "Which route?", "entities": []},
+            "now": 1797508800,
+            "dates": {"h12": false, "monthFirst": false, "separator": "."},
+            "pages": {
+              "AQ==": {
+                "count": 6, "loaded": true, "loading": false, "canLoadMore": true,
+                "voters": [
+                  {"id": "43", "name": "Mira Vale", "date": 1797501600},
+                  {"id": "17", "name": "Leo Finch", "date": 1797501660}
+                ]
+              },
+              "Ag==": {
+                "count": 2, "loaded": true, "loading": false, "canLoadMore": false,
+                "voters": [
+                  {"id": "28", "name": "Ivy Brook", "date": 1797501720},
+                  {"id": "39", "name": "Theo Moss", "date": 1797501780}
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "emptyBallot": {
+      "state": {
+        "total": 0,
+        "ballot": [
+          {"id": "AQ==", "text": "River trail", "entities": [], "votes": 0},
+          {"id": "Ag==", "text": "Pine ridge", "entities": [], "votes": 0}
+        ]
+      },
+      "libraries": {
+        "messages.pollVoters": {
+          "value": {
+            "question": {"text": "Which route?", "entities": []},
+            "pages": {
+              "AQ==": {"count": 0, "loaded": true, "loading": false, "canLoadMore": false, "voters": []},
+              "Ag==": {"count": 0, "loaded": true, "loading": false, "canLoadMore": false, "voters": []}
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -8,7 +8,7 @@ from array import array
 
 sys.dont_write_bytecode = True
 
-INDEX_VERSION = 9
+INDEX_VERSION = 18
 PAGE_BYTES = 8000
 DEFAULT_BUDGET = 3500
 HOW_DOC = "docs/HOW_TO.md"
@@ -48,8 +48,8 @@ ROOT = find_root()
 CACHE_DIR = os.path.join(ROOT, ".build", "tgdocs")
 
 
-def rel(path):
-    return os.path.relpath(path, ROOT)
+def rel(path, base=None):
+    return os.path.relpath(path, base or ROOT).replace(os.sep, "/")
 
 
 def read_text(path):
@@ -60,7 +60,7 @@ def read_text(path):
         return None
     if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
         return data.decode("utf-16", "replace")
-    return data.decode("utf-8", "replace")
+    return data.decode("utf-8-sig", "replace")
 
 
 def mtime(path):
@@ -117,7 +117,6 @@ SYNONYMS = {
     "navigate": ["navigation", "open"],
     "analytics": ["events"],
     "wallet": ["ton"],
-    "lab": ["labs", "screen-lab"],
     "profile": ["profiling", "xctrace", "instruments"],
 }
 
@@ -127,16 +126,21 @@ CAMEL_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|[0-9]+")
 
 
 def stem(word):
-    n = len(word)
-    if n > 4 and word.endswith("ies"):
+    if len(word) > 4 and word.endswith("ies"):
         return word[:-3] + "y"
-    if n > 6 and word.endswith("ing"):
+    if len(word) > 3 and word.endswith("s") and not word.endswith(("ss", "us", "is")):
+        word = word[:-1]
+    if len(word) > 6 and word.endswith("ing"):
         return word[:-3]
-    if n > 5 and word.endswith("ed") and not word.endswith("eed"):
+    if len(word) > 5 and word.endswith("ed") and not word.endswith("eed"):
         return word[:-2]
-    if n > 3 and word.endswith("s") and not word.endswith(("ss", "us", "is")):
+    if len(word) > 3 and word.endswith(("che", "she", "sse", "xe", "zze")):
         return word[:-1]
     return word
+
+
+STOP_STEMS = STOP | {stem(word) for word in STOP}
+STEM_SYNONYMS = {stem(word): synonyms for word, synonyms in SYNONYMS.items()}
 
 
 def tokenize(text, out=None):
@@ -161,7 +165,7 @@ def query_terms(query):
     terms = []
     seen = set()
     for word in words:
-        if word in STOP or word in seen:
+        if word in STOP_STEMS or word in seen:
             continue
         seen.add(word)
         terms.append((word, 1.0))
@@ -173,7 +177,7 @@ def query_terms(query):
             seen.add(compound)
             expanded.append((compound, 0.8))
     for word, _ in terms:
-        for synonym in SYNONYMS.get(word, []):
+        for synonym in STEM_SYNONYMS.get(word, []):
             synonym = stem(synonym)
             if synonym not in seen:
                 seen.add(synonym)
@@ -192,61 +196,102 @@ def github_slug(heading):
 HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t#]*$")
 
 
-def page_split(text, limit=PAGE_BYTES):
+def next_fence(line, fence):
+    stripped = line.lstrip()
+    if fence:
+        if stripped.startswith(fence) and not stripped.rstrip().strip(fence[0]):
+            return ""
+        return fence
+    marker = re.match(r"`{3,}|~{3,}", stripped)
+    return marker.group() if marker else ""
+
+
+def page_split_with_lines(text, limit=PAGE_BYTES):
     if len(text.encode("utf-8")) <= limit:
-        return [text]
+        return [(text, 0)]
     pages = []
     current = []
     size = 0
-    fence = False
+    current_line = None
+    fence = ""
     paragraph = []
+    paragraph_line = 0
     psize = 0
 
+    def leading_blank(lines):
+        count = 0
+        for line in lines:
+            if line.strip():
+                break
+            count += 1
+        return count
+
+    def flush_current():
+        nonlocal current, size, current_line
+        if current:
+            page = "\n".join(current).strip("\n")
+            if page:
+                pages.append((page, (current_line or 0) + leading_blank(current)))
+        current = []
+        size = 0
+        current_line = None
+
     def flush_paragraph():
-        nonlocal current, size, paragraph, psize
+        nonlocal current, size, paragraph, psize, current_line
         if size + psize > limit and current:
-            pages.append("\n".join(current).strip("\n"))
-            current = []
-            size = 0
+            flush_current()
         if psize > limit:
-            for line in paragraph:
-                encoded = len(line.encode("utf-8")) + 1
-                if size + encoded > limit and current:
-                    pages.append("\n".join(current).strip("\n"))
-                    current = []
-                    size = 0
-                current.append(line[: limit - 200] if encoded > limit else line)
-                size += min(encoded, limit)
+            for offset, line in enumerate(paragraph):
+                line_number = paragraph_line + offset
+                encoded = line.encode("utf-8")
+                if size + len(encoded) + 1 > limit and current:
+                    flush_current()
+                start = 0
+                while len(encoded) - start > limit:
+                    chunk = encoded[start:start + limit].decode("utf-8", "ignore")
+                    if not chunk:
+                        raise ValueError("Page limit is too small for a UTF-8 character")
+                    pages.append((chunk, line_number))
+                    start += len(chunk.encode("utf-8"))
+                current.append(encoded[start:].decode("utf-8") if start else line)
+                if current_line is None:
+                    current_line = line_number
+                size += len(encoded) - start + 1
         else:
-            current.extend(paragraph)
-            size += psize
+            if paragraph:
+                if current_line is None and not current:
+                    current_line = paragraph_line
+                current.extend(paragraph)
+                size += psize
         paragraph = []
         psize = 0
 
-    for line in text.split("\n"):
-        if line.lstrip().startswith(("```", "~~~")):
-            fence = not fence
+    for line_number, line in enumerate(text.split("\n")):
+        fence = next_fence(line, fence)
+        if not paragraph:
+            paragraph_line = line_number
         paragraph.append(line)
         psize += len(line.encode("utf-8")) + 1
         if not fence and not line.strip():
             flush_paragraph()
     flush_paragraph()
-    if current:
-        pages.append("\n".join(current).strip("\n"))
-    return [page for page in pages if page.strip()] or [text[:limit]]
+    flush_current()
+    return pages or [(text[:limit], 0)]
+
+
+def page_split(text, limit=PAGE_BYTES):
+    return [page for page, _ in page_split_with_lines(text, limit)]
 
 
 def markdown_sections(text, base_id, path, kind, prior, topic=None):
     lines = text.split("\n")
-    fence = False
+    fence = ""
     doc_title = topic
     blocks = []
     current = {"heading": "", "level": 1, "line": 1, "lines": [], "trail": []}
     trail = {}
     for number, line in enumerate(lines, 1):
-        stripped = line.lstrip()
-        if stripped.startswith(("```", "~~~")):
-            fence = not fence
+        fence = next_fence(line, fence)
         if not fence:
             match = HEADING_RE.match(line)
             if match:
@@ -275,27 +320,29 @@ def markdown_sections(text, base_id, path, kind, prior, topic=None):
         body = "\n".join(block["lines"]).strip("\n")
         if not body.strip():
             continue
-        if block["heading"] and len(body.strip()) <= len(block["heading"]) + 6:
+        if block["heading"] and not any(line.strip() for line in block["lines"][1:]):
             continue
         if block["heading"]:
-            slug = github_slug(block["heading"]) or "section"
-            count = used.get(slug, 0)
-            used[slug] = count + 1
-            if count:
-                slug = "%s-%d" % (slug, count)
+            base_slug = slug = github_slug(block["heading"]) or "section"
+            while slug in used:
+                used[base_slug] += 1
+                slug = "%s-%d" % (base_slug, used[base_slug])
+            used[slug] = 0
             section_id = base_id + "/" + slug
             crumbs = [doc_title] + [re.sub(r"`", "", t) for t in block["trail"]] + [re.sub(r"`", "", block["heading"])]
             title = " › ".join(crumbs)
         else:
             section_id = base_id
             title = doc_title
-        pages = page_split(body)
-        for number, page in enumerate(pages, 1):
+        raw = "\n".join(block["lines"])
+        leading = len(raw) - len(raw.lstrip("\n"))
+        pages = page_split_with_lines(body)
+        for number, (page, start_line) in enumerate(pages, 1):
             out.append({
                 "id": section_id if number == 1 else "%s~%d" % (section_id, number),
                 "title": title if number == 1 else "%s (%d)" % (title, number),
                 "path": path,
-                "line": block["line"] + (0 if number == 1 else body[: body.find(page[:80])].count("\n") if page[:80] in body else 0),
+                "line": block["line"] + leading + start_line,
                 "kind": kind,
                 "prior": prior,
                 "text": page,
@@ -304,14 +351,18 @@ def markdown_sections(text, base_id, path, kind, prior, topic=None):
     return out
 
 
-def doc_sources():
+def doc_sources(watch_dirs=None):
     sources = []
+    if watch_dirs is None:
+        watch_dirs = set()
 
     def add_tree(base, prefix, kind, prior, exclude=()):
         top = os.path.join(ROOT, base)
+        watch_dirs.add(base)
         if not os.path.isdir(top):
             return
         for directory, dirs, files in os.walk(top):
+            watch_dirs.add(rel(directory))
             dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in ("screenshots", "img", "fixtures", "generated"))
             for name in sorted(files):
                 if not name.endswith(".md"):
@@ -320,7 +371,9 @@ def doc_sources():
                 path = rel(full)
                 if path in exclude:
                     continue
-                inner = os.path.relpath(full, top)[:-3]
+                inner = rel(full, top)[:-3]
+                if base == "packages/Loom/docs" and inner == "README":
+                    inner = "docs/README"
                 sources.append((path, prefix + inner, kind, prior))
 
     for name, prior in (("AGENTS.md", 1.0), ("INSTALL.md", 0.8), ("CONTRIBUTING.md", 0.75), ("XCODE27.md", 0.8)):
@@ -345,6 +398,7 @@ def doc_sources():
             sources.append((rel(readme), "packages/%s/README" % name, "readme", 1.0))
     tools = os.path.join(ROOT, "tools")
     for directory, dirs, files in os.walk(tools):
+        watch_dirs.add(rel(directory))
         depth = os.path.relpath(directory, tools).count(os.sep)
         dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in ("agent-harness", "Sources", "Fixtures", "fixtures", "node_modules") and depth < 2)
         if "README.md" in files:
@@ -361,10 +415,7 @@ def doc_sources():
 def watched_dirs():
     dirs = ["docs", "packages", "tools", "packages/Loom/Sources/LoomCompiler/Docs", "packages/Loom/docs",
             "tools/agent-harness/docs", "Telegram-Mac", "Telegram-Mac/packages-integration/hooks"]
-    for directory, subdirs, _ in os.walk(os.path.join(ROOT, "docs")):
-        subdirs[:] = [d for d in subdirs if not d.startswith(".")]
-        dirs.append(rel(directory))
-    return sorted(set(dirs))
+    return set(dirs)
 
 
 def section_terms(section):
@@ -497,11 +548,44 @@ def modules_data(force=False):
     return data
 
 
+def disambiguate_section_ids(sections):
+    reserved = {section["id"] for section in sections}
+    if len(reserved) == len(sections):
+        return
+    groups = []
+    for section in sections:
+        if groups:
+            pages = groups[-1]
+            first = pages[0]
+            if section["path"] == first["path"] and section["id"] == "%s~%d" % (first["id"], len(pages) + 1):
+                pages.append(section)
+                continue
+        groups.append([section])
+
+    claimed = set()
+    for pages in sorted(reversed(groups), key=lambda group: group[0]["id"]):
+        ids = [page["id"] for page in pages]
+        if claimed.intersection(ids):
+            base = ids[0]
+            suffix = 1
+            while True:
+                candidate = "%s-%d" % (base, suffix)
+                ids = [candidate] + ["%s~%d" % (candidate, n) for n in range(2, len(pages) + 1)]
+                if reserved.isdisjoint(ids):
+                    break
+                suffix += 1
+            for page, page_id in zip(pages, ids):
+                page["id"] = page_id
+            reserved.update(ids)
+        claimed.update(ids)
+
+
 def build_index():
     import tgdocs_modules as tm
     sections = []
     files = []
-    for path, base_id, kind, prior in doc_sources():
+    dirs = watched_dirs()
+    for path, base_id, kind, prior in doc_sources(dirs):
         text = read_text(os.path.join(ROOT, path))
         if text is None:
             continue
@@ -522,11 +606,12 @@ def build_index():
     for section in tm.library_sections(ROOT, libraries_path, modules):
         sections.append(section)
     files.append(libraries_path)
+    disambiguate_section_ids(sections)
     postings, lengths = build_postings(sections)
     data = {
         "version": INDEX_VERSION,
         "root": ROOT,
-        "signature": signature(files, watched_dirs()) + modules["signature"],
+        "signature": signature(files, sorted(dirs)) + modules["signature"],
         "sections": [pack_section(s) for s in sections],
         "postings": postings,
         "lengths": lengths,
@@ -579,7 +664,10 @@ def score_sections(index, query, kinds=None, limit=8):
     if not scores:
         return [], terms
     total_weight = sum(term_idf.get(term, 0.0) for term, _ in terms) or 1.0
-    candidates = sorted(scores.items(), key=lambda item: -item[1])[:400]
+    eligible = scores.items()
+    if kinds:
+        eligible = ((doc, score) for doc, score in scores.items() if index.sections[doc][4] in kinds)
+    candidates = sorted(eligible, key=lambda item: -item[1])[:400]
     lowered_query = " ".join(word for word in re.findall(r"[a-z0-9.]+", query.lower()) if word not in STOP)
     plain_terms = [term for term, _ in terms]
     compounds = set(term for term, boost in expanded if boost == 0.8)
@@ -587,8 +675,6 @@ def score_sections(index, query, kinds=None, limit=8):
     ranked = []
     for doc, score in candidates:
         section = index.sections[doc]
-        if kinds and section[4] not in kinds:
-            continue
         coverage = sum(term_idf.get(term, 0.0) for term in matched.get(doc, ())) / total_weight
         score *= 0.25 + 0.75 * coverage * coverage
         title_terms = set(tokenize(section[1].split(" › ")[-1] + " " + section[0].rsplit("/", 1)[-1]))
@@ -625,11 +711,11 @@ def excerpt(text, terms, width=170):
     best = ""
     best_score = -1
     wanted = set(term for term, _ in terms)
-    fence = False
+    fence = ""
     for line in text.split("\n"):
         stripped = line.strip()
-        if stripped.startswith("```"):
-            fence = not fence
+        fence = next_fence(line, fence)
+        if stripped.startswith(("```", "~~~")):
             continue
         if not stripped or stripped.startswith("#") or set(stripped) <= set("|-: "):
             continue
@@ -673,12 +759,21 @@ def command_search(args, as_json, kinds=None, label="search"):
     words = []
     iterator = iter(args)
     for arg in iterator:
-        if arg == "--limit":
-            limit = int(next(iterator, "8"))
-        elif arg == "--budget":
-            budget = int(next(iterator, str(DEFAULT_BUDGET)))
-        else:
+        if arg not in ("--limit", "--budget"):
             words.append(arg)
+            continue
+        minimum = 1 if arg == "--limit" else 0
+        try:
+            value = int(next(iterator, ""))
+        except ValueError:
+            value = -1
+        if value < minimum:
+            sys.stderr.write("tgdocs %s: %s requires an integer >= %d\n" % (label, arg, minimum))
+            return 2
+        if arg == "--limit":
+            limit = value
+        else:
+            budget = value
     query = " ".join(words).strip()
     if not query:
         sys.stderr.write("usage: tgdocs %s \"<words>\"\n" % label)
@@ -711,6 +806,7 @@ def command_search(args, as_json, kinds=None, label="search"):
 
 
 def resolve_show(index, target):
+    target = target.replace(os.sep, "/")
     if index.section(target) is not None:
         return index.section(target)
     lowered = target.lower().rstrip("/")
@@ -718,16 +814,22 @@ def resolve_show(index, target):
         lowered = lowered[:-3]
     line = None
     match = re.match(r"^(.*?):(\d+)$", target)
-    if match:
+    if match and len(match.group(2)) <= 9:
         target_path, line = match.group(1), int(match.group(2))
+        paths = show_path_candidates(target_path)
         best = None
         for number, section in enumerate(index.sections):
-            if section[2] == target_path and section[3] <= line and (best is None or section[3] >= index.sections[best][3]):
+            if section[2] not in paths or section[3] > line:
+                continue
+            if section[3] == line:
+                return number
+            if best is None or section[3] >= index.sections[best][3]:
                 best = number
         if best is not None:
             return best
+    paths = show_path_candidates(target)
     for number, section in enumerate(index.sections):
-        if section[2] == target or section[0].lower() == lowered:
+        if section[2] in paths or section[0].lower() == lowered:
             return number
     for number, section in enumerate(index.sections):
         if section[0].lower() == "docs/" + lowered or section[0].lower() == lowered.replace("docs/", "", 1):
@@ -738,30 +840,75 @@ def resolve_show(index, target):
     return None
 
 
+def show_path_candidates(path):
+    try:
+        relative = os.path.relpath(os.path.join(ROOT, path), ROOT)
+    except ValueError:
+        return (path,)
+    candidates = (path, relative, relative.replace(os.sep, "/"))
+    if os.name == "nt" and relative.lower().endswith(".md") and not relative.startswith(".." + os.sep):
+        try:
+            canonical = os.path.realpath(os.path.join(ROOT, relative), strict=True)
+            return candidates + (rel(canonical),)
+        except (OSError, ValueError):
+            pass
+    return candidates
+
+
 def command_show(args, as_json):
     if not args:
         sys.stderr.write("usage: tgdocs show <id|path[:line]> [page]\n")
         return 2
     target = args[0]
-    page = int(args[1]) if len(args) > 1 and args[1].isdigit() else 1
+    line_match = re.match(r"^(.*?):(\d+)$", target)
+    if line_match and len(line_match.group(2)) > 9:
+        sys.stderr.write("tgdocs show: line requires a reasonable decimal integer\n")
+        return 2
+    page = None
+    if len(args) > 1:
+        try:
+            page = int(args[1]) if args[1].isdecimal() and len(args[1]) <= 6 else 0
+        except ValueError:
+            page = 0
+        if page < 1:
+            sys.stderr.write("tgdocs show: page requires a positive decimal integer\n")
+            return 2
     index = load_index()
     if target.startswith("module/"):
         return command_module([target[7:]], as_json)
     found = resolve_show(index, target)
-    if found is not None and page > 1:
-        base = index.sections[found][0].split("~")[0]
-        paged = index.section("%s~%d" % (base, page))
-        if paged is None:
-            sys.stderr.write("%s has no page %d\n" % (base, page))
-            return 1
-        found = paged
     if found is None:
         hits, _ = score_sections(index, target.replace("/", " ").replace("-", " "), limit=5)
         sys.stderr.write("Unknown id %r.%s\n" % (target, (" Closest: " + ", ".join(index.sections[d][0] for _, d in hits)) if hits else ""))
         return 1
     section = index.sections[found]
-    base = section[0].split("~")[0]
-    next_page = index.section("%s~%d" % (base, (int(section[0].split("~")[1]) if "~" in section[0] else 1) + 1))
+    base = section[0]
+    current = 1
+    stem, _, suffix = base.rpartition("~")
+    if suffix.isdecimal():
+        first = index.section(stem)
+        if first is not None and index.sections[first][2] == section[2]:
+            base, current = stem, int(suffix)
+
+    def page_index(number):
+        position = index.section("%s~%d" % (base, number))
+        if position is not None and index.sections[position][2] == section[2]:
+            return position
+        return None
+
+    if page == 1 and current > 1:
+        first = index.section(base)
+        if first is not None and index.sections[first][2] == section[2]:
+            section = index.sections[first]
+            current = 1
+    elif page is not None and page > 1:
+        paged = page_index(page)
+        if paged is None:
+            sys.stderr.write("%s has no page %d\n" % (base, page))
+            return 1
+        section = index.sections[paged]
+        current = page
+    next_page = page_index(current + 1)
     if as_json:
         emit_json({"id": section[0], "title": section[1], "path": section[2], "line": section[3], "text": section[6],
                    "next": index.sections[next_page][0] if next_page is not None else None})
@@ -854,7 +1001,7 @@ def command_modules(args, as_json):
 
 def command_where(args, as_json):
     import tgdocs_where as tw
-    query = " ".join(a for a in args if not a.startswith("--")).strip()
+    query = " ".join(args).strip()
     if not query:
         sys.stderr.write("usage: tgdocs where \"<string, key, screen id, lib.function, hook, type or function>\"\n")
         return 2

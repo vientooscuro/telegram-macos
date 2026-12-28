@@ -1,114 +1,55 @@
-import TelegramCore
+import TelegramCore; import InputDataUI
 import Postbox
 import SwiftSignalKit
 import HiddenChats
 
+enum ChatTask: Hashable {
+    case automaticArchive, addMembers, appearance, buttonCallback, comments, composerFocus, composerMessages, date, deleteChat, editedMedia, editedMessage, editedPhoto, failures, focus
+    case joinRequests, jump, linkPreview, members, messagesToDelete, nextUnseen, peek, reading, readingReactions, recording
+    case report, rewrite, selectRange, selection, sidebarFocus, slowMode, suggestions, topic, unblock, walletAddress
+    case pin(MessageId), poll(MessageId), transcription(MessageId)
+}
+
 extension ChatController {
+    func run(_ task: ChatTask, _ work: Disposable?) { tasks.set(work, forKey: task) }
+
+    func cancel(_ task: ChatTask) { tasks.set(nil, forKey: task) }
+
     func cleanup() {
         if didCleanup {
             return
         }
         didCleanup = true
         cancelAlwaysUseAIRequest()
-        alwaysUseAIRequestDisposable.dispose()
-        alwaysUseAISettingsDisposable.dispose()
         chatInteraction.invalidateDeferredSendActions()
 
-        cancelHeavyScroll()
+        visibleMessagesWork?.cancel()
         readMetricsManager?.finalizeAll()
-        failedMessageEventsDisposable.dispose()
-        historyDisposable.dispose()
-        peerDisposable.dispose()
-        updatedChannelParticipants.dispose()
-        readHistoryDisposable.dispose()
-        messageActionCallbackDisposable.dispose()
-        sentMessageEventsDisposable.dispose()
-        proccessingMessageEventsDisposable.dispose()
+        loader?.close()
         presentationUpdatesDisposable.dispose()
         contextQueryState?.1.dispose()
         self.urlPreviewQueryState?.1.dispose()
-        botCallbackAlertMessageDisposable?.dispose()
-        layoutDisposable.dispose()
-        peerInputActivitiesDisposable.dispose()
-        actionChipsDisposable.dispose()
-        connectionStatusDisposable.dispose()
-        messagesActionDisposable.dispose()
-        unblockDisposable.dispose()
-        updatePinnedDisposable.dispose()
-        tonAddressMenuDisposable.dispose()
-        reportPeerDisposable.dispose()
-        focusMessageDisposable.dispose()
         context.addRecentlyUsedPeer(peerId: chatInteraction.peerId)
-        chatUnreadMentionCountDisposable.dispose()
-        navigationActionDisposable.dispose()
-        messageIndexDisposable.dispose()
-        dateDisposable.dispose()
-        interactiveReadingDisposable.dispose()
-        interactiveReadReactionsDisposable.dispose()
-        interactiveReadStateDisposable.dispose()
-        replyMessageDisposable.dispose()
-        deleteChatDisposable.dispose()
-        loadSelectionMessagesDisposable.dispose()
-        updateMediaDisposable.dispose()
-        editCurrentMessagePhotoDisposable.dispose()
-        editedMessageRemovalDisposable.dispose()
-        selectMessagePollOptionDisposables.dispose()
-        monoforumTopicsDisposable.dispose()
-        sidebarFocusDisposable.dispose()
-        forumMemberSelectionDisposable.dispose()
+        context.account.viewTracker.endMessageCounterContext(context: ObjectIdentifier(self).hashValue)
         chatInteraction.presentation.recordingState?.cancel()
-        slowModeDisposable.dispose()
-        slowModeInProgressDisposable.dispose()
-        forwardMessagesDisposable.dispose()
-        shiftSelectedDisposable.dispose()
-        hasScheduledMessagesDisposable.dispose()
-        updateUrlDisposable.dispose()
-        pollChannelDiscussionDisposable.dispose()
-        loadThreadDisposable.dispose()
-        updateChatLocationThreadDisposable.dispose()
-        recordActivityDisposable.dispose()
-        suggestionsDisposable.dispose()
-        tempImportersContextDisposable.dispose()
-        sendAsPeersDisposable.dispose()
-        peekDisposable.dispose()
-        transcribeDisposable.dispose()
         localVoiceTranscriptionRequests.values.forEach { $0.dispose() }
-        inputSwapDisposable.dispose()
-        keepMessageCountersSyncrhonizedDisposable?.dispose()
-        liveTranslateDisposable.dispose()
         presentationDisposable.dispose()
-        keepSavedMessagesSyncrhonizedDisposable?.dispose()
-        keepShortcutDisposable.dispose()
-        networkSpeedEventsDisposable?.dispose()
-        titleUpdateDisposable.dispose()
-        preloadPersonalChannel.dispose()
+        tasks.dispose()
         codeSyntaxHighlightDisposables.values.forEach { $0.dispose() }
-        premiumOrStarsRequiredDisposable.dispose()
-        newTopicEventsDisposable.dispose()
-        _ = previousView.swap(nil)
-        // Release the held Appearance immediately. The big history-transition
-        // combineLatest closure captures this Atomic; even after disposing
-        // `historyDisposable`, the closure can briefly outlive cleanup() on
-        // its dispatch queue and would otherwise keep the Appearance alive.
-        _ = previousAppearance.swap(nil)
-
         removeCaptureExclusion()
     }
 
     func releaseHiddenChat() {
         let context = self.context
-        let chatLocation = self.chatLocation
         let peerId = chatLocation.peerId
-        let analyticsContext = self.chatInteraction.captureAnalyticsContext()
-        let realPeer = context.account.postbox.transaction { transaction -> Peer? in
-            return transaction.getPeer(peerId)
-        }
+        let analyticsContext = chatInteraction.captureAnalyticsContext()
+        let realPeer = context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId))
         _ = HiddenChatsContext.context(for: context.account).releaseFromMain(peerId).start()
         _ = (realPeer |> deliverOnMainQueue).start(next: { peer in
-            if let channel = peer as? TelegramChannel, channel.participationStatus != .member {
+            if case let .channel(channel)? = peer, channel.participationStatus != .member {
                 joinChannel(context: context, peerId: peerId, analyticsContext: analyticsContext)
             }
-            context.bindings.rootNavigation().push(ChatController(context: context, chatLocation: .peer(peerId)))
+            LoomScreens.open("chat.screen", context: context, state: ["peerId": .int(Int(peerId.toInt64()))], presentation: .push)
         })
     }
 }

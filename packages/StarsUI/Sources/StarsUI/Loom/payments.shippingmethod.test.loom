@@ -1,0 +1,11 @@
+test "a method closes the modal with its id" {
+    set(options: [["id": "standard", "title": "Standard", "prices": [500]], ["id": "express", "title": "Express", "prices": [1500]]])
+    tap("express")
+    expectCall("ui.done", args: ["express"], count: 1)
+}
+
+test "a name of three lines keeps its distance from the edges of its row" {
+    set(options: [["id": "standard", "title": "Standard", "prices": [500]], ["id": "long", "title": "Parcel\nwith a\nlong name", "prices": [1500]]])
+    expect(element("standard").frame.height == 40)
+    expect(element("long").frame.height >= element("standard").frame.height + 16)
+}

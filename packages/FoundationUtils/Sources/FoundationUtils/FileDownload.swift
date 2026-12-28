@@ -1,76 +1,48 @@
 import Foundation
-import SwiftSignalKit
+#if os(Linux) || os(Android) || os(Windows)
+import FoundationNetworking
+#endif
 
-@available(macOS 10.15, *)
-public final class FileDownload: NSObject, URLSessionDownloadDelegate {
-    private let fileSize: Int64?
-    private var urlSession: URLSession!
-    private var completion: ((URL?, Error?) -> Void)?
-    private var progressHandler: ((Double) -> Void)?
-    
-    public init(from url: URL, fileSize: Int64?, progressHandler: @escaping (Double) -> Void, completion: @escaping (URL?, Error?) -> Void) {
-        self.progressHandler = progressHandler
-        self.fileSize = fileSize
-        self.completion = completion
-        
-        
-        super.init()
-        
-        let configuration = URLSessionConfiguration.default
-        urlSession = URLSession(configuration: configuration, delegate: self, delegateQueue: OperationQueue.main)
-        
-        let downloadTask = self.urlSession.downloadTask(with: url)
-        downloadTask.resume()
+public enum FileDownload {
+    private static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        configuration.timeoutIntervalForResource = 10
+        return URLSession(configuration: configuration)
+    }()
+
+    @discardableResult
+    public static func getFileSize(url: String, completion: @escaping (Int64?) -> Void) -> URLSessionDataTask? {
+        return getFileSize(url: url, session: session, completion: completion)
     }
-    
-    public func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        var totalBytesExpectedToWrite = totalBytesExpectedToWrite
-        if totalBytesExpectedToWrite == -1, let fileSize = self.fileSize {
-            totalBytesExpectedToWrite = fileSize
+
+    static func getFileSize(url: String, session: URLSession, completion: @escaping (Int64?) -> Void) -> URLSessionDataTask? {
+        guard let address = URL(string: url), let scheme = address.scheme?.lowercased(),
+              scheme == "https" || scheme == "http", address.host?.isEmpty == false,
+              address.user == nil, address.password == nil else {
+            completion(nil)
+            return nil
         }
-        let progress = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
-        progressHandler?(progress)
-    }
-    
-    public func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        completion?(location, nil)
-    }
-    
-    public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if let error = error {
-            completion?(nil, error)
+        var request = URLRequest(url: address, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+        request.httpMethod = "HEAD"
+        request.httpShouldHandleCookies = false
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        let task = session.dataTask(with: request) { _, response, error in
+            completion(error == nil ? size(response as? HTTPURLResponse) : nil)
         }
+        task.resume()
+        return task
     }
-    
-    public static func getFileSize(url: String) -> Signal<Int64?, NoError> {
-        if #available(macOS 14.0, *) {
-            guard let url = URL(string: url) else {
-                return .single(nil)
-            }
-            var request = URLRequest(url: url)
-            request.httpMethod = "HEAD"
-            
-            return Signal { subscriber in
-                let task = URLSession.shared.dataTask(with: request) { _, response, error in
-                    if let _ = error {
-                        subscriber.putNext(nil)
-                        subscriber.putCompletion()
-                        return
-                    }
-                    var fileSize: Int64?
-                    if let httpResponse = response as? HTTPURLResponse, let contentLength = httpResponse.value(forHTTPHeaderField: "Content-Length"), let size = Int64(contentLength) {
-                        fileSize = size
-                    }
-                    subscriber.putNext(fileSize)
-                    subscriber.putCompletion()
-                }
-                task.resume()
-                return ActionDisposable {
-                    task.cancel()
-                }
-            }
-        } else {
-            return .single(nil)
-        }
+
+    static func size(_ response: HTTPURLResponse?) -> Int64? {
+        guard let response, response.statusCode == 200,
+              response.value(forHTTPHeaderField: "Content-Range") == nil,
+              response.value(forHTTPHeaderField: "Transfer-Encoding") == nil,
+              (response.value(forHTTPHeaderField: "Content-Encoding") ?? "identity").lowercased() == "identity",
+              let length = response.value(forHTTPHeaderField: "Content-Length")?.trimmingCharacters(in: .whitespaces),
+              length.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+        return Int64(length)
     }
 }

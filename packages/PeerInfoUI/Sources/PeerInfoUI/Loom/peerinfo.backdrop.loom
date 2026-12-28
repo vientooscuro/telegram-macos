@@ -1,0 +1,134 @@
+import "./peer.info.header-palette.loom"
+
+meta background = "clear"
+meta acceptsFocus = false
+meta structuralAnimation = 0
+meta widthState = "width"
+meta heightState = "height"
+
+state width = 0
+state height = 0
+state colors = []
+state stops = []
+state sample = nil
+state result = nil
+state tone = nil
+state light = ["active": false, "night": 0]
+state decor = ["pattern": false, "opacity": 0]
+state dimming = 0
+state club = nil
+
+shader profileClub """
+float clubDrop(LoomShaderInputs inputs, int i, int k, int count) {
+    return inputs.sample0(float2((float(k) + 0.5) / 7.0, (float(i) + 0.5) / float(count))).r;
+}
+
+LOOM_FILL(profileClub) {
+    float zoom = u.args[1].w;
+    float2 screen = position * zoom - u.args[3].xy;
+    float night = u.args[0].w;
+    float beat = u.args[1].x;
+    float bass = u.args[1].y;
+    int count = int(u.args[1].z);
+    float3 light = float3(0.0);
+    float3 mixed = float3(0.0);
+    float total = 0.0;
+    for (int i = 0; i < count; i++) {
+        float radius = clubDrop(inputs, i, 2, count);
+        if (radius < 0.5) { continue; }
+        float3 tint = float3(clubDrop(inputs, i, 3, count), clubDrop(inputs, i, 4, count), clubDrop(inputs, i, 5, count));
+        mixed += tint;
+        total += 1.0;
+        float2 to = screen - float2(clubDrop(inputs, i, 0, count), clubDrop(inputs, i, 1, count));
+        float reach = radius * 2.6;
+        float far = dot(to, to);
+        if (far > 9.0 * reach * reach) { continue; }
+        light += tint * exp(-far / (reach * reach)) * (0.1 + 0.32 * clubDrop(inputs, i, 6, count));
+    }
+    mixed = total > 0.0 ? mixed / total : u.args[2].rgb;
+    float r = length(screen - u.args[0].xy) / max(u.args[0].z, 1.0);
+    if (beat > 0.001 && r < 8.0) { light += mixed * exp(-r * r * 0.2) * 0.22 * beat; }
+    float2 cell = floor(position * u.scale);
+    float noise = fract(sin(dot(cell, float2(12.9898, 78.233))) * 43758.5453) - 0.5;
+    return half4(float4(max(light * night + noise / 255.0, 0.0), night * (0.5 - 0.14 * bass)));
+}
+"""
+
+let black = [0, 0, 0, 1]
+let white = [1, 1, 1, 1]
+func linearChannel(v) = v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+func luminance(c) = 0.2126 * linearChannel(c[0]) + 0.7152 * linearChannel(c[1]) + 0.0722 * linearChannel(c[2])
+func overlayChannel(v, source, amount) {
+    let blend = v < 0.5 ? 2 * v * source : 1 - 2 * (1 - v) * (1 - source)
+    return v + (blend - v) * amount
+}
+func overlay(c, source, amount) = [overlayChannel(c[0], source, amount), overlayChannel(c[1], source, amount), overlayChannel(c[2], source, amount), 1]
+func cardMix(c, ink, amount) = headerLerp([c[0], c[1], c[2], 1], ink, amount)
+func materialBlend(from, to, fraction) = ["from": from, "to": to, "fraction": fraction]
+func cardTone(edge) {
+    let light = luminance(edge)
+    let l = light > 0.008856 ? 116 * pow(light, 1 / 3.0) - 16 : 903.3 * light
+    let x = clamp((l - 52) / 14, 0, 1)
+    return l < 26 ? ["lift": 0.06, "shade": 0] : ["lift": 0, "shade": 0.06 + 0.048 * x * x * (3 - 2 * x)]
+}
+func cardFill(c, tone) = tone.lift > 0 ? cardMix(c, white, tone.lift) : cardMix(overlay(c, 0, 0.12), black, tone.shade)
+func readable(c, light) = (luminance(c) + 0.05) / (light + 0.05) >= 3.5
+func cardPalette(edge) {
+    let fill = cardFill(edge, cardTone(edge))
+    let light = luminance(fill)
+    let soft = overlay(overlay(fill, 1, 1), 1, 0.5)
+    let label = reduce(range(35), soft, (current, i) =>
+        headerHSB(current)[1] <= 0.3 && readable(current, light) ? current : cardMix(soft, white, (i + 1) * 0.02))
+    let darkInk = light > 0.179
+    return ["fill": fill, "label": label, "separator": [1, 1, 1, 0.15], "highlight": materialBlend(fill, white, 0.10),
+            "text": darkInk ? black : white, "accent": darkInk ? cardMix(fill, black, 0.84) : (readable(label, light) ? label : white)]
+}
+
+on card(edge) { result = cardPalette(edge) }
+on cover(colored, editing) {
+    decor = ["pattern": colored && !editing, "opacity": colored ? 1 : 0]
+}
+on music(amount, available) {
+    let night = amount > 0.001 && decor.pattern && available ? amount : 0
+    let change = abs(light.night - night) >= 0.01 || (night == 0 && light.night != 0)
+    let active = night > 0
+    if change { dimming = night * 0.5 }
+    light = ["active": active, "night": change ? night : light.night, "amount": night,
+             "updateCover": active != light.active, "updateCards": change]
+}
+on sampleCard(y) {
+    let base = tone == nil ? nil : headerSampleStops(stops, y)
+    sample = base == nil ? nil : dimming > 0 ? materialBlend(base, black, dimming) : cardFill(base, tone)
+}
+on cardMaterial(color) {
+    sample = cardFill(color, tone)
+}
+on club(scene, amount, dx, dy) {
+    club = scene == nil || amount <= 0 ? nil : [...scene, "night": amount, "x": scene.x + dx, "y": scene.y + dy, "count": floor(count(scene.lights) / 7),
+        "flash": count(stops) == 3 ? headerLerp(headerSampleStops(stops, scene.avatar.y + scene.avatar.h / 2 + scene.y), white, 0.3) : white]
+}
+
+on gradient(raw) {
+    stops = count(raw) == 0 ? [] : headerGradientStops(raw)
+    colors = map(stops, c => headerHex(c))
+    tone = count(stops) == 3 ? cardTone(stops[2]) : nil
+}
+on sampleColor(y) {
+    sample = count(stops) == 3 ? headerSampleStops(stops, y) : nil
+}
+
+component ProfileClub(c) {
+    let half = c.avatar.w / 2
+    MetalView("profileClub", [c.avatar.x + half, c.avatar.y + c.avatar.h / 2, half, c.night], [c.beat, c.bass, c.count, c.zoom], [c.flash[0], c.flash[1], c.flash[2]], [c.x, c.y],
+              textures: [["values": c.count > 0 ? c.lights : [0], "width": c.count > 0 ? 7 : 1, "height": max(1, c.count)]])
+        .frame(width: width / c.zoom, height: height / c.zoom).anchor(.topLeading).scale(c.zoom).id("profile-club")
+}
+
+ZStack(alignment: .topLeading) {
+    if count(colors) == 3 {
+        ProfileBackdrop(colors: colors, width: width, height: max(437, height)).id("profile-gradient")
+    }
+    if club != nil {
+        ProfileClub(c: club)
+    }
+}.fillWidth().fillHeight().accessibility(role: "none")

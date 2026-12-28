@@ -1,45 +1,22 @@
-import Cocoa
 import Postbox
 import SwiftSignalKit
 import TelegramCore
-import IdentifiedEquatable
 
 
-public class AutoplayMediaPreferences : Codable, ValueEquatable {
-    public let gifs: Bool
-    public let videos: Bool
-    public let soundOnHover: Bool
-    public let preloadVideos: Bool
-    public let loopAnimatedStickers: Bool
-    init(gifs: Bool, videos: Bool, soundOnHover: Bool, preloadVideos: Bool, loopAnimatedStickers: Bool ) {
-        self.gifs = gifs
-        self.videos = videos
-        self.soundOnHover = soundOnHover
-        self.preloadVideos = preloadVideos
-        self.loopAnimatedStickers = loopAnimatedStickers
-    }
+public struct AutoplayMediaPreferences: Codable, SettingsRecord, Equatable {
+    public var gifs: Bool
+    public var videos: Bool
+    public var soundOnHover: Bool
+    public var preloadVideos: Bool
+    public var loopAnimatedStickers: Bool
     
     public static var defaultSettings: AutoplayMediaPreferences {
         return AutoplayMediaPreferences(gifs: true, videos: true, soundOnHover: true, preloadVideos: true, loopAnimatedStickers: true)
     }
-    
-    public required init(decoder: PostboxDecoder) {
-        self.gifs = decoder.decodeInt32ForKey("g", orElse: 0) == 1
-        self.videos = decoder.decodeInt32ForKey("v", orElse: 0) == 1
-        self.soundOnHover = decoder.decodeInt32ForKey("soh", orElse: 0) == 1
-        self.preloadVideos = decoder.decodeInt32ForKey("pv", orElse: 0) == 1
-        self.loopAnimatedStickers = decoder.decodeInt32ForKey("las", orElse: 0) == 1
-    }
-    
-    public func encode(_ encoder: PostboxEncoder) {
-        encoder.encodeInt32(gifs ? 1 : 0, forKey: "g")
-        encoder.encodeInt32(videos ? 1 : 0, forKey: "v")
-        encoder.encodeInt32(soundOnHover ? 1 : 0, forKey: "soh")
-        encoder.encodeInt32(preloadVideos ? 1 : 0, forKey: "pv")
-        encoder.encodeInt32(loopAnimatedStickers ? 1 : 0, forKey: "las")
-    }
-    
-    public required init(from decoder: Decoder) throws {
+}
+
+extension AutoplayMediaPreferences {
+    public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: StringCodingKey.self)
 
         self.gifs = try container.decode(Int32.self, forKey: "g") == 1
@@ -59,28 +36,6 @@ public class AutoplayMediaPreferences : Codable, ValueEquatable {
         try container.encode(Int32(self.preloadVideos ? 1 : 0), forKey: "pv")
         try container.encode(Int32(self.loopAnimatedStickers ? 1 : 0), forKey: "las")
     }
-    
-    public func isValueEqual(to rhs: AutoplayMediaPreferences) -> Bool {
-    
-        let lhs = self
-        return lhs.gifs == rhs.gifs && lhs.videos == rhs.videos && lhs.soundOnHover == rhs.soundOnHover && lhs.preloadVideos == rhs.preloadVideos && lhs.loopAnimatedStickers == rhs.loopAnimatedStickers
-    }
-    
-    public func withUpdatedAutoplayGifs(_ gifs: Bool) -> AutoplayMediaPreferences {
-        return AutoplayMediaPreferences(gifs: gifs, videos: self.videos, soundOnHover: self.soundOnHover, preloadVideos: self.preloadVideos, loopAnimatedStickers: self.loopAnimatedStickers)
-    }
-    public func withUpdatedAutoplayVideos(_ videos: Bool) -> AutoplayMediaPreferences {
-        return AutoplayMediaPreferences(gifs: self.gifs, videos: videos, soundOnHover: self.soundOnHover, preloadVideos: self.preloadVideos, loopAnimatedStickers: self.loopAnimatedStickers)
-    }
-    public func withUpdatedAutoplaySoundOnHover(_ soundOnHover: Bool) -> AutoplayMediaPreferences {
-        return AutoplayMediaPreferences(gifs: self.gifs, videos: self.videos, soundOnHover: soundOnHover, preloadVideos: self.preloadVideos, loopAnimatedStickers: self.loopAnimatedStickers)
-    }
-    public func withUpdatedAutoplayPreloadVideos(_ preloadVideos: Bool) -> AutoplayMediaPreferences {
-        return AutoplayMediaPreferences(gifs: self.gifs, videos: self.videos, soundOnHover: self.soundOnHover, preloadVideos: preloadVideos, loopAnimatedStickers: self.loopAnimatedStickers)
-    }
-    public func withUpdatedLoopAnimatedStickers(_ loopAnimatedStickers: Bool) -> AutoplayMediaPreferences {
-        return AutoplayMediaPreferences(gifs: self.gifs, videos: self.videos, soundOnHover: self.soundOnHover, preloadVideos: self.preloadVideos, loopAnimatedStickers: loopAnimatedStickers)
-    }
 }
 
 
@@ -94,11 +49,11 @@ public func updateAutoplayMediaSettingsInteractively(postbox: Postbox, accountMa
             let old = transaction.getPreferencesEntry(key: ApplicationSpecificPreferencesKeys.autoplayMedia)?.get(AutoplayMediaPreferences.self) ?? .defaultSettings
             var media = ForkPowerSavingMedia(gifs: old.gifs, videos: old.videos, loopStickers: old.loopAnimatedStickers)
             state.applyUserEdit(enabled: mode.enhancedPowerSaving, generation: mode.enhancedPowerSavingGeneration, revision: mode.enhancedPowerSavingRevision, media: &media) { value in
-                let baseline = old.withUpdatedAutoplayGifs(value.gifs).withUpdatedAutoplayVideos(value.videos).withUpdatedLoopAnimatedStickers(value.loopStickers)
+                let baseline = old.with(\.gifs, value.gifs).with(\.videos, value.videos).with(\.loopAnimatedStickers, value.loopStickers)
                 let edited = f(baseline)
                 value = ForkPowerSavingMedia(gifs: edited.gifs, videos: edited.videos, loopStickers: edited.loopAnimatedStickers)
             }
-            let updated = f(old).withUpdatedAutoplayGifs(media.gifs).withUpdatedAutoplayVideos(media.videos).withUpdatedLoopAnimatedStickers(media.loopStickers)
+            let updated = f(old).with(\.gifs, media.gifs).with(\.videos, media.videos).with(\.loopAnimatedStickers, media.loopStickers)
             if state != previous {
                 transaction.updatePreferencesEntry(key: ApplicationSpecificPreferencesKeys.enhancedPowerSaving) { _ in PreferencesEntry(state) }
             }
@@ -109,11 +64,13 @@ public func updateAutoplayMediaSettingsInteractively(postbox: Postbox, accountMa
     }
 }
 
+public func updateAutoplayMediaSettingsInteractively(postbox: Postbox, _ f: @escaping (AutoplayMediaPreferences) -> AutoplayMediaPreferences) -> Signal<Void, NoError> {
+    return postbox.updateSetting(ApplicationSpecificPreferencesKeys.autoplayMedia, default: .defaultSettings, f)
+}
+
 
 public func autoplayMediaSettings(postbox: Postbox) -> Signal<AutoplayMediaPreferences, NoError> {
-    return postbox.preferencesView(keys: [ApplicationSpecificPreferencesKeys.autoplayMedia]) |> map { views in
-        return views.values[ApplicationSpecificPreferencesKeys.autoplayMedia]?.get(AutoplayMediaPreferences.self) ?? AutoplayMediaPreferences.defaultSettings
-    }
+    return postbox.observeSetting(ApplicationSpecificPreferencesKeys.autoplayMedia, default: AutoplayMediaPreferences.defaultSettings)
 }
 
 public func reconcileEnhancedPowerSaving(postbox: Postbox, enabled: Bool, generation: Int64, revision: Int64) -> Signal<Void, NoError> {
@@ -123,7 +80,7 @@ public func reconcileEnhancedPowerSaving(postbox: Postbox, enabled: Bool, genera
         let old = transaction.getPreferencesEntry(key: ApplicationSpecificPreferencesKeys.autoplayMedia)?.get(AutoplayMediaPreferences.self) ?? .defaultSettings
         var media = ForkPowerSavingMedia(gifs: old.gifs, videos: old.videos, loopStickers: old.loopAnimatedStickers)
         state.reconcile(enabled: enabled, generation: generation, revision: revision, media: &media)
-        let updated = old.withUpdatedAutoplayGifs(media.gifs).withUpdatedAutoplayVideos(media.videos).withUpdatedLoopAnimatedStickers(media.loopStickers)
+        let updated = old.with(\.gifs, media.gifs).with(\.videos, media.videos).with(\.loopAnimatedStickers, media.loopStickers)
         if state != previous {
             transaction.updatePreferencesEntry(key: ApplicationSpecificPreferencesKeys.enhancedPowerSaving) { _ in PreferencesEntry(state) }
         }

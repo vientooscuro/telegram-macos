@@ -3,7 +3,7 @@
 import PackageDescription
 
 let common: [Target.Dependency] = [
-    .product(name: "SharedCore", package: "SharedCore"),
+    .product(name: "SharedCore", package: "SharedCore"), .product(name: "LoomUI", package: "Loom"), .product(name: "LoomCore", package: "Loom"), .product(name: "PlatformServices", package: "PlatformServices"),
 ]
 
 let package = Package(
@@ -11,10 +11,11 @@ let package = Package(
     platforms: [.macOS(.v10_13)],
     products: [
         .library(name: "TelegramContext", targets: ["TelegramContext"]),
+        .library(name: "AccountTestSupport", targets: ["AccountTestSupport"]),
         .library(name: "TelegramContextShare", targets: ["TelegramContextShare"]),
     ],
     dependencies: [
-        .package(name: "SharedCore", path: "../SharedCore"),
+        .package(name: "Loom", path: "../Loom"), .package(name: "PlatformServices", path: "../PlatformServices"), .package(name: "SharedCore", path: "../SharedCore"),
     ],
     targets: [
         .target(
@@ -26,5 +27,7 @@ let package = Package(
             dependencies: common,
             path: "Sources/TelegramContextShare",
             swiftSettings: [.define("SHARE")]),
+        .target(name: "AccountTestSupport", dependencies: [.product(name: "PlatformServices", package: "PlatformServices"), .product(name: "SharedCore", package: "SharedCore")]),
+        .testTarget(name: "TelegramContextTests", dependencies: ["TelegramContext", "AccountTestSupport", .product(name: "SharedCore", package: "SharedCore")]),
     ]
 )

@@ -1,9 +1,8 @@
-import Cocoa
+import Foundation
+import LoomCore
 import TelegramCore
 
-public struct EditImageCanvasLink: Equatable, Codable {
-    public static var chainImage: NSImage { NSImage(resource: .iconEditImageStoryLink) }
-
+public struct EditImageCanvasLink: Equatable, Codable, EditImageCanvasBadgeAppearance {
     public let url: String
     public let title: String
     public var preview: EditImageCanvasLinkPreview?
@@ -31,9 +30,9 @@ public struct EditImageCanvasLink: Equatable, Codable {
 
     public static func migrate(url: String, title: String, coordinates: MediaArea.Coordinates, referenceSize: CGSize) -> EditImageCanvasEntity {
         let link = Self(legacyURL: url, title: title)
-        let layout = link.layout(referenceSize: referenceSize)
-        let scale = min(coordinates.width / 100 * referenceSize.width / layout.size.width,
-                        coordinates.height / 100 * referenceSize.height / layout.size.height)
+        let size = link.layout(referenceSize: referenceSize).size
+        let scale = min(coordinates.width / 100 * referenceSize.width / size.width,
+                        coordinates.height / 100 * referenceSize.height / size.height)
         return EditImageCanvasEntity(content: .link(link),
             position: CGPoint(x: referenceSize.width * coordinates.x / 100, y: referenceSize.height * coordinates.y / 100),
             scale: scale, rotation: coordinates.rotation * .pi / 180, referenceSize: referenceSize)
@@ -62,57 +61,22 @@ public struct EditImageCanvasLink: Equatable, Codable {
         }
     }
 
-    mutating func setColor(_ color: EditImageCanvasColor) {
-        customColor = color == .white ? nil : color
-        style = customColor == nil ? .white : .custom
+    var icon: LoomPixelImage? {
+        visiblePreview.map { $0.image } ?? editCanvasImage("Icon_EditImageStoryLink")?.cgImage
     }
 
-    var color: EditImageCanvasColor { customColor ?? .white }
-
-    private var badge: EditImageCanvasBadge {
-        let blue = NSColor(srgbRed: 10.0 / 255, green: 132.0 / 255, blue: 1, alpha: 1)
-        let cyan = NSColor(srgbRed: 100.0 / 255, green: 210.0 / 255, blue: 1, alpha: 1)
-        return EditImageCanvasBadge(title: displayTitle, fontLength: url.count, flag: nil,
-            textColor: style.foreground(customColor: customColor, light: blue, dark: cyan),
-            backgroundColor: style.background(customColor: customColor))
-    }
-
-    func layout(referenceSize: CGSize) -> EditImageCanvasBadge.Layout {
-        return badge.layout(referenceSize: referenceSize)
-    }
-
-    func geometry(referenceSize: CGSize) -> (size: CGSize, radius: CGFloat) {
-        if let preview = visiblePreview {
-            let layout = preview.layout(label: displayTitle, referenceSize: referenceSize, dark: usesDarkPreview)
-            return (layout.size, layout.radius)
+    func layout(referenceSize: CGSize) -> EditImageCanvasBadgePlan {
+        guard let preview = visiblePreview else {
+            return .measure("link", [.string(displayTitle.localizedUppercase), .int(url.count)], referenceSize: referenceSize)
         }
-        let layout = self.layout(referenceSize: referenceSize)
-        return (layout.size, layout.radius)
+        return .measure("card", [.string(displayTitle), preview.page, preview.pictureSize], referenceSize: referenceSize)
     }
 
-    public func previewImage(width: CGFloat, dark: Bool) -> CGImage? {
-        guard let preview = visiblePreview, width.isFinite, width > 0 else { return nil }
-        let reference = CGSize(width: width * 1080 / 620, height: width * 1920 / 620)
-        let layout = preview.layout(label: displayTitle, referenceSize: reference, dark: dark)
-        let pixelWidth = Int(ceil(layout.size.width * 2))
-        let pixelHeight = Int(ceil(layout.size.height * 2))
-        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(data: nil, width: pixelWidth, height: pixelHeight, bitsPerComponent: 8, bytesPerRow: 0,
-                space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        context.translateBy(x: CGFloat(pixelWidth) / 2, y: CGFloat(pixelHeight) / 2)
-        context.scaleBy(x: 2, y: -2)
-        preview.draw(layout, dark: dark, in: context)
-        return context.makeImage()
-    }
-
-    func draw(in context: CGContext, referenceSize: CGSize) {
-        if let preview = visiblePreview {
-            let layout = preview.layout(label: displayTitle, referenceSize: referenceSize, dark: usesDarkPreview)
-            preview.draw(layout, dark: usesDarkPreview, in: context)
-            return
-        }
-        let badge = self.badge
-        let iconColor = style == .white || style == .black ? badge.textColor : NSColor.white.cgColor
-        badge.draw(in: context, referenceSize: referenceSize, icon: Self.chainImage, colors: [iconColor])
+    public func previewImage(width: CGFloat, dark: Bool) -> LoomPixelImage? {
+        guard visiblePreview != nil, width.isFinite, width > 0, let space = LoomColorSpace(name: LoomColorSpace.sRGB) else { return nil }
+        var card = self
+        card.style = dark ? .black : .white
+        let layout = card.layout(referenceSize: CGSize(width: width * 1080 / 620, height: width * 1920 / 620))
+        return layout.image(card, icon: icon, scale: 2, colorSpace: space)
     }
 }

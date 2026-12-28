@@ -1,0 +1,130 @@
+test "empty chat labels offer copy and available translation in menu order" {
+    handle("labelMenuItems", args: [[]])
+    expect(count(output) == 1 && output[0].id == "copy" && output[0].title == "Copy Selected Text")
+    handle("labelMenuItems", args: [["copy": "Copy Link"]])
+    expect(count(output) == 1 && output[0].title == "Copy Link" && output[0].icon == "menu_copy")
+    handle("labelMenuItems", args: [["translate": "Translate", "translateEnabled": true]])
+    expect(count(output) == 2 && output[1].id == "translate" && output[1].enabled)
+}
+
+test "chat mode chooses the text and compact state while restricted channels take precedence" {
+    handle("initial", args: [["mode": "history", "cloudUser": true]])
+    expect(output.parts[0].text == "No messages here yet" && !output.compact && output.observe)
+    handle("initial", args: [["mode": "scheduled", "cloudUser": true]])
+    expect(output.parts[0].text == "No messages here yet" && output.compact && output.observe)
+    handle("initial", args: [["mode": "comments"]])
+    expect(output.parts[0].text == "No comments here yet" && output.compact)
+    handle("initial", args: [["mode": "replies"]])
+    expect(output.parts[0].text == "No replies here yet" && output.compact)
+    handle("initial", args: [["mode": "topic"]])
+    expect(output.parts[0].text == "Send first message to start this topic.")
+    handle("initial", args: [["mode": "saved"]])
+    expect(output.parts[0].text == "No Saved Messages" && output.compact)
+    handle("initial", args: [["mode": "history", "inaccessible": true, "channel": true, "peer": "Channel", "stars": 5]])
+    expect(output.parts[0].text == "Sorry, this channel is not accessible." && !output.compact)
+}
+
+test "secret and creator cards outrank paid text and retain their line breaks" {
+    handle("initial", args: [["mode": "history", "secret": true, "peer": "Ada", "stars": 5]])
+    expect(count(output.parts) == 9 && output.parts[1].text == "\n" && output.parts[8].text == " - Do not allow forwarding")
+    handle("initial", args: [["mode": "history", "group": true, "creator": true, "groupLimit": 200000, "peer": "Group", "stars": 5]])
+    expect(count(output.parts) == 11 && contains(output.parts[4].text, formatNumber(200000)))
+    handle("initial", args: [["mode": "history", "group": true, "creator": true, "hasThread": true, "peer": "Group", "stars": 5]])
+    expect(output.parts[0].text == "No messages here yet" && output.compact)
+    handle("initial", args: [["mode": "preview", "peer": "Ada", "stars": 5]])
+    expect(output.parts[0].text == "Ada charges 5 Stars for each message" && output.compact)
+    handle("initial", args: [["mode": "history", "restriction": "Restricted text"]])
+    expect(output.parts[0].text == "Restricted text" && output.parts[0].style == "restricted")
+}
+
+test "business cards choose icons and spans while supplied notes take precedence" {
+    handle("initial", args: [["mode": "custom", "kind": "quickReply", "shortcut": "meeting", "cloudUser": true]])
+    expect(output.image == "quickReply" && output.boldMarkup == nil && !output.observe)
+    expect(output.parts[1].style == "gap" && !output.parts[2].strong && output.parts[3].strong && contains(output.parts[3].text, "meeting")
+        && !contains(output.parts[3].text, "**") && output.parts[3].style == "body" && output.parts[4].style == "gap" && !output.parts[5].strong)
+    handle("initial", args: [["mode": "custom", "kind": "quickReply", "note": ["title": "Custom heading", "text": "Body"]]])
+    expect(output.image == nil && output.parts[0].text == "Custom heading" && output.parts[2].text == "Body")
+    handle("initial", args: [["mode": "custom", "kind": "assistant"]])
+    expect(output.parts[4].style == "secondary" && output.parts[6].style == "privacy")
+    handle("initial", args: [["mode": "custom", "kind": "welcome"]])
+    expect(output.image == "greeting" && output.parts[0].text == (compactWelcomeEditor() ? "Create a Welcome Message" : "Welcome new members"))
+    handle("initial", args: [["mode": "custom", "kind": "away"]])
+    expect(output.image == "away")
+    handle("initial", args: [["mode": "link", "link": "t.me/m/Example", "cloudUser": true]])
+    expect(output.image == "link" && output.link == "t.me/m/Example" && !output.compact && !output.observe)
+}
+
+test "the dedicated paid-card route excludes secret chats creators and business intros" {
+    handle("paid", args: [["mode": "preview", "peer": "Ada", "stars": 5]])
+    expect(output == true)
+    handle("paid", args: [["mode": "history", "peer": "Ada", "stars": 5, "secret": true]])
+    expect(output == false)
+    handle("paid", args: [["mode": "history", "peer": "Ada", "stars": 5, "hasIntro": true]])
+    expect(output == false)
+    handle("paid", args: [["mode": "history", "peer": "Group", "stars": 5, "group": true, "creator": true]])
+    expect(output == false)
+    handle("paid", args: [["mode": "scheduled", "peer": "Ada", "stars": 5]])
+    expect(output == false)
+}
+
+test "bot description outranks manager while an empty description falls through to the manager" {
+    handle("profile", args: [["mode": "history", "hasCachedUser": true, "title": "Bot", "description": "Bot description", "managed": true]])
+    expect(output.variant == "bot" && output.left && output.detectLinks && output.parts[0].text == "Bot description")
+    handle("profile", args: [["mode": "history", "hasCachedUser": true, "title": "Bot", "description": "", "managed": true]])
+    expect(output.variant == "managed" && output.parts[4].text == "bot manager" && output.parts[6].style == "managerLink")
+    handle("profile", args: [["mode": "history", "hasCachedUser": true, "title": "Bot", "description": "", "about": "About the bot"]])
+    expect(output.variant == "bot" && output.parts[0].text == "About the bot")
+    handle("profile", args: [["mode": "history", "hasCachedUser": true, "title": "Bot", "description": "Bot", "scam": true, "fake": true]])
+    expect(contains(output.parts[0].text, "scam or a fake account"))
+    handle("profile", args: [["mode": "history", "hasCachedUser": true, "title": "Bot", "description": "Bot", "fake": true]])
+    expect(contains(output.parts[0].text, "impersonates a famous person"))
+    handle("profile", args: [["mode": "history", "hasCachedUser": true, "title": "Bot", "restricted": true]])
+    expect(output == nil)
+    handle("profile", args: [["mode": "preview", "hasCachedUser": true, "title": "Bot", "description": "Bot"]])
+    expect(output == nil)
+}
+
+test "premium requirement precedes business intros and greeting stickers only fill missing stickers" {
+    handle("profile", args: [["mode": "history", "hasCachedUser": true, "title": "Ada", "name": "Ada", "requiresPremium": true,
+        "intro": ["title": "", "text": ""]]])
+    expect(output.variant == "premium" && output.detectLinks && !output.parts[0].strong && output.parts[0].style == "medium"
+        && output.parts[count(output.parts) - 2].text == "Ada" && output.parts[count(output.parts) - 2].strong)
+    handle("profile", args: [["mode": "history", "hasCachedUser": true, "title": "Ada", "name": "Ada", "requiresPremium": true, "premium": true,
+        "intro": ["title": "", "text": "", "hasSticker": false], "introName": "TGMDVALUE"]])
+    expect(output.variant == "intro" && output.greetingSticker && contains(output.intro, "**TGMDVALUE**"))
+    expect(output.parts[0].text == "No messages here yet" && output.parts[1].text == "\n" && output.parts[2].text == "Send a message or click on the greeting below")
+    handle("profile", args: [["mode": "history", "hasCachedUser": true, "title": "Ada",
+        "intro": ["title": "Welcome", "text": "Ask me anything", "hasSticker": true], "introName": "TGMDVALUE"]])
+    expect(output.variant == "intro" && !output.greetingSticker && output.parts[0].text == "Welcome" && output.parts[2].text == "Ask me anything")
+}
+
+test "the intro contour separates drawing dimensions from the interactive pill" {
+    handle("introPillLayout", args: [["label": ["w": 219], "lines": [["y": 12, "w": 180, "h": 16], ["y": 28, "w": 111, "h": 16]]]])
+    expect(output.w == 239 && output.h == 46)
+    expect(output.contours[0].w == 200 && output.contours[0].h == 37)
+    expect(output.textX == 10 && output.textY == 2 && count(output.contours) == 2)
+    expect(output.contours[1].h == 10 && output.contours[1].y == 1)
+    handle("introPillLayout", args: [["label": ["w": 219], "lines": [["y": 12, "w": 180, "h": 16]]]])
+    expect(output.w == 239 && output.h == 30)
+    expect(output.contours[0].w == 200 && output.contours[0].h == 21)
+    expect(count(output.contours) == 2 && output.contours[1].h == 10.5 && output.contours[1].y == 0)
+}
+
+test "bold markup splits parts into strong pieces and leaves an unpaired marker plain" {
+    expect(strongParts([["text": "a **b** c", "style": "body"]]) == [["text": "a ", "style": "body", "strong": false],
+        ["text": "b", "style": "body", "strong": true], ["text": " c", "style": "body", "strong": false]])
+    expect(strongParts([["text": "**b**", "style": "medium"], ["text": "x**y", "style": "gap"]]) == [["text": "b", "style": "medium", "strong": true],
+        ["text": "x**y", "style": "gap", "strong": false]])
+}
+
+test "a name with stars stays whole and bold in the premium notice" {
+    handle("profile", args: [["mode": "history", "hasCachedUser": true, "title": "A ** B", "name": "A ** B", "requiresPremium": true]])
+    expect(output.parts[count(output.parts) - 2].text == "A ** B" && output.parts[count(output.parts) - 2].strong)
+}
+
+test "the measured text width follows the card's picture and the chat's width" {
+    handle("measureWidth", args: [["width": 600, "art": true, "stand": 280, "margin": 80, "maximum": 250]])
+    expect(output == 280)
+    handle("measureWidth", args: [["width": 280, "art": false, "stand": 280, "margin": 80, "maximum": 250]])
+    expect(output == 200)
+}

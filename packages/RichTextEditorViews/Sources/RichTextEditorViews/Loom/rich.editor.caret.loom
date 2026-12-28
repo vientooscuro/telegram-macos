@@ -1,0 +1,15 @@
+meta background = "clear"
+meta pixelSnap = false
+meta acceptsFocus = false
+meta structuralAnimation = 0
+
+state facts = nil
+
+func shows(caret) = caret.beat >= 0 && caret.beat % 2 == 0 && caret.focused && caret.anchor == caret.head &&
+    !caret.tableSelected && caret.frame.width > 0 && caret.frame.height > 0
+
+ZStack(alignment: .topLeading) {
+    if facts && shows(facts) {
+        EditorCaret(x: facts.frame.x, y: facts.frame.y, width: facts.frame.width, height: facts.frame.height).id("editor-caret")
+    }
+}.fillWidth().fillHeight().layoutDirection(.leftToRight)

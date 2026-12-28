@@ -1,6 +1,9 @@
 import Foundation
-import CoreGraphics
-import ImageIO
+import LottiePlayer
+import PlatformServices
+#if canImport(MacPixels)
+import MacPixels
+#endif
 import ImageDecodeXPC
 import MediaDecodeXPC
 import Postbox
@@ -56,7 +59,7 @@ public final class StickerImageExport {
                let data = reader.readAll(), Int64(data.count) <= maximumSourceBytes,
                let source = decodeWebP(data, isCancelled: isCancelled) {
                 success = writeGIF(output: output, frameCount: 1, frameRate: 1, isCancelled: isCancelled) { _ in
-                    scaleImage(source, size: size)
+                    source.resized(width: size.width, height: size.height)
                 }
             } else {
                 success = writeWebM(path: resource.storagePath, size: size, output: output, isCancelled: isCancelled)
@@ -79,19 +82,17 @@ public final class StickerImageExport {
         return (max(1, Int(Double(width) * scale)), max(1, Int(Double(height) * scale)))
     }
 
-    private static func decodeWebP(_ data: Data, isCancelled: @escaping () -> Bool) -> CGImage? {
+    private static func decodeWebP(_ data: Data, isCancelled: @escaping () -> Bool) -> PlatformImage? {
         var webp = ImageDecodeOptions()
         webp.format = .webP
-        return ImageDecodeClient.shared.decodeSynchronously(data, options: webp, isCancelled: isCancelled)?.image
+        return ImageDecodeClient.shared.decodeSynchronously(data, options: webp, isCancelled: isCancelled)?.raster
     }
 
     private static func writePNG(data: Data, output: StickerImageExport, isCancelled: @escaping () -> Bool) -> Bool {
         let image = decodeWebP(data, isCancelled: isCancelled)
-            ?? ImageDecodeClient.shared.decodeSynchronously(data, isCancelled: isCancelled)?.image
-        guard !isCancelled(), let image,
-              let destination = CGImageDestinationCreateWithURL(output.url as CFURL, output.uniformTypeIdentifier as CFString, 1, nil) else { return false }
-        CGImageDestinationAddImage(destination, image, nil)
-        return CGImageDestinationFinalize(destination)
+            ?? ImageDecodeClient.shared.decodeSynchronously(data, isCancelled: isCancelled)?.raster
+        guard !isCancelled(), let image, let bytes = PlatformPNG.encode(image, side: maximumSide) else { return false }
+        return (try? bytes.write(to: output.url, options: .atomic)) != nil
     }
 
     private static func writeLottie(data: Data, size: (width: Int, height: Int), output: StickerImageExport, isCancelled: () -> Bool) -> Bool {
@@ -100,13 +101,10 @@ public final class StickerImageExport {
         let frameCount = Int(renderer.endFrame()) - Int(start)
         let bytesPerRow = (size.width * 4 + 63) & ~63
         return writeGIF(output: output, frameCount: frameCount, frameRate: Double(renderer.fps()), isCancelled: isCancelled) { index in
-            var pixels = Data(count: bytesPerRow * size.height)
-            let rendered = pixels.withUnsafeMutableBytes { bytes in
-                guard let pixels = bytes.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return false }
-                return renderer.renderFrameWaiting(with: start + Int32(index), into: pixels, width: Int32(size.width),
-                                                   height: Int32(size.height), bytesPerRow: Int32(bytesPerRow), timeout: 2)
-            }
-            return rendered ? image(pixels: pixels, size: size, bytesPerRow: bytesPerRow) : nil
+            var pixels = [UInt8](repeating: 0, count: bytesPerRow * size.height)
+            guard renderer.renderFrameWaiting(with: start + Int32(index), pixels: &pixels, width: Int32(size.width),
+                                              height: Int32(size.height), bytesPerRow: Int32(bytesPerRow), timeout: 2) else { return nil }
+            return image(pixels: Data(pixels), size: size, bytesPerRow: bytesPerRow)
         }
     }
 
@@ -118,7 +116,7 @@ public final class StickerImageExport {
         let frameRate = min(30, stream.info.frameRate.rounded(.towardZero))
         return writeGIF(output: output, frameCount: count, frameRate: frameRate, isCancelled: isCancelled) { _ in
             guard case let .success(.video(frame))? = readVideo(stream, isCancelled: isCancelled),
-                  let pixels = MediaDecodePixels.webm(frame.pixelBuffer, width: size.width, height: size.height,
+                  let pixels = frame.pixels.bgra(width: size.width, height: size.height,
                                                   bytesPerRow: bytesPerRow, unpremultiply: false) else { return nil }
             return image(pixels: pixels, size: size, bytesPerRow: bytesPerRow)
         }
@@ -128,7 +126,7 @@ public final class StickerImageExport {
         guard let stream = openVideo(path: path, isCancelled: isCancelled) else { return nil }
         defer { stream.close() }
         for count in 0 ..< maximumFrames {
-            let result = autoreleasepool { readVideo(stream, isCancelled: isCancelled) }
+            let result = readVideo(stream, isCancelled: isCancelled)
             switch result {
             case .success(.video)?: continue
             case .success(nil)?: return count > 0 ? count : nil
@@ -168,38 +166,19 @@ public final class StickerImageExport {
     }
 
     private static func writeGIF(output: StickerImageExport, frameCount: Int, frameRate: Double, isCancelled: () -> Bool,
-                                 frame: (Int) -> CGImage?) -> Bool {
-        guard (1 ... maximumFrames).contains(frameCount),
-              let destination = CGImageDestinationCreateWithURL(output.url as CFURL, output.uniformTypeIdentifier as CFString, frameCount, nil) else { return false }
-        CGImageDestinationSetProperties(destination, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
-        let delay = 1 / max(1, frameRate)
-        let properties = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: delay, kCGImagePropertyGIFUnclampedDelayTime: delay]] as CFDictionary
-        for index in 0 ..< frameCount {
-            let added = autoreleasepool { () -> Bool in
-                guard !isCancelled(), let image = frame(index) else { return false }
-                CGImageDestinationAddImage(destination, image, properties)
-                return true
-            }
-            guard added else { return false }
+                                 frame: (Int) -> PlatformImage?) -> Bool {
+        #if canImport(MacPixels)
+        guard (1 ... maximumFrames).contains(frameCount) else { return false }
+        return PlatformImage.writeGIF(to: output.url, count: frameCount, delay: 1 / max(1, frameRate)) { index in
+            isCancelled() ? nil : frame(index)
         }
-        return !isCancelled() && CGImageDestinationFinalize(destination)
+        #else
+        return false
+        #endif
     }
 
-    private static func image(pixels: Data, size: (width: Int, height: Int), bytesPerRow: Int) -> CGImage? {
-        guard (1 ... maximumSide).contains(size.width), (1 ... maximumSide).contains(size.height),
-              (size.width * 4 ... 8192).contains(bytesPerRow), pixels.count >= bytesPerRow * size.height,
-              let provider = CGDataProvider(data: pixels as CFData) else { return nil }
-        let bitmap = CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
-        return CGImage(width: size.width, height: size.height, bitsPerComponent: 8, bitsPerPixel: 32,
-                       bytesPerRow: bytesPerRow, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: bitmap,
-                       provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
-    }
-
-    private static func scaleImage(_ image: CGImage, size: (width: Int, height: Int)) -> CGImage? {
-        guard let context = CGContext(data: nil, width: size.width, height: size.height, bitsPerComponent: 8,
-                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        context.draw(image, in: CGRect(x: 0, y: 0, width: size.width, height: size.height))
-        return context.makeImage()
+    private static func image(pixels: Data, size: (width: Int, height: Int), bytesPerRow: Int) -> PlatformImage? {
+        let layout = PlatformPixelLayout(width: size.width, height: size.height, bytesPerRow: bytesPerRow, format: .bgra8)
+        return PlatformPixelBuffer(data: pixels, layout: layout)?.image
     }
 }

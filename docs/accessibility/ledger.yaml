@@ -5,49 +5,49 @@ statuses:
 screens:
   affiliate.link:
     status: static
-    sources: ["inputdata:AffiliateUI/Affiliate_LinkPreview"]
+    sources: ["inputdata:StarsUI/Affiliate_LinkPreview"]
   affiliate.program:
     status: live
-    sources: ["inputdata:AffiliateUI/Affiliate_ProgramPreview"]
+    sources: ["inputdata:StarsUI/Affiliate_ProgramPreview"]
   affiliate.programs:
     status: live
-    sources: ["inputdata:AffiliateUI/Affiliate_PeerController"]
+    sources: ["inputdata:StarsUI/Affiliate_PeerController"]
   affiliate.programs.existing:
     status: static
-    sources: ["inputdata:AffiliateUI/Affiliate_PeerController"]
+    sources: ["inputdata:StarsUI/Affiliate_PeerController"]
   app.about:
     status: live
     sources: ["class:SettingsUI/AboutModalController"]
   app.age_verification:
     status: static
-    sources: ["inputdata:VerifyAgeUI/VerifyAgeAlertController"]
+    sources: ["inputdata:SettingsUI/VerifyAgeAlertController"]
   app.alert:
     status: static
     sources: ["inputdata:AlertsUI/ModalAlertController"]
   app.calendar:
     status: live
-    sources: ["class:CalendarUI/CalendarController"]
+    sources: ["class:FeatureScreensUI/CalendarController"]
   app.country_picker:
     status: static
-    sources: ["inputdata:SelectCountryUI/SelectCountries"]
+    sources: ["inputdata:AuthUI/SelectCountries"]
   app.crash_recovery:
     status: static
-    sources: ["window_site:CrashRecoveryUI/CrashRecoveryWindowController.init"]
+    sources: ["window_site:FeatureScreensUI/CrashRecoveryWindowController.init"]
   app.crash_recovery.reset_confirmation:
     status: static
-    sources: ["system_alert:CrashRecoveryUI/CrashRecoveryWindowController.confirmReset"]
+    sources: ["system_alert:FeatureScreensUI/CrashRecoveryWindowController.confirmReset"]
   app.date_picker:
     status: live
-    sources: ["class:DateSelectorUI/DateSelectorModalController"]
+    sources: ["class:FeatureScreensUI/DateSelectorModalController"]
   app.emoji_picker:
     status: live
     sources: ["class:EntertainmentUI/EmojiesController"]
   app.feature_info:
     status: static
-    sources: ["inputdata:AboutFeatureUI/AboutFeatureModalController"]
+    sources: ["inputdata:FeatureScreensUI/AboutFeatureModalController"]
   app.frozen_account:
     status: static
-    sources: ["inputdata:PasskeysUI/FrozenAccountController"]
+    sources: ["inputdata:SettingsUI/FrozenAccountController"]
   app.language_suggestion:
     status: static
     sources: ["class:SettingsUI/SuggestionLocalizationViewController"]
@@ -56,16 +56,16 @@ screens:
     sources: ["inputdata:InputDataUI/InputURLFormatterModalController"]
   app.location_picker:
     status: live
-    sources: ["class:LocationUI/LocationModalController"]
+    sources: ["class:FeatureScreensUI/LocationModalController"]
   app.login_prevented:
     status: static
-    sources: ["inputdata:PasskeysUI/SuspiciousRevokeModal"]
+    sources: ["inputdata:SettingsUI/SuspiciousRevokeModal"]
   app.low_disk_space:
     status: static
     sources: ["system_alert:DataUsageUI/showOutOfMemoryWarning"]
   app.no_chat_selected:
     status: live
-    sources: ["class:WidgetUI/EmptyChatViewController"]
+    sources: ["class:FeatureScreensUI/EmptyChatViewController"]
   app.number_input:
     status: static
     sources: ["inputdata:InputDataUI/NumberSelectorController"]
@@ -77,7 +77,7 @@ screens:
     sources: ["inputdata:InputDataUI/InputPasswordController"]
   app.peer_picker:
     status: live
-    sources: ["class:SelectPeersUI/SelectPeersModalController", "class:ShareUI/ShareModalController"]
+    sources: ["class:SelectPeersUI/SelectPeersModalController", "class:FeatureScreensUI/ShareModalController"]
   app.server_notice:
     status: static
     sources: ["system_alert:Telegram-Mac/AuthorizedApplicationContext.init"]
@@ -92,16 +92,16 @@ screens:
     sources: ["inputdata:InputDataUI/TextInputController"]
   app.time_range_picker:
     status: live
-    sources: ["inputdata:DateSelectorUI/TimeRangeSelectorController"]
+    sources: ["inputdata:FeatureScreensUI/TimeRangeSelectorController"]
   app.too_many_chats:
     status: static
-    sources: ["inputdata:InactiveChannelsUI/InactiveChannelsController"]
+    sources: ["inputdata:ChannelSettingsUI/InactiveChannelsController"]
   app.value_picker:
     status: static
     sources: ["class:InputDataUI/ValuesSelectorModalController"]
   app.wallpaper_preview:
     status: live
-    sources: ["inputdata:WallpaperUI/WallpaperPreviewController"]
+    sources: ["inputdata:FeatureScreensUI/WallpaperPreviewController"]
   auth.code:
     status: static
     sources: ["class:AuthUI/Auth_CodeEntryController"]
@@ -137,19 +137,19 @@ screens:
     sources: ["class:AuthUI/Auth_WordController"]
   boosts.features:
     status: static
-    sources: ["inputdata:BoostUI/BoostChannelModalController"]
+    sources: ["inputdata:FeatureScreensUI/BoostChannelModalController"]
   boosts.gift_link:
     status: static
-    sources: ["inputdata:BoostUI/GiftLinkModalController"]
+    sources: ["inputdata:FeatureScreensUI/GiftLinkModalController"]
   boosts.giveaway_create:
     status: static
-    sources: ["inputdata:BoostUI/GiveawayModalController"]
+    sources: ["inputdata:FeatureScreensUI/GiveawayModalController"]
   boosts.overview:
     status: static
-    sources: ["inputdata:BoostUI/BoostChannelModalController"]
+    sources: ["inputdata:FeatureScreensUI/BoostChannelModalController"]
   boosts.reassign:
     status: static
-    sources: ["inputdata:BoostUI/BoostReassignController"]
+    sources: ["inputdata:FeatureScreensUI/BoostReassignController"]
   bot.game:
     status: static
     sources: ["class:WebAppUI/WebGameViewController"]
@@ -191,22 +191,22 @@ screens:
     sources: ["class:CallsUI/DesktopCapturerWindow"]
   chat:
     status: live
-    sources: ["class:ChatUI/ChatAdditionController", "class:ChatUI/ChatController", "class:ChatUI/ChatSwitchInlineController"]
+    sources: ["class:ChatUI/ChatController"]
   chat.ai_editor:
     status: static
-    sources: ["inputdata:TranslateUI/TranslateModalController"]
+    sources: ["inputdata:FeatureScreensUI/TranslateModalController"]
   chat.ai_editor.style:
     status: static
-    sources: ["inputdata:TranslateUI/AIStyleModalController"]
+    sources: ["inputdata:FeatureScreensUI/AIStyleModalController"]
   chat.ai_editor.style_preview:
     status: static
-    sources: ["inputdata:TranslateUI/AiStylePreviewModalController"]
+    sources: ["inputdata:FeatureScreensUI/AiStylePreviewModalController"]
   chat.attach.audio:
     status: live
     sources: ["inputdata:PeerMediaUI/SendAudioModalController"]
   chat.attach.location:
     status: live
-    sources: ["class:LocationUI/LocationModalController"]
+    sources: ["class:FeatureScreensUI/LocationModalController"]
   chat.auto_delete:
     status: live
     sources: ["inputdata:SettingsUI/AutoremoveMessagesController"]
@@ -233,7 +233,7 @@ screens:
     sources: ["inputdata:ChatUI/FactCheckController"]
   chat.forum_topic_editor:
     status: static
-    sources: ["inputdata:ForumSettingsUI/ForumTopicInfoController"]
+    sources: ["inputdata:ChannelSettingsUI/ForumTopicInfoController"]
   chat.forum_topics:
     status: static
     sources: ["class:ChatListUI/ChatListController"]
@@ -248,7 +248,7 @@ screens:
     sources: ["class:EntertainmentUI/NStickersViewController"]
   chat.location_preview:
     status: static
-    sources: ["inputdata:LocationUI/LocationModalPreview@LiveLocationViewController.swift"]
+    sources: ["inputdata:FeatureScreensUI/LocationModalPreview@LiveLocationViewController.swift"]
   chat.media_composer:
     status: live
     sources: ["class:PreviewSenderUI/PreviewSenderController"]
@@ -257,7 +257,7 @@ screens:
     sources: ["inputdata:PreviewSenderUI/MediaPaidSetterController"]
   chat.member_tag_info:
     status: static
-    sources: ["inputdata:EditTagLabelUI/UserTagInfoModalController"]
+    sources: ["inputdata:FeatureScreensUI/UserTagInfoModalController"]
   chat.message_effect_picker:
     status: static
     sources: ["window_site:EntertainmentUI/ReactionsWindowController.makeView"]
@@ -266,7 +266,7 @@ screens:
     sources: ["inputdata:StatisticsUI/MessageStatsController"]
   chat.pinned:
     status: live
-    sources: ["class:ChatUI/ChatAdditionController", "class:ChatUI/ChatController"]
+    sources: ["class:ChatUI/ChatController"]
   chat.poll_add_option:
     status: static
     sources: ["inputdata:PollResultsUI/NewPollController"]
@@ -302,22 +302,22 @@ screens:
     sources: ["inputdata:ChatUI/RichTextEditorCoordinator.presentButtonEditor"]
   chat.saved_chat:
     status: live
-    sources: ["class:ChatUI/ChatAdditionController", "class:ChatUI/ChatController"]
+    sources: ["class:ChatUI/ChatController"]
   chat.saved_chats:
     status: live
     sources: ["class:ChatListUI/ChatListController"]
   chat.saved_tag_name:
     status: static
-    sources: ["inputdata:EditTagLabelUI/EditTagLabelController"]
+    sources: ["inputdata:FeatureScreensUI/EditTagLabelController"]
   chat.schedule_message:
     status: live
-    sources: ["class:DateSelectorUI/DateSelectorModalController"]
+    sources: ["class:FeatureScreensUI/DateSelectorModalController"]
   chat.scheduled:
     status: live
-    sources: ["class:ChatUI/ChatScheduleController"]
+    sources: ["class:ChatUI/ChatController"]
   chat.sponsored_info:
     status: static
-    sources: ["inputdata:MonetizationUI/adsInfoController"]
+    sources: ["inputdata:StatisticsUI/adsInfoController"]
   chat.suggested_post.editor:
     status: static
     sources: ["inputdata:ChatUI/EditPostSuggestionController"]
@@ -329,19 +329,19 @@ screens:
     sources: ["class:ChatUI/ChatThemeSelectorController"]
   chat.thread:
     status: live
-    sources: ["class:ChatUI/ChatAdditionController", "class:ChatUI/ChatController"]
+    sources: ["class:ChatUI/ChatController"]
   chat.translation:
     status: live
-    sources: ["inputdata:TranslateUI/TranslateModalController"]
+    sources: ["inputdata:FeatureScreensUI/TranslateModalController"]
   chat.video_message_recorder:
     status: static
-    sources: ["class:MediaRecorderUI/VideoRecorderModalController"]
+    sources: ["class:FeatureScreensUI/VideoRecorderModalController"]
   chat.view_once:
     status: static
     sources: ["class:ChatUI/SingleTimeMediaViewer"]
   chat.wallpaper:
     status: live
-    sources: ["inputdata:WallpaperUI/ChatWallpaperModalController"]
+    sources: ["inputdata:FeatureScreensUI/ChatWallpaperModalController"]
   chat_list:
     status: live
     sources: ["class:ChatListUI/ChatListController"]
@@ -353,40 +353,40 @@ screens:
     sources: ["inputdata:ChatListUI/DownloadsController"]
   chat_list.shared_folder_invite:
     status: static
-    sources: ["inputdata:FolderSharingUI/SharedFolderClosureController"]
+    sources: ["inputdata:ChatListUI/SharedFolderClosureController"]
   community:
     status: static
-    sources: ["inputdata:CommunityUI/CommunityViewController"]
+    sources: ["inputdata:FeatureScreensUI/CommunityViewController"]
   community.add_chat:
     status: static
-    sources: ["inputdata:CommunityUI/CommunityAddController"]
+    sources: ["inputdata:FeatureScreensUI/CommunityAddController"]
   community.admins:
     status: static
-    sources: ["inputdata:CommunityUI/CommunityAdminsController"]
+    sources: ["inputdata:FeatureScreensUI/CommunityAdminsController"]
   community.admins.rights:
     status: static
-    sources: ["inputdata:CommunityUI/CommunityAdminController"]
+    sources: ["inputdata:FeatureScreensUI/CommunityAdminController"]
   community.chats:
     status: static
     sources: ["class:ChatListUI/CommunityListController"]
   community.creation:
     status: static
-    sources: ["inputdata:CommunityUI/CommunityCreateController"]
+    sources: ["inputdata:FeatureScreensUI/CommunityCreateController"]
   community.intro:
     status: static
-    sources: ["inputdata:CommunityUI/CommunitiesController"]
+    sources: ["inputdata:FeatureScreensUI/CommunitiesController"]
   community.private_chat:
     status: static
-    sources: ["inputdata:CommunityUI/CommunityPrivateChatController"]
+    sources: ["inputdata:FeatureScreensUI/CommunityPrivateChatController"]
   community.removed_users:
     status: static
     sources: ["class:PeerModerationUI/ChannelBlacklistViewController"]
   community.requests:
     status: static
-    sources: ["inputdata:CommunityUI/CommunityRequestsController"]
+    sources: ["inputdata:FeatureScreensUI/CommunityRequestsController"]
   community.settings:
     status: static
-    sources: ["inputdata:CommunityUI/CommunityEditController"]
+    sources: ["inputdata:FeatureScreensUI/CommunityEditController"]
   contacts:
     status: live
     sources: ["class:ChatListUI/ContactsController"]
@@ -398,19 +398,19 @@ screens:
     sources: ["inputdata:ChatUI/NewContactController"]
   create.bot:
     status: static
-    sources: ["inputdata:ComposeUI/CreateBotModalController"]
+    sources: ["inputdata:ChatListUI/CreateBotModalController"]
   create.channel:
     status: live
-    sources: ["inputdata:ComposeUI/CreateChannelController"]
+    sources: ["inputdata:ChatListUI/CreateChannelController"]
   create.channel.intro:
     status: live
-    sources: ["class:ComposeUI/ChannelIntroViewController"]
+    sources: ["class:ChatListUI/ChannelIntroViewController"]
   create.channel.visibility:
     status: static
     sources: ["class:ChannelSettingsUI/ChannelVisibilityController"]
   create.group:
     status: live
-    sources: ["class:ComposeUI/CreateGroupViewController"]
+    sources: ["class:ChatListUI/CreateGroupViewController"]
   create.group.members:
     status: live
     sources: ["class:SelectPeersUI/SelectPeersController"]
@@ -536,13 +536,13 @@ screens:
     sources: ["inputdata:InviteLinksUI/RequestJoinChatModalController"]
   macos.account_switcher:
     status: live
-    sources: ["class:QuickSwitcher/QuickSwitcherModalController"]
+    sources: ["class:ChatListUI/QuickSwitcherModalController"]
   macos.chat_switcher:
     status: static
-    sources: ["class:QuickSwitcher/AltTabSwitcherController"]
+    sources: ["class:ChatListUI/AltTabSwitcherController"]
   macos.quick_switcher:
     status: live
-    sources: ["class:QuickSwitcher/QuickSwitcherModalController"]
+    sources: ["class:ChatListUI/QuickSwitcherModalController"]
   media_editor.avatar_constructor:
     status: live
     sources: ["class:AvatarEditorUI/AvatarConstructorController"]
@@ -557,7 +557,7 @@ screens:
     sources: ["class:AvatarEditorUI/VideoAvatarModalController"]
   media_player.playlist:
     status: static
-    sources: ["class:AudioPlayerUI/PlayerListController"]
+    sources: ["class:FeatureScreensUI/PlayerListController"]
   media_viewer:
     status: live
     sources: ["window_site:GalleryUI/GalleryViewer.init"]
@@ -566,70 +566,43 @@ screens:
     sources: ["class:GalleryUI/ModernPictureInPictureVideoWindow"]
   passcode.lock:
     status: static
-    sources: ["class:PasscodeUI/ColdStartPasslockController", "class:PasscodeUI/PasscodeLockController", "class:TelegramShare/SEPasslockController"]
-  passport:
-    status: static
-    sources: ["class:PassportUI/PassportController"]
-  passport.address:
-    status: static
-    sources: ["inputdata:PassportUI/PassportController.viewDidLoad#1"]
-  passport.email:
-    status: static
-    sources: ["inputdata:PassportUI/PassportController.viewDidLoad#3"]
-  passport.identity:
-    status: static
-    sources: ["inputdata:PassportUI/PassportController.viewDidLoad#2"]
-  passport.password_recovery:
-    status: static
-    sources: ["inputdata:PassportUI/PassportController.viewDidLoad#7"]
-  passport.password_setup:
-    status: static
-    sources: ["inputdata:PassportUI/PassportController.viewDidLoad#6"]
-  passport.phone:
-    status: static
-    sources: ["inputdata:PassportUI/PassportController.viewDidLoad#5"]
-  passport.phone_code:
-    status: static
-    sources: ["inputdata:PassportUI/PassportController.viewDidLoad#4"]
-  passport.settings:
-    status: static
-    sources: ["class:PassportUI/PassportController"]
+    sources: ["class:FeatureScreensUI/ColdStartPasslockController", "class:FeatureScreensUI/PasscodeLockController", "class:TelegramShare/SEPasslockController"]
   payments.card:
     status: static
-    sources: ["class:PaymentsUI/PaymentWebInteractionController", "inputdata:PaymentsUI/PaymentsPaymentMethodController"]
+    sources: ["class:StarsUI/PaymentWebInteractionController", "inputdata:StarsUI/PaymentsPaymentMethodController"]
   payments.checkout:
     status: static
-    sources: ["inputdata:PaymentsUI/PaymentsCheckoutController"]
+    sources: ["inputdata:StarsUI/PaymentsCheckoutController"]
   payments.method:
     status: static
-    sources: ["inputdata:PaymentsUI/PamentsSelectMethodController"]
+    sources: ["inputdata:StarsUI/PamentsSelectMethodController"]
   payments.receipt:
     status: static
-    sources: ["inputdata:PaymentsUI/PaymentsReceiptController"]
+    sources: ["inputdata:StarsUI/PaymentsReceiptController"]
   payments.shipping_info:
     status: static
-    sources: ["inputdata:PaymentsUI/PaymentsShippingInfoController"]
+    sources: ["inputdata:StarsUI/PaymentsShippingInfoController"]
   payments.shipping_method:
     status: static
-    sources: ["inputdata:PaymentsUI/PaymentsShippingMethodController"]
+    sources: ["inputdata:StarsUI/PaymentsShippingMethodController"]
   payments.verification:
     status: static
-    sources: ["class:PaymentsUI/PaymentWebInteractionController"]
+    sources: ["class:StarsUI/PaymentWebInteractionController"]
   peer_info:
     status: live
     sources: ["class:PeerInfoUI/PeerInfoController"]
   peer_info.admins:
     status: live
-    sources: ["class:ChannelAdminUI/ChannelAdminsViewController"]
+    sources: ["class:FeatureScreensUI/ChannelAdminsViewController"]
   peer_info.admins.bot:
     status: static
-    sources: ["inputdata:ChannelAdminUI/ChannelBotAdminController"]
+    sources: ["inputdata:FeatureScreensUI/ChannelBotAdminController"]
   peer_info.admins.rights:
     status: live
-    sources: ["inputdata:ChannelAdminUI/ChannelAdminModalController"]
+    sources: ["inputdata:FeatureScreensUI/ChannelAdminModalController"]
   peer_info.affiliate_program:
     status: static
-    sources: ["inputdata:AffiliateUI/Affiliate_StartController"]
+    sources: ["inputdata:StarsUI/Affiliate_StartController"]
   peer_info.boosts:
     status: live
     sources: ["inputdata:StatisticsUI/ChannelBoostStatsController"]
@@ -638,13 +611,13 @@ screens:
     sources: ["inputdata:PeerInfoUI/EditBotUsernameController"]
   peer_info.broadcast_group_intro:
     status: static
-    sources: ["inputdata:GigagroupUI/GigagroupLandingController"]
+    sources: ["inputdata:ChannelSettingsUI/GigagroupLandingController"]
   peer_info.collectible:
     status: static
-    sources: ["inputdata:MonetizationUI/FragmentUsernameController"]
+    sources: ["inputdata:StatisticsUI/FragmentUsernameController"]
   peer_info.color:
     status: live
-    sources: ["inputdata:SelectColorUI/SelectColorController"]
+    sources: ["inputdata:SettingsUI/SelectColorController"]
   peer_info.direct_messages:
     status: live
     sources: ["inputdata:ChannelSettingsUI/SuggestPostController"]
@@ -662,7 +635,7 @@ screens:
     sources: ["class:PeerInfoUI/SecretChatKeyViewController"]
   peer_info.groups_in_common:
     status: live
-    sources: ["inputdata:GroupsInCommonUI/GroupsInCommonViewController"]
+    sources: ["inputdata:PeerInfoUI/GroupsInCommonViewController"]
   peer_info.history_visibility:
     status: live
     sources: ["inputdata:PeerInfoUI/PreHistorySettingsController"]
@@ -698,7 +671,7 @@ screens:
     sources: ["inputdata:StarsUI/PeerMediaGiftsController"]
   peer_info.media.groups_in_common:
     status: live
-    sources: ["inputdata:GroupsInCommonUI/GroupsInCommonViewController"]
+    sources: ["inputdata:PeerInfoUI/GroupsInCommonViewController"]
   peer_info.media.links:
     status: live
     sources: ["class:PeerMediaUI/PeerMediaListController"]
@@ -740,10 +713,10 @@ screens:
     sources: ["class:PeerModerationUI/ChannelMembersViewController"]
   peer_info.monetization:
     status: live
-    sources: ["inputdata:MonetizationUI/FragmentMonetizationController"]
+    sources: ["inputdata:StatisticsUI/FragmentMonetizationController"]
   peer_info.monetization.about:
     status: live
-    sources: ["inputdata:MonetizationUI/FragmentMonetizationPromoController"]
+    sources: ["inputdata:StatisticsUI/FragmentMonetizationPromoController"]
   peer_info.permissions:
     status: live
     sources: ["class:PeerModerationUI/ChannelPermissionsController"]
@@ -761,19 +734,19 @@ screens:
     sources: ["inputdata:ChannelSettingsUI/ChannelReactionsController", "inputdata:ChannelSettingsUI/ReactionsSettingsController"]
   peer_info.recent_actions:
     status: live
-    sources: ["class:ChannelAdminUI/ChannelEventLogController"]
+    sources: ["class:FeatureScreensUI/ChannelEventLogController"]
   peer_info.recent_actions.event_types:
     status: live
-    sources: ["inputdata:ChannelAdminUI/ChannelEventFilterModalController"]
+    sources: ["inputdata:FeatureScreensUI/ChannelEventFilterModalController"]
   peer_info.removed_users:
     status: live
     sources: ["class:PeerModerationUI/ChannelBlacklistViewController"]
   peer_info.stars_balance:
     status: live
-    sources: ["inputdata:MonetizationUI/FragmentStarMonetizationController"]
+    sources: ["inputdata:StatisticsUI/FragmentStarMonetizationController"]
   peer_info.stars_balance.withdraw:
     status: static
-    sources: ["inputdata:MonetizationUI/withdraw", "inputdata:MonetizationUI/withdrawStarBalance"]
+    sources: ["inputdata:StatisticsUI/withdraw", "inputdata:StatisticsUI/withdrawStarBalance"]
   peer_info.stats:
     status: live
     sources: ["inputdata:StatisticsUI/ChannelStatsViewController", "inputdata:StatisticsUI/GroupStatsViewController"]
@@ -785,16 +758,16 @@ screens:
     sources: ["class:PeerInfoUI/PeerInfoController"]
   peer_info.topics:
     status: live
-    sources: ["inputdata:ForumSettingsUI/ForumSettingsController"]
+    sources: ["inputdata:ChannelSettingsUI/ForumSettingsController"]
   peer_info.visibility:
     status: live
     sources: ["class:ChannelSettingsUI/ChannelVisibilityController"]
   peer_info.wallpaper:
     status: live
-    sources: ["inputdata:WallpaperUI/ChannelWallpapersController"]
+    sources: ["inputdata:FeatureScreensUI/ChannelWallpapersController"]
   peer_info.welcome_messages:
     status: live
-    sources: ["class:ChatUI/ChatAdditionController", "class:ChatUI/ChatController"]
+    sources: ["class:ChatUI/ChatController"]
   premium.business:
     status: live
     sources: ["class:PremiumUI/PremiumBoardingController"]
@@ -818,22 +791,22 @@ screens:
     sources: ["class:PremiumUI/PremiumBoardingController"]
   report.details:
     status: static
-    sources: ["inputdata:ReportUI/ReportDetailsController@ComplicatedReportController.swift", "inputdata:ReportUI/ReportDetailsController@ReportDetailsController.swift"]
+    sources: ["inputdata:PeerModerationUI/ReportDetailsController@ComplicatedReportController.swift", "inputdata:PeerModerationUI/ReportDetailsController@ReportDetailsController.swift"]
   report.option:
     status: static
-    sources: ["inputdata:ReportUI/ReportController#2"]
+    sources: ["inputdata:PeerModerationUI/ReportController#2"]
   report.reason:
     status: live
-    sources: ["inputdata:ReportUI/ReportController#1", "inputdata:ReportUI/ReportReasonController"]
+    sources: ["inputdata:PeerModerationUI/ReportController#1", "inputdata:PeerModerationUI/ReportReasonController"]
   search:
     status: live
     sources: ["class:ChatListUI/SearchController"]
   search.ad_info:
     status: static
-    sources: ["inputdata:MonetizationUI/adsInfoController"]
+    sources: ["inputdata:StatisticsUI/adsInfoController"]
   search.hashtag:
     status: live
-    sources: ["class:ChatListUI/SearchController", "class:ChatUI/ChatAdditionController", "class:ChatUI/ChatController"]
+    sources: ["class:ChatListUI/SearchController", "class:ChatUI/ChatController"]
   settings:
     status: live
     sources: ["class:SettingsUI/AccountViewController"]
@@ -842,13 +815,13 @@ screens:
     sources: ["inputdata:SettingsUI/EditAccountInfoController"]
   settings.account.color:
     status: live
-    sources: ["inputdata:SelectColorUI/SelectColorController"]
+    sources: ["inputdata:SettingsUI/SelectColorController"]
   settings.account.personal_channel:
     status: live
     sources: ["inputdata:SettingsUI/PersonalChannelController"]
   settings.account.phone_number:
     status: live
-    sources: ["class:ChangePhoneNumberUI/PhoneNumberIntroController"]
+    sources: ["class:SettingsUI/PhoneNumberIntroController"]
   settings.account.reset_cancellation:
     status: static
     sources: ["inputdata:SettingsUI/cancelResetAccountController"]
@@ -878,7 +851,7 @@ screens:
     sources: ["inputdata:SettingsUI/ThemePreviewModalController"]
   settings.appearance.wallpaper:
     status: live
-    sources: ["inputdata:WallpaperUI/ChatWallpaperModalController"]
+    sources: ["inputdata:FeatureScreensUI/ChatWallpaperModalController"]
   settings.business:
     status: live
     sources: ["class:PremiumUI/PremiumBoardingController"]
@@ -887,7 +860,7 @@ screens:
     sources: ["inputdata:BusinessUI/BusinessMessageController"]
   settings.business.away.messages:
     status: static
-    sources: ["class:ChatUI/ChatAdditionController", "class:ChatUI/ChatController"]
+    sources: ["class:ChatUI/ChatController"]
   settings.business.chatbots:
     status: live
     sources: ["inputdata:BusinessUI/BusinessChatbotController"]
@@ -896,7 +869,7 @@ screens:
     sources: ["inputdata:BusinessUI/BusinessMessageController"]
   settings.business.greeting.messages:
     status: static
-    sources: ["class:ChatUI/ChatAdditionController", "class:ChatUI/ChatController"]
+    sources: ["class:ChatUI/ChatController"]
   settings.business.hours:
     status: live
     sources: ["inputdata:BusinessUI/BusinessHoursController"]
@@ -911,7 +884,7 @@ screens:
     sources: ["inputdata:BusinessUI/BusinessLinksController"]
   settings.business.links.message:
     status: static
-    sources: ["class:ChatUI/ChatAdditionController", "class:ChatUI/ChatController"]
+    sources: ["class:ChatUI/ChatController"]
   settings.business.links.name:
     status: static
     sources: ["inputdata:BusinessUI/BusinessLinkRenameController"]
@@ -923,7 +896,7 @@ screens:
     sources: ["inputdata:BusinessUI/BusinessQuickReplyController"]
   settings.business.quick_replies.messages:
     status: static
-    sources: ["class:ChatUI/ChatAdditionController", "class:ChatUI/ChatController"]
+    sources: ["class:ChatUI/ChatController"]
   settings.business.quick_replies.name:
     status: live
     sources: ["inputdata:BusinessUI/BusinessAddQuickReply"]
@@ -941,28 +914,28 @@ screens:
     sources: ["class:DataUsageUI/DownloadSettingsViewController"]
   settings.devices:
     status: live
-    sources: ["class:SessionsUI/RecentSessionsController"]
+    sources: ["class:SettingsUI/RecentSessionsController"]
   settings.devices.session:
     status: live
-    sources: ["inputdata:SessionsUI/SessionModalController"]
+    sources: ["inputdata:SettingsUI/SessionModalController"]
   settings.devices.websites:
     status: live
-    sources: ["class:SessionsUI/WebSessionsController"]
+    sources: ["class:SettingsUI/WebSessionsController"]
   settings.folders:
     status: live
-    sources: ["inputdata:SidebarUI/ChatListFiltersListController"]
+    sources: ["inputdata:FeatureScreensUI/ChatListFiltersListController"]
   settings.folders.folder:
     status: live
-    sources: ["inputdata:SidebarUI/ChatListFilterController"]
+    sources: ["inputdata:FeatureScreensUI/ChatListFilterController"]
   settings.folders.icon:
     status: live
-    sources: ["class:SidebarUI/ChatListFilterFolderIconController"]
+    sources: ["class:FeatureScreensUI/ChatListFilterFolderIconController"]
   settings.folders.sharing:
     status: static
-    sources: ["inputdata:FolderSharingUI/ShareCloudFolderController"]
+    sources: ["inputdata:ChatListUI/ShareCloudFolderController"]
   settings.folders.sharing.links:
     status: static
-    sources: ["inputdata:FolderSharingUI/SharedFolderClosureController"]
+    sources: ["inputdata:ChatListUI/SharedFolderClosureController"]
   settings.general:
     status: live
     sources: ["class:SettingsUI/GeneralSettingsViewController"]
@@ -1025,10 +998,10 @@ screens:
     sources: ["class:SettingsUI/SelectivePrivacySettingsController"]
   settings.privacy.login_email:
     status: live
-    sources: ["inputdata:PasskeysUI/SetupEmailController"]
+    sources: ["inputdata:SettingsUI/SetupEmailController"]
   settings.privacy.login_email.code:
     status: static
-    sources: ["inputdata:PasskeysUI/SetupEmailController"]
+    sources: ["inputdata:SettingsUI/SetupEmailController"]
   settings.privacy.messages:
     status: live
     sources: ["inputdata:SettingsUI/MessagesPrivacyController"]
@@ -1037,13 +1010,13 @@ screens:
     sources: ["class:SettingsUI/SelectivePrivacySettingsPeersController"]
   settings.privacy.passcode:
     status: live
-    sources: ["class:PasscodeUI/PasscodeSettingsViewController"]
+    sources: ["class:FeatureScreensUI/PasscodeSettingsViewController"]
   settings.privacy.passcode.setup:
     status: live
-    sources: ["inputdata:PasscodeUI/PasscodeController"]
+    sources: ["inputdata:FeatureScreensUI/PasscodeController"]
   settings.privacy.passkeys:
     status: static
-    sources: ["inputdata:PasskeysUI/PasskeysController"]
+    sources: ["inputdata:SettingsUI/PasskeysController"]
   settings.privacy.phone_number:
     status: live
     sources: ["class:SettingsUI/SelectivePrivacySettingsController"]
@@ -1070,10 +1043,10 @@ screens:
     sources: ["class:SettingsUI/SelectivePrivacySettingsController"]
   settings.proxy:
     status: live
-    sources: ["inputdata:ProxyUI/proxyListController"]
+    sources: ["inputdata:SettingsUI/proxyListController"]
   settings.proxy.server:
     status: live
-    sources: ["inputdata:ProxyUI/addProxyController"]
+    sources: ["inputdata:SettingsUI/addProxyController"]
   settings.qr_studio:
     status: live
     sources: ["class:QrStudioUI/QrStudioController"]
@@ -1088,16 +1061,16 @@ screens:
     sources: ["inputdata:SettingsUI/ShortcutListController"]
   settings.stickers_emoji:
     status: live
-    sources: ["class:StickerSettingsUI/InstalledStickerPacksController"]
+    sources: ["class:SettingsUI/InstalledStickerPacksController"]
   settings.stickers_emoji.archived:
     status: live
-    sources: ["class:StickerSettingsUI/ArchivedStickerPacksController"]
+    sources: ["class:SettingsUI/ArchivedStickerPacksController"]
   settings.stickers_emoji.custom_emoji:
     status: live
-    sources: ["inputdata:StickerSettingsUI/CustomEmojiController"]
+    sources: ["inputdata:SettingsUI/CustomEmojiController"]
   settings.stickers_emoji.trending:
     status: live
-    sources: ["class:StickerSettingsUI/FeaturedStickerPacksController"]
+    sources: ["class:SettingsUI/FeaturedStickerPacksController"]
   settings.storage_usage:
     status: live
     sources: ["class:DataUsageUI/StorageUsageController"]
@@ -1115,7 +1088,7 @@ screens:
     sources: ["class:TelegramShare/SEUnauthorizedViewController"]
   share.peer_picker:
     status: static
-    sources: ["class:ShareUI/ShareModalController"]
+    sources: ["class:FeatureScreensUI/ShareModalController"]
   stars.about:
     status: live
     sources: ["inputdata:StarsUI/StarUsePromoController"]
@@ -1154,7 +1127,7 @@ screens:
     sources: ["class:StoriesUI/StoryMediaController"]
   stories.live:
     status: static
-    sources: ["class:StoriesUI/StoryModalController"]
+    sources: ["class:StoriesUI/StoryViewerLoomLibrary"]
   stories.live.star_message:
     status: static
     sources: ["inputdata:StoriesUI/StoryStreamStarMessageController"]
@@ -1178,7 +1151,7 @@ screens:
     sources: ["class:StoriesUI/StoryStealthModeController"]
   stories.viewer:
     status: static
-    sources: ["class:StoriesUI/StoryModalController"]
+    sources: ["class:StoriesUI/StoryViewerLoomLibrary"]
   stories.viewers:
     status: static
     sources: ["inputdata:StoriesUI/StoryViewersModalController"]
@@ -1200,7 +1173,7 @@ screens:
     reason: system NSSavePanel/NSOpenPanel, accessible by AppKit
   ton.add_funds:
     status: static
-    sources: ["inputdata:AddTonBalanceUI/AddTonBalanceController"]
+    sources: ["inputdata:WalletUI/AddTonBalanceController"]
   ton.balance:
     status: live
     sources: ["inputdata:StarsUI/Star_ListScreen"]
@@ -1236,7 +1209,7 @@ screens:
     sources: ["inputdata:WalletUI/walletPasswordPromptController"]
   wallet.protection:
     status: static
-    sources: ["inputdata:PasscodeUI/PasscodeController"]
+    sources: ["inputdata:FeatureScreensUI/PasscodeController"]
   wallet.receive:
     status: live
     sources: ["inputdata:WalletUI/WalletReceiveController"]

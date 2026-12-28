@@ -1,8 +1,7 @@
-import IdentifiedEquatable
-import Cocoa
-import Svg
-import GZIP
-import TGUIKit
+import Foundation
+import ImageDecodeXPC
+import Strings
+import LoomCore; import LoomUI; import PlatformServices; import Colors; import FoundationUtils
 import TelegramCore
 import InAppSettings
 import SwiftSignalKit
@@ -10,183 +9,110 @@ import Postbox
 import TelegramIconsTheme
 import ColorPalette
 import ThemeSettings
-#if !SHARE
-#endif
 
-public struct ActivitiesTheme : ValueEquatable {
-    public let textColor:NSColor
-    public let backgroundColor:NSColor
-    public init(textColor:NSColor, backgroundColor:NSColor) {
-        self.textColor = textColor
-        self.backgroundColor = backgroundColor
-    }
-    
-    public func isValueEqual(to rhs: ActivitiesTheme) -> Bool {
-    
-        let lhs = self
-        return lhs.textColor.argb == rhs.textColor.argb && lhs.backgroundColor.argb == rhs.backgroundColor.argb
+private var _presentationTheme: Atomic<PresentationTheme> = Atomic(value: defaultPresentation)
+private let presentationThemeUpdates = ValuePipe<PresentationTheme>()
+public var presentationThemeSignal: Signal<PresentationTheme, NoError> { presentationThemeUpdates.signal() }
+func defaultPresentationImage(_ image: LoomImage?) -> LoomImage {
+    image ?? LoomImage(LoomImage(size: CGSize(width: 1, height: 1)).precomposed(scale: 1))
+}
+private let defaultPresentation = PresentationTheme(colors: whitePalette, search: SearchTheme(.grayBackground, nil, { localizedString("SearchField.Search") }, .text, .grayText), inputTheme: .init(quote: .init(foreground: .init(main: PlatformColor.accent), icon: TelegramThemeHooks.platformImage(defaultPresentationImage(LoomImageNames.named("Icon_Quote"))), collapse: TelegramThemeHooks.platformImage(defaultPresentationImage(LoomImageNames.named("Icon_Quote_Collapse"))), expand: TelegramThemeHooks.platformImage(defaultPresentationImage(LoomImageNames.named("Icon_Quote_Expand")))), indicatorColor: PlatformColor.accent, backgroundColor: PlatformColor.grayBackground, selectingColor: PlatformColor.selectText, textColor: PlatformColor.text, accentColor: PlatformColor.accent, grayTextColor: PlatformColor.grayText, fontSize: 13))
+public var presentation: PresentationTheme { _presentationTheme.with { $0 } }
+public func updateTheme(_ theme: PresentationTheme) {
+    assert(Thread.isMainThread)
+    _ = _presentationTheme.swap(theme)
+    LoomFontFamily.current = theme.fonts
+    ContentFilter.current = theme.contentFilter
+    InputViewTheme.current = theme.inputTheme
+    LoomAppearance.backgroundColor = { presentation.colors.background.cgColor }
+    LoomAppearance.listBackgroundColor = { presentation.colors.listBackground.cgColor }
+    presentationThemeUpdates.putNext(theme)
+}
+public extension SearchTheme {
+    func image(_ name: TelegramThemeImage, scale: CGFloat = System.backingScale) -> LoomPixelImage {
+        guard let iconColor else { return defaultPresentationImage(LoomImageNames.named(name.rawValue)).precomposed(scale: scale) }
+        return themeImage(name).precomposed(iconColor.cgColor, scale: scale)
     }
 }
-
-
-public final class TelegramTabBarTheme  {
-    public let color: NSColor
-    public let selectedColor: NSColor
-    public let badgeTextColor: NSColor
-    public let badgeColor: NSColor
-    private let resources: PresentationsResourceCache = PresentationsResourceCache()
-    public init(color: NSColor, selectedColor: NSColor, badgeTextColor: NSColor, badgeColor: NSColor) {
-        self.color = color
-        self.selectedColor = selectedColor
-        self.badgeTextColor = badgeTextColor
-        self.badgeColor = badgeColor
+open class PresentationTheme: ValueEquatable {
+    public let colors: ColorPalette
+    public let search: SearchTheme
+    public let inputTheme: InputViewTheme
+    public let contentFilter: ContentFilter
+    public let fonts: LoomFontFamily
+    public init(colors: ColorPalette, search: SearchTheme, inputTheme: InputViewTheme, contentFilter: ContentFilter = .none, fonts: LoomFontFamily = .system) {
+        self.colors = colors; self.search = search; self.inputTheme = inputTheme; self.contentFilter = contentFilter; self.fonts = fonts
     }
-    
-    public func icon(key:Int32, image: NSImage, selected: Bool) -> CGImage {
-        let color = self.color
-        let selectedColor = self.selectedColor
-        return resources.image(key + (selected ? 10 : 0), { () -> CGImage in
-            return image.precomposed(selected ? selectedColor : color)
-        })
-    }
+    public static var current: PresentationTheme { presentation }
+    public func isValueEqual(to rhs: PresentationTheme) -> Bool { isEqual(rhs) }
+    open func isEqual(_ other: PresentationTheme) -> Bool { self === other }
+}
+extension ColorPalette: PlatformSurfacePalette {
+    public var lightBackground: PlatformColor { whitePalette.background }
+    public var darkBackground: PlatformColor { darkPalette.background }
+    public var usesPlainMaterial: Bool { name == systemPalette.name || name == whitePalette.name }
 }
 
-
+public final class TelegramTabBarTheme { init() {} }
 public final class TelegramChatListTheme {
-    public let selectedBackgroundColor: NSColor
-    public let singleLayoutSelectedBackgroundColor: NSColor
-    public let activeDraggingBackgroundColor: NSColor
-    public let contextMenuBackgroundColor: NSColor
-    
-    public let textColor: NSColor
-    public let grayTextColor: NSColor
-    public let secretChatTextColor: NSColor
-    public let peerTextColor: NSColor
-    
-    public let activityColor: NSColor
-    public let activitySelectedColor: NSColor
-    
-    public let badgeTextColor: NSColor
-    public let badgeBackgroundColor: NSColor
-    public let badgeSelectedTextColor: NSColor
-    public let badgeSelectedBackgroundColor: NSColor
-    public let badgeMutedTextColor: NSColor
-    public let badgeMutedBackgroundColor: NSColor
-    
-
-    public init(selectedBackgroundColor: NSColor, singleLayoutSelectedBackgroundColor: NSColor, activeDraggingBackgroundColor: NSColor, contextMenuBackgroundColor: NSColor, textColor: NSColor, grayTextColor: NSColor, secretChatTextColor: NSColor, peerTextColor: NSColor, activityColor: NSColor, activitySelectedColor: NSColor, badgeTextColor: NSColor, badgeBackgroundColor: NSColor, badgeSelectedTextColor: NSColor, badgeSelectedBackgroundColor: NSColor,  badgeMutedTextColor: NSColor, badgeMutedBackgroundColor: NSColor) {
-        
-        
-        
-    
-        
-        self.selectedBackgroundColor = selectedBackgroundColor
-        self.singleLayoutSelectedBackgroundColor = singleLayoutSelectedBackgroundColor
-        self.activeDraggingBackgroundColor = activeDraggingBackgroundColor
-        self.contextMenuBackgroundColor = contextMenuBackgroundColor
-        self.textColor = textColor
-        self.grayTextColor = grayTextColor
-        self.secretChatTextColor = secretChatTextColor
-        self.peerTextColor = peerTextColor
-        
-        self.activityColor = activityColor
-        self.activitySelectedColor = activitySelectedColor
-        
-        self.badgeTextColor = badgeTextColor
-        self.badgeBackgroundColor = badgeBackgroundColor
-        self.badgeSelectedTextColor = badgeSelectedTextColor
-        self.badgeSelectedBackgroundColor = badgeSelectedBackgroundColor
-        self.badgeMutedTextColor = badgeMutedTextColor
-        self.badgeMutedBackgroundColor = badgeMutedBackgroundColor
-
+    public let activeDraggingBackgroundColor: PlatformColor
+    public let contextMenuBackgroundColor: PlatformColor
+    public let grayTextColor: PlatformColor
+    public let peerTextColor: PlatformColor
+    public let badgeMutedBackgroundColor: PlatformColor
+    init(palette: ColorPalette) {
+        activeDraggingBackgroundColor = palette.border; contextMenuBackgroundColor = palette.background
+        grayTextColor = palette.grayText; peerTextColor = palette.text; badgeMutedBackgroundColor = palette.badgeMuted
     }
 }
-
-
 extension WallpaperSettings {
-    public func withUpdatedColor(_ color: UInt32?) -> WallpaperSettings {
-        return WallpaperSettings(blur: self.blur, motion: self.motion, colors: color != nil ? [color!] : [], intensity: self.intensity)
-    }
-    
-    public func isSemanticallyEqual(to other: WallpaperSettings) -> Bool {
-        return self.colors == other.colors && self.intensity == other.intensity
-    }
+    public func withUpdatedColor(_ color: UInt32?) -> WallpaperSettings { WallpaperSettings(blur: blur, motion: motion, colors: color != nil ? [color!] : [], intensity: intensity) }
 }
-
-
-
-public func getAverageColor(_ image: NSImage) -> NSColor {
-    let context = DrawingContext(size: CGSize(width: 1.0, height: 1.0), scale: 1.0, clear: false)
-    context.withFlippedContext({ [weak image] context in
-        if let cgImage = image {
-            context.draw(cgImage.cgImage(forProposedRect: nil, context: nil, hints: nil)!, in: CGRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0))
-        }
-    })
-    var color = context.colorAt(CGPoint())
-    
-    var hue: CGFloat = 0.0
-    var saturation: CGFloat = 0.0
-    var brightness: CGFloat = 0.0
-    var alpha: CGFloat = 0.0
-//    color = color.usingColorSpaceName(NSColorSpaceName.deviceRGB)!
-    color.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
-    saturation = min(1.0, saturation + 0.1 + 0.1 * (1.0 - saturation))
-    brightness = max(0.0, brightness * 0.65)
-    alpha = 0.5
-    color = NSColor(hue: hue, saturation: saturation, brightness: brightness, alpha: alpha)
-    
-    return color
+public func averageColor(of image: LoomImage) -> PlatformColor {
+    image.cgImage.flatMap(themeAverageColor) ?? .black
 }
-
-public func getAverageColor(_ color: NSColor) -> NSColor {
-    var hue: CGFloat = 0.0
-    var saturation: CGFloat = 0.0
-    var brightness: CGFloat = 0.0
-    var alpha: CGFloat = 0.0
-    let color = color.usingColorSpaceName(NSColorSpaceName.deviceRGB)!
-    color.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
-    saturation = min(1.0, saturation + 0.1 + 0.1 * (1.0 - saturation))
-    brightness = max(0.0, brightness * 0.65)
-    alpha = 0.5
-    
-    return NSColor(hue: hue, saturation: saturation, brightness: brightness, alpha: alpha)
+public func getAverageColor(_ image: LoomImage) -> PlatformColor { serviceTint(averageColor(of: image)) }
+public func getAverageColor(_ color: PlatformColor) -> PlatformColor { serviceTint(color.sRGB) }
+private func serviceTint(_ color: PlatformColor) -> PlatformColor {
+    let hsb = color.hsb
+    return PlatformColor(hue: hsb.hue, saturation: min(1, hsb.saturation + 0.1 + 0.1 * (1 - hsb.saturation)), brightness: max(0, hsb.brightness * 0.65), alpha: 0.5)
 }
+func blendedThemeServiceTint(_ colors: [PlatformColor]) -> PlatformColor { getAverageColor(colors.reduce(colors.first!) { $0.blended(withFraction: 0.5, of: $1) }) }
 
 public func backgroundExists(_ wallpaper: Wallpaper, palette: ColorPalette) -> Bool {
     #if !SHARE
     switch wallpaper {
-    case .builtin:
+    case .builtin, .color, .gradient, .none, .emoticon:
         return true
-    case .color:
-        return true
-    case .gradient(_, _, _):
-        return true
-    case let .image(representation, settings):
-        if let resource = largestImageRepresentation(representation)?.resource {
-            return FileManager.default.fileExists(atPath: wallpaperPath(resource, palette: palette, settings: settings))
-        } else {
-            return false
-        }
-        
+    case let .image(representations, settings):
+        guard let resource = largestImageRepresentation(representations)?.resource else { return false }
+        return FileManager.default.fileExists(atPath: wallpaperPath(resource, palette: palette, settings: settings))
     case let .file(_, file, settings, _, gift):
-        let fileExists = FileManager.default.fileExists(atPath: wallpaperPath(file.resource, palette: palette, settings: settings, gift: gift))
-        let metaDataExists: Bool
-        if let gift {
-            metaDataExists = FileManager.default.fileExists(atPath: wallpaperMetadataPath(file.resource, settings: settings, gift: gift))
-        } else {
-            metaDataExists = true
-        }
-        return fileExists && metaDataExists
-    case .none:
-        return true
+        return FileManager.default.fileExists(atPath: wallpaperPath(file.resource, palette: palette, settings: settings, gift: gift))
     case let .custom(representation, blurred):
         return FileManager.default.fileExists(atPath: wallpaperPath(representation.resource, palette: palette, settings: WallpaperSettings(blur: blurred)))
-    case .emoticon:
-        return true
     }
     #else
     return false
     #endif
+}
+
+public extension LoomWallpaperMode {
+    init?(_ mode: TableBackgroundMode, plain: LoomColor? = nil, color: (LoomColor) -> LoomColor = { $0 }) {
+        switch mode {
+        case let .color(value): self = .color(color(value))
+        case let .gradient(colors, rotation):
+            guard !colors.isEmpty else { return nil }
+            self = .gradient(colors.map(color), rotation: CGFloat(rotation ?? 0))
+        case let .background(image, intensity, colors, rotation):
+            guard let picture = image.cgImage else { return nil }
+            self = .pattern(picture, size: image.size, colors: (colors ?? []).map(color), intensity: CGFloat(intensity ?? 50), rotation: CGFloat(rotation ?? 0))
+        case .plain:
+            guard let plain else { return nil }
+            self = .color(plain)
+        case .tiled: return nil
+        }
+    }
 }
 
 public func generateBackgroundMode(_ wallpaper: Wallpaper, palette: ColorPalette, maxSize: NSSize = NSMakeSize(1040, 1580), emoticonThemes: [(ChatTheme, TelegramPresentationTheme)], scaleFactor: CGFloat = System.backingScale) -> TableBackgroundMode {
@@ -216,54 +142,41 @@ private func refreshDecodedWallpaper() {
     }
 }
 
-private func decodedBackgroundMode(_ wallpaper: Wallpaper, palette: ColorPalette, maxSize: NSSize = NSMakeSize(1040, 1580), emoticonThemes: [(ChatTheme, TelegramPresentationTheme)], scaleFactor: CGFloat = System.backingScale) -> TableBackgroundMode? {
+func decodedBackgroundMode(_ wallpaper: Wallpaper, palette: ColorPalette, maxSize: NSSize = NSMakeSize(1040, 1580), emoticonThemes: [(ChatTheme, TelegramPresentationTheme)], scaleFactor: CGFloat = System.backingScale, forThumbnail: Bool = false) -> TableBackgroundMode? {
     #if !SHARE
-    var backgroundMode: TableBackgroundMode
-    // Cap the decoded wallpaper at the on-screen pixel size instead of holding the full native bitmap:
-    // the layer never shows more than maxSize points at the backing scale, so a larger source is pure memory.
-    let maxPixelSize = max(maxSize.width, maxSize.height) * scaleFactor
+    func loadImage(_ resource: TelegramMediaResource, settings: WallpaperSettings, gift: StarGift.UniqueGift? = nil) -> LoomImage? {
+        let path = wallpaperPath(resource, palette: forThumbnail ? theme.colors : palette, settings: settings, gift: gift)
+        let limit = max(maxSize.width, maxSize.height) * (forThumbnail ? System.backingScale : scaleFactor)
+        guard (1...CGFloat(ImageDecodeLimits.maximumSide)).contains(limit), let data = MediaBoxContent.read(path: path),
+              let image = isolatedCGImage(data: data, maxPixelSize: Int(limit), preservingSourceColorSpace: true, preservingSourceBitDepth: true) else { return nil }
+        return LoomImage(image, size: image.size)
+    }
+
+    func loadBackground(_ resource: TelegramMediaResource, settings: WallpaperSettings, gift: StarGift.UniqueGift? = nil) -> TableBackgroundMode? {
+        guard let image = loadImage(resource, settings: settings, gift: gift) else { return nil }
+        return .background(image: image, intensity: settings.intensity, colors: settings.colors.map { PlatformColor(argb: $0).cgColor }, rotation: settings.rotation)
+    }
+
     switch wallpaper {
     case .builtin:
-        backgroundMode = TelegramPresentationTheme.defaultBackground(palette)
-    case let.color(color):
-        backgroundMode = .color(color: NSColor(color))
+        return TelegramPresentationTheme.defaultBackground(palette)
+    case let .color(color):
+        return .color(color: (forThumbnail ? PlatformColor(argb: color).withAlphaComponent(1) : PlatformColor(color)).cgColor)
     case let .gradient(_, colors, rotation):
-        backgroundMode = .gradient(colors: colors.map({ NSColor(argb: $0).withAlphaComponent(1.0) }), rotation: rotation)
-    case let .image(representation, settings):
-        if let resource = largestImageRepresentation(representation)?.resource, let image = MediaBoxContent.read(path: wallpaperPath(resource, palette: palette, settings: settings)).flatMap({ downsampledImage(data: $0, maxPixelSize: maxPixelSize) }) {
-            backgroundMode = .background(image: image, intensity: settings.intensity, colors: settings.colors.map { NSColor(argb: $0) }, rotation: settings.rotation, metadata: nil)
-        } else {
-            return nil
-        }
-        
+        return .gradient(colors: colors.map { PlatformColor(argb: $0).withAlphaComponent(1).cgColor }, rotation: rotation)
+    case let .image(representations, settings):
+        guard let resource = largestImageRepresentation(representations)?.resource else { return nil }
+        return loadBackground(resource, settings: settings)
     case let .file(_, file, settings, _, gift):
-        if let image = MediaBoxContent.read(path: wallpaperPath(file.resource, palette: palette, settings: settings, gift: gift)).flatMap({ downsampledImage(data: $0, maxPixelSize: maxPixelSize) }) {
-            let svg_metadata: SVG_SlotsMetadata?
-            if let gift {
-                svg_metadata = MediaBoxContent.read(path: wallpaperMetadataPath(file.resource, settings: settings, gift: gift)).flatMap { try? JSONDecoder().decode(SVG_SlotsMetadata.self, from: $0) }
-            } else {
-                svg_metadata = nil
-            }
-            backgroundMode = .background(image: image, intensity: settings.intensity, colors: settings.colors.map { NSColor(argb: $0) }, rotation: settings.rotation, metadata: svg_metadata)
-        } else {
-            return nil
-        }
+        return loadBackground(file.resource, settings: settings, gift: forThumbnail ? nil : gift)
     case .none:
-        backgroundMode = .color(color: palette.listBackground)
+        return .color(color: (forThumbnail ? palette.chatBackground : palette.listBackground).cgColor)
     case let .custom(representation, blurred):
-        if let image = MediaBoxContent.read(path: wallpaperPath(representation.resource, palette: palette, settings: WallpaperSettings(blur: blurred))).flatMap({ downsampledImage(data: $0, maxPixelSize: maxPixelSize) }) {
-            backgroundMode = .background(image: image, intensity: nil, colors: nil, rotation: nil, metadata: nil)
-        } else {
-            return nil
-        }
+        guard let image = loadImage(representation.resource, settings: WallpaperSettings(blur: blurred)) else { return nil }
+        return .background(image: image, intensity: nil, colors: nil, rotation: nil)
     case let .emoticon(emoticon):
-        if let first = emoticonThemes.first(where: { $0.0.id == emoticon.strippedEmoji }) {
-            backgroundMode = first.1.backgroundMode
-        } else {
-            backgroundMode = .plain
-        }
+        return emoticonThemes.first(where: { $0.0.id == emoticon.strippedEmoji })?.1.backgroundMode ?? .plain
     }
-    return backgroundMode
     #else
     return .plain
     #endif
@@ -272,14 +185,8 @@ private func decodedBackgroundMode(_ wallpaper: Wallpaper, palette: ColorPalette
 private let builtinBackgroundLock = NSLock()
 // The builtin wallpaper depends only on isDark (the dark variant is a palette-independent black overlay),
 // so render it at most once per variant instead of re-parsing the SVG on every thumbnail/fallback call.
-private final class WeakBuiltinBackground {
-    weak var image: NSImage?
-    init(_ image: NSImage) {
-        self.image = image
-    }
-}
-private var builtinBackgroundCache: [Bool: WeakBuiltinBackground] = [:]
-private var builtinBackgroundHeld: [Bool: NSImage] = [:]
+private var builtinBackgroundCache: [Bool: LoomImage.Weak] = [:]
+private var builtinBackgroundHeld: [Bool: LoomImage] = [:]
 private var builtinBackgroundReleased: Set<Bool> = []
 
 func purgeBuiltinBackgroundCache() {
@@ -305,15 +212,11 @@ public func restoreReleasedBuiltinBackground() {
         return
     }
     DispatchQueue.global(qos: .utility).async {
-        _ = builtinBackgound(isDark: isDark, fallback: nil)
+        _ = builtinBackground(isDark: isDark)
     }
 }
 
-private func builtinBackgound(_ palette: ColorPalette) -> NSImage {
-    return builtinBackgound(isDark: palette.isDark, fallback: palette.background)
-}
-
-private func builtinBackgound(isDark: Bool, fallback: NSColor?) -> NSImage {
+private func builtinBackground(isDark: Bool) -> LoomImage? {
     builtinBackgroundLock.lock()
     if let cached = builtinBackgroundCache[isDark]?.image {
         builtinBackgroundHeld[isDark] = cached
@@ -322,35 +225,18 @@ private func builtinBackgound(isDark: Bool, fallback: NSColor?) -> NSImage {
         return cached
     }
     builtinBackgroundLock.unlock()
-    let data = try? Data(contentsOf: Bundle.main.url(forResource: "builtin-wallpaper-svg", withExtension: nil)!)
-    if let data = data {
-        var image = drawSvgImageNano(TGGUnzipData(data, 8 * 1024 * 1024)!, NSMakeSize(400, 800), nil)!
-
-        let intense = CGFloat(0.5)
-        if isDark {
-            image = generateImage(image.size, contextGenerator: { size, ctx in
-                ctx.clear(size.bounds)
-                ctx.setFillColor(NSColor.black.cgColor)
-                ctx.fill(size.bounds)
-                ctx.clip(to: size.bounds, mask: image._cgImage!)
-                
-                ctx.clear(size.bounds)
-                ctx.setFillColor(NSColor.black.withAlphaComponent(1 - intense).cgColor)
-                ctx.fill(size.bounds)
-            })!._NSImage
-        }
-        builtinBackgroundLock.lock()
-        builtinBackgroundCache[isDark] = WeakBuiltinBackground(image)
-        builtinBackgroundHeld[isDark] = image
-        builtinBackgroundReleased.remove(isDark)
-        builtinBackgroundLock.unlock()
-        return image
-    } else {
-        return generateImage(NSMakeSize(400, 800), contextGenerator: { size, ctx in
-            ctx.clear(size.bounds)
-            ctx.setFillColor((fallback ?? .clear).cgColor)
-        })!._NSImage
+    guard let url = Bundle.main.url(forResource: "builtin-wallpaper-svg", withExtension: nil),
+          let svg = try? Data(contentsOf: url),
+          let pattern = themeVectorPixels(svg, NSMakeSize(400, 800)) else {
+        return nil
     }
+    let image = isDark ? LoomImage(generateDarkPatternMask(pattern, intensity: 0.5)) : LoomImage(pattern, size: NSMakeSize(400, 800))
+    builtinBackgroundLock.lock()
+    builtinBackgroundCache[isDark] = LoomImage.Weak(image)
+    builtinBackgroundHeld[isDark] = image
+    builtinBackgroundReleased.remove(isDark)
+    builtinBackgroundLock.unlock()
+    return image
 }
 #endif
 open class TelegramPresentationTheme : PresentationTheme {
@@ -371,223 +257,101 @@ open class TelegramPresentationTheme : PresentationTheme {
     
     #if !SHARE
     public static func defaultBackground(_ palette: ColorPalette)-> TableBackgroundMode {
-        return .background(image: builtinBackgound(palette), intensity: nil, colors: [0xdbddbb, 0x6ba587, 0xd5d88d, 0x88b884].map { .init(argb: $0) }, rotation: nil, metadata: nil)
+        let stops: [UInt32] = [0xdbddbb, 0x6ba587, 0xd5d88d, 0x88b884]
+        guard let image = builtinBackground(isDark: palette.isDark) else {
+            return palette.isDark ? .color(color: .black) : .gradient(colors: stops.map { PlatformColor(rgb: $0).cgColor }, rotation: nil)
+        }
+        return .background(image: image, intensity: nil, colors: stops.map { PlatformColor(argb: $0).cgColor }, rotation: nil)
     }
     #endif
     
 
    
-    private var _emptyChatNavigationPrev: CGImage?
-    private var _emptyChatNavigationNext: CGImage?
-    open var emptyChatNavigationPrev: CGImage {
-        if let icon = _emptyChatNavigationPrev {
-            return icon
-        } else {
-            let new = TelegramThemeHooks.shared.image(.iconGeneralNext).precomposed(self.chatServiceItemTextColor, flipHorizontal: true)
-            _emptyChatNavigationPrev = new
-            return new
-        }
-    }
-    open var emptyChatNavigationNext: CGImage {
-        if let icon = _emptyChatNavigationNext {
-            return icon
-        } else {
-            let new = TelegramThemeHooks.shared.image(.iconGeneralNext).precomposed(self.chatServiceItemTextColor)
-            _emptyChatNavigationNext = new
-            return new
-        }
+    private lazy var _chatReadMarkServiceOverlayBubble1 = themeImage(.iconMessageCheckMark1).precomposed(chatServiceItemTextColor.cgColor)
+    private lazy var _chatReadMarkServiceOverlayBubble2 = themeImage(.iconMessageCheckmark2).precomposed(chatServiceItemTextColor.cgColor)
+    private lazy var _chatChannelViewsOverlayServiceBubble = themeImage(.iconChannelViews).precomposed(chatServiceItemTextColor.cgColor)
+    private lazy var _chatDiceStakeOverlayServiceBubble = themeImage(.iconTonCurrency).precomposed(chatServiceItemTextColor.cgColor, zoom: 0.8)
+    private lazy var _chat_comments_overlay = themeImage(.iconChannelCommentsOverlay).precomposed(chatServiceItemTextColor.cgColor)
+    private lazy var _chat_toggle_selected = generateChatGroupToggleSelected(foregroundColor: colors.accentIcon, backgroundColor: colors.underSelectedColor)
+    private lazy var _chat_toggle_unselected = generateChatGroupToggleUnselected(
+        foregroundColor: chatBackground == chatServiceItemColor ? colors.grayIcon.withAlphaComponent(0.6) : chatServiceItemColor,
+        backgroundColor: PlatformColor.black.withAlphaComponent(0.05)
+    )
+
+    open var chatReadMarkServiceOverlayBubble1: LoomPixelImage { _chatReadMarkServiceOverlayBubble1 }
+    open var chatReadMarkServiceOverlayBubble2: LoomPixelImage { _chatReadMarkServiceOverlayBubble2 }
+    open var chatChannelViewsOverlayServiceBubble: LoomPixelImage { _chatChannelViewsOverlayServiceBubble }
+    open var chatDiceStakeOverlayServiceBubble: LoomPixelImage { _chatDiceStakeOverlayServiceBubble }
+    open var chat_comments_overlay: LoomPixelImage { _chat_comments_overlay }
+    open var chat_toggle_selected: LoomPixelImage { _chat_toggle_selected }
+    open var chat_toggle_unselected: LoomPixelImage { _chat_toggle_unselected }
+
+    open var blurServiceColor: PlatformColor {
+        return PlatformColor.black.withAlphaComponent(colors.isDark ? 0.5 : 0.25)
     }
     
-    private var _chatReadMarkServiceOverlayBubble1: CGImage?
-    private var _chatReadMarkServiceOverlayBubble2: CGImage?
-    open var chatReadMarkServiceOverlayBubble1: CGImage {
-        if let icon = _chatReadMarkServiceOverlayBubble1 {
-            return icon
-        } else {
-            let new = TelegramThemeHooks.shared.image(.iconMessageCheckMark1).precomposed(self.chatServiceItemTextColor)
-            _chatReadMarkServiceOverlayBubble1 = new
-            return new
-        }
-    }
-    open var chatReadMarkServiceOverlayBubble2: CGImage {
-        if let icon = _chatReadMarkServiceOverlayBubble2 {
-            return icon
-        } else {
-            let new = TelegramThemeHooks.shared.image(.iconMessageCheckmark2).precomposed(self.chatServiceItemTextColor)
-            _chatReadMarkServiceOverlayBubble2 = new
-            return new
-        }
-    }
-    
-    private var _chatChannelViewsOverlayServiceBubble: CGImage?
-    open var chatChannelViewsOverlayServiceBubble: CGImage {
-        if let icon = _chatChannelViewsOverlayServiceBubble {
-            return icon
-        } else {
-            let new = TelegramThemeHooks.shared.image(.iconChannelViews).precomposed(self.chatServiceItemTextColor)
-            _chatChannelViewsOverlayServiceBubble = new
-            return new
-        }
-    }
+    private var _chatServiceItemColor: PlatformColor?
+    open var chatServiceItemColor: PlatformColor {
+        if let cached = _chatServiceItemColor { return cached }
 
-    private var _chatDiceStakeOverlayServiceBubble: CGImage?
-    open var chatDiceStakeOverlayServiceBubble: CGImage {
-        if let icon = _chatDiceStakeOverlayServiceBubble {
-            return icon
-        } else {
-            let new = TelegramThemeHooks.shared.image(.iconTonCurrency).precomposed(self.chatServiceItemTextColor, zoom: 0.8)
-            _chatDiceStakeOverlayServiceBubble = new
-            return new
-        }
-    }
-
-    private var _chat_comments_overlay: CGImage?
-    open var chat_comments_overlay: CGImage {
-        if let icon = _chat_comments_overlay {
-            return icon
-        } else {
-            let new = TelegramThemeHooks.shared.image(.iconChannelCommentsOverlay).precomposed(self.chatServiceItemTextColor)
-            _chat_comments_overlay = new
-            return new
-        }
-    }
-    private var _chat_toggle_selected: CGImage?
-    open var chat_toggle_selected: CGImage {
-        if let icon = _chat_toggle_selected {
-            return icon
-        } else {
-            let new = TelegramThemeHooks.shared.chatGroupToggleSelected(colors.accentIcon, colors.underSelectedColor)
-            _chat_toggle_selected = new
-            return new
-        }
-    }
-    private var _chat_toggle_unselected: CGImage?
-    open var chat_toggle_unselected: CGImage {
-        if let icon = _chat_toggle_unselected {
-            return icon
-        } else {
-            let new = TelegramThemeHooks.shared.chatGroupToggleUnselected(chatBackground ==  chatServiceItemColor ? colors.grayIcon.withAlphaComponent(0.6) : chatServiceItemColor, NSColor.black.withAlphaComponent(0.05))
-            _chat_toggle_unselected = new
-            return new
-        }
-    }
-
-    open var blurServiceColor: NSColor {
-        return NSColor.black.withAlphaComponent(colors.isDark ? 0.5 : 0.25)
-    }
-    
-    private var _chatServiceItemColor: NSColor?
-    open var chatServiceItemColor: NSColor {
-        if let value = _chatServiceItemColor {
-            return value
-        } else {
-            let chatServiceItemColor: NSColor
-            if bubbled {
-                switch backgroundMode {
-                case let .background(image, _, colors, _, _):
-                    if let colors = colors, colors.count > 0 {
-                        let blended = NSColor.average(of: colors).withAlphaComponent(0.6)
-                        if self.colors.isDark {
-                            chatServiceItemColor = NSColor.average(of: [getAverageColor(image), getAverageColor(blended)])
-                        } else {
-                            chatServiceItemColor = getAverageColor(blended)
-                        }
-                    } else {
-                        chatServiceItemColor = getAverageColor(image)
-                    }
-                case let .color(color):
-                    if color != colors.background {
-                        chatServiceItemColor = color
-                    } else {
-                        chatServiceItemColor = color
-                    }
-                case let .gradient(colors, _):
-                    let blended = colors.reduce(colors.first!, { color, with in
-                        return color.blended(withFraction: 0.5, of: with)!
-                    })
-                    chatServiceItemColor = getAverageColor(blended)
-
-                case let .tiled(image):
-                    chatServiceItemColor = getAverageColor(image)
-                case .plain:
-                    chatServiceItemColor = colors.chatBackground
-                }
+        let resolved: PlatformColor
+        switch bubbled ? backgroundMode : .plain {
+        case let .background(image, _, colors, _):
+            if let colors, !colors.isEmpty {
+                let blended = PlatformColor.average(of: colors.map { PlatformColor($0) }).withAlphaComponent(0.6)
+                resolved = self.colors.isDark ? PlatformColor.average(of: [getAverageColor(image), getAverageColor(blended)]) : getAverageColor(blended)
             } else {
-                chatServiceItemColor = colors.chatBackground
+                resolved = getAverageColor(image)
             }
-           
-            self._chatServiceItemColor = chatServiceItemColor
-            return chatServiceItemColor
+        case let .color(color):
+            resolved = MessageBubbleStyle.current.servicePill ? PlatformColor(color).withMultiplied(hue: 1, saturation: 1, brightness: colors.isDark ? 1.25 : 0.65) : PlatformColor(color)
+        case let .gradient(colors, _):
+            resolved = blendedThemeServiceTint(colors.map { PlatformColor($0) })
+        case let .tiled(image):
+            resolved = getAverageColor(image)
+        case .plain:
+            resolved = colors.chatBackground
         }
+        _chatServiceItemColor = resolved
+        return resolved
     }
-    private var _chatServiceItemTextColor: NSColor?
-    open var chatServiceItemTextColor: NSColor {
-        if let value = _chatServiceItemTextColor {
-            return value
-        } else {
-            let chatServiceItemTextColor: NSColor
-            if bubbled {
-                switch backgroundMode {
-                case .background:
-                    chatServiceItemTextColor = NSColor(rgb: 0xffffff)
-                case let .color(color):
-                    if color != colors.background {
-                        chatServiceItemTextColor = chatServiceItemColor.brightnessAdjustedColor
-                    } else {
-                        chatServiceItemTextColor = colors.grayText
-                    }
-                case .gradient:
-                    chatServiceItemTextColor = chatServiceItemColor.brightnessAdjustedColor
-                case .tiled:
-                    chatServiceItemTextColor = chatServiceItemColor.brightnessAdjustedColor
-                case .plain:
-                    chatServiceItemTextColor = colors.grayText
-                }
-            } else {
-                chatServiceItemTextColor = colors.grayText
-            }
-            
-            self._chatServiceItemTextColor = chatServiceItemTextColor
-            return chatServiceItemTextColor
+
+    private var _chatServiceItemTextColor: PlatformColor?
+    open var chatServiceItemTextColor: PlatformColor {
+        if let cached = _chatServiceItemTextColor { return cached }
+
+        let resolved = switch bubbled ? backgroundMode : .plain {
+        case .background: PlatformColor(rgb: 0xffffff)
+        case let .color(color) where PlatformColor(color) == colors.background && !MessageBubbleStyle.current.servicePill: colors.grayText
+        case .plain: colors.grayText
+        case .color, .gradient, .tiled: chatServiceItemColor.sRGB.brightnessAdjustedColor
         }
+        _chatServiceItemTextColor = resolved
+        return resolved
     }
-    
+
     public let fontSize: CGFloat
-    
+
     open var hasWallpaper: Bool {
-        if !self.bubbled {
-            return false
-        } else {
-            switch self.wallpaper.wallpaper {
-            case .color:
-                return false
-            case .builtin:
-                return true
-            case .none:
-                return false
-            default:
-                return true
-            }
+        switch wallpaper.wallpaper {
+        case .color, .none: false
+        default: bubbled
         }
     }
-    open var shouldBlurService: Bool {
-        
-        if #available(macOS 10.14, *) {
-            return false
-        } else {
-            return false
-        }
-    }
-    
+
+    public var showsServicePill: Bool { wallpaper.wallpaper != .none || MessageBubbleStyle.current.servicePill }
+
+    open var shouldBlurService: Bool { false }
+
     open var controllerBackgroundMode: TableBackgroundMode {
         if self.bubbled {
             return self.backgroundMode
         } else {
-            return .color(color: colors.chatBackground)
+            return .color(color: colors.chatBackground.cgColor)
         }
     }
     
-    open var chatBackground: NSColor {
+    open var chatBackground: PlatformColor {
         return self.colors.chatBackground
     }
     
@@ -604,12 +368,6 @@ open class TelegramPresentationTheme : PresentationTheme {
 
     fileprivate func advanceBackgroundRevision(from theme: TelegramPresentationTheme) {
         self.backgroundRevision = theme.backgroundRevision &+ 1
-    }
-
-    private func inheritingBackground(_ result: TelegramPresentationTheme) -> TelegramPresentationTheme {
-        result.backgroundRevision = self.backgroundRevision
-        result.inheritBackground(from: self)
-        return result
     }
 
     private func inheritBackground(from source: TelegramPresentationTheme) {
@@ -712,165 +470,166 @@ open class TelegramPresentationTheme : PresentationTheme {
         backgroundModeLock.unlock()
         return computed
     }
-    public init(colors: ColorPalette, cloudTheme: TelegramTheme?, search: SearchTheme, chatList: TelegramChatListTheme, tabBar: TelegramTabBarTheme, icons: TelegramIconsTheme, bubbled: Bool, fontSize: CGFloat, wallpaper: ThemeWallpaper, generated: Bool = false, emoticonThemes: [(ChatTheme, TelegramPresentationTheme)] = [], backgroundSize: NSSize = NSMakeSize(1040, 1580), liquidGlass: Bool = System.liquidGlassAvailable, liteMode: LiteMode = TelegramPresentationTheme.currentLiteMode(), scaleFactor: CGFloat = System.backingScale, contentFilter: ContentFilter = .none, fonts: ThemeFonts = ThemeFonts()) {
+    public init(colors: ColorPalette, cloudTheme: TelegramTheme?, search: SearchTheme, chatList: TelegramChatListTheme, tabBar: TelegramTabBarTheme, icons: TelegramIconsTheme, bubbled: Bool, fontSize: CGFloat, wallpaper: ThemeWallpaper, generated: Bool = false, emoticonThemes: [(ChatTheme, TelegramPresentationTheme)] = [], backgroundSize: NSSize = NSMakeSize(1040, 1580), liquidGlass: Bool = Platform.current.glass.available, liteMode: LiteMode = LiteMode.current().mode, scaleFactor: CGFloat = System.backingScale, contentFilter: ContentFilter = .none, fonts: LoomFontFamily = .system) {
         self.chatList = chatList
         #if !SHARE
             self.chat = TelegramChatColors(colors, bubbled)
         #endif
         self.backgroundSize = backgroundSize
         self.tabBar = tabBar
-        self.icons = icons
+        self.icons = icons.atScale(scaleFactor)
         self.wallpaper = wallpaper
         self.bubbled = bubbled
         self.emoticonThemes = emoticonThemes
         self.fontSize = fontSize
         self.cloudTheme = cloudTheme
-        self.liquidGlass = liquidGlass && System.liquidGlassAvailable
+        self.liquidGlass = liquidGlass && Platform.current.glass.available
         self.liteMode = liteMode
         self.scaleFactor = scaleFactor
-        let inputSelectingColor: NSColor
-        if colors.parent.isMonochrome {
-            inputSelectingColor = colors.selectText
-        } else {
-            inputSelectingColor = colors.isDark ? colors.accentSelect : colors.accentSelect.withAlphaComponent(0.65)
-        }
-        super.init(colors: colors, search: search, inputTheme: .init(quote: .init(foreground: .init(main: colors.accent), icon: TelegramThemeHooks.shared.image(.iconQuote), collapse: TelegramThemeHooks.shared.image(.iconQuoteCollapse), expand: TelegramThemeHooks.shared.image(.iconQuoteExpand)), indicatorColor: colors.accent, backgroundColor: colors.background, selectingColor: inputSelectingColor, textColor: colors.text, accentColor: colors.accent, grayTextColor: colors.grayText, fontSize: fontSize), contentFilter: contentFilter, fonts: fonts)
+        let inputSelectingColor = colors.parent.isMonochrome ? colors.selectText
+            : colors.isDark ? colors.accentSelect : colors.accentSelect.withAlphaComponent(0.65)
+        super.init(colors: colors, search: search, inputTheme: .init(quote: .init(foreground: .init(main: colors.accent), icon: TelegramThemeHooks.platformImage(themeImage(.iconQuote)), collapse: TelegramThemeHooks.platformImage(themeImage(.iconQuoteCollapse)), expand: TelegramThemeHooks.platformImage(themeImage(.iconQuoteExpand))), indicatorColor: colors.accent, backgroundColor: colors.background, selectingColor: inputSelectingColor, textColor: colors.text, accentColor: colors.accent, grayTextColor: colors.grayText, fontSize: fontSize), contentFilter: contentFilter, fonts: fonts)
         if !Thread.isMainThread && generated {
             _ = self.backgroundMode
         }
     }
-    
-    public static func currentLiteMode() -> LiteMode {
-        return TelegramThemeHooks.shared.liteMode()
-    }
-
-    open var dark: Bool {
-        return colors.isDark
-    }
+    open var dark: Bool { colors.isDark }
     #if !SHARE
-    open var insantPageThemeType: InstantPageThemeType {
-        if colors.isDark {
-            return .dark
-        } else {
-            return .light
-        }
-    }
+    open var insantPageThemeType: InstantPageThemeType { colors.isDark ? .dark : .light }
     #endif
-    
-    
-    deinit {
-
-    }
-
-    /// Value-based equality on the params that drive the theme. Overrides
-    /// `PresentationTheme.isEqual(_:)` (NOT `static func ==`) — the parent
-    /// class's `static func ==` shadows any subclass static, so dispatching
-    /// from generic code that sees the parent type would never reach a
-    /// subclass static. The parent's `==` now calls `isEqual(_:)` so this
-    /// override is what runs.
-    /// Each branch returns false on its own line so a debugger breakpoint
-    /// pinpoints which field caused inequality. Derived fields
-    /// (chatList / tabBar / icons) are skipped — they're regenerated from
-    /// `colors + bubbled`, so equal inputs ⇒ equal outputs.
     open override func isEqual(_ other: PresentationTheme) -> Bool {
         if self === other { return true }
-        guard let other = other as? TelegramPresentationTheme else {
-            return false
-        }
-        if self.colors != other.colors {
-            return false
-        }
-        if self.bubbled != other.bubbled {
-            return false
-        }
-        if self.fontSize != other.fontSize {
-            return false
-        }
-        if self.contentFilter != other.contentFilter {
-            return false
-        }
-        if self.fonts.family != other.fonts.family {
-            return false
-        }
-        if self.wallpaper != other.wallpaper {
-            return false
-        }
-        if self.backgroundRevision != other.backgroundRevision {
-            return false
-        }
-        if self.backgroundSize != other.backgroundSize {
-            return false
-        }
-        if self.liquidGlass != other.liquidGlass {
-            return false
-        }
-        if self.liteMode != other.liteMode {
-            return false
-        }
-        if self.scaleFactor != other.scaleFactor {
-            return false
-        }
-        if self.cloudTheme != other.cloudTheme {
-            return false
-        }
-        if self.emoticonThemes.count != other.emoticonThemes.count {
-            return false
-        }
-        for (l, r) in zip(self.emoticonThemes, other.emoticonThemes) where l.0 != r.0 {
-            return false
+        guard let other = other as? TelegramPresentationTheme else { return false }
+        guard colors == other.colors, bubbled == other.bubbled, fontSize == other.fontSize, contentFilter == other.contentFilter,
+              fonts == other.fonts, wallpaper == other.wallpaper, backgroundRevision == other.backgroundRevision, backgroundSize == other.backgroundSize,
+              liquidGlass == other.liquidGlass, liteMode == other.liteMode, scaleFactor == other.scaleFactor, cloudTheme == other.cloudTheme,
+              emoticonThemes.count == other.emoticonThemes.count else { return false }
+        for (l, r) in zip(emoticonThemes, other.emoticonThemes) where l.0 != r.0 { return false }
+        if case .emoticon = wallpaper.wallpaper {
+            let lhs = wallpaperSource, rhs = other.wallpaperSource
+            return lhs === rhs || (lhs.wallpaper.wallpaper == rhs.wallpaper.wallpaper && lhs.backgroundRevision == rhs.backgroundRevision
+                && lhs.backgroundSize == rhs.backgroundSize && lhs.scaleFactor == rhs.scaleFactor && lhs.colors == rhs.colors)
         }
         return true
     }
+    private var wallpaperSource: TelegramPresentationTheme {
+        var source = self
+        while case let .emoticon(emoticon) = source.wallpaper.wallpaper {
+            guard let selected = source.emoticonThemes.first(where: { $0.0.id == emoticon.strippedEmoji }) else { break }
+            source = selected.1
+        }
+        return source
+    }
+    open func withUpdatedColors(_ colors: ColorPalette) -> TelegramPresentationTheme { copy(colors: colors) }
+    func withUpdatedColors(_ colors: ColorPalette, wallpaper: ThemeWallpaper) -> TelegramPresentationTheme {
+        type(of: self) == TelegramPresentationTheme.self ? copy(colors: colors, wallpaper: wallpaper) : withUpdatedColors(colors).withUpdatedWallpaper(wallpaper)
+    }
+    open func withUpdatedEmoticonThemes(_ emoticonThemes: [(ChatTheme, TelegramPresentationTheme)]) -> TelegramPresentationTheme { copy(emoticonThemes: emoticonThemes) }
+    open func withUpdatedFontSize(_ fontSize: CGFloat) -> TelegramPresentationTheme { copy(fontSize: fontSize) }
+    open func withUpdatedChatMode(_ bubbled: Bool) -> TelegramPresentationTheme { copy(bubbled: bubbled) }
+    open func new() -> TelegramPresentationTheme { copy(refreshPlatform: true) }
+    open func withUpdatedBackgroundSize(_ size: NSSize) -> TelegramPresentationTheme { copy(backgroundSize: size) }
+    open func withUpdatedWallpaper(_ wallpaper: ThemeWallpaper) -> TelegramPresentationTheme { copy(wallpaper: wallpaper) }
+    public func withIcons(_ icons: TelegramIconsTheme) -> TelegramPresentationTheme { copy(icons: icons) }
 
-    open func withUpdatedColors(_ colors: ColorPalette) -> TelegramPresentationTheme {
-        return inheritingBackground(TelegramPresentationTheme(colors: colors, cloudTheme: self.cloudTheme, search: self.search, chatList: self.chatList, tabBar: self.tabBar, icons: TelegramThemeHooks.shared.icons(colors, self.bubbled), bubbled: self.bubbled, fontSize: self.fontSize, wallpaper: self.wallpaper, emoticonThemes: self.emoticonThemes, backgroundSize: self.backgroundSize, liquidGlass: self.liquidGlass, liteMode: self.liteMode, scaleFactor: self.scaleFactor, contentFilter: self.contentFilter, fonts: self.fonts))
+    private func copy(
+        colors: ColorPalette? = nil, bubbled: Bool? = nil, fontSize: CGFloat? = nil,
+        wallpaper: ThemeWallpaper? = nil, emoticonThemes: [(ChatTheme, TelegramPresentationTheme)]? = nil,
+        backgroundSize: NSSize? = nil, refreshPlatform: Bool = false, icons replaced: TelegramIconsTheme? = nil
+    ) -> TelegramPresentationTheme {
+        let palette = colors ?? self.colors
+        let chatMode = bubbled ?? self.bubbled
+        let icons = replaced ?? (colors != nil || bubbled != nil ? generateIcons(from: palette) : self.icons)
+        let result = TelegramPresentationTheme(
+            colors: palette, cloudTheme: cloudTheme, search: search, chatList: chatList, tabBar: tabBar,
+            icons: icons, bubbled: chatMode, fontSize: fontSize ?? self.fontSize,
+            wallpaper: wallpaper ?? self.wallpaper, emoticonThemes: emoticonThemes ?? self.emoticonThemes,
+            backgroundSize: backgroundSize ?? self.backgroundSize,
+            liquidGlass: refreshPlatform ? Platform.current.glass.enabled : liquidGlass,
+            liteMode: refreshPlatform ? LiteMode.current().mode : liteMode,
+            scaleFactor: refreshPlatform ? System.backingScale : scaleFactor, contentFilter: contentFilter, fonts: fonts
+        )
+        result.backgroundRevision = backgroundRevision
+        result.inheritBackground(from: self)
+        return result
     }
-    
-    open func withUpdatedEmoticonThemes(_ emoticonThemes: [(ChatTheme, TelegramPresentationTheme)]) -> TelegramPresentationTheme {
-        return inheritingBackground(TelegramPresentationTheme(colors: colors, cloudTheme: self.cloudTheme, search: self.search, chatList: self.chatList, tabBar: self.tabBar, icons: self.icons, bubbled: self.bubbled, fontSize: self.fontSize, wallpaper: self.wallpaper, emoticonThemes: emoticonThemes, backgroundSize: self.backgroundSize, liquidGlass: self.liquidGlass, liteMode: self.liteMode, scaleFactor: self.scaleFactor, contentFilter: self.contentFilter, fonts: self.fonts))
-    }
-    
-    open func withUpdatedFontSize(_ fontSize: CGFloat) -> TelegramPresentationTheme {
-        return inheritingBackground(TelegramPresentationTheme(colors: colors, cloudTheme: self.cloudTheme, search: self.search, chatList: self.chatList, tabBar: self.tabBar, icons: self.icons, bubbled: self.bubbled, fontSize: fontSize, wallpaper: self.wallpaper, emoticonThemes: self.emoticonThemes, backgroundSize: self.backgroundSize, contentFilter: self.contentFilter, fonts: self.fonts))
-    }
-
-    open func withUpdatedChatMode(_ bubbled: Bool) -> TelegramPresentationTheme {
-        return inheritingBackground(TelegramPresentationTheme(colors: colors, cloudTheme: self.cloudTheme, search: self.search, chatList: self.chatList, tabBar: self.tabBar, icons: TelegramThemeHooks.shared.icons(colors, bubbled), bubbled: bubbled, fontSize: self.fontSize, wallpaper: self.wallpaper, emoticonThemes: self.emoticonThemes, backgroundSize: self.backgroundSize, liquidGlass: self.liquidGlass, liteMode: self.liteMode, scaleFactor: self.scaleFactor, contentFilter: self.contentFilter, fonts: self.fonts))
-    }
-    open func new() -> TelegramPresentationTheme {
-        return inheritingBackground(TelegramPresentationTheme(colors: self.colors, cloudTheme: self.cloudTheme, search: self.search, chatList: self.chatList, tabBar: self.tabBar, icons: self.icons, bubbled: self.bubbled, fontSize: self.fontSize, wallpaper: self.wallpaper, emoticonThemes: self.emoticonThemes, backgroundSize: self.backgroundSize, liteMode: TelegramPresentationTheme.currentLiteMode(), scaleFactor: System.backingScale, contentFilter: self.contentFilter, fonts: self.fonts))
-    }
-
-    
-    open func withUpdatedBackgroundSize(_ size: NSSize) -> TelegramPresentationTheme {
-        // Return a copy rather than mutating self: a preview (Appearance/color pickers) derives a small
-        // backgroundSize from the LIVE theme, and now that backgroundSize drives the wallpaper decode
-        // resolution, mutating self would shrink the real chat wallpaper on the next theme derivation.
-        return inheritingBackground(TelegramPresentationTheme(colors: self.colors, cloudTheme: self.cloudTheme, search: self.search, chatList: self.chatList, tabBar: self.tabBar, icons: self.icons, bubbled: self.bubbled, fontSize: self.fontSize, wallpaper: self.wallpaper, emoticonThemes: self.emoticonThemes, backgroundSize: size, liquidGlass: self.liquidGlass, liteMode: self.liteMode, scaleFactor: self.scaleFactor, contentFilter: self.contentFilter, fonts: self.fonts))
-    }
-    
-    open func withUpdatedWallpaper(_ wallpaper: ThemeWallpaper) -> TelegramPresentationTheme {
-        return inheritingBackground(TelegramPresentationTheme(colors: self.colors, cloudTheme: self.cloudTheme, search: self.search, chatList: self.chatList, tabBar: self.tabBar, icons: self.icons, bubbled: self.bubbled, fontSize: self.fontSize, wallpaper: wallpaper, emoticonThemes: self.emoticonThemes, backgroundSize: self.backgroundSize, liquidGlass: self.liquidGlass, liteMode: self.liteMode, scaleFactor: self.scaleFactor, contentFilter: self.contentFilter, fonts: self.fonts))
-    }
-    
-    open func activity(key:Int32, foregroundColor: NSColor, backgroundColor: NSColor) -> ActivitiesTheme {
-        return activityResources.object(key, { () -> Any in
-            return ActivitiesTheme(textColor: foregroundColor, backgroundColor: backgroundColor)
-        }) as! ActivitiesTheme
-    }
-    
-    private let activityResources: PresentationsResourceCache = PresentationsResourceCache()
-    
 }
 
-public let _themeSignal:ValuePromise<TelegramPresentationTheme> = ValuePromise(ignoreRepeated: true)
+let _themeSignal:ValuePromise<TelegramPresentationTheme> = ValuePromise(ignoreRepeated: true)
 
-public var themeSignal:Signal<TelegramPresentationTheme, NoError> {
-    return _themeSignal.get() |> distinctUntilChanged |> deliverOnMainQueue
+private final class ThemeObservers {
+    private let lock = NSLock()
+    private let observers = Bag<Subscriber<TelegramPresentationTheme, NoError>>()
+    private var subscription: Disposable?
+    private var current: TelegramPresentationTheme?
+    private var revision = 0
+    private var deliveredOnMain = 0
+
+    init() {
+        subscription = _themeSignal.get().start(next: { [weak self] value in
+            self?.publish(value)
+        })
+    }
+
+    deinit {
+        subscription?.dispose()
+    }
+
+    private func publish(_ value: TelegramPresentationTheme) {
+        lock.lock()
+        let previous = current
+        current = value
+        revision += 1
+        let revision = self.revision
+        let targets = observers.copyItems()
+        lock.unlock()
+        withExtendedLifetime(previous) {}
+
+        guard !targets.isEmpty else { return }
+        if Thread.isMainThread {
+            deliver(value, revision: revision, to: targets)
+        } else {
+            DispatchQueue.main.async { [self] in
+                deliver(value, revision: revision, to: targets)
+            }
+        }
+    }
+
+    private func deliver(_ value: TelegramPresentationTheme, revision: Int, to targets: [Subscriber<TelegramPresentationTheme, NoError>]) {
+        guard revision > deliveredOnMain else { return }
+        deliveredOnMain = revision
+        for target in targets {
+            guard deliveredOnMain == revision else { return }
+            target.putNext(value)
+        }
+    }
+
+    func subscribe(_ subscriber: Subscriber<TelegramPresentationTheme, NoError>) -> Disposable {
+        lock.lock()
+        let value = current
+        let revision = self.revision
+        let index = observers.add(subscriber)
+        lock.unlock()
+
+        if let value {
+            Queue.mainQueue().async { [self] in
+                if revision >= deliveredOnMain {
+                    subscriber.putNext(value)
+                }
+            }
+        }
+        return ActionDisposable { [self] in
+            lock.lock()
+            observers.remove(index)
+            lock.unlock()
+        }
+    }
 }
+
+public let themeSignal = Signal(ThemeObservers().subscribe)
 
 extension ColorPalette {
-    public var transparentBackground: NSColor {
-        return NSColor(patternImage: NSImage(cgImage: theme.icons.transparentBackground, size: theme.icons.transparentBackground.backingSize))
+    public var transparentBackground: LoomColor {
+        LoomImage(theme.icons[.transparentBackground], size: theme.icons[.transparentBackground].backingSize).pattern
     }
 }

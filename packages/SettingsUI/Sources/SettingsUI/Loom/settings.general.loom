@@ -1,15 +1,42 @@
 title "Telegram.GeneralSettingsViewController"
+requires account
+meta titleState = "heading"
 meta analytics = "settings.general"
-meta ready = "data"
+meta ready = "ready"
 meta commandBackKeyPassThrough = true
 meta swipeBackUsesDistanceThreshold = true
 
+import app
 import generalSettings
+import navigate
+import settings
 import ui
 
-state focus = ""
+state heading = accountInfoLayout == 1 ? "AccountSettings.Advanced" : ""
+state features = nil from app.features()
+state liteMode = nil from settings.get("power.saving")
+state spellWhileTyping = nil from settings.get("input.spell_check")
+state spellGrammar = nil from settings.get("input.grammar_check")
+state spellAuto = nil from settings.get("input.auto_correct")
+state smartQuotes = nil from settings.get("input.smart_quotes")
+state emojiReplacements = nil from settings.get("emoji.replace")
+state predictEmoji = nil from settings.get("emoji.suggest")
+state bigEmoji = nil from settings.get("emoji.large")
+state contactsTab = nil from settings.get("app.contacts_tab")
+state callsTab = nil from settings.get("app.calls_tab")
+state statusBar = nil from settings.get("app.menu_bar_icon")
+state autostart = nil from settings.get("app.autostart")
+state closeAction = nil from settings.get("app.close_action")
+state previewChats = nil from settings.get("app.preview_chats")
+state rtf = nil from settings.get("app.copy_formatting")
+state largePhotos = nil from settings.get("media.send_large_photos")
+state forceTouch = nil from settings.get("app.force_touch")
+state sending = nil from settings.get("input.send_with")
+state profileId = nil from settings.get("app.show_ids")
+state tabsHidden = false
+state groupedData = nil
 state generalSearch = ""
-
+state data = nil from generalSettings.state()
 state deletedMessageMark = "🧹" from generalSettings.deletedMessageMark()
 state editedMessageMark = "" from generalSettings.editedMessageMark()
 state peerColorSaturation = "100" from generalSettings.peerColorSaturation()
@@ -19,15 +46,18 @@ state hideBirthdayNotifications = false from generalSettings.hideBirthdayNotific
 state expireTtlButton = true from generalSettings.expireTtlButton()
 state channelBottomDiscuss = false from generalSettings.channelBottomDiscuss()
 state roundVideoCamera = ["focus": false, "remember": false, "rear": false, "keepZoom": false, "resetZoom": false, "canFocus": false, "canSelect": false, "canRear": false, "hasCamera": false] from generalSettings.roundVideoCamera()
-
-state data = ["ready": false, "liteMode": false, "spellWhileTyping": false, "spellGrammar": false, "spellAuto": false, "emojiReplacements": false, "predictEmoji": true, "bigEmoji": false, "showAssistant": false, "contactsTab": false, "callsTab": false, "statusBar": false, "previewChats": false, "rtf": false, "largePhotos": false, "outgoingPhotoQuality": "0", "forceTouch": nil, "sending": "enter", "profileId": false, "botAPIProfileIDs": false, "showSessionAPIIDs": true, "stripTrackingParameters": true, "showDeletedMessages": false, "saveMyDeletedMessages": false, "saveMedia": true, "proactiveSaveMedia": false, "saveMessageEditHistory": true, "saveEditHistoryForBots": false, "messageBookmarks": false, "recentChatsMenu": false, "parallelDownloads": false, "accelerateUpload": false, "downloadSpeedBoost": false, "autoPauseMediaInBackground": false, "stopAfterVoice": false, "appleVoiceTranscription": false, "disableProfileMusicAutoplay": false, "stickerSizePercent": "100", "onlyAddedStickers": false, "hideStickerReplyColors": false, "hideStickerReplyEmoji": false, "hideStickerReplyBackground": false, "hidePremiumReplyEmoji": false, "disableColoredReplies": false, "disableCustomBackgrounds": false, "hideStickerStatus": false, "hideStickerChecks": false, "autoRevealSpoilers": false, "stopAfterRoundVideo": false, "roundVideoCountdown": false, "roundVideoRecordAt60FPS": false, "roundVideoMaximumQuality": false, "downloadTikTok": false, "downloadYouTubeShorts": false, "downloadInstagramReels": false, "signDownloadedMedia": false, "forceBuiltInMic": false, "infiniteRecentStickers": false, "keepStickerCache": false, "localPremium": false, "removeLinkPreviews": false, "fixLinkPreviews": false, "chooseFolderAfterJoin": false, "pinBeyondLimit": true, "jumpToStartInChatMenu": true, "showOriginalForwardDate": false, "previewRecordingBeforeSend": false, "saveStickerToPhotos": false, "hideAIButton": false, "hideViaBot": false, "hidePaidReactions": false, "hideReactionsBar": false, "hideChannelPostReactions": false, "confirmReactionsInUnjoinedChats": false, "stayAtLatestMessageAfterRefresh": false, "useRecentEmojiInReactions": true, "showChannelForwardCount": false, "hideEmptyReplyDrafts": false, "hideFolderUnreadCount": false, "compactFolderNames": false, "hideAllChats": false, "hideArchive": false, "wideChannelPosts": false, "rememberLastFolder": false, "hideShareButton": false, "hideGiftButton": false, "hideChannelBottomButton": false, "hideRichTextEditor": false, "hideGreetingSticker": false, "mentionAvatars": false, "avatarLongPressMention": false, "commaAfterMention": false, "hidePremiumStatuses": false, "hideVerification": false, "hidePrivateChatActivities": false, "quoteRepliesToDeleted": false, "pollResultsBeforeVoting": false, "hideBlockedMessages": false, "hidePhoneNumberInChatTitle": false, "keepBannedChats": true, "hashtagsPreferCurrentChat": false, "hidePinnedNotifications": false, "hideMentionNotifications": false, "disableStoryCreation": false, "confirmBeforeCall": false, "removePings": false, "showMessagesFromMember": false, "confirmChatPreviewEntry": false, "exactLastSeen": false, "relativeLastSeen": false, "showsOfflineDot": false, "defaultSendFormatting": "0", "blockQRDeviceLogin": true, "guardRecentLoginCodes": true, "blockPhoneSharing": true, "warnMiniApps": true, "flagFakeSupport": true, "confirmExternalLinks": true, "confirmTelegramLinks": false, "confirmShareLinks": true, "showMutualContact": false, "showGroupJoinDate": false, "showHiddenAdminBadges": false, "exactCounts": false, "showMessageSeconds": false, "showMessageId": false, "showChatCreationDate": false, "showProfilePhotoDatacenter": false] from generalSettings.state()
-
-
 state smartSticker = ["enabled": false, "status": "off", "done": 0, "total": 0] from generalSettings.smartStickerState()
+state focus = ""
+state ready = nil
 
-let forceTouchActions = ["edit": 0, "reply": 1, "forward": 2, "react": 4]
+let settingKeys = ["spellWhileTyping": "input.spell_check", "spellGrammar": "input.grammar_check", "spellAuto": "input.auto_correct", "smartQuotes": "input.smart_quotes", "emojiReplacements": "emoji.replace", "predictEmoji": "emoji.suggest", "bigEmoji": "emoji.large", "contactsTab": "app.contacts_tab", "callsTab": "app.calls_tab", "statusBar": "app.menu_bar_icon", "autostart": "app.autostart", "previewChats": "app.preview_chats", "rtf": "app.copy_formatting", "largePhotos": "media.send_large_photos", "profileId": "app.show_ids"]
+let forceTouchActions = ["forceTouchReply": "reply", "forceTouchEdit": "edit", "forceTouchForward": "forward", "forceTouchReact": "react"]
+let pages = ["data": "settings.data_storage", "liteMode": "settings.litemode", "shortcuts": "settings.shortcuts", "calls": "calls.settings"]
 
-on toggle(id) { generalSettings.toggle(id) }
+func switches() = ["spellWhileTyping": spellWhileTyping, "spellGrammar": spellGrammar, "spellAuto": spellAuto, "smartQuotes": smartQuotes, "emojiReplacements": emojiReplacements, "predictEmoji": predictEmoji, "bigEmoji": bigEmoji, "contactsTab": contactsTab, "callsTab": callsTab, "statusBar": statusBar, "autostart": autostart, "previewChats": previewChats, "rtf": rtf, "largePhotos": largePhotos, "profileId": profileId]
+func closeTitle(id) = id == "minimize" ? l10n("GeneralSettings.CloseAction.Minimize") : id == "quit" ? l10n("GeneralSettings.CloseAction.Quit") : l10n("GeneralSettings.CloseAction.Tray")
+func closeMenu() = map(["tray", "minimize", "quit"], id => ["title": closeTitle(id), "id": id])
+func loaded() = features != nil && liteMode != nil && forceTouch != nil && sending != nil && all(keys(settingKeys), id => switches()[id] != nil)
 
 func smartStickerStatus() = smartSticker.status == "loading" ? l10n("SmartStickerIndex.Loading") :
     smartSticker.status == "unavailable" ? l10n("SmartStickerIndex.Unavailable") :
@@ -47,676 +77,322 @@ func smartStickerStatus() = smartSticker.status == "loading" ? l10n("SmartSticke
     smartSticker.status == "failed" ? l10n("SmartStickerIndex.Failed", smartSticker.done) :
     smartSticker.status == "ready" ? l10n("SmartStickerIndex.Ready") : l10n("SmartStickerIndex.Off")
 
-on appear() {
-    if data.ready && focus != "" { ui.reveal(focus); focus = "" }
+let forkPages = ["ghostMode": "settings.ghostmode", "translation": "settings.translation", "messageFilters": "settings.messagefilters", "messageMenu": "settings.messagemenu", "forkUpdates": "settings.forkupdates", "backup": "settings.backup", "relayArchive": "settings.relayarchive", "deletedCatalog": "chat.deleted_catalog"]
+
+on input(id, value) {
+    if id == "deletedMessageMark" { generalSettings.setMessageMark("deleted", value) }
+    else if id == "editedMessageMark" { generalSettings.setMessageMark("edited", value) }
 }
 
 on change(name) {
-    if name == "data" && data.ready && focus != "" { ui.reveal(focus); focus = "" }
+    if ready == nil && loaded() { ready = true }
+    if ready == true && focus != "" {
+        ui.reveal(focus)
+        focus = ""
+    }
 }
 
-func generalSearchItems() = [
-    ["id": "liteMode", "title": l10n("GeneralSettings.LiteMode"), "visible": true],
-    ["id": "spellWhileTyping", "title": l10n("GeneralSettings.Spelling.CheckWhileTyping"), "visible": true],
-    ["id": "spellGrammar", "title": l10n("GeneralSettings.Spelling.CheckGrammarSpelling"), "visible": true],
-    ["id": "spellAuto", "title": l10n("GeneralSettings.Spelling.CheckSpellingAutomatically"), "visible": true],
-    ["id": "emojiReplacements", "title": l10n("GeneralSettings.EmojiReplacements"), "visible": true],
-    ["id": "predictEmoji", "title": l10n("GeneralSettings.EmojiPrediction"), "visible": !data.predictEmoji],
-    ["id": "bigEmoji", "title": l10n("GeneralSettings.BigEmoji"), "visible": true],
-    ["id": "contactsTab", "title": l10n("GeneralSettings.ShowContactsTab"), "visible": !data.showAssistant],
-    ["id": "callsTab", "title": l10n("GeneralSettings.ShowCallsTab"), "visible": true],
-    ["id": "statusBar", "title": l10n("GeneralSettings.StatusBarItem"), "visible": true],
-    ["id": "previewChats", "title": l10n("GeneralSettings.PreviewChats.Text"), "visible": true],
-    ["id": "shortcuts", "title": l10n("GeneralSettings.Shortcuts"), "visible": true],
-    ["id": "rtf", "title": l10n("GeneralSettings.CopyRTF"), "visible": true],
-    ["id": "largePhotos", "title": l10n("GeneralSettings.SendLargePhotos"), "visible": true],
-    ["id": "photoQuality0", "title": l10n("GeneralSettings.OutgoingPhotoQuality.Normal"), "visible": true],
-    ["id": "photoQuality1", "title": l10n("GeneralSettings.OutgoingPhotoQuality.Better"), "visible": true],
-    ["id": "photoQuality2", "title": l10n("GeneralSettings.OutgoingPhotoQuality.Maximum"), "visible": true],
-    ["id": "glassBubbles", "title": l10n("GeneralSettings.GlassBubbles"), "visible": true],
-    ["id": "sendFormatting0", "title": l10n("GlobalTimer.Off"), "visible": true],
-    ["id": "sendFormatting1", "title": l10n("RichTextEditor.Menu.Bold"), "visible": true],
-    ["id": "sendFormatting2", "title": l10n("RichTextEditor.Menu.Italic"), "visible": true],
-    ["id": "sendFormatting3", "title": l10n("RichTextEditor.Menu.Underline"), "visible": true],
-    ["id": "sendFormatting4", "title": l10n("TextView.Transform.Strikethrough"), "visible": true],
-    ["id": "sendFormatting5", "title": l10n("TextView.Transform.Spoiler"), "visible": true],
-    ["id": "hideViaBot", "title": l10n("GeneralSettings.HideViaBot"), "visible": true],
-    ["id": "hideBotAutomation", "title": l10n("GeneralSettings.HideBotAutomation"), "visible": true],
-    ["id": "hideBirthdayNotifications", "title": l10n("GeneralSettings.HideBirthdayNotifications"), "visible": true],
-    ["id": "channelBottomDiscuss", "title": l10n("GeneralSettings.ChannelBottomDiscuss"), "visible": true],
-    ["id": "expireTtlButton", "title": l10n("GeneralSettings.ExpireTtlButton"), "visible": true],
-    ["id": "hidePaidReactions", "title": l10n("GeneralSettings.HidePaidReactions"), "visible": true],
-    ["id": "hideReactionsBar", "title": l10n("GeneralSettings.HideReactionsBar"), "visible": true],
-    ["id": "hideChannelPostReactions", "title": l10n("GeneralSettings.HideChannelPostReactions"), "visible": true],
-    ["id": "confirmReactionsInUnjoinedChats", "title": l10n("GeneralSettings.ConfirmReactionsInUnjoinedChats"), "visible": true],
-    ["id": "stayAtLatestMessageAfterRefresh", "title": l10n("GeneralSettings.StayAtLatestMessageAfterRefresh"), "visible": true],
-    ["id": "useRecentEmojiInReactions", "title": l10n("GeneralSettings.UseRecentEmojiInReactions"), "visible": true],
-    ["id": "showChannelForwardCount", "title": l10n("GeneralSettings.ShowChannelForwardCount"), "visible": true],
-    ["id": "hideEmptyReplyDrafts", "title": l10n("GeneralSettings.HideEmptyReplyDrafts"), "visible": true],
-    ["id": "hideFolderUnreadCount", "title": l10n("GeneralSettings.HideFolderUnreadCount"), "visible": true],
-    ["id": "compactFolderNames", "title": l10n("GeneralSettings.CompactFolderNames"), "visible": true],
-    ["id": "hideArchive", "title": l10n("GeneralSettings.HideArchive"), "visible": true],
-    ["id": "wideChannelPosts", "title": l10n("GeneralSettings.WideChannelPosts"), "visible": true],
-    ["id": "hideAllChats", "title": l10n("GeneralSettings.HideAllChats"), "visible": true],
-    ["id": "rememberLastFolder", "title": l10n("GeneralSettings.RememberLastFolder"), "visible": true],
-    ["id": "hideShareButton", "title": l10n("GeneralSettings.HideShareButton"), "visible": true],
-    ["id": "hideGiftButton", "title": l10n("GeneralSettings.HideGiftButton"), "visible": true],
-    ["id": "hideChannelBottomButton", "title": l10n("GeneralSettings.HideChannelBottomButton"), "visible": true],
-    ["id": "hideRichTextEditor", "title": l10n("GeneralSettings.HideRichTextEditor"), "visible": true],
-    ["id": "hideGreetingSticker", "title": l10n("GeneralSettings.HideGreetingSticker"), "visible": true],
-    ["id": "mentionAvatars", "title": l10n("GeneralSettings.MentionAvatars"), "visible": true],
-    ["id": "avatarLongPressMention", "title": l10n("GeneralSettings.AvatarLongPressMention"), "visible": true],
-    ["id": "commaAfterMention", "title": l10n("GeneralSettings.CommaAfterMention"), "visible": true],
-    ["id": "hidePremiumStatuses", "title": l10n("GeneralSettings.HidePremiumStatuses"), "visible": true],
-    ["id": "hideVerification", "title": l10n("GeneralSettings.HideVerification"), "visible": true],
-    ["id": "hidePrivateChatActivities", "title": l10n("GeneralSettings.HidePrivateChatActivities"), "visible": true],
-    ["id": "hideBlockedMessages", "title": l10n("GeneralSettings.HideBlockedMessages"), "visible": true],
-    ["id": "hidePhoneNumberInChatTitle", "title": l10n("GeneralSettings.HidePhoneNumberInChatTitle"), "visible": true],
-    ["id": "keepBannedChats", "title": l10n("GeneralSettings.KeepBannedChats"), "visible": true],
-    ["id": "hashtagsPreferCurrentChat", "title": l10n("GeneralSettings.HashtagsPreferCurrentChat"), "visible": true],
-    ["id": "hideMentionNotifications", "title": l10n("GeneralSettings.HideMentionNotifications"), "visible": true],
-    ["id": "disableStoryCreation", "title": l10n("GeneralSettings.DisableStoryCreation"), "visible": true],
-    ["id": "hidePinnedNotifications", "title": l10n("GeneralSettings.HidePinnedNotifications"), "visible": true],
-    ["id": "confirmBeforeCall", "title": l10n("GeneralSettings.ConfirmBeforeCall"), "visible": true],
-    ["id": "removePings", "title": l10n("GeneralSettings.RemovePings"), "visible": true],
-    ["id": "showMessagesFromMember", "title": l10n("GeneralSettings.ShowMessagesFromMember"), "visible": true],
-    ["id": "confirmChatPreviewEntry", "title": l10n("GeneralSettings.ConfirmChatPreviewEntry"), "visible": true],
-    ["id": "exactLastSeen", "title": l10n("GeneralSettings.ExactLastSeen"), "visible": true],
-    ["id": "relativeLastSeen", "title": l10n("GeneralSettings.RelativeLastSeen"), "visible": true],
-    ["id": "showsOfflineDot", "title": l10n("GeneralSettings.ShowsOfflineDot"), "visible": true],
-    ["id": "forceTouchReply", "title": l10n("GeneralSettings.ForceTouch.Reply"), "visible": true],
-    ["id": "forceTouchEdit", "title": l10n("GeneralSettings.ForceTouch.Edit"), "visible": true],
-    ["id": "forceTouchForward", "title": l10n("GeneralSettings.ForceTouch.Forward"), "visible": true],
-    ["id": "forceTouchReact", "title": l10n("GeneralSettings.ForceTouch.React"), "visible": true],
-    ["id": "sendEnter", "title": l10n("GeneralSettings.SendByEnter"), "visible": true],
-    ["id": "sendCmdEnter", "title": l10n("GeneralSettings.SendByCmdEnter"), "visible": true],
-    ["id": "translation", "title": l10n("TranslationSettings.Title"), "visible": true],
-    ["id": "ghostMode", "title": l10n("GhostMode.Title"), "visible": true],
-    ["id": "calls", "title": l10n("GeneralSettings.CallSettings.Text"), "visible": true],
-    ["id": "parallelDownloads", "title": l10n("GeneralSettings.ParallelDownloads"), "visible": true],
-    ["id": "accelerateUpload", "title": l10n("GeneralSettings.AccelerateUpload"), "visible": true],
-    ["id": "downloadSpeedBoost", "title": l10n("GeneralSettings.DownloadSpeedBoost"), "visible": true],
-    ["id": "autoPauseMediaInBackground", "title": l10n("GeneralSettings.AutoPauseMediaInBackground"), "visible": true],
-    ["id": "autoRevealSpoilers", "title": l10n("GeneralSettings.AutoRevealSpoilers"), "visible": true],
-    ["id": "disableProfileMusicAutoplay", "title": l10n("GeneralSettings.DisableProfileMusicAutoplay"), "visible": true],
-    ["id": "stopAfterVoice", "title": l10n("GeneralSettings.StopAfterVoice"), "visible": true],
-    ["id": "appleVoiceTranscription", "title": l10n("GeneralSettings.AppleVoiceTranscription"), "visible": true],
-    ["id": "stopAfterRoundVideo", "title": l10n("GeneralSettings.StopAfterRoundVideo"), "visible": true],
-    ["id": "roundVideoCountdown", "title": l10n("Video.RoundCountdown"), "visible": true],
-    ["id": "roundVideoRecordAt60FPS", "title": l10n("Video.RoundRecordAt60FPS"), "visible": true],
-    ["id": "roundVideoMaximumQuality", "title": l10n("Video.RoundMaximumQuality"), "visible": true],
-    ["id": "roundVideoFocusOnTap", "title": l10n("Video.RoundFocusOnTap"), "visible": roundVideoCamera.canFocus],
-    ["id": "roundVideoRemembersCamera", "title": l10n("Video.RoundRememberCamera"), "visible": roundVideoCamera.canSelect],
-    ["id": "roundVideoStartsWithRear", "title": l10n("Video.RoundRearCamera"), "visible": roundVideoCamera.canRear],
-    ["id": "staticRoundVideoZoom", "title": l10n("Video.RoundKeepZoom"), "visible": roundVideoCamera.hasCamera],
-    ["id": "roundVideoAlwaysResetZoom", "title": l10n("Video.RoundResetZoom"), "visible": roundVideoCamera.hasCamera],
-    ["id": "forceBuiltInMic", "title": l10n("GeneralSettings.ForceBuiltInMic"), "visible": true],
-    ["id": "downloadTikTok", "title": l10n("LinkDownload.TikTok"), "visible": true],
-    ["id": "downloadYouTubeShorts", "title": l10n("LinkDownload.YouTube"), "visible": true],
-    ["id": "downloadInstagramReels", "title": l10n("LinkDownload.Instagram"), "visible": true],
-    ["id": "signDownloadedMedia", "title": l10n("LinkDownload.SourceLink"), "visible": true],
-    ["id": "infiniteRecentStickers", "title": l10n("GeneralSettings.InfiniteRecentStickers"), "visible": true],
-    ["id": "smartStickerSearch", "title": l10n("GeneralSettings.SmartStickerSearch"), "visible": true],
-    ["id": "smartStickerIndexStatus", "title": l10n("SmartStickerIndex.Status"), "visible": true],
-    ["id": "keepStickerCache", "title": l10n("GeneralSettings.KeepStickerCache"), "visible": true],
-    ["id": "onlyAddedStickers", "title": l10n("GeneralSettings.OnlyAddedStickers"), "visible": true],
-    ["id": "hideStickerReplyColors", "title": l10n("GeneralSettings.HideStickerReplyColors"), "visible": true],
-    ["id": "hideStickerReplyEmoji", "title": l10n("GeneralSettings.HideStickerReplyEmoji"), "visible": true],
-    ["id": "hideStickerReplyBackground", "title": l10n("GeneralSettings.HideStickerReplyBackground"), "visible": true],
-    ["id": "hidePremiumReplyEmoji", "title": l10n("GeneralSettings.HidePremiumReplyEmoji"), "visible": true],
-    ["id": "disableColoredReplies", "title": l10n("GeneralSettings.DisableColoredReplies"), "visible": true],
-    ["id": "disableCustomBackgrounds", "title": l10n("GeneralSettings.DisableCustomBackgrounds"), "visible": true],
-    ["id": "hideStickerStatus", "title": l10n("GeneralSettings.HideStickerStatus"), "visible": true],
-    ["id": "hideStickerChecks", "title": l10n("GeneralSettings.HideStickerChecks"), "visible": true],
-    ["id": "localPremium", "title": l10n("GeneralSettings.LocalPremium"), "visible": true],
-    ["id": "bypassDownloadRestrictions", "title": l10n("GeneralSettings.BypassDownloadRestrictions"), "visible": true],
-    ["id": "profileId", "title": l10n("GeneralSettings.ShowProfileId.Text"), "visible": true],
-    ["id": "botAPIProfileIDs", "title": l10n("GeneralSettings.BotAPIProfileIDs"), "visible": data.profileId],
-    ["id": "showMutualContact", "title": l10n("GeneralSettings.ShowMutualContact"), "visible": true],
-    ["id": "showGroupJoinDate", "title": l10n("GeneralSettings.ShowGroupJoinDate"), "visible": true],
-    ["id": "showHiddenAdminBadges", "title": l10n("GeneralSettings.ShowHiddenAdminBadges"), "visible": true],
-    ["id": "exactCounts", "title": l10n("GeneralSettings.ExactCounts"), "visible": true],
-    ["id": "showMessageSeconds", "title": l10n("GeneralSettings.ShowMessageSeconds"), "visible": true],
-    ["id": "showMessageId", "title": l10n("GeneralSettings.ShowMessageId"), "visible": true],
-    ["id": "showChatCreationDate", "title": l10n("GeneralSettings.ShowChatCreationDate"), "visible": true],
-    ["id": "showProfilePhotoDatacenter", "title": l10n("GeneralSettings.ShowProfilePhotoDatacenter"), "visible": true],
-    ["id": "showSessionAPIIDs", "title": l10n("GeneralSettings.ShowSessionAPIIDs"), "visible": true],
-    ["id": "stripTrackingParameters", "title": l10n("GeneralSettings.StripTrackingParameters"), "visible": true],
-    ["id": "jumpToStartInChatMenu", "title": l10n("GeneralSettings.JumpToStartInChatMenu"), "visible": true],
-    ["id": "showOriginalForwardDate", "title": l10n("GeneralSettings.ShowOriginalForwardDate"), "visible": true],
-    ["id": "previewRecordingBeforeSend", "title": l10n("GeneralSettings.PreviewRecordingBeforeSend"), "visible": true],
-    ["id": "saveStickerToPhotos", "title": l10n("GeneralSettings.SaveStickerToPhotos"), "visible": true],
-    ["id": "hideAIButton", "title": l10n("GeneralSettings.HideAIButton"), "visible": true],
-    ["id": "messageBookmarks", "title": l10n("GeneralSettings.MessageBookmarks"), "visible": true],
-    ["id": "removeLinkPreviews", "title": l10n("GeneralSettings.RemoveLinkPreviews"), "visible": true],
-    ["id": "fixLinkPreviews", "title": l10n("GeneralSettings.FixLinkPreviews"), "visible": true],
-    ["id": "recentChatsMenu", "title": l10n("GeneralSettings.RecentChatsMenu"), "visible": true],
-    ["id": "chooseFolderAfterJoin", "title": l10n("GeneralSettings.ChooseFolderAfterJoin"), "visible": true],
-    ["id": "pinBeyondLimit", "title": l10n("GeneralSettings.PinBeyondLimit"), "visible": true],
-    ["id": "messageFilters", "title": l10n("MessageFilters.Title"), "visible": true],
-    ["id": "messageMenu", "title": l10n("MessageMenu.Title"), "visible": true],
-    ["id": "forkUpdates", "title": l10n("ForkUpdates.Title"), "visible": true],
-    ["id": "backup", "title": l10n("SettingsBackup.Title"), "visible": true],
-    ["id": "showDeletedMessages", "title": l10n("GeneralSettings.ShowDeletedMessages"), "visible": true],
-    ["id": "saveMyDeletedMessages", "title": l10n("GeneralSettings.SaveMyDeletedMessages"), "visible": true],
-    ["id": "quoteRepliesToDeleted", "title": l10n("GeneralSettings.QuoteRepliesToDeleted"), "visible": true],
-    ["id": "pollResultsBeforeVoting", "title": l10n("GeneralSettings.PollResultsBeforeVoting"), "visible": true],
-    ["id": "saveMedia", "title": l10n("GeneralSettings.SaveDeletedMedia"), "visible": true],
-    ["id": "proactiveSaveMedia", "title": l10n("GeneralSettings.ProactiveSaveDeletedMedia"), "visible": true],
-    ["id": "saveMessageEditHistory", "title": l10n("GeneralSettings.SaveMessageEditHistory"), "visible": true],
-    ["id": "saveEditHistoryForBots", "title": l10n("GeneralSettings.SaveMessageEditHistoryForBots"), "visible": true],
-    ["id": "relayArchive", "title": l10n("RelayArchiveSettings.Title"), "visible": true],
-    ["id": "deletedCatalog", "title": l10n("Chat.DeletedCatalog.Title"), "visible": true],
-    ["id": "deletedMessageMark", "title": l10n("GeneralSettings.DeletedMessageMark"), "visible": true],
-    ["id": "editedMessageMark", "title": l10n("GeneralSettings.EditedMessageMark"), "visible": true],
-    ["id": "blockQRDeviceLogin", "title": l10n("Protection.BlockQRDeviceLogin"), "visible": true],
-    ["id": "guardRecentLoginCodes", "title": l10n("Protection.GuardLoginCodes"), "visible": true],
-    ["id": "blockPhoneSharing", "title": l10n("Protection.BlockPhoneSharing"), "visible": true],
-    ["id": "warnMiniApps", "title": l10n("Protection.WarnMiniApps"), "visible": true],
-    ["id": "flagFakeSupport", "title": l10n("Protection.FlagFakeSupport"), "visible": true],
-    ["id": "confirmExternalLinks", "title": l10n("Protection.ConfirmExternalLinks"), "visible": true],
-    ["id": "confirmTelegramLinks", "title": l10n("Protection.ConfirmTelegramLinks"), "visible": true],
-    ["id": "confirmShareLinks", "title": l10n("Protection.ConfirmShareLinks"), "visible": true],
-    ["id": "plugins", "title": l10n("Plugins.Manage"), "visible": data.plugins],
-    ["id": "photoQuality0", "title": l10n("GeneralSettings.OutgoingPhotoQuality"), "visible": true],
-    ["id": "peerColorSaturation0", "title": l10n("GeneralSettings.PeerColorSaturation"), "visible": true],
-    ["id": "stickerSize100", "title": l10n("GeneralSettings.StickerSize"), "visible": true],
-    ["id": "glassTint", "title": l10n("GeneralSettings.GlassBubbles.Tint"), "visible": glassBubble.enabled],
-    ["id": "glassTop", "title": l10n("GeneralSettings.GlassBubbles.RimTop"), "visible": glassBubble.enabled],
-    ["id": "glassSides", "title": l10n("GeneralSettings.GlassBubbles.RimSides"), "visible": glassBubble.enabled],
-    ["id": "glassBottom", "title": l10n("GeneralSettings.GlassBubbles.RimBottom"), "visible": glassBubble.enabled]
+on toggle(id) {
+    if settingKeys[id] != nil { settings.set(settingKeys[id], !switches()[id]) }
+    else if id == "glassBubbles" { generalSettings.toggleGlassBubbles() }
+    else { generalSettings.toggle(id) }
+}
+
+on select(id, index) {
+    if id == "closeAction" { ui.menu("closePicked", closeMenu()) }
+    else if startsWith(id, "glass") { generalSettings.setGlassBubbleLevel(lower(substring(id, 5)), index) }
+}
+on closePicked(id) { settings.set("app.close_action", id) }
+
+on open(id) {
+    if startsWith(id, "generalSearchResult.") {
+        generalSearch = ""
+        ui.reveal(substring(id, 20))
+    } else if forkPages[id] != nil {
+        ui.open(forkPages[id], [:], "modal")
+    } else if startsWith(id, "photoQuality") {
+        generalSettings.setOutgoingPhotoQuality(substring(id, 12))
+    } else if startsWith(id, "stickerSize") {
+        generalSettings.setStickerSize(substring(id, 11))
+    } else if startsWith(id, "peerColorSaturation") {
+        generalSettings.setPeerColorSaturation(substring(id, 19))
+    } else if startsWith(id, "sendFormatting") {
+        generalSettings.setDefaultSendFormatting(substring(id, 14))
+    } else if forceTouchActions[id] != nil {
+        settings.set("app.force_touch", forceTouchActions[id])
+    } else if id == "sendEnter" || id == "sendCmdEnter" {
+        settings.set("input.send_with", id == "sendEnter" ? "enter" : "cmd_enter")
+    } else if pages[id] != nil {
+        ui.open(pages[id])
+    } else if id == "plugins" {
+        navigate.plugins()
+    } else if id == "loomDeveloper" {
+        navigate.loomDeveloper()
+    } else if id == "aiTools" {
+        ui.open("settings.aitools", [:], "modal")
+    }
+}
+
+func generalSections() = [
+    ["hidden": !(groupedData ?? (dataStorageLayout == 1)), "rows": [["kind": "link", "id": "data", "title": l10n("AccountSettings.DataAndStorage")]]],
+    ["header": l10n("GeneralSettings.EnergySaving"), "rows": [
+        ["kind": "value", "id": "liteMode", "title": l10n("GeneralSettings.LiteMode"), "value": liteMode ? l10n("LiteMode.Enabled") : l10n("LiteMode.Disabled")]]],
+    ["header": l10n("GeneralSettings.Spelling.Title"), "rows": [
+        ["kind": "switch", "id": "spellWhileTyping", "title": l10n("GeneralSettings.Spelling.CheckWhileTyping"), "on": spellWhileTyping],
+        ["kind": "switch", "id": "spellGrammar", "title": l10n("GeneralSettings.Spelling.CheckGrammarSpelling"), "on": spellGrammar, "hidden": !features.grammarCheck],
+        ["kind": "switch", "id": "spellAuto", "title": l10n("GeneralSettings.Spelling.CheckSpellingAutomatically"), "on": spellAuto],
+        ["kind": "switch", "id": "smartQuotes", "title": l10n("hQb-2v-fYv.title"), "on": smartQuotes]]],
+    ["header": l10n("GeneralSettings.Emoji"), "rows": [
+        ["kind": "switch", "id": "emojiReplacements", "title": l10n("GeneralSettings.EmojiReplacements"), "on": emojiReplacements],
+        ["kind": "switch", "id": "predictEmoji", "title": l10n("GeneralSettings.EmojiPrediction"), "on": predictEmoji, "hidden": predictEmoji],
+        ["kind": "switch", "id": "bigEmoji", "title": l10n("GeneralSettings.BigEmoji"), "on": bigEmoji]]],
+    ["header": l10n("GeneralSettings.InterfaceHeader"), "footer": l10n("GeneralSettings.PreviewChats.Info"), "rows": [
+        ["kind": "switch", "id": "contactsTab", "title": l10n("GeneralSettings.ShowContactsTab"), "on": contactsTab, "hidden": tabsHidden || features.assistantTab],
+        ["kind": "switch", "id": "callsTab", "title": l10n("GeneralSettings.ShowCallsTab"), "on": callsTab, "hidden": tabsHidden],
+        ["kind": "switch", "id": "statusBar", "title": l10n("GeneralSettings.StatusBarItem"), "on": statusBar],
+        ["kind": "switch", "id": "previewChats", "title": l10n("GeneralSettings.PreviewChats.Text"), "on": previewChats]]],
+    ["hidden": !features.autostart, "footer": l10n("GeneralSettings.CloseAction.Info"), "rows": [
+        ["kind": "switch", "id": "autostart", "title": l10n("GeneralSettings.Autostart"), "on": autostart],
+        ["kind": "selector", "id": "closeAction", "title": l10n("GeneralSettings.CloseAction"), "value": closeTitle(closeAction)]]],
+    ["header": l10n("GeneralSettings.ShortcutsHeader"), "rows": [
+        ["kind": "value", "id": "shortcuts", "title": l10n("GeneralSettings.Shortcuts"), "value": keyLabel("⌘ + ?")]]],
+    ["header": l10n("GeneralSettings.AdvancedHeader"), "rows": [
+        ["kind": "switch", "id": "rtf", "title": l10n("GeneralSettings.CopyRTF"), "on": rtf],
+        ["kind": "switch", "id": "largePhotos", "title": l10n("GeneralSettings.SendLargePhotos"), "on": largePhotos]]],
+    ["header": l10n("GeneralSettings.ForceTouchHeader"), "hidden": !features.forceTouch, "rows": [
+        ["kind": "check", "id": "forceTouchReply", "title": l10n("GeneralSettings.ForceTouch.Reply"), "on": forceTouch == "reply"],
+        ["kind": "check", "id": "forceTouchEdit", "title": l10n("GeneralSettings.ForceTouch.Edit"), "on": forceTouch == "edit"],
+        ["kind": "check", "id": "forceTouchForward", "title": l10n("GeneralSettings.ForceTouch.Forward"), "on": forceTouch == "forward"],
+        ["kind": "check", "id": "forceTouchReact", "title": l10n("GeneralSettings.ForceTouch.React"), "on": forceTouch == "react"]]],
+    ["header": l10n("GeneralSettings.InputSettings"), "rows": [
+        ["kind": "check", "id": "sendEnter", "title": l10n("GeneralSettings.SendByEnter"), "on": sending == "enter"],
+        ["kind": "check", "id": "sendCmdEnter", "title": keyLabel(l10n("GeneralSettings.SendByCmdEnter")), "on": sending == "cmd_enter"]]],
+    ["header": l10n("GeneralSettings.CallSettings.Header"), "rows": [
+        ["kind": "link", "id": "calls", "title": l10n("GeneralSettings.CallSettings.Text")]]],
+    ["rows": [
+        ["kind": "switch", "id": "profileId", "title": l10n("GeneralSettings.ShowProfileId.Text"), "on": profileId]]],
+    ["header": l10n("GeneralSettings.Customization"), "footer": features.loomDeveloper ? l10n("GeneralSettings.LoomDeveloper.Info") : nil, "hidden": !(features.plugins || features.loomDeveloper), "rows": [
+        ["kind": "link", "id": "plugins", "title": l10n("Plugins.Manage"), "hidden": !features.plugins],
+        ["kind": "link", "id": "loomDeveloper", "title": l10n("Developer.Settings.LoomDeveloper"), "hidden": !features.loomDeveloper],
+        ["kind": "link", "id": "aiTools", "title": l10n("LoomDeveloper.ToolSetup.Title"), "hidden": !features.loomDeveloper]]],
+    ["rows": [
+        ["kind": "link", "id": "translation", "title": l10n("TranslationSettings.Title")],
+        ["kind": "link", "id": "ghostMode", "title": l10n("GhostMode.Title")]]],
+    ["header": l10n("GeneralSettings.OutgoingPhotoQuality"), "rows": [
+        ["kind": "check", "id": "photoQuality0", "title": l10n("GeneralSettings.OutgoingPhotoQuality.Normal"), "on": data.outgoingPhotoQuality == "0"],
+        ["kind": "check", "id": "photoQuality1", "title": l10n("GeneralSettings.OutgoingPhotoQuality.Better"), "on": data.outgoingPhotoQuality == "1"],
+        ["kind": "check", "id": "photoQuality2", "title": l10n("GeneralSettings.OutgoingPhotoQuality.Maximum"), "on": data.outgoingPhotoQuality == "2"]]],
+    ["header": l10n("GeneralSettings.GlassBubbles"), "footer": glassBubble.available ? nil : l10n("GeneralSettings.GlassBubbles.Unavailable"), "rows": [
+        ["kind": "switch", "id": "glassBubbles", "title": l10n("GeneralSettings.GlassBubbles"), "on": glassBubble.enabled]]],
+    ["hidden": !glassBubble.enabled, "trailing": 0, "header": l10n("GeneralSettings.GlassBubbles.Tint") + " (" + str(glassBubble.tint) + "%)", "rows": [
+        ["kind": "slider", "id": "glassTint", "title": l10n("GeneralSettings.GlassBubbles.Tint") + " (" + str(glassBubble.tint) + "%)", "value": glassBubble.tintIndex, "option": "tint"]]],
+    ["hidden": !glassBubble.enabled, "trailing": 0, "header": l10n("GeneralSettings.GlassBubbles.RimTop") + " (" + str(glassBubble.top) + "%)", "rows": [
+        ["kind": "slider", "id": "glassTop", "title": l10n("GeneralSettings.GlassBubbles.RimTop") + " (" + str(glassBubble.top) + "%)", "value": glassBubble.topIndex, "option": "top"]]],
+    ["hidden": !glassBubble.enabled, "trailing": 0, "header": l10n("GeneralSettings.GlassBubbles.RimSides") + " (" + str(glassBubble.sides) + "%)", "rows": [
+        ["kind": "slider", "id": "glassSides", "title": l10n("GeneralSettings.GlassBubbles.RimSides") + " (" + str(glassBubble.sides) + "%)", "value": glassBubble.sidesIndex, "option": "sides"]]],
+    ["hidden": !glassBubble.enabled, "trailing": 0, "header": l10n("GeneralSettings.GlassBubbles.RimBottom") + " (" + str(glassBubble.bottom) + "%)", "rows": [
+        ["kind": "slider", "id": "glassBottom", "title": l10n("GeneralSettings.GlassBubbles.RimBottom") + " (" + str(glassBubble.bottom) + "%)", "value": glassBubble.bottomIndex, "option": "bottom"]]],
+    ["header": l10n("GeneralSettings.PeerColorSaturation") + " (" + peerColorSaturation + "%)", "rows": [
+        ["kind": "check", "id": "peerColorSaturation0", "title": "0%", "on": peerColorSaturation == "0"],
+        ["kind": "check", "id": "peerColorSaturation25", "title": "25%", "on": peerColorSaturation == "25"],
+        ["kind": "check", "id": "peerColorSaturation50", "title": "50%", "on": peerColorSaturation == "50"],
+        ["kind": "check", "id": "peerColorSaturation75", "title": "75%", "on": peerColorSaturation == "75"],
+        ["kind": "check", "id": "peerColorSaturation100", "title": "100%", "on": peerColorSaturation == "100"]]],
+    ["header": l10n("GeneralSettings.DefaultSendFormatting"), "rows": [
+        ["kind": "check", "id": "sendFormatting0", "title": l10n("GlobalTimer.Off"), "on": data.defaultSendFormatting == "0"],
+        ["kind": "check", "id": "sendFormatting1", "title": l10n("RichTextEditor.Menu.Bold"), "on": data.defaultSendFormatting == "1"],
+        ["kind": "check", "id": "sendFormatting2", "title": l10n("RichTextEditor.Menu.Italic"), "on": data.defaultSendFormatting == "2"],
+        ["kind": "check", "id": "sendFormatting3", "title": l10n("RichTextEditor.Menu.Underline"), "on": data.defaultSendFormatting == "3"],
+        ["kind": "check", "id": "sendFormatting4", "title": l10n("TextView.Transform.Strikethrough"), "on": data.defaultSendFormatting == "4"],
+        ["kind": "check", "id": "sendFormatting5", "title": l10n("TextView.Transform.Spoiler"), "on": data.defaultSendFormatting == "5"]]],
+    ["rows": [
+        ["kind": "switch", "id": "hideViaBot", "title": l10n("GeneralSettings.HideViaBot"), "on": data.hideViaBot],
+        ["kind": "switch", "id": "hideBotAutomation", "title": l10n("GeneralSettings.HideBotAutomation"), "on": hideBotAutomation],
+        ["kind": "switch", "id": "hideBirthdayNotifications", "title": l10n("GeneralSettings.HideBirthdayNotifications"), "on": hideBirthdayNotifications],
+        ["kind": "switch", "id": "channelBottomDiscuss", "title": l10n("GeneralSettings.ChannelBottomDiscuss"), "on": channelBottomDiscuss],
+        ["kind": "switch", "id": "expireTtlButton", "title": l10n("GeneralSettings.ExpireTtlButton"), "on": expireTtlButton],
+        ["kind": "switch", "id": "hidePaidReactions", "title": l10n("GeneralSettings.HidePaidReactions"), "on": data.hidePaidReactions],
+        ["kind": "switch", "id": "hideReactionsBar", "title": l10n("GeneralSettings.HideReactionsBar"), "on": data.hideReactionsBar],
+        ["kind": "switch", "id": "hideChannelPostReactions", "title": l10n("GeneralSettings.HideChannelPostReactions"), "on": data.hideChannelPostReactions],
+        ["kind": "switch", "id": "confirmReactionsInUnjoinedChats", "title": l10n("GeneralSettings.ConfirmReactionsInUnjoinedChats"), "on": data.confirmReactionsInUnjoinedChats],
+        ["kind": "switch", "id": "stayAtLatestMessageAfterRefresh", "title": l10n("GeneralSettings.StayAtLatestMessageAfterRefresh"), "on": data.stayAtLatestMessageAfterRefresh],
+        ["kind": "switch", "id": "useRecentEmojiInReactions", "title": l10n("GeneralSettings.UseRecentEmojiInReactions"), "on": data.useRecentEmojiInReactions],
+        ["kind": "switch", "id": "showChannelForwardCount", "title": l10n("GeneralSettings.ShowChannelForwardCount"), "on": data.showChannelForwardCount],
+        ["kind": "switch", "id": "hideEmptyReplyDrafts", "title": l10n("GeneralSettings.HideEmptyReplyDrafts"), "on": data.hideEmptyReplyDrafts],
+        ["kind": "switch", "id": "hideFolderUnreadCount", "title": l10n("GeneralSettings.HideFolderUnreadCount"), "on": data.hideFolderUnreadCount],
+        ["kind": "switch", "id": "compactFolderNames", "title": l10n("GeneralSettings.CompactFolderNames"), "on": data.compactFolderNames],
+        ["kind": "switch", "id": "hideArchive", "title": l10n("GeneralSettings.HideArchive"), "on": data.hideArchive],
+        ["kind": "switch", "id": "wideChannelPosts", "title": l10n("GeneralSettings.WideChannelPosts"), "on": data.wideChannelPosts],
+        ["kind": "switch", "id": "hideAllChats", "title": l10n("GeneralSettings.HideAllChats"), "on": data.hideAllChats],
+        ["kind": "switch", "id": "rememberLastFolder", "title": l10n("GeneralSettings.RememberLastFolder"), "on": data.rememberLastFolder],
+        ["kind": "switch", "id": "hideShareButton", "title": l10n("GeneralSettings.HideShareButton"), "on": data.hideShareButton],
+        ["kind": "switch", "id": "hideGiftButton", "title": l10n("GeneralSettings.HideGiftButton"), "on": data.hideGiftButton],
+        ["kind": "switch", "id": "hideChannelBottomButton", "title": l10n("GeneralSettings.HideChannelBottomButton"), "on": data.hideChannelBottomButton],
+        ["kind": "switch", "id": "hideRichTextEditor", "title": l10n("GeneralSettings.HideRichTextEditor"), "on": data.hideRichTextEditor],
+        ["kind": "switch", "id": "hideGreetingSticker", "title": l10n("GeneralSettings.HideGreetingSticker"), "on": data.hideGreetingSticker],
+        ["kind": "switch", "id": "mentionAvatars", "title": l10n("GeneralSettings.MentionAvatars"), "on": data.mentionAvatars],
+        ["kind": "switch", "id": "avatarLongPressMention", "title": l10n("GeneralSettings.AvatarLongPressMention"), "on": data.avatarLongPressMention],
+        ["kind": "switch", "id": "commaAfterMention", "title": l10n("GeneralSettings.CommaAfterMention"), "on": data.commaAfterMention],
+        ["kind": "switch", "id": "hidePremiumStatuses", "title": l10n("GeneralSettings.HidePremiumStatuses"), "on": data.hidePremiumStatuses],
+        ["kind": "switch", "id": "hideVerification", "title": l10n("GeneralSettings.HideVerification"), "on": data.hideVerification],
+        ["kind": "switch", "id": "hidePrivateChatActivities", "title": l10n("GeneralSettings.HidePrivateChatActivities"), "on": data.hidePrivateChatActivities],
+        ["kind": "switch", "id": "hideBlockedMessages", "title": l10n("GeneralSettings.HideBlockedMessages"), "on": data.hideBlockedMessages],
+        ["kind": "switch", "id": "hidePhoneNumberInChatTitle", "title": l10n("GeneralSettings.HidePhoneNumberInChatTitle"), "on": data.hidePhoneNumberInChatTitle],
+        ["kind": "switch", "id": "keepBannedChats", "title": l10n("GeneralSettings.KeepBannedChats"), "on": data.keepBannedChats],
+        ["kind": "switch", "id": "hashtagsPreferCurrentChat", "title": l10n("GeneralSettings.HashtagsPreferCurrentChat"), "on": data.hashtagsPreferCurrentChat],
+        ["kind": "switch", "id": "hideMentionNotifications", "title": l10n("GeneralSettings.HideMentionNotifications"), "on": data.hideMentionNotifications],
+        ["kind": "switch", "id": "disableStoryCreation", "title": l10n("GeneralSettings.DisableStoryCreation"), "on": data.disableStoryCreation],
+        ["kind": "switch", "id": "hidePinnedNotifications", "title": l10n("GeneralSettings.HidePinnedNotifications"), "on": data.hidePinnedNotifications],
+        ["kind": "switch", "id": "confirmBeforeCall", "title": l10n("GeneralSettings.ConfirmBeforeCall"), "on": data.confirmBeforeCall],
+        ["kind": "switch", "id": "removePings", "title": l10n("GeneralSettings.RemovePings"), "on": data.removePings],
+        ["kind": "switch", "id": "showMessagesFromMember", "title": l10n("GeneralSettings.ShowMessagesFromMember"), "on": data.showMessagesFromMember],
+        ["kind": "switch", "id": "confirmChatPreviewEntry", "title": l10n("GeneralSettings.ConfirmChatPreviewEntry"), "on": data.confirmChatPreviewEntry],
+        ["kind": "switch", "id": "exactLastSeen", "title": l10n("GeneralSettings.ExactLastSeen"), "on": data.exactLastSeen],
+        ["kind": "switch", "id": "relativeLastSeen", "title": l10n("GeneralSettings.RelativeLastSeen"), "on": data.relativeLastSeen],
+        ["kind": "switch", "id": "showsOfflineDot", "title": l10n("GeneralSettings.ShowsOfflineDot"), "on": data.showsOfflineDot]]],
+    ["footer": l10n("GeneralSettings.DownloadSpeedBoost.Info"), "rows": [
+        ["kind": "switch", "id": "parallelDownloads", "title": l10n("GeneralSettings.ParallelDownloads"), "on": data.parallelDownloads],
+        ["kind": "switch", "id": "accelerateUpload", "title": l10n("GeneralSettings.AccelerateUpload"), "on": data.accelerateUpload],
+        ["kind": "switch", "id": "downloadSpeedBoost", "title": l10n("GeneralSettings.DownloadSpeedBoost"), "on": data.downloadSpeedBoost]]],
+    ["footer": l10n("GeneralSettings.ForceBuiltInMic.Info") + "\n" + l10n("GeneralSettings.AppleVoiceTranscription.Info"), "rows": [
+        ["kind": "switch", "id": "autoPauseMediaInBackground", "title": l10n("GeneralSettings.AutoPauseMediaInBackground"), "on": data.autoPauseMediaInBackground],
+        ["kind": "switch", "id": "autoRevealSpoilers", "title": l10n("GeneralSettings.AutoRevealSpoilers"), "on": data.autoRevealSpoilers],
+        ["kind": "switch", "id": "disableProfileMusicAutoplay", "title": l10n("GeneralSettings.DisableProfileMusicAutoplay"), "on": data.disableProfileMusicAutoplay],
+        ["kind": "switch", "id": "stopAfterVoice", "title": l10n("GeneralSettings.StopAfterVoice"), "on": data.stopAfterVoice],
+        ["kind": "switch", "id": "appleVoiceTranscription", "title": l10n("GeneralSettings.AppleVoiceTranscription"), "on": data.appleVoiceTranscription],
+        ["kind": "switch", "id": "stopAfterRoundVideo", "title": l10n("GeneralSettings.StopAfterRoundVideo"), "on": data.stopAfterRoundVideo],
+        ["kind": "switch", "id": "roundVideoCountdown", "title": l10n("Video.RoundCountdown"), "on": data.roundVideoCountdown],
+        ["kind": "switch", "id": "roundVideoRecordAt60FPS", "title": l10n("Video.RoundRecordAt60FPS"), "on": data.roundVideoRecordAt60FPS],
+        ["kind": "switch", "id": "roundVideoMaximumQuality", "title": l10n("Video.RoundMaximumQuality"), "on": data.roundVideoMaximumQuality],
+        ["kind": "switch", "id": "roundVideoFocusOnTap", "title": l10n("Video.RoundFocusOnTap"), "on": roundVideoCamera.focus, "hidden": !roundVideoCamera.canFocus],
+        ["kind": "switch", "id": "roundVideoRemembersCamera", "title": l10n("Video.RoundRememberCamera"), "on": roundVideoCamera.remember, "hidden": !roundVideoCamera.canSelect],
+        ["kind": "switch", "id": "roundVideoStartsWithRear", "title": l10n("Video.RoundRearCamera"), "on": roundVideoCamera.rear, "hidden": !roundVideoCamera.canRear],
+        ["kind": "switch", "id": "staticRoundVideoZoom", "title": l10n("Video.RoundKeepZoom"), "on": roundVideoCamera.keepZoom, "hidden": !roundVideoCamera.hasCamera],
+        ["kind": "switch", "id": "roundVideoAlwaysResetZoom", "title": l10n("Video.RoundResetZoom"), "on": roundVideoCamera.resetZoom, "hidden": !roundVideoCamera.hasCamera],
+        ["kind": "switch", "id": "forceBuiltInMic", "title": l10n("GeneralSettings.ForceBuiltInMic"), "on": data.forceBuiltInMic]]],
+    ["footer": l10n("LinkDownload.Info"), "rows": [
+        ["kind": "switch", "id": "downloadTikTok", "title": l10n("LinkDownload.TikTok"), "on": data.downloadTikTok],
+        ["kind": "switch", "id": "downloadYouTubeShorts", "title": l10n("LinkDownload.YouTube"), "on": data.downloadYouTubeShorts],
+        ["kind": "switch", "id": "downloadInstagramReels", "title": l10n("LinkDownload.Instagram"), "on": data.downloadInstagramReels],
+        ["kind": "switch", "id": "signDownloadedMedia", "title": l10n("LinkDownload.SourceLink"), "on": data.signDownloadedMedia]]],
+    ["footer": l10n("GeneralSettings.InfiniteRecentStickers.Info"), "rows": [
+        ["kind": "switch", "id": "infiniteRecentStickers", "title": l10n("GeneralSettings.InfiniteRecentStickers"), "on": data.infiniteRecentStickers]]],
+    ["footer": l10n("GeneralSettings.SmartStickerSearch.Info"), "rows": [
+        ["kind": "switch", "id": "smartStickerSearch", "title": l10n("GeneralSettings.SmartStickerSearch"), "on": smartSticker.enabled],
+        ["kind": "value", "id": "smartStickerIndexStatus", "title": l10n("SmartStickerIndex.Status"), "value": smartStickerStatus(), "arrow": false]]],
+    ["footer": l10n("GeneralSettings.KeepStickerCache.Info"), "rows": [
+        ["kind": "switch", "id": "keepStickerCache", "title": l10n("GeneralSettings.KeepStickerCache"), "on": data.keepStickerCache],
+        ["kind": "switch", "id": "onlyAddedStickers", "title": l10n("GeneralSettings.OnlyAddedStickers"), "on": data.onlyAddedStickers],
+        ["kind": "switch", "id": "hideStickerReplyColors", "title": l10n("GeneralSettings.HideStickerReplyColors"), "on": data.hideStickerReplyColors],
+        ["kind": "switch", "id": "hideStickerReplyEmoji", "title": l10n("GeneralSettings.HideStickerReplyEmoji"), "on": data.hideStickerReplyEmoji],
+        ["kind": "switch", "id": "hideStickerReplyBackground", "title": l10n("GeneralSettings.HideStickerReplyBackground"), "on": data.hideStickerReplyBackground],
+        ["kind": "switch", "id": "hidePremiumReplyEmoji", "title": l10n("GeneralSettings.HidePremiumReplyEmoji"), "on": data.hidePremiumReplyEmoji],
+        ["kind": "switch", "id": "disableColoredReplies", "title": l10n("GeneralSettings.DisableColoredReplies"), "on": data.disableColoredReplies],
+        ["kind": "switch", "id": "disableCustomBackgrounds", "title": l10n("GeneralSettings.DisableCustomBackgrounds"), "on": data.disableCustomBackgrounds],
+        ["kind": "switch", "id": "hideStickerStatus", "title": l10n("GeneralSettings.HideStickerStatus"), "on": data.hideStickerStatus],
+        ["kind": "switch", "id": "hideStickerChecks", "title": l10n("GeneralSettings.HideStickerChecks"), "on": data.hideStickerChecks]]],
+    ["header": l10n("GeneralSettings.StickerSize"), "rows": [
+        ["kind": "check", "id": "stickerSize50", "title": "50%", "on": data.stickerSizePercent == "50"],
+        ["kind": "check", "id": "stickerSize75", "title": "75%", "on": data.stickerSizePercent == "75"],
+        ["kind": "check", "id": "stickerSize100", "title": "100%", "on": data.stickerSizePercent == "100"],
+        ["kind": "check", "id": "stickerSize125", "title": "125%", "on": data.stickerSizePercent == "125"],
+        ["kind": "check", "id": "stickerSize150", "title": "150%", "on": data.stickerSizePercent == "150"]]],
+    ["footer": l10n("GeneralSettings.LocalPremium.Info"), "rows": [
+        ["kind": "switch", "id": "localPremium", "title": l10n("GeneralSettings.LocalPremium"), "on": data.localPremium]]],
+    ["footer": l10n("GeneralSettings.BypassDownloadRestrictions.Info"), "rows": [
+        ["kind": "switch", "id": "bypassDownloadRestrictions", "title": l10n("GeneralSettings.BypassDownloadRestrictions"), "on": data.bypassDownloadRestrictions]]],
+    ["rows": [
+        ["kind": "switch", "id": "botAPIProfileIDs", "title": l10n("GeneralSettings.BotAPIProfileIDs"), "on": data.botAPIProfileIDs, "hidden": !profileId],
+        ["kind": "switch", "id": "showMutualContact", "title": l10n("GeneralSettings.ShowMutualContact"), "on": data.showMutualContact],
+        ["kind": "switch", "id": "showGroupJoinDate", "title": l10n("GeneralSettings.ShowGroupJoinDate"), "on": data.showGroupJoinDate],
+        ["kind": "switch", "id": "showHiddenAdminBadges", "title": l10n("GeneralSettings.ShowHiddenAdminBadges"), "on": data.showHiddenAdminBadges],
+        ["kind": "switch", "id": "exactCounts", "title": l10n("GeneralSettings.ExactCounts"), "on": data.exactCounts],
+        ["kind": "switch", "id": "showMessageSeconds", "title": l10n("GeneralSettings.ShowMessageSeconds"), "on": data.showMessageSeconds],
+        ["kind": "switch", "id": "showMessageId", "title": l10n("GeneralSettings.ShowMessageId"), "on": data.showMessageId],
+        ["kind": "switch", "id": "showChatCreationDate", "title": l10n("GeneralSettings.ShowChatCreationDate"), "on": data.showChatCreationDate],
+        ["kind": "switch", "id": "showProfilePhotoDatacenter", "title": l10n("GeneralSettings.ShowProfilePhotoDatacenter"), "on": data.showProfilePhotoDatacenter],
+        ["kind": "switch", "id": "showSessionAPIIDs", "title": l10n("GeneralSettings.ShowSessionAPIIDs"), "on": data.showSessionAPIIDs]]],
+    ["footer": l10n("GeneralSettings.FixLinkPreviews.Info") + "\n" + l10n("GeneralSettings.PinBeyondLimit.Info"), "rows": [
+        ["kind": "switch", "id": "stripTrackingParameters", "title": l10n("GeneralSettings.StripTrackingParameters"), "on": data.stripTrackingParameters],
+        ["kind": "switch", "id": "jumpToStartInChatMenu", "title": l10n("GeneralSettings.JumpToStartInChatMenu"), "on": data.jumpToStartInChatMenu],
+        ["kind": "switch", "id": "showOriginalForwardDate", "title": l10n("GeneralSettings.ShowOriginalForwardDate"), "on": data.showOriginalForwardDate],
+        ["kind": "switch", "id": "previewRecordingBeforeSend", "title": l10n("GeneralSettings.PreviewRecordingBeforeSend"), "on": data.previewRecordingBeforeSend],
+        ["kind": "switch", "id": "saveStickerToPhotos", "title": l10n("GeneralSettings.SaveStickerToPhotos"), "on": data.saveStickerToPhotos],
+        ["kind": "switch", "id": "hideAIButton", "title": l10n("GeneralSettings.HideAIButton"), "on": data.hideAIButton],
+        ["kind": "switch", "id": "messageBookmarks", "title": l10n("GeneralSettings.MessageBookmarks"), "on": data.messageBookmarks],
+        ["kind": "switch", "id": "removeLinkPreviews", "title": l10n("GeneralSettings.RemoveLinkPreviews"), "on": data.removeLinkPreviews],
+        ["kind": "switch", "id": "fixLinkPreviews", "title": l10n("GeneralSettings.FixLinkPreviews"), "on": data.fixLinkPreviews],
+        ["kind": "switch", "id": "recentChatsMenu", "title": l10n("GeneralSettings.RecentChatsMenu"), "on": data.recentChatsMenu],
+        ["kind": "switch", "id": "chooseFolderAfterJoin", "title": l10n("GeneralSettings.ChooseFolderAfterJoin"), "on": data.chooseFolderAfterJoin],
+        ["kind": "switch", "id": "pinBeyondLimit", "title": l10n("GeneralSettings.PinBeyondLimit"), "on": data.pinBeyondLimit],
+        ["kind": "link", "id": "messageFilters", "title": l10n("MessageFilters.Title")],
+        ["kind": "link", "id": "messageMenu", "title": l10n("MessageMenu.Title")],
+        ["kind": "link", "id": "forkUpdates", "title": l10n("ForkUpdates.Title")],
+        ["kind": "link", "id": "backup", "title": l10n("SettingsBackup.Title")]]],
+    ["footer": l10n("GeneralSettings.ShowDeletedMessages.Info"), "rows": [
+        ["kind": "switch", "id": "showDeletedMessages", "title": l10n("GeneralSettings.ShowDeletedMessages"), "on": data.showDeletedMessages],
+        ["kind": "switch", "id": "saveMyDeletedMessages", "title": l10n("GeneralSettings.SaveMyDeletedMessages"), "on": data.saveMyDeletedMessages],
+        ["kind": "switch", "id": "quoteRepliesToDeleted", "title": l10n("GeneralSettings.QuoteRepliesToDeleted"), "on": data.quoteRepliesToDeleted],
+        ["kind": "switch", "id": "pollResultsBeforeVoting", "title": l10n("GeneralSettings.PollResultsBeforeVoting"), "on": data.pollResultsBeforeVoting],
+        ["kind": "switch", "id": "saveMedia", "title": l10n("GeneralSettings.SaveDeletedMedia"), "on": data.saveMedia],
+        ["kind": "switch", "id": "proactiveSaveMedia", "title": l10n("GeneralSettings.ProactiveSaveDeletedMedia"), "on": data.proactiveSaveMedia],
+        ["kind": "switch", "id": "saveMessageEditHistory", "title": l10n("GeneralSettings.SaveMessageEditHistory"), "on": data.saveMessageEditHistory],
+        ["kind": "switch", "id": "saveEditHistoryForBots", "title": l10n("GeneralSettings.SaveMessageEditHistoryForBots"), "on": data.saveEditHistoryForBots],
+        ["kind": "link", "id": "relayArchive", "title": l10n("RelayArchiveSettings.Title")],
+        ["kind": "link", "id": "deletedCatalog", "title": l10n("Chat.DeletedCatalog.Title")]]],
+    ["rows": [
+        ["kind": "input", "id": "deletedMessageMark", "placeholder": l10n("GeneralSettings.DeletedMessageMark")],
+        ["kind": "input", "id": "editedMessageMark", "placeholder": l10n("GeneralSettings.EditedMessageMark")]]],
+    ["rows": [
+        ["kind": "switch", "id": "blockQRDeviceLogin", "title": l10n("Protection.BlockQRDeviceLogin"), "on": data.blockQRDeviceLogin],
+        ["kind": "switch", "id": "guardRecentLoginCodes", "title": l10n("Protection.GuardLoginCodes"), "on": data.guardRecentLoginCodes],
+        ["kind": "switch", "id": "blockPhoneSharing", "title": l10n("Protection.BlockPhoneSharing"), "on": data.blockPhoneSharing],
+        ["kind": "switch", "id": "warnMiniApps", "title": l10n("Protection.WarnMiniApps"), "on": data.warnMiniApps],
+        ["kind": "switch", "id": "flagFakeSupport", "title": l10n("Protection.FlagFakeSupport"), "on": data.flagFakeSupport],
+        ["kind": "switch", "id": "confirmExternalLinks", "title": l10n("Protection.ConfirmExternalLinks"), "on": data.confirmExternalLinks],
+        ["kind": "switch", "id": "confirmTelegramLinks", "title": l10n("Protection.ConfirmTelegramLinks"), "on": data.confirmTelegramLinks],
+        ["kind": "switch", "id": "confirmShareLinks", "title": l10n("Protection.ConfirmShareLinks"), "on": data.confirmShareLinks]]]
 ]
-func generalSearchResults() = filter(generalSearchItems(), item => item.visible && contains(lower(item.title), lower(generalSearch)))
 
-component CheckRow(title, id, on) {
-    Row(id: id) { RowTitle(text: title); Spacer(); RowCheck(on: on) }
-}
+func matches(row) = row.hidden != true && contains(lower(row.title ?? row.placeholder ?? ""), lower(generalSearch))
 
-component TableHeader(text) {
-    Text(text).font(.caption).color(.listGray).markdown().padding(leading: headerInset, top: 4, bottom: 5, trailing: pageInset)
-}
-
-component TableFooter(text) {
-    Text(text).font(.caption).color(.listGray).markdown().padding(leading: headerInset, top: 5, bottom: 0, trailing: pageInset)
-}
+func matchingRows(sections) = reduce(filter(sections, section => section.hidden != true), [], (items, section) => items + filter(section.rows ?? [], row => matches(row)))
+func resultSections(rows) = count(rows) == 0 ? [["footer": l10n("GeneralSettings.Search.Empty"), "footerId": "generalSettingsSearchEmpty"]]
+    : [["rows": map(rows, row => ["kind": "link", "id": "generalSearchResult." + row.id, "title": row.title ?? row.placeholder])]]
+func filteredSections() = generalSearch == "" ? generalSections() : resultSections(matchingRows(generalSections()))
 
 SettingsScreen {
-    if data.ready {
+    if ready == true {
         SectionGap()
         Card { InputRow(text: $generalSearch, id: "generalSettingsSearch", placeholder: l10n("GeneralSettings.Search.Placeholder")) }
-        if generalSearch != "" {
-            SectionGap()
-            if count(generalSearchResults()) == 0 {
-                Footer(l10n("GeneralSettings.Search.Empty")).id("generalSettingsSearchEmpty")
-            } else {
-                Card {
-                    VStack(spacing: 0) {
-                        for item, index in generalSearchResults() key item.id + "." + item.title {
+        for section in filteredSections() {
+            if section.hidden != true {
+                SectionGap()
+                if section.header != nil { Header(text: section.header) }
+                if section.rows != nil {
+                    Card(trailing: section.trailing ?? 1) {
+                        for row, index in filter(section.rows, item => item.hidden != true) key row.id {
                             if index > 0 { RowSeparator() }
-                            Row(id: "generalSearchResult." + item.id) { RowTitle(text: item.title); Spacer(); RowNext() }.onTap { generalSearch = ""; ui.reveal(item.id) }
+                            if row.kind == "switch" { SwitchRow(title: row.title, on: row.on, id: row.id) }
+                            else if row.kind == "check" { ChoiceRow(id: row.id, title: row.title, on: row.on) }
+                            else if row.kind == "selector" { SelectorRow(title: row.title, value: row.value, id: row.id) }
+                            else if row.kind == "slider" {
+                                StepSliderRow(value: row.value, steps: map([0, 10, 20, 25, 40, 50, 55, 60, 75, 80, 95, 100], n => ["label": str(n)]), id: row.id).id(row.id)
+                            } else if row.id == "deletedMessageMark" {
+                                InputRow(text: $deletedMessageMark, id: row.id, placeholder: row.placeholder, limit: 8)
+                            } else if row.id == "editedMessageMark" {
+                                InputRow(text: $editedMessageMark, id: row.id, placeholder: row.placeholder, limit: 8)
+                            } else if row.arrow == false {
+                                Row(id: row.id) { RowTitle(text: row.title); Spacer(); RowValue(text: row.value) }
+                            } else { LinkRow(title: row.title, id: row.id, value: row.value ?? "") }
                         }
                     }
                 }
-            }
-        } else {
-        SectionGap().frame(height: 16)
-        TableHeader(text: l10n("GeneralSettings.EnergySaving"))
-        Card {
-            Row(id: "liteMode") {
-                RowTitle(text: l10n("GeneralSettings.LiteMode"))
-                Spacer()
-                RowValue(text: data.liteMode ? l10n("LiteMode.Enabled") : l10n("LiteMode.Disabled")).lineLimit(1).padding(leading: 16)
-                RowNext()
-            }.onTap { generalSettings.open("liteMode") }
-        }
-        SectionGap().frame(height: 16)
-        TableHeader(text: l10n("GeneralSettings.Spelling.Title"))
-        Card {
-            SwitchRow(title: l10n("GeneralSettings.Spelling.CheckWhileTyping"), on: data.spellWhileTyping, id: "spellWhileTyping")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.Spelling.CheckGrammarSpelling"), on: data.spellGrammar, id: "spellGrammar")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.Spelling.CheckSpellingAutomatically"), on: data.spellAuto, id: "spellAuto")
-        }
-        SectionGap().frame(height: 16)
-        TableHeader(text: l10n("GeneralSettings.Emoji"))
-        Card {
-            SwitchRow(title: l10n("GeneralSettings.EmojiReplacements"), on: data.emojiReplacements, id: "emojiReplacements")
-            if !data.predictEmoji {
-                RowSeparator()
-                SwitchRow(title: l10n("GeneralSettings.EmojiPrediction"), on: data.predictEmoji, id: "predictEmoji")
-            }
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.BigEmoji"), on: data.bigEmoji, id: "bigEmoji")
-        }
-        SectionGap().frame(height: 16)
-        TableHeader(text: l10n("GeneralSettings.InterfaceHeader"))
-        Card {
-            if !data.showAssistant {
-                SwitchRow(title: l10n("GeneralSettings.ShowContactsTab"), on: data.contactsTab, id: "contactsTab")
-                RowSeparator()
-            }
-            SwitchRow(title: l10n("GeneralSettings.ShowCallsTab"), on: data.callsTab, id: "callsTab")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.StatusBarItem"), on: data.statusBar, id: "statusBar")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.PreviewChats.Text"), on: data.previewChats, id: "previewChats")
-        }
-        TableFooter(text: l10n("GeneralSettings.PreviewChats.Info"))
-        SectionGap().frame(height: 16)
-        TableHeader(text: l10n("GeneralSettings.ShortcutsHeader"))
-        Card {
-            Row(id: "shortcuts") {
-                RowTitle(text: l10n("GeneralSettings.Shortcuts"))
-                Spacer()
-                RowValue(text: "⌘ + ?").lineLimit(1).padding(leading: 16)
-                RowNext()
-            }.onTap { generalSettings.open("shortcuts") }
-        }
-        SectionGap().frame(height: 16)
-        TableHeader(text: l10n("GeneralSettings.AdvancedHeader"))
-        Card {
-            SwitchRow(title: l10n("GeneralSettings.CopyRTF"), on: data.rtf, id: "rtf")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.SendLargePhotos"), on: data.largePhotos, id: "largePhotos")
-        }
-        SectionGap().frame(height: 16)
-        TableHeader(text: l10n("GeneralSettings.OutgoingPhotoQuality"))
-        Card {
-            CheckRow(title: l10n("GeneralSettings.OutgoingPhotoQuality.Normal"), id: "photoQuality0", on: data.outgoingPhotoQuality == "0").onTap { generalSettings.setOutgoingPhotoQuality("0") }
-            RowSeparator()
-            CheckRow(title: l10n("GeneralSettings.OutgoingPhotoQuality.Better"), id: "photoQuality1", on: data.outgoingPhotoQuality == "1").onTap { generalSettings.setOutgoingPhotoQuality("1") }
-            RowSeparator()
-            CheckRow(title: l10n("GeneralSettings.OutgoingPhotoQuality.Maximum"), id: "photoQuality2", on: data.outgoingPhotoQuality == "2").onTap { generalSettings.setOutgoingPhotoQuality("2") }
-        }
-        SectionGap().frame(height: 16)
-        SectionGap().frame(height: 16)
-        TableHeader(text: l10n("GeneralSettings.GlassBubbles"))
-        Card { SwitchRow(title: l10n("GeneralSettings.GlassBubbles"), on: glassBubble.enabled, id: "glassBubbles").onTap { generalSettings.toggleGlassBubbles() } }
-        if !glassBubble.available { Footer(text: l10n("GeneralSettings.GlassBubbles.Unavailable")) }
-        if glassBubble.enabled {
-            TableHeader(text: l10n("GeneralSettings.GlassBubbles.Tint") + " (" + str(glassBubble.tint) + "%)")
-            Card { StepSliderRow(value: glassBubble.tintIndex, steps: map([0, 10, 20, 25, 40, 50, 55, 60, 75, 80, 95, 100], n => ["label": str(n)]), id: "glassTint").onChange { generalSettings.setGlassBubbleLevel("tint", newValue) } }
-            TableHeader(text: l10n("GeneralSettings.GlassBubbles.RimTop") + " (" + str(glassBubble.top) + "%)")
-            Card { StepSliderRow(value: glassBubble.topIndex, steps: map([0, 10, 20, 25, 40, 50, 55, 60, 75, 80, 95, 100], n => ["label": str(n)]), id: "glassTop").onChange { generalSettings.setGlassBubbleLevel("top", newValue) } }
-            TableHeader(text: l10n("GeneralSettings.GlassBubbles.RimSides") + " (" + str(glassBubble.sides) + "%)")
-            Card { StepSliderRow(value: glassBubble.sidesIndex, steps: map([0, 10, 20, 25, 40, 50, 55, 60, 75, 80, 95, 100], n => ["label": str(n)]), id: "glassSides").onChange { generalSettings.setGlassBubbleLevel("sides", newValue) } }
-            TableHeader(text: l10n("GeneralSettings.GlassBubbles.RimBottom") + " (" + str(glassBubble.bottom) + "%)")
-            Card { StepSliderRow(value: glassBubble.bottomIndex, steps: map([0, 10, 20, 25, 40, 50, 55, 60, 75, 80, 95, 100], n => ["label": str(n)]), id: "glassBottom").onChange { generalSettings.setGlassBubbleLevel("bottom", newValue) } }
-        }
-        SectionGap().frame(height: 16)
-        TableHeader(text: l10n("GeneralSettings.PeerColorSaturation") + " (" + peerColorSaturation + "%)")
-        Card {
-            CheckRow(title: "0%", id: "peerColorSaturation0", on: peerColorSaturation == "0").onTap { generalSettings.setPeerColorSaturation("0") }
-            RowSeparator()
-            CheckRow(title: "25%", id: "peerColorSaturation25", on: peerColorSaturation == "25").onTap { generalSettings.setPeerColorSaturation("25") }
-            RowSeparator()
-            CheckRow(title: "50%", id: "peerColorSaturation50", on: peerColorSaturation == "50").onTap { generalSettings.setPeerColorSaturation("50") }
-            RowSeparator()
-            CheckRow(title: "75%", id: "peerColorSaturation75", on: peerColorSaturation == "75").onTap { generalSettings.setPeerColorSaturation("75") }
-            RowSeparator()
-            CheckRow(title: "100%", id: "peerColorSaturation100", on: peerColorSaturation == "100").onTap { generalSettings.setPeerColorSaturation("100") }
-        }
-        TableHeader(text: l10n("GeneralSettings.DefaultSendFormatting"))
-        Card {
-            CheckRow(title: l10n("GlobalTimer.Off"), id: "sendFormatting0", on: data.defaultSendFormatting == "0").onTap { generalSettings.setDefaultSendFormatting("0") }
-            RowSeparator()
-            CheckRow(title: l10n("RichTextEditor.Menu.Bold"), id: "sendFormatting1", on: data.defaultSendFormatting == "1").onTap { generalSettings.setDefaultSendFormatting("1") }
-            RowSeparator()
-            CheckRow(title: l10n("RichTextEditor.Menu.Italic"), id: "sendFormatting2", on: data.defaultSendFormatting == "2").onTap { generalSettings.setDefaultSendFormatting("2") }
-            RowSeparator()
-            CheckRow(title: l10n("RichTextEditor.Menu.Underline"), id: "sendFormatting3", on: data.defaultSendFormatting == "3").onTap { generalSettings.setDefaultSendFormatting("3") }
-            RowSeparator()
-            CheckRow(title: l10n("TextView.Transform.Strikethrough"), id: "sendFormatting4", on: data.defaultSendFormatting == "4").onTap { generalSettings.setDefaultSendFormatting("4") }
-            RowSeparator()
-            CheckRow(title: l10n("TextView.Transform.Spoiler"), id: "sendFormatting5", on: data.defaultSendFormatting == "5").onTap { generalSettings.setDefaultSendFormatting("5") }
-        }
-        SectionGap()
-        Card {
-            SwitchRow(title: l10n("GeneralSettings.HideViaBot"), on: data.hideViaBot, id: "hideViaBot")
-            SwitchRow(title: l10n("GeneralSettings.HideBotAutomation"), on: hideBotAutomation, id: "hideBotAutomation")
-            SwitchRow(title: l10n("GeneralSettings.HideBirthdayNotifications"), on: hideBirthdayNotifications, id: "hideBirthdayNotifications")
-            SwitchRow(title: l10n("GeneralSettings.ChannelBottomDiscuss"), on: channelBottomDiscuss, id: "channelBottomDiscuss")
-            SwitchRow(title: l10n("GeneralSettings.ExpireTtlButton"), on: expireTtlButton, id: "expireTtlButton")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.HidePaidReactions"), on: data.hidePaidReactions, id: "hidePaidReactions")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.HideReactionsBar"), on: data.hideReactionsBar, id: "hideReactionsBar")
-            SwitchRow(title: l10n("GeneralSettings.HideChannelPostReactions"), on: data.hideChannelPostReactions, id: "hideChannelPostReactions")
-            SwitchRow(title: l10n("GeneralSettings.ConfirmReactionsInUnjoinedChats"), on: data.confirmReactionsInUnjoinedChats, id: "confirmReactionsInUnjoinedChats")
-            SwitchRow(title: l10n("GeneralSettings.StayAtLatestMessageAfterRefresh"), on: data.stayAtLatestMessageAfterRefresh, id: "stayAtLatestMessageAfterRefresh")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.UseRecentEmojiInReactions"), on: data.useRecentEmojiInReactions, id: "useRecentEmojiInReactions")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.ShowChannelForwardCount"), on: data.showChannelForwardCount, id: "showChannelForwardCount")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.HideEmptyReplyDrafts"), on: data.hideEmptyReplyDrafts, id: "hideEmptyReplyDrafts")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.HideFolderUnreadCount"), on: data.hideFolderUnreadCount, id: "hideFolderUnreadCount")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.CompactFolderNames"), on: data.compactFolderNames, id: "compactFolderNames")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.HideArchive"), on: data.hideArchive, id: "hideArchive")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.WideChannelPosts"), on: data.wideChannelPosts, id: "wideChannelPosts")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.HideAllChats"), on: data.hideAllChats, id: "hideAllChats")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.RememberLastFolder"), on: data.rememberLastFolder, id: "rememberLastFolder")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.HideShareButton"), on: data.hideShareButton, id: "hideShareButton")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.HideGiftButton"), on: data.hideGiftButton, id: "hideGiftButton")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.HideChannelBottomButton"), on: data.hideChannelBottomButton, id: "hideChannelBottomButton")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.HideRichTextEditor"), on: data.hideRichTextEditor, id: "hideRichTextEditor")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.HideGreetingSticker"), on: data.hideGreetingSticker, id: "hideGreetingSticker")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.MentionAvatars"), on: data.mentionAvatars, id: "mentionAvatars")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.AvatarLongPressMention"), on: data.avatarLongPressMention, id: "avatarLongPressMention")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.CommaAfterMention"), on: data.commaAfterMention, id: "commaAfterMention")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.HidePremiumStatuses"), on: data.hidePremiumStatuses, id: "hidePremiumStatuses")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.HideVerification"), on: data.hideVerification, id: "hideVerification")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.HidePrivateChatActivities"), on: data.hidePrivateChatActivities, id: "hidePrivateChatActivities")
-            SwitchRow(title: l10n("GeneralSettings.HideBlockedMessages"), on: data.hideBlockedMessages, id: "hideBlockedMessages")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.HidePhoneNumberInChatTitle"), on: data.hidePhoneNumberInChatTitle, id: "hidePhoneNumberInChatTitle")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.KeepBannedChats"), on: data.keepBannedChats, id: "keepBannedChats")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.HashtagsPreferCurrentChat"), on: data.hashtagsPreferCurrentChat, id: "hashtagsPreferCurrentChat")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.HideMentionNotifications"), on: data.hideMentionNotifications, id: "hideMentionNotifications")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.DisableStoryCreation"), on: data.disableStoryCreation, id: "disableStoryCreation")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.HidePinnedNotifications"), on: data.hidePinnedNotifications, id: "hidePinnedNotifications")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.ConfirmBeforeCall"), on: data.confirmBeforeCall, id: "confirmBeforeCall")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.RemovePings"), on: data.removePings, id: "removePings")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.ShowMessagesFromMember"), on: data.showMessagesFromMember, id: "showMessagesFromMember")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.ConfirmChatPreviewEntry"), on: data.confirmChatPreviewEntry, id: "confirmChatPreviewEntry")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.ExactLastSeen"), on: data.exactLastSeen, id: "exactLastSeen")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.RelativeLastSeen"), on: data.relativeLastSeen, id: "relativeLastSeen")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.ShowsOfflineDot"), on: data.showsOfflineDot, id: "showsOfflineDot")
-        }
-        SectionGap().frame(height: 16)
-        TableHeader(text: l10n("GeneralSettings.ForceTouchHeader"))
-        Card {
-            CheckRow(title: l10n("GeneralSettings.ForceTouch.Reply"), id: "forceTouchReply", on: data.forceTouch == forceTouchActions.reply).onTap { generalSettings.setForceTouch("reply") }
-            RowSeparator()
-            CheckRow(title: l10n("GeneralSettings.ForceTouch.Edit"), id: "forceTouchEdit", on: data.forceTouch == forceTouchActions.edit).onTap { generalSettings.setForceTouch("edit") }
-            RowSeparator()
-            CheckRow(title: l10n("GeneralSettings.ForceTouch.Forward"), id: "forceTouchForward", on: data.forceTouch == forceTouchActions.forward).onTap { generalSettings.setForceTouch("forward") }
-            RowSeparator()
-            CheckRow(title: l10n("GeneralSettings.ForceTouch.React"), id: "forceTouchReact", on: data.forceTouch == forceTouchActions.react).onTap { generalSettings.setForceTouch("react") }
-        }
-        SectionGap().frame(height: 16)
-        TableHeader(text: l10n("GeneralSettings.InputSettings"))
-        Card {
-            CheckRow(title: l10n("GeneralSettings.SendByEnter"), id: "sendEnter", on: data.sending == "enter").onTap { generalSettings.setSending("enter") }
-            RowSeparator()
-            CheckRow(title: l10n("GeneralSettings.SendByCmdEnter"), id: "sendCmdEnter", on: data.sending == "cmdEnter").onTap { generalSettings.setSending("cmdEnter") }
-            RowSeparator()
-            Row(id: "translation") {
-                RowTitle(text: l10n("TranslationSettings.Title"))
-                Spacer()
-                RowNext()
-            }.onTap { generalSettings.open("translation") }
-            RowSeparator()
-            Row(id: "ghostMode") {
-                RowTitle(text: l10n("GhostMode.Title"))
-                Spacer()
-                RowNext()
-            }.onTap { generalSettings.open("ghostMode") }
-        }
-        SectionGap().frame(height: 16)
-        TableHeader(text: l10n("GeneralSettings.CallSettings.Header"))
-        Card { LinkRow(title: l10n("GeneralSettings.CallSettings.Text"), id: "calls").onTap { generalSettings.open("calls") } }
-        SectionGap()
-        Card {
-            SwitchRow(title: l10n("GeneralSettings.ParallelDownloads"), on: data.parallelDownloads, id: "parallelDownloads")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.AccelerateUpload"), on: data.accelerateUpload, id: "accelerateUpload")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.DownloadSpeedBoost"), on: data.downloadSpeedBoost, id: "downloadSpeedBoost")
-        }
-        TableFooter(text: l10n("GeneralSettings.DownloadSpeedBoost.Info"))
-        SectionGap()
-        Card {
-            SwitchRow(title: l10n("GeneralSettings.AutoPauseMediaInBackground"), on: data.autoPauseMediaInBackground, id: "autoPauseMediaInBackground")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.AutoRevealSpoilers"), on: data.autoRevealSpoilers, id: "autoRevealSpoilers")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.DisableProfileMusicAutoplay"), on: data.disableProfileMusicAutoplay, id: "disableProfileMusicAutoplay")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.StopAfterVoice"), on: data.stopAfterVoice, id: "stopAfterVoice")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.AppleVoiceTranscription"), on: data.appleVoiceTranscription, id: "appleVoiceTranscription")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.StopAfterRoundVideo"), on: data.stopAfterRoundVideo, id: "stopAfterRoundVideo")
-            RowSeparator()
-            SwitchRow(title: l10n("Video.RoundCountdown"), on: data.roundVideoCountdown, id: "roundVideoCountdown")
-            RowSeparator()
-            SwitchRow(title: l10n("Video.RoundRecordAt60FPS"), on: data.roundVideoRecordAt60FPS, id: "roundVideoRecordAt60FPS")
-            RowSeparator()
-            SwitchRow(title: l10n("Video.RoundMaximumQuality"), on: data.roundVideoMaximumQuality, id: "roundVideoMaximumQuality")
-            if roundVideoCamera.canFocus {
-                RowSeparator()
-                SwitchRow(title: l10n("Video.RoundFocusOnTap"), on: roundVideoCamera.focus, id: "roundVideoFocusOnTap")
-            }
-            if roundVideoCamera.canSelect {
-                RowSeparator()
-                SwitchRow(title: l10n("Video.RoundRememberCamera"), on: roundVideoCamera.remember, id: "roundVideoRemembersCamera")
-            }
-            if roundVideoCamera.canRear {
-                RowSeparator()
-                SwitchRow(title: l10n("Video.RoundRearCamera"), on: roundVideoCamera.rear, id: "roundVideoStartsWithRear")
-            }
-            if roundVideoCamera.hasCamera {
-                RowSeparator()
-                SwitchRow(title: l10n("Video.RoundKeepZoom"), on: roundVideoCamera.keepZoom, id: "staticRoundVideoZoom")
-                RowSeparator()
-                SwitchRow(title: l10n("Video.RoundResetZoom"), on: roundVideoCamera.resetZoom, id: "roundVideoAlwaysResetZoom")
-            }
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.ForceBuiltInMic"), on: data.forceBuiltInMic, id: "forceBuiltInMic")
-        }
-        TableFooter(text: l10n("GeneralSettings.ForceBuiltInMic.Info"))
-        TableFooter(text: l10n("GeneralSettings.AppleVoiceTranscription.Info"))
-        SectionGap()
-        Card {
-            SwitchRow(title: l10n("LinkDownload.TikTok"), on: data.downloadTikTok, id: "downloadTikTok")
-            RowSeparator()
-            SwitchRow(title: l10n("LinkDownload.YouTube"), on: data.downloadYouTubeShorts, id: "downloadYouTubeShorts")
-            RowSeparator()
-            SwitchRow(title: l10n("LinkDownload.Instagram"), on: data.downloadInstagramReels, id: "downloadInstagramReels")
-            RowSeparator()
-            SwitchRow(title: l10n("LinkDownload.SourceLink"), on: data.signDownloadedMedia, id: "signDownloadedMedia")
-        }
-        TableFooter(text: l10n("LinkDownload.Info"))
-        SectionGap()
-        Card {
-            SwitchRow(title: l10n("GeneralSettings.InfiniteRecentStickers"), on: data.infiniteRecentStickers, id: "infiniteRecentStickers")
-        }
-        TableFooter(text: l10n("GeneralSettings.InfiniteRecentStickers.Info"))
-        SectionGap()
-        Card {
-            SwitchRow(title: l10n("GeneralSettings.SmartStickerSearch"), on: smartSticker.enabled, id: "smartStickerSearch")
-            RowSeparator()
-            Row(id: "smartStickerIndexStatus") { RowTitle(text: l10n("SmartStickerIndex.Status")); Spacer(); Text(smartStickerStatus()).color(.secondary).lineLimit(2) }
-        }
-        TableFooter(text: l10n("GeneralSettings.SmartStickerSearch.Info"))
-        SectionGap()
-        Card {
-            SwitchRow(title: l10n("GeneralSettings.KeepStickerCache"), on: data.keepStickerCache, id: "keepStickerCache")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.OnlyAddedStickers"), on: data.onlyAddedStickers, id: "onlyAddedStickers")
-            SwitchRow(title: l10n("GeneralSettings.HideStickerReplyColors"), on: data.hideStickerReplyColors, id: "hideStickerReplyColors")
-            SwitchRow(title: l10n("GeneralSettings.HideStickerReplyEmoji"), on: data.hideStickerReplyEmoji, id: "hideStickerReplyEmoji")
-            SwitchRow(title: l10n("GeneralSettings.HideStickerReplyBackground"), on: data.hideStickerReplyBackground, id: "hideStickerReplyBackground")
-            SwitchRow(title: l10n("GeneralSettings.HidePremiumReplyEmoji"), on: data.hidePremiumReplyEmoji, id: "hidePremiumReplyEmoji")
-            SwitchRow(title: l10n("GeneralSettings.DisableColoredReplies"), on: data.disableColoredReplies, id: "disableColoredReplies")
-            SwitchRow(title: l10n("GeneralSettings.DisableCustomBackgrounds"), on: data.disableCustomBackgrounds, id: "disableCustomBackgrounds")
-            SwitchRow(title: l10n("GeneralSettings.HideStickerStatus"), on: data.hideStickerStatus, id: "hideStickerStatus")
-            SwitchRow(title: l10n("GeneralSettings.HideStickerChecks"), on: data.hideStickerChecks, id: "hideStickerChecks")
-        }
-        TableFooter(text: l10n("GeneralSettings.KeepStickerCache.Info"))
-        SectionGap()
-        TableHeader(text: l10n("GeneralSettings.StickerSize"))
-        Card {
-            CheckRow(title: "50%", id: "stickerSize50", on: data.stickerSizePercent == "50").onTap { generalSettings.setStickerSize("50") }
-            CheckRow(title: "75%", id: "stickerSize75", on: data.stickerSizePercent == "75").onTap { generalSettings.setStickerSize("75") }
-            CheckRow(title: "100%", id: "stickerSize100", on: data.stickerSizePercent == "100").onTap { generalSettings.setStickerSize("100") }
-            CheckRow(title: "125%", id: "stickerSize125", on: data.stickerSizePercent == "125").onTap { generalSettings.setStickerSize("125") }
-            CheckRow(title: "150%", id: "stickerSize150", on: data.stickerSizePercent == "150").onTap { generalSettings.setStickerSize("150") }
-        }
-        SectionGap()
-        SectionGap()
-        Card {
-            SwitchRow(title: l10n("GeneralSettings.LocalPremium"), on: data.localPremium, id: "localPremium")
-        }
-        TableFooter(text: l10n("GeneralSettings.LocalPremium.Info"))
-        SectionGap()
-        Card {
-            SwitchRow(title: l10n("GeneralSettings.BypassDownloadRestrictions"), on: data.bypassDownloadRestrictions, id: "bypassDownloadRestrictions")
-        }
-        TableFooter(text: l10n("GeneralSettings.BypassDownloadRestrictions.Info"))
-        SectionGap()
-        Card {
-            SwitchRow(title: l10n("GeneralSettings.ShowProfileId.Text"), on: data.profileId, id: "profileId")
-            if data.profileId {
-                RowSeparator()
-                SwitchRow(title: l10n("GeneralSettings.BotAPIProfileIDs"), on: data.botAPIProfileIDs, id: "botAPIProfileIDs")
-            }
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.ShowMutualContact"), on: data.showMutualContact, id: "showMutualContact")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.ShowGroupJoinDate"), on: data.showGroupJoinDate, id: "showGroupJoinDate")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.ShowHiddenAdminBadges"), on: data.showHiddenAdminBadges, id: "showHiddenAdminBadges")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.ExactCounts"), on: data.exactCounts, id: "exactCounts")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.ShowMessageSeconds"), on: data.showMessageSeconds, id: "showMessageSeconds")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.ShowMessageId"), on: data.showMessageId, id: "showMessageId")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.ShowChatCreationDate"), on: data.showChatCreationDate, id: "showChatCreationDate")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.ShowProfilePhotoDatacenter"), on: data.showProfilePhotoDatacenter, id: "showProfilePhotoDatacenter")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.ShowSessionAPIIDs"), on: data.showSessionAPIIDs, id: "showSessionAPIIDs")
-        }
-        SectionGap()
-        Card {
-            SwitchRow(title: l10n("GeneralSettings.StripTrackingParameters"), on: data.stripTrackingParameters, id: "stripTrackingParameters")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.JumpToStartInChatMenu"), on: data.jumpToStartInChatMenu, id: "jumpToStartInChatMenu")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.ShowOriginalForwardDate"), on: data.showOriginalForwardDate, id: "showOriginalForwardDate")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.PreviewRecordingBeforeSend"), on: data.previewRecordingBeforeSend, id: "previewRecordingBeforeSend")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.SaveStickerToPhotos"), on: data.saveStickerToPhotos, id: "saveStickerToPhotos")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.HideAIButton"), on: data.hideAIButton, id: "hideAIButton")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.MessageBookmarks"), on: data.messageBookmarks, id: "messageBookmarks")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.RemoveLinkPreviews"), on: data.removeLinkPreviews, id: "removeLinkPreviews")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.FixLinkPreviews"), on: data.fixLinkPreviews, id: "fixLinkPreviews")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.RecentChatsMenu"), on: data.recentChatsMenu, id: "recentChatsMenu")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.ChooseFolderAfterJoin"), on: data.chooseFolderAfterJoin, id: "chooseFolderAfterJoin")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.PinBeyondLimit"), on: data.pinBeyondLimit, id: "pinBeyondLimit")
-            RowSeparator()
-            LinkRow(title: l10n("MessageFilters.Title"), id: "messageFilters").onTap { generalSettings.open("messageFilters") }
-            RowSeparator()
-            LinkRow(title: l10n("MessageMenu.Title"), id: "messageMenu").onTap { generalSettings.open("messageMenu") }
-            RowSeparator()
-            LinkRow(title: l10n("ForkUpdates.Title"), id: "forkUpdates").onTap { generalSettings.open("forkUpdates") }
-            RowSeparator()
-            LinkRow(title: l10n("SettingsBackup.Title"), id: "backup").onTap { generalSettings.open("backup") }
-        }
-        TableFooter(text: l10n("GeneralSettings.FixLinkPreviews.Info"))
-        TableFooter(text: l10n("GeneralSettings.PinBeyondLimit.Info"))
-        SectionGap()
-        Card {
-            SwitchRow(title: l10n("GeneralSettings.ShowDeletedMessages"), on: data.showDeletedMessages, id: "showDeletedMessages")
-            SwitchRow(title: l10n("GeneralSettings.SaveMyDeletedMessages"), on: data.saveMyDeletedMessages, id: "saveMyDeletedMessages")
-            SwitchRow(title: l10n("GeneralSettings.QuoteRepliesToDeleted"), on: data.quoteRepliesToDeleted, id: "quoteRepliesToDeleted")
-            SwitchRow(title: l10n("GeneralSettings.PollResultsBeforeVoting"), on: data.pollResultsBeforeVoting, id: "pollResultsBeforeVoting")
-            SwitchRow(title: l10n("GeneralSettings.SaveDeletedMedia"), on: data.saveMedia, id: "saveMedia")
-            SwitchRow(title: l10n("GeneralSettings.ProactiveSaveDeletedMedia"), on: data.proactiveSaveMedia, id: "proactiveSaveMedia")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.SaveMessageEditHistory"), on: data.saveMessageEditHistory, id: "saveMessageEditHistory")
-            RowSeparator()
-            SwitchRow(title: l10n("GeneralSettings.SaveMessageEditHistoryForBots"), on: data.saveEditHistoryForBots, id: "saveEditHistoryForBots")
-            RowSeparator()
-            LinkRow(title: l10n("RelayArchiveSettings.Title"), id: "relayArchive").onTap { generalSettings.open("relayArchive") }
-            RowSeparator()
-            LinkRow(title: l10n("Chat.DeletedCatalog.Title"), id: "deletedCatalog").onTap { generalSettings.open("deletedCatalog") }
-        }
-        TableFooter(text: l10n("GeneralSettings.ShowDeletedMessages.Info"))
-        SectionGap()
-        Card {
-            TextField(l10n("GeneralSettings.DeletedMessageMark"), text: $deletedMessageMark).limit(8).fillWidth().padding(12).id("deletedMessageMark").onChange { generalSettings.setMessageMark("deleted", newValue) }
-            RowSeparator()
-            TextField(l10n("GeneralSettings.EditedMessageMark"), text: $editedMessageMark).limit(8).fillWidth().padding(12).id("editedMessageMark").onChange { generalSettings.setMessageMark("edited", newValue) }
-        }
-        SectionGap()
-        Card {
-            SwitchRow(title: l10n("Protection.BlockQRDeviceLogin"), on: data.blockQRDeviceLogin, id: "blockQRDeviceLogin")
-            RowSeparator()
-            SwitchRow(title: l10n("Protection.GuardLoginCodes"), on: data.guardRecentLoginCodes, id: "guardRecentLoginCodes")
-            RowSeparator()
-            SwitchRow(title: l10n("Protection.BlockPhoneSharing"), on: data.blockPhoneSharing, id: "blockPhoneSharing")
-            RowSeparator()
-            SwitchRow(title: l10n("Protection.WarnMiniApps"), on: data.warnMiniApps, id: "warnMiniApps")
-            RowSeparator()
-            SwitchRow(title: l10n("Protection.FlagFakeSupport"), on: data.flagFakeSupport, id: "flagFakeSupport")
-            RowSeparator()
-            SwitchRow(title: l10n("Protection.ConfirmExternalLinks"), on: data.confirmExternalLinks, id: "confirmExternalLinks")
-            RowSeparator()
-            SwitchRow(title: l10n("Protection.ConfirmTelegramLinks"), on: data.confirmTelegramLinks, id: "confirmTelegramLinks")
-            RowSeparator()
-            SwitchRow(title: l10n("Protection.ConfirmShareLinks"), on: data.confirmShareLinks, id: "confirmShareLinks")
-        }
-        if data.plugins {
-            SectionGap().frame(height: 16)
-            TableHeader(text: l10n("GeneralSettings.Customization"))
-            Card {
-                if data.plugins {
-                    LinkRow(title: l10n("Plugins.Manage"), id: "plugins").onTap { generalSettings.open("plugins") }
-                }
-                if data.plugins && data.loomDeveloper {
-                    RowSeparator()
-                }
-                if data.loomDeveloper {
-                    LinkRow(title: l10n("Developer.Settings.LoomDeveloper"), id: "loomDeveloper").onTap { generalSettings.open("loomDeveloper") }
+                if section.footer != nil {
+                    if section.footerId != nil { Footer(text: section.footer).id(section.footerId) }
+                    else { Footer(text: section.footer) }
                 }
             }
-            if data.loomDeveloper {
-                TableFooter(text: l10n("GeneralSettings.LoomDeveloper.Info"))
-            }
-        }
         }
     }
 }

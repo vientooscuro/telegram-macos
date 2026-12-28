@@ -1,0 +1,26 @@
+test "Spoiler covers use words when provided and otherwise use the line rectangles" {
+    handle("updateCover", args: [[["x": 0, "y": 0, "width": 32, "height": 12], ["x": 0, "y": 15, "width": 20, "height": 12]], []])
+    expect(count(state("cover")) == 2)
+    expect(element("spoiler-cover-0").frame.width == 32)
+    expect(element("spoiler-cover-1").exists)
+    handle("updateCover", args: [[["x": 0, "y": 0, "width": 32, "height": 12], ["x": 0, "y": 15, "width": 20, "height": 12]], [["x": 6, "y": 0, "width": 19, "height": 12]]])
+    expect(count(state("cover")) == 1)
+    expect(element("spoiler-cover-0").frame.width == 19)
+    expect(!element("spoiler-cover-1").exists)
+}
+
+test "Revealing fades the kept paint, reports once and clears it on a repaint" {
+    handle("updateCover", args: [[["x": 1, "y": 2, "width": 15, "height": 9]], []])
+    expect(!state("revealed"))
+    handle("dissolve")
+    expect(state("revealed"))
+    expect(element("spoiler-cover-0").exists)
+    advance(290)
+    expectEvent("dissolved", count: 0)
+    handle("dissolve")
+    advance(20)
+    expectEvent("dissolved", count: 1)
+    expect(element("spoiler-cover-0").exists)
+    handle("updateCover", args: [[["x": 1, "y": 2, "width": 15, "height": 9]], []])
+    expect(!element("spoiler-cover-0").exists)
+}

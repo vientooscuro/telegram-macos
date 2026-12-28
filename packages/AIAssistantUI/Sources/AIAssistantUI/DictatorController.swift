@@ -1,8 +1,9 @@
-import Cocoa
+import Foundation; import LoomCore
 import InputDataUI
 import LocalAgent
 import TelegramContext
-import TGUIKit
+import LoomUI
+import PlatformServices
 
 public enum DictatorReleaseLink {
     public static var open: ((any AccountContextProtocol, String) -> Void)?
@@ -10,64 +11,54 @@ public enum DictatorReleaseLink {
 
 public enum DictatorArtwork {
     private static let lock = NSLock()
-    private static var cache: [String: CGImage] = [:]
     private static var lookup: (at: CFAbsoluteTime, url: URL?)?
 
     private static func installed() -> URL? {
-        let now = CFAbsoluteTimeGetCurrent()
+        let now = Date.timeIntervalSinceReferenceDate
         lock.lock()
         if let lookup, now - lookup.at < 3 {
             lock.unlock()
             return lookup.url
         }
         lock.unlock()
-        let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: DictatorInstall.bundleIdentifier)
+        let url = Platform.current.workspace.urlForApplication(withBundleIdentifier: DictatorInstall.bundleIdentifier)
         lock.lock()
         lookup = (now, url)
         lock.unlock()
         return url
     }
 
-    public static func icon(size: CGFloat, flipped: Bool = false) -> CGImage? {
-        let installed = installed()
-        let key = "\(installed?.path ?? "bundled")|\(size)|\(flipped)"
-        lock.lock()
-        let cached = cache[key]
-        lock.unlock()
-        if let cached {
-            return cached
-        }
-        guard let source = installed.map({ NSWorkspace.shared.icon(forFile: $0.path) }) ?? NSImage(named: "DictatorAppIcon") else {
+    public static func icon(size: CGFloat, flipped: Bool = false) -> LoomPixelImage? {
+        let iconSize = CGSize(width: 1024, height: 1024)
+        let source: LoomPixelImage?
+        if let installed = installed(), let image = Platform.current.workspace.iconImage(forFile: installed.path, pixelSize: iconSize)?.cgImage {
+            source = image
+        } else if let bundled = LoomImage(named: "DictatorAppIcon") {
+            source = bundled.cgImage(scale: System.backingScale, size: CGSize(width: size, height: size))
+        } else {
             return AIAssistantArtwork.badge(size: size, cornerRadius: size / 4)
         }
-        let composed = NSImage(size: NSMakeSize(size, size), flipped: false) { rect in
-            let radius = size * 0.225
-            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).addClip()
-            let grow = size * (1024.0 / 824.0 - 1) / 2
-            source.draw(in: rect.insetBy(dx: -grow, dy: -grow), from: .zero, operation: .sourceOver, fraction: 1)
-            return true
+        guard let source else {
+            return AIAssistantArtwork.badge(size: size, cornerRadius: size / 4)
         }
-        let image = composed.precomposed(flipVertical: flipped)
-        lock.lock()
-        if cache.count > 8 {
-            cache.removeAll()
+        return flipped ? LoomImage(source, size: CGSize(width: size, height: size)).precomposed(flipVertical: true) : source
+    }
+
+    static func images(fallback: LoomImageSource?) -> LoomImageSource {
+        LoomChainedImageSource(.exact("dictator:artwork"), fallback: fallback) { _, _, _, _, update in
+            update(DictatorArtwork.icon(size: 80), false)
+            return nil
         }
-        cache[key] = image
-        lock.unlock()
-        return image
     }
 }
 
-public func DictatorModalController(context: any AccountContextProtocol) -> ModalViewController? {
-    guard DictatorInstaller.runsOnThisMac, let environment = (context as? LoomUIContextProviding)?.loomUI,
-          let controller = LoomScreens.make(
-            .bundled(id: "ai.dictator", bundle: .module),
-            environment: environment,
-            account: context,
-            libraries: DictatorLoomLibrary.make(context: context),
-            images: DictatorLoomLibrary.images(fallback: (context as? LoomUIContextProviding)?.loomImages)
-          ) as? LoomModalController else { return nil }
-    AIAssistantProtectedScreens.protect(controller)
-    AIAssistantProtectedScreens.protect(controller.screen)
-    return controller
+final class DictatorScreen: LoomBoundLibrary {
+    private let images: LoomImageSource
+
+    init?(_ arguments: LoomScreenArguments) {
+        guard DictatorInstaller.runsOnThisMac, let provider = arguments.context as? LoomUIContextProviding else { return nil }
+        images = DictatorArtwork.images(fallback: provider.loomImages)
+    }
+
+    func bind(_ screen: inout LoomScreenConfiguration) { screen.images = images }
 }

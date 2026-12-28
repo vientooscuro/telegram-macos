@@ -1,4 +1,5 @@
 import Foundation
+import PlatformServices
 import SwiftSignalKit
 
 public struct LocalMessageFilterPreferences: Equatable {
@@ -11,7 +12,7 @@ public struct LocalMessageFilterPreferences: Equatable {
     private static let value = ValuePromise(current, ignoreRepeated: true)
 
     public static var current: Self {
-        let settings = UserDefaults.standard.dictionary(forKey: key)
+        let settings = UserDefaults.settings.dictionary(forKey: key)
         return Self(
             hidesServiceMessages: settings?["hidesServiceMessages"] as? Bool ?? false,
             filtersIncomingMessages: settings?["filtersIncomingMessages"] as? Bool ?? false,
@@ -66,7 +67,7 @@ public struct LocalMessageFilterPreferences: Equatable {
     }
 
     public func save() {
-        UserDefaults.standard.set([
+        UserDefaults.settings.set([
             "hidesServiceMessages": hidesServiceMessages,
             "filtersIncomingMessages": filtersIncomingMessages,
             "ignoresCase": ignoresCase,

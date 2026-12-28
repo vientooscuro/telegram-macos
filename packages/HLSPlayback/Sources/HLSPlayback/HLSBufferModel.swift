@@ -38,6 +38,7 @@ public struct HLSBufferModel: Equatable {
     }
     
     public mutating func insert(_ part: HLSBufferedPart) {
+        guard part.start.isFinite, part.end.isFinite else { return }
         self.parts.removeAll(where: { $0.key == part.key })
         let index = self.parts.firstIndex(where: { $0.start > part.start }) ?? self.parts.count
         self.parts.insert(part, at: index)
@@ -51,9 +52,7 @@ public struct HLSBufferModel: Equatable {
     public var bufferedRanges: [Range<Double>] {
         var result: [Range<Double>] = []
         for part in self.parts {
-            if part.end <= part.start {
-                continue
-            }
+            guard part.end > part.start else { continue }
             if let last = result.last, part.start - last.upperBound < HLSBufferModel.maxHole {
                 result[result.count - 1] = last.lowerBound ..< max(last.upperBound, part.end)
             } else {
@@ -65,10 +64,24 @@ public struct HLSBufferModel: Equatable {
     
     // The end of the merged range containing `position`, which may sit up to `maxHole` before the range's start.
     public func forwardEnd(from position: Double) -> Double? {
-        for range in self.bufferedRanges {
-            if position + HLSBufferModel.maxHole >= range.lowerBound && position < range.upperBound {
-                return range.upperBound
+        var runLower: Double?
+        var runUpper: Double = 0.0
+        for part in self.parts {
+            guard part.end > part.start else { continue }
+            if runLower != nil, part.start - runUpper < HLSBufferModel.maxHole {
+                if part.end > runUpper {
+                    runUpper = part.end
+                }
+            } else {
+                if let lower = runLower, position + HLSBufferModel.maxHole >= lower && position < runUpper {
+                    return runUpper
+                }
+                runLower = part.start
+                runUpper = part.end
             }
+        }
+        if let lower = runLower, position + HLSBufferModel.maxHole >= lower && position < runUpper {
+            return runUpper
         }
         return nil
     }

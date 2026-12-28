@@ -1,0 +1,19 @@
+meta sensitive = true
+meta background = "clear"
+meta pixelSnap = false
+meta acceptsFocus = false
+meta structuralAnimation = 0
+
+state facts = ["segments": [], "viewport": ["x": 0, "y": 0, "width": 0, "height": 0]]
+
+func visible(segment, clip) =
+    segment.width > 0 && segment.x <= clip.x + clip.width && segment.x + segment.width >= clip.x
+         && segment.y <= clip.y + clip.height && segment.y + segment.height >= clip.y
+
+ZStack(alignment: .topLeading) {
+    for segment, index in slice(facts.segments, 0, 4096) key index {
+        if visible(segment, facts.viewport) {
+            EditorMarkedUnderline(x: segment.x, y: segment.y + segment.height - 1, width: segment.width).id("marked-text-\(index)")
+        }
+    }
+}.fillWidth().fillHeight().layoutDirection(.leftToRight)

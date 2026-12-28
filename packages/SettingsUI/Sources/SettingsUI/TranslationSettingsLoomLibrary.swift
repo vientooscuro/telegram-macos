@@ -1,3 +1,4 @@
+import InputDataUI
 import Foundation
 import LoomCore
 import LoomTelegram
@@ -5,7 +6,13 @@ import LoomUI
 import SwiftSignalKit
 import Translate
 
-enum TranslationSettingsLoomLibrary {
+final class TranslationSettingsLoomLibrary: LoomBoundLibrary {
+    private let libraries: LoomLibraries
+    init?(_ arguments: LoomScreenArguments) {
+        libraries = Self.make()
+    }
+    func bind(_ screen: inout LoomScreenConfiguration) { screen.libraries = screen.libraries?.merged(with: libraries) ?? libraries }
+
     private static func state() -> Value {
         return .record([
             "provider": .string(TranslationProviderSettings.preferred.rawValue),
@@ -19,7 +26,7 @@ enum TranslationSettingsLoomLibrary {
     }
 
     static func make() -> LoomLibraries {
-        let libraries = LoomLibraries([LoomTelegramLibraries.translationSettings])
+        let libraries = LoomLibraries([LoomTelegramLibraries.library("translationSettings")])
         let value = ValuePromise(state(), ignoreRepeated: true)
         libraries.implementSource("translationSettings.state") { _, _, update in
             let subscription = value.get().start(next: update)

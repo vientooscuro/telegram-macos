@@ -1,20 +1,28 @@
-import AppKit
+import ChatCore
+import ChatModeTypes
+import ChatPermissions
+import PlatformServices
 import InputDataUI
 import LoomCore
 import LoomTelegram
-import MessageUtils
 import Postbox
 import SwiftSignalKit
 import TelegramCore
-import TGUIKit
+import LoomUI
 
-enum MessageInspectorLoomLibrary {
+final class MessageInspectorLoomLibrary: LoomBoundLibrary {
+    private let payload: Payload
+    init?(_ arguments: LoomScreenArguments) {
+        guard let payload: Payload = arguments.native("payload") else { return nil }
+        self.payload = payload
+    }
     struct Payload {
         let text: String
         let canCopy: () -> Bool
     }
 
-    static func make(_ payload: Payload) -> LoomLibraries {
+    func bind(_ screen: inout LoomScreenConfiguration) {
+        let payload = self.payload
         let libraries = LoomLibraries([LoomTelegramLibraries.messageInspector])
         libraries.implementSource("messageInspector.state") { _, _, update in
             update(.record(["text": .string(payload.text), "canCopy": .bool(payload.canCopy())]))
@@ -22,11 +30,9 @@ enum MessageInspectorLoomLibrary {
         }
         libraries.implementAction("messageInspector.copy") { _, _ in
             guard payload.canCopy() else { return }
-            let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            pasteboard.setString(payload.text, forType: .string)
+            Platform.current.pasteboard.copy(payload.text)
         }
-        return libraries
+        screen.libraries = libraries
     }
 
     static func openJSON(_ message: Message, interaction: ChatInteraction) {
@@ -42,7 +48,7 @@ enum MessageInspectorLoomLibrary {
     static func openMediaInfo(_ media: Media, interaction: ChatInteraction) {
         let context = interaction.interactionContext
         guard context.isCurrent else { return }
-        _ = showModalProgress(signal: MessageMediaInfo.report(for: media, resources: context.engine.resources), for: context.window).startStandalone(next: { [weak interaction] text in
+        _ = withLoomSpinner(MessageMediaInfo.report(for: media, resources: context.engine.resources), progress: LoomSpinnerBinding.current, window: context.window).startStandalone(next: { [weak interaction] text in
             guard let text, let context = interaction?.interactionContext, context.isCurrent else { return }
             let payload = Payload(text: text, canCopy: { false })
             LoomScreens.open("chat.message.media-info", context: context, native: ["payload": payload], presentation: .modal)

@@ -1,0 +1,264 @@
+import AccountTestSupport
+import ChatModeTypes
+import InputDataUI
+import LoomCore; import LoomUI
+import NetworkPrimitives
+import PlatformServices
+import Postbox
+import SwiftSignalKit
+import TelegramCore
+import UITestSupport
+import XCTest
+@testable import GalleryUI
+
+extension XCTestCase {
+    func image(_ id: Int64) -> TelegramMediaImage {
+        TelegramMediaImage(imageId: MediaId(namespace: Namespaces.Media.CloudImage, id: id), representations: [TelegramMediaImageRepresentation(dimensions: PixelDimensions(width: 40, height: 40), resource: LocalFileMediaResource(fileId: 1, size: 4), progressiveSizes: [], immediateThumbnailData: nil)], immediateThumbnailData: nil, reference: nil, partialReference: nil, flags: [])
+    }
+}
+
+private final class PhotoServer: OfflineServer {
+    let requests = Atomic<[NetworkEngineRequest]>(value: [])
+    override func add(_ request: NetworkEngineRequest) -> Disposable {
+        if request.shortMetadata.description.contains("photos.") { _ = requests.modify { $0 + [request] } }
+        return EmptyDisposable
+    }
+    func refuse(_ index: Int) {
+        requests.with { $0[index] }.completed(.failure(.init(error: MTRpcError(errorCode: 400, errorDescription: "PHOTO_ID_INVALID"), info: .init(timestamp: 0, networkType: 0, duration: 0))))
+    }
+}
+
+final class GalleryEntryTests: XCTestCase {
+    private let peerId = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(42))
+    private lazy var user = TelegramUser(id: peerId, accessHash: nil, firstName: "Ada", lastName: nil, username: nil, phone: nil, photo: [], botInfo: nil, restrictionInfo: nil, flags: [], emojiStatus: nil, usernames: [], storiesHidden: nil, nameColor: nil, backgroundEmojiId: nil, profileColor: nil, profileBackgroundEmojiId: nil, subscriberCount: nil, verificationIconFileId: nil)
+
+    private func message(_ id: Int32, peerId: PeerId? = nil) -> Message {
+        Message(stableId: UInt32(id), stableVersion: 0, id: MessageId(peerId: peerId ?? self.peerId, namespace: Namespaces.Message.Cloud, id: id), globallyUniqueId: nil, groupingKey: nil, groupInfo: nil, threadId: nil, timestamp: id, flags: [], tags: [], globalTags: [], localTags: [], customTags: [], forwardInfo: nil, author: nil, text: "", attributes: [], media: [image(1)], peers: .init(), associatedMessages: .init(), associatedMessageIds: [], associatedMedia: [:], associatedThreadInfo: nil, associatedStories: [:])
+    }
+
+    private func instant(_ index: Int, namespace: Int32 = Namespaces.Media.CloudWebpage) -> GalleryInstantMedia {
+        let page = TelegramMediaWebpage(webpageId: MediaId(namespace: namespace, id: 5), content: .Pending(0, nil))
+        return GalleryInstantMedia(index: index, media: image(1), webpage: page)
+    }
+
+    func testAttachedStickerSetsOpenTogetherInServerOrder() {
+        let first = StickerPackReference.id(id: 7, accessHash: 1)
+        let second = StickerPackReference.id(id: 3, accessHash: 2)
+        XCTAssertNil(galleryStickerPacks([]))
+        XCTAssertEqual(galleryStickerPacks([first]), [.stickers(first)])
+        XCTAssertEqual(galleryStickerPacks([first, second]), [.stickers(first), .stickers(second)])
+    }
+
+    func testEntryComparisonKeepsTheExistingIdentityAndOrderingRules() {
+        let first = message(1)
+        let second = message(2)
+        let media = GalleryEntry.media(image(1), 3, first)
+        XCTAssertEqual(media, .media(image(1), 3, second))
+        XCTAssertNotEqual(media, .media(image(2), 3, first))
+        XCTAssertLessThan(media, .media(image(1), 4, first))
+
+        let instantMedia = GalleryEntry.instantMedia(instant(3), first)
+        XCTAssertEqual(instantMedia, .instantMedia(instant(3, namespace: Namespaces.Media.LocalWebpage), second))
+        XCTAssertLessThan(instantMedia, .instantMedia(instant(4), first))
+        XCTAssertNotEqual(instantMedia, media)
+        XCTAssertFalse(instantMedia < media)
+        XCTAssertFalse(media < instantMedia)
+    }
+
+    func testAnItemGivesItsLayerThePixelsOfThePhoto() throws {
+        let pixels = try XCTUnwrap(LoomBitmap.image([UInt8](repeating: 255, count: 64), width: 4, height: 4, bytesPerRow: 16, space: LoomRasterSpace.sRGB))
+        let item = MGalleryItem(TestAccountContext(), .media(image(1), 0, message(1)), CGSize(width: 600, height: 400)), view = item.singleView()
+        item.view.set(.single(view))
+        for turn in [nil, .right] as [GalleryTurn?] {
+            item.image.set(.single(.image(LoomImage(pixels, size: CGSize(width: 2, height: 2)), turn)))
+            XCTAssertTrue((view as? LoomPlatformView)?.layer?.contents as AnyObject === pixels)
+        }
+        item.releaseDisplayedImage()
+        XCTAssertNil((view as? LoomPlatformView)?.layer?.contents)
+    }
+
+    func testSaveControlFactsUseTheSaveProtectionRule() {
+        let secret = PeerId(namespace: Namespaces.Peer.SecretChat, id: ._internalFromInt64Value(7))
+        for (parent, expected) in [(message(1), false), (message(2, peerId: secret), true)] {
+            guard case let .record(facts) = GalleryControls.entryFacts(.instantMedia(instant(0), parent), cachedData: nil) else { return XCTFail() }
+            XCTAssertEqual(facts["protected"]?.isTruthy, expected)
+        }
+    }
+
+    func testEmbeddedImageReferencesPreferTheParentOnlyForNonCloudPages() {
+        let photo = image(1)
+        let parent = message(1)
+        let cloud = instant(3)
+        let local = instant(3, namespace: Namespaces.Media.LocalWebpage)
+        XCTAssertEqual(GalleryEntry.media(photo, 3, parent).reference(for: photo).abstract, .message(message: MessageReference(parent), media: photo))
+        XCTAssertEqual(GalleryEntry.instantMedia(cloud, parent).reference(for: photo).abstract, .webPage(webPage: WebpageReference(cloud.webpage), media: photo))
+        XCTAssertEqual(GalleryEntry.instantMedia(local, parent).reference(for: photo).abstract, .message(message: MessageReference(parent), media: photo))
+        XCTAssertEqual(GalleryEntry.instantMedia(local, nil).reference(for: photo).abstract, .webPage(webPage: WebpageReference(local.webpage), media: photo))
+    }
+
+    func testEntryAndPreviewExposeMediaIndependentlyOfTheirContainer() {
+        let photo = image(1)
+        let attached = GalleryEntry.media(photo, 3, message(1))
+        let embedded = GalleryEntry.instantMedia(instant(3), nil)
+        for entry in [attached, embedded] {
+            XCTAssertEqual(entry.mediaId, photo.id)
+            XCTAssertNil(entry.file)
+            XCTAssertNil(entry.publicPhoto)
+        }
+        XCTAssertTrue(attached.canShare(cachedData: nil))
+        XCTAssertFalse(embedded.canShare(cachedData: nil))
+        XCTAssertNil(embedded.interfaceState)
+        XCTAssertNil(GalleryEntry.instantMedia(instant(3), message(1)).interfaceState)
+        XCTAssertEqual(attached.interfaceState?.0, peerId)
+
+        let image = LoomImage(size: CGSize(width: 13, height: 17))
+        XCTAssertTrue(GPreviewValue.image(image, nil).hasValue)
+        XCTAssertFalse(GPreviewValue.image(nil, nil).hasValue)
+        XCTAssertEqual(GPreviewValue.image(image, nil).size, image.size)
+    }
+
+    func testOnlyTheOriginalPreviewReusesRecognitionGeometry() {
+        let id = MediaId(namespace: Namespaces.Media.CloudImage, id: 7)
+        let preview = LoomImage(size: CGSize(width: 13, height: 17))
+        XCTAssertEqual(GPreviewValue.image(preview, nil).recognitionCacheId(for: id), id)
+        XCTAssertNil(GPreviewValue.image(preview, .right).recognitionCacheId(for: id))
+        XCTAssertNil(GPreviewValue.image(preview, .down).recognitionCacheId(for: id))
+        XCTAssertNil(GPreviewValue.image(preview, .left).recognitionCacheId(for: id))
+    }
+
+    func testPortraitAndLandscapeVideosOfferTheirQualitiesForDownload() {
+        func file(_ id: Int64, _ mimeType: String, _ attributes: [TelegramMediaFileAttribute], alternatives: [TelegramMediaFile] = []) -> TelegramMediaFile {
+            TelegramMediaFile(fileId: MediaId(namespace: Namespaces.Media.CloudFile, id: id), partialReference: nil, resource: LocalFileMediaResource(fileId: id), previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: mimeType, size: 1024, attributes: attributes, alternativeRepresentations: alternatives)
+        }
+        func downloads(_ sizes: [PixelDimensions]) -> [[Int64]] {
+            let alternatives = sizes.enumerated().flatMap { index, size -> [TelegramMediaFile] in
+                let id = Int64(index + 10)
+                return [
+                    file(id, "video/mp4", [.Video(duration: 60, size: size, flags: [], preloadSize: nil, coverTime: nil, videoCodec: "h264")]),
+                    file(id + 10, "application/x-mpegurl", [.FileName(fileName: "mtproto:\(id)")]),
+                ]
+            }
+            let video = file(1, "video/mp4", [], alternatives: alternatives)
+            return galleryQualityDownloads(.standalone(media: video), available: [720, 480]).map { [Int64($0.quality), $0.file.fileId.id] }
+        }
+        XCTAssertEqual(downloads([PixelDimensions(width: 1280, height: 720), PixelDimensions(width: 854, height: 480)]), [[720, 10], [480, 11]])
+        XCTAssertEqual(downloads([PixelDimensions(width: 720, height: 1280), PixelDimensions(width: 480, height: 854)]), [[720, 10], [480, 11]])
+    }
+
+    func testCopyProtectedPrivateChatAndCreatorGroupsRestrictShareAndProtection() {
+        let userMessage = Message(stableId: 1, stableVersion: 0, id: MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: 1), globallyUniqueId: nil, groupingKey: nil, groupInfo: nil, threadId: nil, timestamp: 1, flags: [], tags: [], globalTags: [], localTags: [], customTags: [], forwardInfo: nil, author: user, text: "", attributes: [], media: [image(1)], peers: SimpleDictionary([peerId: user]), associatedMessages: .init(), associatedMessageIds: [], associatedMedia: [:], associatedThreadInfo: nil, associatedStories: [:])
+        let userEntry = GalleryEntry.media(image(1), 0, userMessage)
+        XCTAssertTrue(userEntry.canShare(cachedData: nil))
+        XCTAssertFalse(userEntry.isProtected(cachedData: nil))
+        for flag in [CachedUserFlags.copyProtectionEnabled, .myCopyProtectionEnabled] {
+            let locked = CachedUserData().withUpdatedFlags(flag)
+            XCTAssertFalse(userEntry.canShare(cachedData: locked))
+            XCTAssertTrue(userEntry.isProtected(cachedData: locked))
+        }
+
+        let groupId = PeerId(namespace: Namespaces.Peer.CloudGroup, id: ._internalFromInt64Value(9))
+        let group = TelegramGroup(id: groupId, title: "Group", photo: [], participantCount: 2, role: .creator(rank: nil), membership: .Member, flags: [.copyProtectionEnabled], defaultBannedRights: nil, migrationReference: nil, creationDate: 0, version: 0)
+        let groupMessage = Message(stableId: 2, stableVersion: 0, id: MessageId(peerId: groupId, namespace: Namespaces.Message.Cloud, id: 2), globallyUniqueId: nil, groupingKey: nil, groupInfo: nil, threadId: nil, timestamp: 2, flags: [], tags: [], globalTags: [], localTags: [], customTags: [], forwardInfo: nil, author: user, text: "", attributes: [], media: [image(2)], peers: SimpleDictionary([groupId: group]), associatedMessages: .init(), associatedMessageIds: [], associatedMedia: [:], associatedThreadInfo: nil, associatedStories: [:])
+        let groupEntry = GalleryEntry.media(image(2), 0, groupMessage)
+        XCTAssertEqual(groupEntry.interfaceState?.0, user.id)
+        XCTAssertEqual(groupEntry.interfaceState?.1, TimeInterval(groupMessage.timestamp))
+        XCTAssertFalse(groupEntry.canShare(cachedData: nil))
+        XCTAssertTrue(groupEntry.isProtected(cachedData: nil))
+    }
+
+    func testTheViewerLaysItselfOutAgainWhenItsWindowChangesSize() throws {
+        let gallery = GalleryViewer(context: GalleryAdReportTests.Context(window: TestWindow.make(CGSize(width: 1000, height: 700))), media: [image(1)], firstIndex: 0, parent: message(1), cachedPeerData: nil, nil, nil)
+        gallery.pager.prepareForShow(direct: false)
+        gallery.observeKeyWindow()
+        defer { gallery.close(false) }
+        gallery.window.setFrame(CGRect(x: 0, y: 0, width: 700, height: 500), display: true, animate: false)
+        XCTAssertEqual(try XCTUnwrap(gallery.pager.selectedMagnifyView).view.frame.midX, 350, accuracy: 1)
+    }
+
+    func testTheFullListOpensTheChosenPhotoButLeavesTheOneThatWasPagedTo() {
+        TestTheme.install()
+        let context = GalleryAdReportTests.Context(window: TestWindow.make(CGSize(width: 900, height: 600)))
+        let photos = (0 ..< 3).map { MGalleryPhotoItem(context, .media(image(Int64($0)), $0, message(1)), CGSize(width: 900, height: 600)) }
+        let gallery = GalleryViewer(context: context, media: [], firstIndex: 0, parent: message(1), cachedPeerData: nil)
+        func shown(adding added: [Int] = [], removing removed: [Int] = [], selected: Int) -> Int? {
+            gallery.showPhotos((removed, added.map { ($0, photos[$0]) }, []), selected: selected)
+            return photos.firstIndex { $0 === gallery.pager.selectedItem }
+        }
+        XCTAssertEqual(shown(adding: [0], selected: 0), 0)
+        XCTAssertEqual(shown(adding: [1, 2], selected: 1), 1)
+        gallery.pager.next()
+        XCTAssertEqual(shown(selected: 1), 2)
+        XCTAssertEqual(shown(removing: [1], selected: 0), 2)
+        XCTAssertEqual(shown(removing: [1], selected: 0), 0)
+    }
+
+    func testAPhotoThatTheServerKeepsGoesBackToItsPlace() {
+        TestTheme.install()
+        let server = PhotoServer(), context = GalleryAdReportTests.Context(window: TestWindow.make(CGSize(width: 900, height: 600))), ask = LoomAsk.presentProvider
+        context.server = server
+        var notices: [PlatformWindow] = []
+        LoomAsk.presentProvider = { window, _, _, _, _, _, _, _ in notices.append(window) }
+        defer { LoomAsk.presentProvider = ask }
+        let photos = (0 ..< 4).map { index in
+            MGalleryPeerPhotoItem(context, .photo(index: index, stableId: index, photo: image(Int64(index)), reference: .cloud(imageId: Int64(index), accessHash: 0, fileReference: Data([1])), peer: user, message: nil, date: 0, caption: nil, publicPhoto: nil), CGSize(width: 900, height: 600))
+        }
+        let gallery = GalleryViewer(context: context, media: [], firstIndex: 0, parent: message(1), cachedPeerData: nil)
+        gallery.showPhotos(([], photos.enumerated().map { ($0, $1) }, []), selected: 3)
+        func wait(until isReady: () -> Bool) {
+            let end = Date(timeIntervalSinceNow: 10)
+            while !isReady(), end.timeIntervalSinceNow > 0 { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01)) }
+        }
+        func order(after request: Int) -> [Int] {
+            let count = notices.count
+            wait { server.requests.with { $0.count > request } }
+            server.refuse(request)
+            wait { notices.count > count }
+            return shown()
+        }
+        func shown() -> [Int] { gallery.pager.items.compactMap { item in photos.firstIndex { $0 === item } } }
+
+        gallery.deletePhoto(photos[2])
+        gallery.deletePhoto(photos[1])
+        XCTAssertEqual(shown(), [0, 3])
+        XCTAssertEqual(order(after: 1), [0, 1, 3])
+        XCTAssertEqual(order(after: 0), [0, 1, 2, 3])
+        XCTAssertTrue(gallery.pager.selectedItem === photos[3])
+
+        gallery.updateMainPhoto(photos[2])
+        gallery.updateMainPhoto(photos[3])
+        gallery.deletePhoto(photos[0])
+        XCTAssertEqual(shown(), [3, 2, 1])
+        XCTAssertEqual(order(after: 4), [3, 2, 0, 1])
+        XCTAssertEqual(order(after: 2), [3, 0, 1, 2])
+        XCTAssertEqual(order(after: 3), [0, 1, 2, 3])
+        XCTAssertTrue(gallery.pager.selectedItem === photos[3])
+
+        gallery.deletePhoto(photos[1])
+        gallery.close()
+        XCTAssertEqual(order(after: 5), [0, 2, 3])
+        XCTAssertTrue(notices.dropLast().allSatisfy { $0 === gallery.window } && notices.last === context.window)
+        XCTAssertEqual(notices.count, 6)
+    }
+
+    func testTheViewerKnowsAProtectedPrivateChatFromEveryDoor() throws {
+        let chats = try PrivateChats()
+        defer { chats.close() }
+        let postbox = chats.engine.account.postbox
+        for (message, isProtected) in [(chats.open, false), (chats.locked, true)] {
+            let photo = message.media[0], page = TelegramMediaWebpage(webpageId: photo.id!, content: .Pending(0, nil))
+            let doors: [GalleryOpening] = [.message(message), .media([photo], parent: message), .instant([.init(index: 0, media: photo, webpage: page)], index: 0, parent: message)]
+            for door in doors {
+                let cachedData = try chats.value(galleryCachedData(for: door, of: message.id.peerId, postbox: postbox))
+                XCTAssertEqual(GalleryEntry.media(photo, 0, message).isProtected(cachedData: cachedData), isProtected)
+            }
+        }
+        let resource = LocalFileMediaResource(fileId: 1, size: 4)
+        postbox.mediaBox.storeResourceData(resource.id, data: Data([1, 2, 3, 4]), synchronous: true)
+        for message in [chats.open, chats.locked] {
+            _ = addRecentDownloadItem(postbox: postbox, item: RecentDownloadItem(messageId: message.id, resourceId: resource.id.stringRepresentation, timestamp: 1, isSeen: false)).start()
+        }
+        let downloads = try chats.value(chats.engine.downloadedGalleryMessages() |> filter { $0.count == 2 })
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: downloads.map { ($0.id, GalleryEntry.media(image(1), 0, $0).isProtected(cachedData: nil)) }), [chats.open.id: false, chats.locked.id: true])
+        XCTAssertNil(try chats.value(galleryCachedData(for: .message(chats.locked, type: .recentDownloaded), of: chats.locked.id.peerId, postbox: postbox)))
+    }
+}

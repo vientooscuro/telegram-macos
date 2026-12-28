@@ -1,5 +1,8 @@
 # Building Telegram for macOS
 
+This page is about the Mac app. To build Telegram on Linux or Windows, see
+[packages/TelegramHost/README.md](packages/TelegramHost/README.md).
+
 The app is an Xcode workspace (`Telegram-Mac.xcworkspace`) that links a set of native
 libraries built once from `core-xprojects/` and a collection of local Swift packages
 from `packages/` and `submodules/telegram-ios/submodules/`. There are no remote Swift
@@ -20,44 +23,45 @@ package dependencies, so once the submodules are checked out the build is offlin
   ```
   brew install cmake ninja meson nasm yasm openssl@1.1 zlib autoconf libtool automake pkg-config
   ```
-- A Rust toolchain via rustup. The TON wallet engine (`wallet-engine`) and the tlottie
-  sticker renderer are Rust libraries; their build scripts pick up `cargo` from `PATH` or
-  `~/.cargo/bin` and rustup installs the toolchain pinned in the engine's
-  `rust-toolchain.toml` automatically. tlottie is built with the toolchain of
-  `mtproto-engine`, so all Rust libraries in the app share one standard library.
+- A Rust toolchain via rustup. The TON wallet engine (`wallet-engine`), the on-device
+  speech library (`speech-native`) and the tlottie sticker renderer are Rust libraries;
+  their build scripts pick up `cargo` from `PATH` or `~/.cargo/bin` and rustup installs
+  the toolchain pinned in the engine's `rust-toolchain.toml` automatically. tlottie and
+  `speech-native` are built with the toolchain of `mtproto-engine`, so all Rust libraries
+  in the app share one standard library.
   The widget JavaScript engine (Nova, `submodules/nova`) is the exception: it is built
   with its own pinned toolchain and keeps its standard library private (only its
-  `nova_*` functions are exported).
+  `nova_*` functions are exported). The app's own crates in `rust/` are built with `rust/rust-toolchain.toml`
+  into one shared library, `libloom_bridge.dylib`, by the first build step of the target `Telegram`.
   ```
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
   ```
-- Git access over HTTPS for the submodules and their dependencies.
+- Git access to `github.com` and `gitlab.com` for the submodules. The `.gitmodules`
+  URLs use SSH. If you only have HTTPS access, add rewrites before cloning:
+  ```
+  git config --global url."https://github.com/".insteadOf "git@github.com:"
+  git config --global url."https://gitlab.com/".insteadOf "git@gitlab.com:"
+  ```
 
 ## 1. Clone with submodules
 
 ```
-git clone --recurse-submodules https://github.com/macosswift/telegram.git
-cd telegram
+git clone --recurse-submodules https://github.com/vientooscuro/telegram-macos.git
+cd telegram-macos
 ```
+
+This fork pins its own Telegram-iOS and Loom revisions. The shared core incorporates
+the public Telegram-iOS `loom-macos-pin` branch. No macOS patch is required.
 
 For an existing checkout:
 
 ```
-git submodule sync
 git submodule update --init --recursive
 ```
 
 `--recursive` matters: `submodules/telegram-ios` has nested submodules that the native
 libraries are built from (`third-party/td`, `third-party/dav1d`, `third-party/libvpx`,
 `third-party/webrtc`, `third-party/wallet-engine`, and others).
-
-The Telegram-iOS submodule is pinned to the fork revision in this repository. Framework
-preparation applies the macOS shared-core patch for API layer 237 and checks out
-the matching public MTProto engine revision. If the native libraries are already
-built, run `sh scripts/prepare-telegram-ios.sh` before opening Xcode.
-Before switching the Telegram-iOS revision, run `sh scripts/prepare-telegram-ios.sh --reverse`
-and then `git -C submodules/telegram-ios submodule update -- third-party/mtproto-engine`
-to restore the nested engine revision.
 
 Two of the submodules are this app's own projects:
 
@@ -96,15 +100,17 @@ This takes a while, mostly because of WebRTC. The script:
    sources for TelegramCore with the bundled `scripts/flatc`.
 2. Builds, in order, `OpenH264`, `OpenSSLEncryption`, `libopus`, `libvpx`, `Mozjpeg`,
    `libwebp`, `dav1d`, `ffmpeg`, `webrtc` (tg_owt), `tde2e`, `WalletEngine`,
-   `MTProtoEngine` and `NovaEngine` through their projects in `core-xprojects/<lib>/`.
+   `MTProtoEngine`, `NovaEngine` and `SpeechNative` through their projects in
+   `core-xprojects/<lib>/`.
    Outputs land in `core-xprojects/<lib>/build`, which is git-ignored. `WalletEngine` also
-   regenerates `packages/WalletEngine/Sources/WalletEngineFFI/WalletEngineFFI.swift`
-   (checked in) and `packages/WalletEngine/wallet_engineFFI.xcframework` (ignored).
+   generates `packages/WalletEngine/Sources/WalletEngineFFI/WalletEngineFFI.swift`
+   and `packages/WalletEngine/wallet_engineFFI.xcframework` (both git-ignored).
    `NovaEngine` builds the widget JavaScript engine from `submodules/nova` into
    `third-party/widget-sandbox/packages/nova-engine/NovaEngineFFI.xcframework` (ignored).
+   `SpeechNative` builds the on-device speech static library (`libtelegram_speech.a`) from
+   `third-party/speech-native` into `core-xprojects/speech-native/build`.
 3. Copies public headers into the `SharedHeaders` directories that `tgcalls`, the
-   OpusBinding, FFMpegBinding, OpenSSLEncryptionProvider, libwebp and Mozjpeg packages
-   expect.
+   OpusBinding, FFMpegBinding, OpenSSLEncryptionProvider and ImageDecodeXPC packages expect.
 4. Runs the `td` macOS cleanup for `TdBinding`.
 
 Framework preparation compares source, toolchain and dependency fingerprints and
@@ -123,8 +129,8 @@ macOS 10.11–10.13, which Xcode 27 rejects. See [XCODE27.md](XCODE27.md).
 
 ### Rebuilding only the wallet engine
 
-After bumping the `telegram-ios` submodule, or when `wallet_engineFFI.xcframework` is
-missing:
+After bumping the `telegram-ios` submodule, or when `wallet_engineFFI.xcframework` or
+`packages/WalletEngine/Sources/WalletEngineFFI/WalletEngineFFI.swift` is missing:
 
 ```
 sh core-xprojects/wallet-engine/wallet-engine/build.sh \
@@ -133,8 +139,8 @@ sh core-xprojects/wallet-engine/wallet-engine/build.sh \
   packages/WalletEngine
 ```
 
-Commit the regenerated `WalletEngineFFI.swift` if it changed. The xcframework is never
-committed; every machine builds it.
+Neither `WalletEngineFFI.swift` nor `wallet_engineFFI.xcframework` is committed; every
+machine generates both through `./scripts/configure_frameworks.sh` (or the command above).
 
 ### Rebuilding only the widget engine (Nova)
 
@@ -147,18 +153,31 @@ sh core-xprojects/nova-engine/nova-engine/build.sh \
   third-party/widget-sandbox/packages/nova-engine
 ```
 
+On Linux the same command writes `NovaEngineFFI.artifactbundle` instead of the xcframework: the static library for
+this machine with the same header, for a `binaryTarget` of SwiftPM 6.2 or newer. `core-xprojects/nova-engine/tests/test-linux.sh
+submodules/nova third-party/widget-sandbox/packages/nova-engine` tests it. widget-sandbox doesn't use it yet.
+
+On Windows x64 and ARM64 (Git Bash and the C++ build tools of Visual Studio) it writes the bundle with `nova_embed_ffi.dll`, its
+import library and the same header. SwiftPM 6.3 and 6.4 link it. The program needs `nova_embed_ffi.dll` beside it, and
+only SwiftPM's native build system copies it there: the default in 6.3, `--build-system native` in 6.4. It is a DLL
+because a static library can't hide its Rust standard library in Windows objects, so beside a second Rust library the
+program doesn't link; the DLL exports only the `nova_*` functions. `core-xprojects/nova-engine/tests/test-windows.sh
+submodules/nova third-party/widget-sandbox/packages/nova-engine` tests it.
+The build and the test are for the machine they run on, as on Linux. Git Bash runs as x64 on ARM64, where `uname -m`
+says `x86_64`, so they read the `-ARM64` that Git for Windows 2.50 and newer add to `uname -s`. ARM64 also needs the
+Visual Studio component `Microsoft.VisualStudio.Component.VC.Tools.ARM64`.
+
 Package resolution stops until it is built ("local binary target 'NovaEngineFFI' … does
 not contain a binary artifact"), and the app never builds without it: Nova is the only
-JavaScript engine widgets have. On widget-sandbox's macOS branch the `WidgetSandbox`
-library the app links has no QuickJS; QuickJS is in `WidgetSandboxQuickJS`, which only
-widget-sandbox's tests and tools link to compare the engines. twidget's in-process
+JavaScript engine widgets have. widget-sandbox's macOS branch
+builds no QuickJS. twidget's in-process
 `HTMLScript` runs on JavaScriptCore and is not linked by the app.
 
 ## 4. Build the app
 
 Open `Telegram-Mac.xcworkspace` in Xcode, not `Telegram.xcodeproj`. The workspace also
-contains the `CodeSyntax` and `Sparkle` projects that the app links,
-and a bare `Telegram.xcodeproj` build cannot find them.
+contains the `Sparkle` project that the app links, and a bare `Telegram.xcodeproj`
+build cannot find it.
 
 Schemes:
 
@@ -195,9 +214,9 @@ downloads and checksums the pinned release and caches it under
 
 `scripts/configure_frameworks.sh` prepares the generated Swift and Objective-C API
 sources before Xcode resolves packages. Both CI build paths run this preparation
-before building or archiving. The shared `Telegram`, `Release`, and `TelegramShare`
-schemes also refresh generation before normal builds. Both app targets validate the
-generated files, so a failed generator cannot silently build against stale output.
+before building or archiving. Both app targets validate the generated files with
+dependency-tracked `Check TelegramApi Sources` build phases, so stale or missing
+output fails the build until `python3 scripts/prepare-telegram-api.py` is run.
 
 Generation is incremental: the schema, SwiftTL sources, generator script, selected
 Swift toolchain, and generated file contents are checked. Unchanged files keep their
@@ -357,7 +376,7 @@ The Swift packages can be tested on their own without building the app, for exam
 
 ```
 cd packages/WalletEngine && swift test
-cd packages/TGUIKit && swift build
+cd packages/LoomNative && swift build
 ```
 
 ## Troubleshooting
@@ -371,8 +390,9 @@ cd packages/TGUIKit && swift build
 - **Xcode reports a missing library or `SharedHeaders` directory**: a library was skipped
   because a stale `core-xprojects/<lib>/build` directory existed. Delete it and rerun
   `configure_frameworks.sh`.
-- **`wallet_engineFFI.xcframework` not found**: Rust was not available when the frameworks
-  were built. Install rustup, then rerun `configure_frameworks.sh` or the wallet engine
+- **`wallet_engineFFI.xcframework` or `WalletEngineFFI.swift` not found**: the wallet engine
+  bindings were not generated yet (or Rust was not available when the frameworks were built).
+  Install rustup, then rerun `./scripts/configure_frameworks.sh` or the wallet engine
   build script above.
 - **`local binary target 'NovaEngineFFI' … does not contain a binary artifact`**: the Nova
   widget engine was not built. Rerun `configure_frameworks.sh` or the Nova build above.
@@ -381,12 +401,15 @@ cd packages/TGUIKit && swift build
 - **`LiteHTMLParser.xcframework` is missing** (SwiftPM names it while resolving twidget): run
   `sh core-xprojects/litehtml-parser/build.sh` or rerun `configure_frameworks.sh`. It builds litehtml's
   html5ever parser from `third-party/twidget/litehtml/html5` with the engines' Rust toolchain.
+- **`library 'telegram_speech' not found`**: `core-xprojects/speech-native/build/libtelegram_speech.a`
+  is missing. Run `bash core-xprojects/speech-native/speech-native/build.sh third-party/speech-native core-xprojects/speech-native/build`
+  or rerun `configure_frameworks.sh`.
 - **`library 'tlottie' not found`**: `core-xprojects/tlottie/build/libtlottie.a` is missing.
   Run `sh core-xprojects/tlottie/build.sh` or rerun `configure_frameworks.sh`.
 - **`duplicate symbol '_rust_eh_personality'`**: tlottie was built with a different Rust
   toolchain than the engines. Delete `core-xprojects/tlottie/build` and rerun
   `sh core-xprojects/tlottie/build.sh`.
-- **CodeSyntax or Sparkle not found**: you opened `Telegram.xcodeproj`. Open the
+- **Sparkle not found**: you opened `Telegram.xcodeproj`. Open the
   workspace instead.
 - **"The macOS deployment target 'MACOSX_DEPLOYMENT_TARGET' is set to 10.13, but the range
   of supported deployment target versions is 12.0 to 27.0.x"**: you are building with
@@ -406,8 +429,8 @@ cd packages/TGUIKit && swift build
    `packages/ApiCredentials/Sources/ApiCredentials/Config.swift`.
 4. Search the project for `ru.keepcoder.Telegram` and `6N38VWS5BX` and replace them with
    your bundle identifier and team (project settings, entitlements, app group).
-5. Replace or remove `SFEED_URL`, `DSA_PEM_FILE` and `APPCENTER_SECRET` in the xcconfig
-   files. They point at Telegram's Sparkle update feeds and AppCenter crash collection.
+5. Replace or remove `SFEED_URL` and `DSA_PEM_FILE` in the xcconfig files, and
+   `APPCENTER_SECRET` in `Alpha.xcconfig`. They point at Telegram's Sparkle update feeds.
 6. Follow the rules in the README's "Forking" section: do not call the fork Telegram and
    do not reuse the logo.
 7. Questions: open an issue at https://github.com/macosswift/telegram/issues/new.

@@ -1,4 +1,5 @@
 title "Chat.Bookmarks.Title"
+requires account
 meta presentation = "modal"
 meta closeButton = true
 meta width = 460

@@ -1,20 +1,19 @@
-import AppKit
+import InstantPageCore; import LoomUI; import LoomCore; import Foundation; import Colors
 import Postbox
 import TelegramCore
 import DocumentXPC
+#if canImport(MacPixels)
+import MacPixels
+#endif
 
-public func instantPageFormulaLatex(in media: Media?) -> String? {
-    (media as? InstantPageFormulaMedia)?.latex
-}
+public func registerInstantPageFormulas() { InstantPageFormulaMedia.register() }
 
-final class InstantPageFormulaMedia: EngineCustomMedia {
+final class InstantPageFormulaMedia: EngineCustomMedia, InstantPageStoredFormula {
     private static let registration: Void = {
         declareEncodable(InstantPageFormulaMedia.self, f: { InstantPageFormulaMedia(decoder: $0) })
     }()
 
-    static func register() {
-        _ = registration
-    }
+    static func register() { _ = registration }
 
     let id: MediaId?
     let peerIds: [PeerId] = []
@@ -55,10 +54,24 @@ final class InstantPageFormulaMedia: EngineCustomMedia {
         return isEqual(to: other)
     }
 
-    func attachment(fontSize: CGFloat, textColor: NSColor, mode: InstantPageMathMode) -> InstantPageMathAttachment? {
-        guard let value = raster?.presentation(fontSize: fontSize, color: textColor) else { return nil }
-        let image = NSImage(cgImage: value.image, size: value.size)
-        let rendered = InstantPageMathRenderResult(image: image, size: value.size, width: value.size.width, ascent: value.ascent, descent: value.descent)
-        return InstantPageMathAttachment(latex: latex, fontSize: fontSize * 1.12, textColor: textColor, mode: mode, rendered: rendered)
+    func attachment(fontSize: CGFloat, textColor: PlatformColor) -> InstantPageMathAttachment? {
+        guard let color = DocumentFormulaColor(textColor) else { return nil }
+        guard let value = raster?.presentation(fontSize: Double(fontSize), color: color), let pixels = value.image.makeImage()?.cgImage else { return nil }
+        let size = CGSize(width: value.width, height: value.height)
+        let image = LoomImage(pixels, size: size)
+        let rendered = InstantPageMathRenderResult(image: image, size: size, ascent: CGFloat(value.ascent), descent: CGFloat(value.descent))
+        return InstantPageMathAttachment(rendered: rendered)
+    }
+}
+
+private extension DocumentFormulaColor {
+    init?(_ color: PlatformColor) {
+        #if canImport(CoreGraphics)
+        guard let converted = color.cgColor.converted(to: CGColorSpaceCreateDeviceRGB(), intent: .defaultIntent, options: nil), let components = converted.components, components.count == 4 else { return nil }
+        self.init(red: Double(components[0]), green: Double(components[1]), blue: Double(components[2]), alpha: Double(components[3]))
+        #else
+        let color = color.sRGB
+        self.init(red: Double(color.redComponent), green: Double(color.greenComponent), blue: Double(color.blueComponent), alpha: Double(color.alpha))
+        #endif
     }
 }

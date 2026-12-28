@@ -1,12 +1,7 @@
-import Cocoa
-import TelegramCore
 import Localization
-import Postbox
 import SwiftSignalKit
-import TGUIKit
-import InAppSettings
-import ColorPalette
-import ThemeSettings
+import InputDataUI
+import Foundation; import LoomCore; import LoomUI; import PlatformServices
 import TelegramContext
 import TelegramUtils
 
@@ -22,11 +17,16 @@ func localizedFaqUrl() -> String {
 }
 
 public func openFaq(context: any AccountContextProtocol) {
-    _ = showModalProgress(signal: cachedFaqInstantPage(context: context) |> take(1) |> deliverOnMainQueue, for: context.window).start(next: { resolvedUrl in
-        if case let .instantView(link, webPage, anchor) = resolvedUrl.settingsSearchInAppLink {
-            AppActions.perform(.settingsOpenInstantView, context, (link, webPage, anchor))
+    _ = pendingToast(resolveFaq(context: context), for: context.window).start()
+}
+
+public func resolveFaq(context: any AccountContextProtocol) -> Signal<Void, NoError> {
+    cachedFaqInstantPage(context: context) |> take(1) |> deliverOnMainQueue |> map { webPage in
+        let url = localizedFaqUrl()
+        if let webPage {
+            AppActions.perform(.featureOpenInstantView, context, (url, webPage, extractAnchor(string: url).1))
         } else {
-            SettingsHooks.shared.executeInAppLink(resolvedUrl)
+            LinkHooks.openExternalLink(url, false)
         }
-    })
+    }
 }

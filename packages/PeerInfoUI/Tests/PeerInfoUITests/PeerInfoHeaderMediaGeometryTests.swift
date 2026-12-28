@@ -1,33 +1,46 @@
-import AppKit
+import Colors; import PlatformServices
+import TelegramTheme
 import XCTest
 @testable import PeerInfoUI
 
 final class PeerInfoHeaderMediaGeometryTests: XCTestCase {
-    func testCollapsedAvatarUsesBackingPixelsAndKeepsTheVideoInsideTheRing() {
-        let geometry = PeerInfoHeaderMediaGeometry(size: CGSize(width: 465.5, height: 300), scale: 2, insetTop: 8, profile: true,
-                                                   collapsedTop: 20, photoSize: 120, photoDimension: 120, expandedHeight: nil, hasStory: true)
-        XCTAssertEqual(geometry.avatar, CGRect(x: 172.5, y: 20, width: 120, height: 120))
-        XCTAssertEqual(geometry.avatar, geometry.collapsedAvatar)
-        XCTAssertEqual(geometry.video, CGRect(x: 3, y: 3, width: 114, height: 114))
-        XCTAssertEqual(geometry.gifts, CGRect(x: 0, y: 0, width: 465.5, height: 300))
-        XCTAssertEqual(geometry.background.minY, -8)
+    func testRowPresetsRetainInsetsAndPosition() {
+        UITestBootstrap.install()
+        let cases: [(PeerInfoViewType, PeerInfoRowPosition)] = [
+            (.firstItem, .first), (.innerItem, .inner), (.lastItem, .last), (.singleItem, .single)
+        ]
+        let custom = PlatformEdgeInsets(top: 1, left: 2, bottom: 3, right: 4)
+        for (row, position) in cases {
+            XCTAssertEqual(row.position, position)
+            XCTAssertTrue(row.innerInset == PlatformEdgeInsets(top: 12, left: 14, bottom: 12, right: 14))
+            XCTAssertEqual(row.withUpdatedInsets(custom), .modern(position: position, insets: custom))
+        }
+        XCTAssertEqual(PeerInfoViewType.legacy.position, .single)
+        XCTAssertEqual(PeerInfoViewType.legacy.documentPosition, .string("legacy"))
+        XCTAssertEqual(PeerInfoViewType.legacy.rowBackground, theme.colors.background)
+        XCTAssertEqual(PeerInfoViewType.legacy.withUpdatedInsets(custom), .legacy)
     }
 
-    func testExpandedPhotoKeepsItsBlurTailAndTheCollapsedTransitionFrame() {
-        let geometry = PeerInfoHeaderMediaGeometry(size: CGSize(width: 600, height: 560), scale: 1, insetTop: 0, profile: true,
-                                                   collapsedTop: 20, photoSize: 120, photoDimension: 120, expandedHeight: 400, hasStory: false)
-        XCTAssertEqual(geometry.avatar, CGRect(x: 0, y: 0, width: 600, height: expandedPhotoBlurHeight(for: 400)))
-        XCTAssertEqual(geometry.collapsedAvatar, CGRect(x: 240, y: 20, width: 120, height: 120))
-        XCTAssertEqual(geometry.video, CGRect(x: 0, y: 0, width: 120, height: 120))
+    func testMaterialBlendsKeepGenericRGBPrecision() {
+        UITestBootstrap.install()
+        let edge = PlatformColor(red: 0.2, green: 0.3, blue: 0.6, alpha: 1)
+        let appearance = PeerInfoCardAppearance(edge: edge)
+        XCTAssertEqual(appearance.mediaRowTheme.grayForeground, appearance.fill.blended(withFraction: 0.1, of: .white))
+        let backdrop = PeerInfoBackdrop(frame: .zero)
+        backdrop.gradient = [edge]
+        XCTAssertEqual(backdrop.profileGradientColor(at: 437, sample: "sampleCard"), appearance.fill)
     }
 
     func testGradientSamplerMatchesTheStopsAndClampsToTheEdge() {
-        let start = NSColor(srgbRed: 0.3, green: 0.4, blue: 0.7, alpha: 1)
-        let edge = NSColor(srgbRed: 0.2, green: 0.3, blue: 0.6, alpha: 1)
-        let palette = PeerInfoHeaderPalette(gradient: [start, edge])
-        XCTAssertEqual(palette.color(at: -10), palette.stops.top)
-        XCTAssertEqual(palette.color(at: 306), palette.stops.middle)
-        XCTAssertEqual(palette.color(at: 437), palette.stops.edge)
-        XCTAssertEqual(palette.color(at: 900), palette.stops.edge)
+        UITestBootstrap.install()
+        let start = PlatformColor(red: 0.3, green: 0.4, blue: 0.7, alpha: 1)
+        let edge = PlatformColor(red: 0.2, green: 0.3, blue: 0.6, alpha: 1)
+        let backdrop = PeerInfoBackdrop(frame: .zero)
+        backdrop.gradient = [start, edge]
+        XCTAssertEqual(backdrop.hexStops.map { $0.uppercased() }, ["#465DA3FF", "#38519CFF", "#334D99FF"])
+        XCTAssertEqual(backdrop.profileGradientColor(at: -10), backdrop.profileGradientColor(at: 0))
+        XCTAssertEqual(backdrop.profileGradientColor(at: 306).redComponent, 0.218625, accuracy: 0.000001)
+        XCTAssertEqual(backdrop.profileGradientColor(at: 437), edge)
+        XCTAssertEqual(backdrop.profileGradientColor(at: 900), edge)
     }
 }

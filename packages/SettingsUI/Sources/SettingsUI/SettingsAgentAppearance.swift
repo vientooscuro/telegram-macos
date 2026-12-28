@@ -1,15 +1,13 @@
-import Cocoa
+import Foundation
 import SwiftSignalKit
-import TGUIKit
+import LoomUI; import Colors; import FoundationUtils
 import ColorPalette
 import ThemeSettings
-import InAppSettings
 import TelegramTheme
 import TelegramContext
 import TelegramCore
 import Postbox
-import Localization
-import TelegramMediaUtils
+import TelegramMedia
 
 public struct SettingsAgentAccent: Equatable {
     public let color: String
@@ -18,15 +16,12 @@ public struct SettingsAgentAccent: Equatable {
 
 public enum SettingsAgentAppearance {
     private static var accentList: [PaletteAccentColor] {
-        let presentation = theme
-        guard presentation.cloudTheme == nil || presentation.cloudTheme?.settings != nil else {
-            return []
-        }
-        return presentation.colors.accentList
+        takesAccent ? theme.colors.accentList : []
     }
+    private static var takesAccent: Bool { theme.cloudTheme == nil || theme.cloudTheme?.settings != nil }
 
     public static func accents() -> [SettingsAgentAccent] {
-        let current = theme.colors.accent
+        let current = TelegramSkins.shared.accent(of: theme.colors)
         return accentList.map { SettingsAgentAccent(color: String(format: "#%06X", $0.accent.rgb), selected: $0.accent == current) }
     }
 
@@ -35,23 +30,7 @@ public enum SettingsAgentAppearance {
         guard list.indices.contains(index) else {
             return .single(false)
         }
-        let color = list[index]
-        return updateThemeInteractivetly(accountManager: context.sharedContext.accountManager, f: { settings in
-            let clearPalette = settings.palette.withoutAccentColor()
-            var settings = settings
-            if color.accent == settings.palette.basicAccent {
-                settings = settings.withUpdatedPalette(clearPalette)
-            } else {
-                settings = settings.withUpdatedPalette(clearPalette.withAccentColor(color))
-            }
-            let defaultTheme = DefaultTheme(local: settings.palette.parent, cloud: nil)
-            if settings.palette.isDark {
-                settings = settings.withUpdatedDefaultDark(defaultTheme)
-            } else {
-                settings = settings.withUpdatedDefaultDay(defaultTheme)
-            }
-            return settings.withUpdatedCloudTheme(nil).saveDefaultAccent(color: color).installDefaultWallpaper().withSavedAssociatedTheme()
-        }) |> map { _ in true }
+        return updateThemeInteractivetly(accountManager: context.sharedContext.accountManager, f: { $0.withUpdatedAccentColor(list[index]) }) |> map { _ in true }
     }
 }
 
@@ -74,34 +53,10 @@ public enum SettingsAgentWallpaper: Equatable {
     case image(Data, blur: Bool)
 }
 
-public struct SettingsAgentNewTheme: Equatable {
-    public let name: String
-    public let base: String?
-    public let dark: Bool?
-    public let accent: UInt32?
-    public let bubbles: [UInt32]
-    public let tint: SettingsAgentThemeTint
-    public let wallpaper: String
-    public let colors: [String: UInt32]
-
-    public init(name: String, base: String?, dark: Bool?, accent: UInt32?, bubbles: [UInt32], tint: SettingsAgentThemeTint, wallpaper: String, colors: [String: UInt32]) {
-        self.name = name
-        self.base = base
-        self.dark = dark
-        self.accent = accent
-        self.bubbles = bubbles
-        self.tint = tint
-        self.wallpaper = wallpaper
-        self.colors = colors
-    }
-}
-
 extension SettingsAgentAppearance {
     private static var locals: [(id: String, palette: ColorPalette)] {
         return [("classic", dayClassicPalette), ("day", whitePalette), ("night", nightAccentPalette), ("system", systemPalette), ("dictator", monochromePalette), ("dictator_dark", monochromeDarkPalette)]
     }
-
-    private static let nightIds: Set<String> = ["night", "system", "dictator_dark"]
 
     public static let localThemeIds: [String] = ["classic", "day", "night", "system", "dictator", "dictator_dark"]
     public static let nightThemeIds: [String] = ["night", "system", "dictator_dark"]
@@ -123,16 +78,11 @@ extension SettingsAgentAppearance {
     }
 
     public static func paletteColorKeys(_ palette: ColorPalette = dayClassicPalette) -> [String] {
-        return palette.listProperties().compactMap { property in
-            guard palette.colorFromStringVariable(property) != nil else {
-                return nil
-            }
-            return String(property.dropFirst())
-        }
+        return palette.namedColors.map(\.name)
     }
 
     private static func cloudThemeList<Context: AccountContextProtocol>(context: Context) -> Signal<[TelegramTheme], NoError> {
-        return (AppActions.perform(.settingsCloudThemes, context) ?? .single(CloudThemesCachedData(themes: []))) |> take(1) |> map { $0.themes } |> timeout(10, queue: .mainQueue(), alternate: .single([]))
+        return context.cloudThemeList |> take(1) |> timeout(10, queue: .mainQueue(), alternate: .single([]))
     }
 
     public static func themes<Context: AccountContextProtocol>(context: Context) -> Signal<[SettingsAgentTheme], NoError> {
@@ -140,7 +90,7 @@ extension SettingsAgentAppearance {
         return combineLatest(cloudThemeList(context: context), autoNightSettings(accountManager: context.sharedContext.accountManager) |> take(1)) |> deliverOnMainQueue |> map { cloudThemes, night in
             let current = theme
             var result: [SettingsAgentTheme] = locals.map { local in
-                SettingsAgentTheme(id: local.id, name: localizedString("AppearanceSettings.ColorTheme.\(local.palette.name)"), dark: local.palette.isDark, link: nil, mine: false, selected: current.cloudTheme == nil && current.colors.parent == local.palette.parent, night: nightIds.contains(local.id), nightSelected: night.theme.cloud == nil && night.theme.local == local.palette.parent)
+                SettingsAgentTheme(id: local.id, name: localizedString("AppearanceSettings.ColorTheme.\(local.palette.name)"), dark: local.palette.isDark, link: nil, mine: false, selected: current.cloudTheme == nil && current.colors.parent == local.palette.parent, night: nightThemeIds.contains(local.id), nightSelected: night.theme.cloud == nil && night.theme.local == local.palette.parent)
             }
             var all = cloudThemes
             if let active = current.cloudTheme, !all.contains(where: { $0.id == active.id }) {
@@ -192,16 +142,7 @@ extension SettingsAgentAppearance {
         if palette.parent.isMonochrome {
             MonochromeThemeIntroStore.markTried()
         }
-        return updateThemeInteractivetly(accountManager: accountManager, f: { settings in
-            var settings = settings.withUpdatedPalette(palette).withUpdatedCloudTheme(nil)
-            let defaultTheme = DefaultTheme(local: palette.parent, cloud: nil)
-            if palette.isDark {
-                settings = settings.withUpdatedDefaultDark(defaultTheme)
-            } else {
-                settings = settings.withUpdatedDefaultDay(defaultTheme)
-            }
-            return settings.installDefaultWallpaper().installDefaultAccent().withUpdatedDefaultIsDark(palette.isDark).withSavedAssociatedTheme()
-        })
+        return updateThemeInteractivetly(accountManager: accountManager, f: { $0.selectingLocalPalette(palette) })
     }
 
     private static func settled(_ predicate: @escaping (TelegramPresentationTheme) -> Bool) -> Signal<Void, NoError> {
@@ -254,13 +195,16 @@ extension SettingsAgentAppearance {
         }
     }
 
+    private static func paletteAccent(_ accent: UInt32, bubbles: [UInt32]) -> PaletteAccentColor {
+        PaletteAccentColor(PlatformColor(rgb: accent), bubbles.isEmpty ? nil : bubbles.map { PlatformColor(rgb: $0) })
+    }
+
     public static func applyCustomAccent<Context: AccountContextProtocol>(context: Context, accent: UInt32, bubbles: [UInt32]) -> Signal<String?, NoError> {
-        guard theme.cloudTheme == nil || theme.cloudTheme?.settings != nil else {
+        guard takesAccent else {
             return .single("This theme has its own colors; pick a built-in theme first to change the accent") //TODOLANG
         }
-        let color = PaletteAccentColor(NSColor(rgb: accent), bubbles.isEmpty ? nil : bubbles.map { NSColor(rgb: $0) })
-        return updateThemeInteractivetly(accountManager: context.sharedContext.accountManager, f: { $0.withUpdatedAccentColor(color) }) |> mapToSignal { _ in
-            settled { $0.colors.accent.rgb == accent & 0xFFFFFF }
+        return updateThemeInteractivetly(accountManager: context.sharedContext.accountManager, f: { $0.withUpdatedAccentColor(paletteAccent(accent, bubbles: bubbles)) }) |> mapToSignal { _ in
+            settled { TelegramSkins.shared.accent(of: $0.colors).rgb == accent & 0xFFFFFF }
         } |> map { _ in nil }
     }
 
@@ -268,7 +212,7 @@ extension SettingsAgentAppearance {
         let accountManager = context.sharedContext.accountManager
         let account = context.account
         let install: (Wallpaper, TelegramWallpaper?) -> Signal<String?, NoError> = { value, cloud in
-            return moveWallpaperToCache(postbox: account.postbox, wallpaper: value) |> take(1) |> mapToSignal { cached in
+            return context.engine.cacheThemeWallpaper(value) |> take(1) |> mapToSignal { cached in
                 updateThemeInteractivetly(accountManager: accountManager, f: { settings in
                     settings.updateWallpaper { $0.withUpdatedWallpaper(cached) }.saveDefaultWallpaper().withSavedAssociatedTheme().withUpdatedBubbled(true)
                 }) |> mapToSignal { _ in
@@ -282,17 +226,12 @@ extension SettingsAgentAppearance {
             }
         }
         switch wallpaper {
-        case .themeDefault:
+        case .themeDefault, .plain:
+            let plain = wallpaper == .plain
             return updateThemeInteractivetly(accountManager: accountManager, f: { settings in
-                settings.updateWallpaper { $0.withUpdatedWallpaper(settings.palette.wallpaper.wallpaper) }.saveDefaultWallpaper()
+                settings.updateWallpaper { $0.withUpdatedWallpaper(plain ? .none : settings.palette.wallpaper.wallpaper) }.saveDefaultWallpaper()
             }) |> mapToSignal { _ in
-                settled { $0.wallpaper.wallpaper == $0.colors.wallpaper.wallpaper }
-            } |> map { _ in nil }
-        case .plain:
-            return updateThemeInteractivetly(accountManager: accountManager, f: { settings in
-                settings.updateWallpaper { $0.withUpdatedWallpaper(.none) }.saveDefaultWallpaper()
-            }) |> mapToSignal { _ in
-                settled { $0.wallpaper.wallpaper == .none }
+                settled { $0.wallpaper.wallpaper == (plain ? .none : $0.colors.wallpaper.wallpaper) }
             } |> map { _ in nil }
         case let .colors(colors):
             guard let first = colors.first else {
@@ -301,7 +240,7 @@ extension SettingsAgentAppearance {
             let cloud: TelegramWallpaper = colors.count == 1 ? .color(first) : .gradient(.init(id: nil, colors: colors, settings: WallpaperSettings(colors: colors)))
             return install(Wallpaper(cloud), nil)
         case let .image(data, blur):
-            return SettingsHooks.shared.importWallpaperImage(account.postbox, data) |> mapToSignal { representations -> Signal<String?, NoError> in
+            return importWallpaperImage(postbox: account.postbox, data: data) |> mapToSignal { representations -> Signal<String?, NoError> in
                 guard let representations else {
                     return .single("The image didn't open; use a JPEG or PNG larger than 500×500 and under 10 MB") //TODOLANG
                 }
@@ -335,51 +274,15 @@ extension SettingsAgentAppearance {
     }
 
     public static func setNightTheme<Context: AccountContextProtocol>(context: Context, id: String) -> Signal<String?, NoError> {
-        guard nightIds.contains(id), let local = locals.first(where: { $0.id == id }) else {
+        guard nightThemeIds.contains(id), let local = locals.first(where: { $0.id == id }) else {
             return .single("night_theme is one of \(nightThemeIds.joined(separator: ", "))") //TODOLANG
         }
         return updateAutoNightSettingsInteractively(accountManager: context.sharedContext.accountManager, { $0.withUpdatedTheme(DefaultTheme(local: local.palette.parent, cloud: nil)) }) |> map { _ in nil }
     }
 
-    static func wallpaperLink(_ wallpaper: Wallpaper) -> String? {
-        let hex: (UInt32) -> String = { String(format: "%06x", $0 & 0xFFFFFF) }
-        switch wallpaper {
-        case let .color(color):
-            return "#" + hex(color)
-        case let .gradient(_, colors, rotation):
-            guard !colors.isEmpty else {
-                return nil
-            }
-            return "https://t.me/bg/" + colors.map(hex).joined(separator: "~") + (rotation.map { "?rotation=\($0)" } ?? "")
-        case let .file(slug, _, settings, isPattern, _):
-            var options: [String] = []
-            if settings.blur {
-                options.append("mode=blur")
-            }
-            if isPattern {
-                if !settings.colors.isEmpty {
-                    options.append("bg_color=" + settings.colors.map(hex).joined(separator: "~"))
-                }
-                if let intensity = settings.intensity {
-                    options.append("intensity=\(intensity)")
-                }
-            }
-            return "https://t.me/bg/\(slug)" + (options.isEmpty ? "" : "?" + options.joined(separator: "&"))
-        case .builtin:
-            return "builtin"
-        case .none:
-            return "none"
-        default:
-            return nil
-        }
-    }
-
-    private static func mimeType(_ postbox: Postbox, _ resource: MediaResource) -> String {
-        guard let path = postbox.mediaBox.completedResourcePath(resource), let handle = FileHandle(forReadingAtPath: path) else {
-            return "image/jpeg"
-        }
-        defer { handle.closeFile() }
-        return handle.readData(ofLength: 4) == Data([0x89, 0x50, 0x4E, 0x47]) ? "image/png" : "image/jpeg"
+    private static func mimeType(_ engine: TelegramEngine, _ resource: MediaResource) -> String {
+        guard let path = engine.resources.completedResourceStoragePath(id: EngineMediaResource.Id(resource.id)) else { return "image/jpeg" }
+        return MediaBoxContent.read(path: path, offset: 0, count: 4) == Data([0x89, 0x50, 0x4E, 0x47]) ? "image/png" : "image/jpeg"
     }
 
     public static func createTheme<Context: AccountContextProtocol>(context: Context, spec: SettingsAgentNewTheme) -> Signal<(theme: SettingsAgentTheme?, error: String?), NoError> {
@@ -401,12 +304,12 @@ extension SettingsAgentAppearance {
         guard !name.isEmpty else {
             return .single((nil, "name is required")) //TODOLANG
         }
-        let dark = base.isDark
-        let accentRGB = spec.accent.map { SettingsAgentThemeDesign.readableAccent($0, dark: dark) } ?? base.accent.rgb
-        let designed = SettingsAgentThemeDesign.designed(base: base, name: name, accent: spec.accent, bubbles: spec.bubbles, tint: spec.tint)
-        var body = designed.text
-        for (key, color) in spec.colors.sorted(by: { $0.key < $1.key }) {
-            body += "\(key) = " + String(format: "#%06x", color & 0xFFFFFF) + "\n"
+        let design = SettingsAgentThemeDesign(spec, baseAccent: base.accent.rgb, dark: base.isDark, classic: base.parent == .dayClassic, tinted: base.tinted)
+        let color = paletteAccent(design.accent, bubbles: design.bubbles)
+        let palette = base.withoutAccentColor().withAccentColor(color, disableTint: !design.usePaletteTint).withUpdatedName(name)
+        let body = design.text(palette.toString, colors: palette.namedColors) { value in
+            let rgb = value.sRGB
+            return (rgb.redComponent, rgb.greenComponent, rgb.blueComponent, rgb.alphaComponent)
         }
 
         let wallpaperStep: Signal<Wallpaper, NoError>
@@ -422,7 +325,7 @@ extension SettingsAgentAppearance {
         }
         switch choice {
         case "gradient":
-            let colors = SettingsAgentThemeDesign.wallpaper(accent: accentRGB, dark: dark, tint: spec.tint)
+            let colors = design.wallpaper
             let wallpaper = Wallpaper.gradient(nil, colors, nil)
             wallpaperStep = applyWallpaper(context: context, wallpaper: .colors(colors)) |> map { _ in wallpaper }
         case "none":
@@ -434,26 +337,21 @@ extension SettingsAgentAppearance {
         let account = context.account
         return wallpaperStep |> deliverOnMainQueue |> mapToSignal { wallpaper -> Signal<(theme: SettingsAgentTheme?, error: String?), NoError> in
             let line: Signal<String, NoError>
-            switch wallpaper {
-            case let .image(representations, settings):
-                if let largest = largestImageRepresentation(representations) {
-                    line = uploadWallpaper(account: account, resource: largest.resource, mimeType: mimeType(account.postbox, largest.resource), settings: settings, forChat: false)
-                        |> map { status -> String? in
-                            if case let .complete(uploaded) = status, case let .file(file) = uploaded, !file.slug.isEmpty {
-                                return "https://t.me/bg/\(file.slug)" + (settings.blur ? "?mode=blur" : "")
-                            }
-                            return nil
+            if case let .image(representations, settings) = wallpaper, let largest = largestImageRepresentation(representations) {
+                line = uploadWallpaper(account: account, resource: largest.resource, mimeType: mimeType(context.engine, largest.resource), settings: settings, forChat: false)
+                    |> map { status -> String? in
+                        if case let .complete(uploaded) = status, case let .file(file) = uploaded, !file.slug.isEmpty {
+                            return "https://t.me/bg/\(file.slug)" + (settings.blur ? "?mode=blur" : "")
                         }
-                        |> filter { $0 != nil }
-                        |> map { $0! }
-                        |> take(1)
-                        |> `catch` { _ -> Signal<String, NoError> in .single("none") }
-                        |> timeout(45, queue: .mainQueue(), alternate: .single("none"))
-                } else {
-                    line = .single("none")
-                }
-            default:
-                line = .single(wallpaperLink(wallpaper) ?? "none")
+                        return nil
+                    }
+                    |> filter { $0 != nil }
+                    |> map { $0! }
+                    |> take(1)
+                    |> `catch` { _ -> Signal<String, NoError> in .single("none") }
+                    |> timeout(45, queue: .mainQueue(), alternate: .single("none"))
+            } else {
+                line = .single(ThemeWallpaper(wallpaper: wallpaper, associated: nil).paletteWallpaper.toString)
             }
             return line |> deliverOnMainQueue |> mapToSignal { link in
                 saveTheme(context: context, name: name, text: body + "wallpaper = \(link)\n", wallpaper: wallpaper)
@@ -468,28 +366,17 @@ extension SettingsAgentAppearance {
         }
         let accountManager = context.sharedContext.accountManager
         let prefix = context.meUrlPrefix
-        let path = NSTemporaryDirectory() + "\(arc4random()).palette"
+        let path = NSTemporaryDirectory() + "\(UInt32.random(in: .min ... .max)).palette"
         guard (try? palette.toString.write(to: URL(fileURLWithPath: path), atomically: true, encoding: .utf8)) != nil else {
             return .single((nil, "The theme file couldn't be written. Try again.")) //TODOLANG
         }
         let resource = LocalFileReferenceMediaResource(localFilePath: path, randomId: arc4random64(), isUniquelyReferencedTemporaryFile: true, size: (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.int64Value)
-        var thumbnail: Data?
-        let preview = SettingsHooks.shared.generateThemePreview(palette, wallpaper, current.backgroundMode)
-        if let data = CFDataCreateMutable(nil, 0), let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil) {
-            CGImageDestinationAddImage(destination, preview, nil)
-            if CGImageDestinationFinalize(destination) {
-                thumbnail = data as Data
-            }
-        }
+        let thumbnail = SettingsHooks.themePreviewPNG(palette, wallpaper, current.backgroundMode)
         let record: (TelegramTheme?) -> Signal<Void, NoError> = { cloud in
             updateThemeInteractivetly(accountManager: accountManager, f: { settings in
                 var settings = settings.withUpdatedPalette(palette).withUpdatedCloudTheme(cloud)
                 let defaultTheme = DefaultTheme(local: palette.parent, cloud: cloud.map { DefaultCloudTheme(cloud: $0, palette: palette, wallpaper: AssociatedWallpaper(cloud: nil, wallpaper: settings.wallpaper.wallpaper)) })
-                if palette.isDark {
-                    settings = settings.withUpdatedDefaultDark(defaultTheme)
-                } else {
-                    settings = settings.withUpdatedDefaultDay(defaultTheme)
-                }
+                settings = settings.updatingDefaultTheme(defaultTheme, isDark: palette.isDark)
                 settings = settings.withUpdatedDefaultIsDark(palette.isDark)
                 return cloud == nil ? settings : settings.withSavedAssociatedTheme()
             })
@@ -519,30 +406,21 @@ extension SettingsAgentAppearance {
         guard let slug = themeSlug(id), !localThemeIds.contains(id) else {
             return .single((nil, "Only themes from Telegram's cloud can be removed; app_appearance lists them")) //TODOLANG
         }
-        let accountManager = context.sharedContext.accountManager
         return cloudThemeList(context: context) |> deliverOnMainQueue |> mapToSignal { themes -> Signal<(name: String?, error: String?), NoError> in
             guard let cloud = themes.first(where: { $0.slug == slug }) ?? (theme.cloudTheme?.slug == slug ? theme.cloudTheme : nil) else {
                 return .single((nil, "\(slug) is not one of the installed themes")) //TODOLANG
             }
-            var signals: [Signal<Void, NoError>] = []
-            if theme.cloudTheme?.id == cloud.id {
-                signals.append(updateThemeInteractivetly(accountManager: accountManager, f: { settings in
-                    var settings = settings.withUpdatedCloudTheme(nil).withUpdatedToDefault(dark: settings.defaultIsDark, onlyLocal: true)
-                    let defaultTheme = DefaultTheme(local: settings.palette.parent, cloud: nil)
-                    if settings.defaultIsDark {
-                        settings = settings.withUpdatedDefaultDark(defaultTheme)
-                    } else {
-                        settings = settings.withUpdatedDefaultDay(defaultTheme)
-                    }
-                    return settings.withSavedAssociatedTheme()
-                }))
-            }
-            signals.append(deleteThemeInteractively(account: context.account, accountManager: accountManager, theme: cloud))
-            return combineLatest(signals.map { $0 |> then(.single(Void())) |> take(1) }) |> take(1) |> timeout(30, queue: .mainQueue(), alternate: .single([])) |> map { _ in (cloud.title, nil) }
+            return removeCloudTheme(context: context, cloud: cloud) |> timeout(30, queue: .mainQueue(), alternate: .single([])) |> map { _ in (cloud.title, nil) }
         }
     }
 
-    public static func themeName(_ id: String) -> String? {
-        return locals.first(where: { $0.id == id }).map { localizedString("AppearanceSettings.ColorTheme.\($0.palette.name)") }
+    static func removeCloudTheme(context: any AccountContextProtocol, cloud: TelegramTheme) -> Signal<[Void], NoError> {
+        let manager = context.sharedContext.accountManager
+        var signals: [Signal<Void, NoError>] = []
+        if theme.cloudTheme?.id == cloud.id {
+            signals.append(updateThemeInteractivetly(accountManager: manager, f: { $0.restoringLocalPalette() }))
+        }
+        signals.append(deleteThemeInteractively(account: context.account, accountManager: manager, theme: cloud))
+        return combineLatest(signals.map { $0 |> then(.single(Void())) |> take(1) }) |> take(1)
     }
 }

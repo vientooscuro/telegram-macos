@@ -43,10 +43,8 @@ final class PollPremiumEmojiTests: XCTestCase {
                 NewPollOption(identifier: "first", textState: input.textInputState(), selected: true),
                 NewPollOption(identifier: "second", textState: input.textInputState(), selected: false)
             ],
-            random: 1,
             mode: .quiz(anonymous: false),
-            isQuiz: true,
-            quizExplanation: input.attributedString(),
+            quizExplanation: input.textInputState(),
             textState: input.textInputState(),
             descriptionState: input.textInputState(),
             allowAddingOptions: true,
@@ -175,6 +173,18 @@ final class PollPremiumEmojiTests: XCTestCase {
         XCTAssertTrue(customIds(solution.entities).isEmpty)
     }
 
+    func testQuizSendsAttachmentOnlyExplanation() throws {
+        let media = file(20, premium: false, custom: false)
+        var draft = state(input(file: nil))
+        draft.quizExplanation = ChatTextInputState(inputText: "").textInputState()
+        draft.solutionMedia = .cloud(media)
+        let solution = try XCTUnwrap(draft.media(accountPeerId: accountPeerId).results.solution)
+        XCTAssertEqual(solution.text, "")
+        XCTAssertTrue(solution.media?.isEqual(to: media) == true)
+        draft.mode = .normal(anonymous: false)
+        XCTAssertNil(draft.media(accountPeerId: accountPeerId).results.solution)
+    }
+
     func testAddedOptionPayloadIsSanitizedForNonPremium() throws {
         let original = input(file: file())
         let option = try XCTUnwrap(state(original).addedOption(existingOptionCount: 4, accountPeerId: accountPeerId, timestamp: 100, isPremium: false))
@@ -240,18 +250,12 @@ final class PollPremiumEmojiTests: XCTestCase {
     func testSanitizationPreservesOtherSettingsMediaAndDraft() {
         let media = file(20, premium: false, custom: false)
         var draft = state(input(file: file()))
-        draft.descriptionMedia = .cloud(media, thumbnail: nil)
-        draft.solutionMedia = .cloud(media, thumbnail: nil)
-        draft.options[0] = draft.options[0].withUpdatedMedia(.cloud(media, thumbnail: nil))
-        draft.isAddOption = true
-        draft.uploadingMedia = ["pending"]
-        draft.uploadProgress = ["pending": 0.5]
+        draft.descriptionMedia = .cloud(media)
+        draft.solutionMedia = .cloud(media)
+        let option = draft.options[0]
+        draft.options[0] = NewPollOption(identifier: option.identifier, textState: option.textState, selected: option.selected, media: .cloud(media))
         let prepared = draft.forSending(isPremium: false)
         XCTAssertEqual(prepared.mode, draft.mode)
-        XCTAssertEqual(prepared.isQuiz, draft.isQuiz)
-        XCTAssertEqual(prepared.isAddOption, draft.isAddOption)
-        XCTAssertEqual(prepared.uploadingMedia, draft.uploadingMedia)
-        XCTAssertEqual(prepared.uploadProgress, draft.uploadProgress)
         XCTAssertEqual(prepared.options.map { $0.identifier }, draft.options.map { $0.identifier })
         XCTAssertEqual(prepared.options.map { $0.selected }, draft.options.map { $0.selected })
         XCTAssertEqual(prepared.options.map { $0.media }, draft.options.map { $0.media })
@@ -268,6 +272,22 @@ final class PollPremiumEmojiTests: XCTestCase {
         XCTAssertTrue(poll.options[0].media?.isEqual(to: media) == true)
         XCTAssertTrue(poll.results.solution?.media?.isEqual(to: media) == true)
         XCTAssertEqual(customIds(draft.textState.textInputState().messageTextEntities()), [10])
+    }
+
+    func testTrimmedSpacesKeepEntitiesOnTheirText() throws {
+        let padded = ChatTextInputState(inputText: "  😀 answer ", selectionRange: 0 ..< 0, attributes: [.animated(2 ..< 4, "fixture", 10, file(), nil), .bold(5 ..< 12)])
+        let expected = [
+            MessageTextEntity(range: 3 ..< 9, type: .Bold),
+            MessageTextEntity(range: 0 ..< 2, type: .CustomEmoji(stickerPack: nil, fileId: 10))
+        ]
+        let poll = state(padded).media(accountPeerId: accountPeerId)
+        XCTAssertEqual(poll.text, "😀 answer")
+        XCTAssertEqual(poll.textEntities, expected)
+        XCTAssertEqual(poll.options.map(\.text), ["😀 answer", "😀 answer"])
+        XCTAssertEqual(poll.options.map(\.entities), [expected, expected])
+        let added = try XCTUnwrap(state(padded).addedOption(existingOptionCount: 2, accountPeerId: accountPeerId, timestamp: 100, isPremium: true))
+        XCTAssertEqual(added.text, "😀 answer")
+        XCTAssertEqual(added.entities, expected)
     }
 
     func testEmptyAddedOptionStillCannotBeSubmitted() {

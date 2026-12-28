@@ -57,7 +57,10 @@ class Repository:
 def baseline(repository):
     repository.dictator = Repository(repository.root / "tools/agent-harness")
     dictator = repository.dictator.commit("Initial commit", {
-        "Package.swift": 'let deps = [("TGUIKit", "../../packages/TGUIKit")]\n',
+        "Package.swift": (
+            'let packagesDir = ProcessInfo.processInfo.environment["DICTATOR_PACKAGES_DIR"] ?? "../../packages"\n'
+            r'.package(name: "TGUIKit", path: "\(packagesDir)/TGUIKit"),' + "\n"
+        ),
         "Sources/App.swift": "a",
         "README.md": "a",
         "Tests/AppTests.swift": "a",
@@ -348,14 +351,16 @@ class CommandLineTests(unittest.TestCase):
 
 
 class RealRepositoryTests(unittest.TestCase):
-    def test_dictator_compiles_tguikit_and_signal_kit(self):
+    def test_dictator_follows_its_pinned_package_graph(self):
         root = HERE.parent
         if not (root / "tools/agent-harness/Package.swift").exists() or gate.resolve(str(root), "HEAD") is None:
             self.skipTest("not in the Telegram checkout")
         directories, inner = gate.package_closure(str(root), "HEAD", gate.DICTATOR_ROOT)
-        self.assertIn("packages/TGUIKit/", directories)
+        self.assertTrue({"packages/NeuralActivityViews/", "packages/LoomWidgets/", "packages/LoomCompilerXPC/",
+                         "packages/LoomStore/", "packages/Colors/"} <= directories, directories)
         self.assertIn("", inner.get("tools/agent-harness", set()))
-        self.assertIn("submodules/SSignalKit/", inner.get("submodules/telegram-ios", set()))
+        self.assertIn("", inner.get("packages/Loom", set()))
+        self.assertNotIn("packages/", directories)
         self.assertNotIn("packages/ChatUI/", directories)
 
 
@@ -367,6 +372,7 @@ class LoomUpdateTests(unittest.TestCase):
             "packages/ChatUI/Sources/ChatUI/Loom/chat.info.loom": "a",
             "packages/ChatUI/Sources/ChatUI/Loom/chat.info.test.loom": "a",
             "packages/LoomTelegram/Sources/LoomTelegram/Resources/prelude.loom": "a",
+            "packages/LoomTelegram/Sources/LoomTelegram/Resources/families/chat.loom": "a",
         })
         self.base = baseline(self.repository)
         self.state = {"commit": self.base, "build": 100}
@@ -387,6 +393,10 @@ class LoomUpdateTests(unittest.TestCase):
         self.repository.commit("prelude", {"packages/LoomTelegram/Sources/LoomTelegram/Resources/prelude.loom": "b"})
         self.assertEqual(self.decisions(), ("skip", "build"))
 
+    def test_a_prelude_family_edit_ships_as_a_loom_update(self):
+        self.repository.commit("family", {"packages/LoomTelegram/Sources/LoomTelegram/Resources/families/chat.loom": "b"})
+        self.assertEqual(self.decisions(), ("skip", "build"))
+
     def test_a_build_number_bump_keeps_the_app_build(self):
         self.repository.commit("fix", {"packages/ChatUI/Sources/ChatUI/Loom/chat.info.loom": "b"})
         self.repository.commit("Bump the build number to 101", {
@@ -402,9 +412,54 @@ class LoomUpdateTests(unittest.TestCase):
         self.assertEqual((telegram["decision"], loom["decision"]), ("refuse", "skip"))
         self.assertIn("packages/ChatUI/Sources/Chat.swift", loom["paths"])
 
-    def test_new_screens_need_an_app_build(self):
-        self.repository.commit("new", {"packages/ChatUI/Sources/ChatUI/Loom/chat.new.loom": "a"})
+    def test_new_screens_modules_and_sidecars_ship_as_a_loom_update(self):
+        self.repository.commit("new", {
+            "packages/ChatUI/Sources/ChatUI/Loom/chat.new.loom": "a",
+            "packages/ChatUI/Sources/ChatUI/Loom/chat.new.test.loom": "a",
+            "packages/ChatUI/Sources/ChatUI/Loom/chat.new.mock.json": "{}",
+        })
+        self.assertEqual(self.decisions(), ("skip", "build"))
+
+    def test_official_skin_sources_and_goldens_ship_as_a_loom_update(self):
+        self.repository.commit("skin", {"skins/desktop-base/skin.json": "{}", "skins/desktop-base/components/row.loom": "a", "skins/goldens/desktop-base.json": "{}"})
+        self.assertEqual(self.decisions(), ("skip", "build"))
+
+    def test_skin_tooling_needs_an_app_build(self):
+        self.repository.commit("tool", {"skins/pack.py": "a"})
         self.assertEqual(self.decisions(), ("refuse", "skip"))
+
+    def test_deleting_a_screen_needs_an_app_build(self):
+        run(self.repository.root, "rm", "-q", "packages/ChatUI/Sources/ChatUI/Loom/chat.info.test.loom")
+        self.repository.commit("delete")
+        self.assertEqual(self.decisions(), ("refuse", "skip"))
+
+    def strings(self, values):
+        return ("\ufeff" + "".join('"%s" = "%s";\n' % item for item in values.items())).encode("utf-16-le")
+
+    def commit_strings(self, message, values, files=None):
+        target = self.repository.root / "Telegram-Mac/en.lproj/Localizable.strings"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(self.strings(values))
+        run(self.repository.root, "add", "-f", "Telegram-Mac/en.lproj/Localizable.strings")
+        return self.repository.commit(message, files)
+
+    def test_strings_only_the_screens_use_ship_as_a_loom_update(self):
+        self.base = self.commit_strings("strings", {"Chat.Title": "Chat", "Swift.Title": "Swift"}, {"packages/ChatUI/Sources/Chat.swift": 'L(key: "Swift.Title")'})
+        self.state = {"commit": self.base, "build": 100}
+        self.commit_strings("loom strings", {"Chat.Title": "Chat info", "Swift.Title": "Swift", "Chat.Digest": "Digest"},
+                            {"packages/ChatUI/Sources/ChatUI/Loom/chat.info.loom": "b"})
+        self.assertEqual(self.decisions(), ("skip", "build"))
+        self.assertIn("Telegram-Mac/en.lproj/Localizable.strings", decide(self.repository, "loom", {"commit": self.base})["paths"])
+
+    def test_strings_swift_uses_or_removed_strings_need_an_app_build(self):
+        self.base = self.commit_strings("strings", {"Chat.Title": "Chat", "Swift.Title": "Swift"}, {"packages/ChatUI/Sources/Chat.swift": 'L(key: "Swift.Title")'})
+        self.state = {"commit": self.base, "build": 100}
+        changed = self.commit_strings("swift strings", {"Chat.Title": "Chat", "Swift.Title": "Swift code"})
+        self.assertEqual(self.decisions(), ("refuse", "skip"))
+        run(self.repository.root, "reset", "-q", "--hard", self.base)
+        self.commit_strings("removed", {"Chat.Title": "Chat"})
+        self.assertEqual(self.decisions(), ("refuse", "skip"))
+        self.assertTrue(changed)
 
     def test_deploy_trailers_and_variables_force_a_loom_update(self):
         self.repository.commit("fix\n\nDeploy: loom", {"packages/ChatUI/Sources/Chat.swift": "b"})

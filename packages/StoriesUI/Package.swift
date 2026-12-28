@@ -3,82 +3,79 @@
 import PackageDescription
 import Foundation
 
-let benchSettings: [SwiftSetting] = ProcessInfo.processInfo.environment["LOOM_BENCH"] == "1" ? [.define("LOOM_BENCH")] : []
+#if os(macOS)
+let portableOnly = Context.environment["LOOM_PORTABLE"] == "1"
+#else
+let portableOnly = true
+#endif
 
-let deps: [(String, String)] = [
-    ("BasicAlerts", "../BasicAlerts"),
-    ("SharedCore", "../SharedCore"),
-    ("LoomNativeShimmer", "../LoomNativeShimmer"),
-    ("TelegramTheme", "../TelegramTheme"),
-    ("TelegramContext", "../TelegramContext"),
-    ("TelegramUtils", "../TelegramUtils"),
-    ("InputDataUI", "../InputDataUI"),
-    ("SceneEffectHooks", "../SceneEffectHooks"),
-    ("FeatureNavigation", "../FeatureNavigation"),
-    ("HiddenChatHooks", "../HiddenChatHooks"),
-    ("ModalAlerts", "../ModalAlerts"),
-    ("NoticeModals", "../NoticeModals"),
-    ("AvatarUI", "../AvatarUI"),
-    ("AppAnalytics", "../AppAnalytics"),
-    ("ShortPeerRow", "../ShortPeerRow"),
-    ("InputTextView", "../InputTextView"),
-    ("MediaPlayerCore", "../MediaPlayerCore"),
-    ("LottiePlayer", "../LottiePlayer"),
-    ("TelegramMediaImages", "../TelegramMediaImages"),
-    ("MediaFetchPolicy", "../MediaFetchPolicy"),
-    ("MediaFileSaving", "../MediaFileSaving"),
-    ("MediaSenderTypes", "../MediaSenderTypes"),
-    ("VideoTrimming", "../VideoTrimming"),
-    ("InlineStickers", "../InlineStickers"),
-    ("ChatHistoryModel", "../ChatHistoryModel"),
-    ("TelegramCallsCore", "../TelegramCallsCore"),
-    ("TelegramMediaPlayer", "../../submodules/telegram-ios/submodules/MediaPlayer"),
-    ("ChatModeTypes", "../ChatModeTypes"),
-    ("InlineStickerLayer", "../InlineStickerLayer"),
-    ("PerfLab", "../PerfLab"),
+let creationPackages = ["InputView", "SharedCore", "TelegramTheme", "TelegramUtils"]
+let rules: [Target] = [
+    .target(name: "StoryViewerPolicy"),
+    .testTarget(name: "StoryViewerPolicyTests", dependencies: ["StoryViewerPolicy"]),
+    .target(name: "StoryRules", dependencies: [.product(name: "LoomCore", package: "Loom"), "PlatformServices"]),
+    .testTarget(name: "StoryRulesTests", dependencies: ["StoryRules", .product(name: "LoomCompiler", package: "Loom"), .product(name: "LoomCore", package: "Loom")],
+                linkerSettings: [.unsafeFlags(["-Xlinker", "/STACK:8388608"], .when(platforms: [.windows]))]),
+]
+let macOnlyTests = ["StoryExportDrawingTests.swift", "StoryStillVideoMacTests.swift"]
+let creation: [Target] = [
+    .target(name: "StoryCreation", dependencies: [
+        "StoryRules", .product(name: "LoomCore", package: "Loom"), .product(name: "LoomUI", package: "Loom"), .product(name: "PlatformServices", package: "PlatformServices"),
+    ] + creationPackages.map { .product(name: $0, package: $0) }),
+    .testTarget(name: "StoryCreationTests", dependencies: [
+        "StoryCreation", .product(name: "LoomCore", package: "Loom"), .product(name: "PlatformServices", package: "PlatformServices"),
+    ] + (["InputView", "SharedCore", "TelegramUtils"] + (portableOnly ? [] : ["LoomAppKit"])).map { .product(name: $0, package: $0) }, exclude: portableOnly ? macOnlyTests : []),
+]
+let shared: [Package.Dependency] = [.package(name: "Loom", path: "../Loom"), .package(name: "PlatformServices", path: "../PlatformServices")]
+
+let engine = Context.environment["TELEGRAM_ENGINE"] ?? ""
+let whole = !portableOnly || !engine.isEmpty
+let engineModules: [Target.Dependency] = ["Postbox", "RangeSet", "SwiftSignalKit", "TelegramCore"].map { .product(name: $0, package: "TelegramEngine") }
+let engineTests: [Target.Dependency] = [.product(name: "NetworkPrimitives", package: "TelegramEngine")]
+let content: [Target.Dependency] = portableOnly ? [.product(name: "Strings", package: "Strings"), .product(name: "FoundationUtils", package: "FoundationUtils")] + engineModules : [.product(name: "SharedCore", package: "SharedCore")]
+let screenPackages = [
+    "SharedCore", "InlineStickerLayer", "TelegramTheme", "TelegramContext", "TelegramUtils", "InputDataUI", "LoomTelegramAPI", "FeatureNavigation", "HiddenChats", "AppAnalytics", "InputTextView", "MediaPlayerCore",
+    "LottiePlayer", "TelegramMediaImages", "TelegramMedia", "ChatCore", "ChatModeTypes", "ChatHistoryModel", "TelegramCallsCore",
+    "ChatInputPanel", "ChatMessageContent", "MediaRecorder", "TelegramHelpers",
+]
+let macOnlyScreenTests = [
+    "StoriesMacTestSupport.swift", "StoryCaptionAccessibilityTests.swift", "StoryMorphTests.swift", "StorySharingTests.swift", "StoryViewerLoomMenusTests.swift",
+    "StoryViewerScrollTests.swift", "StoryViewerWiringTests.swift", "StoryVolumeLoomMenuTests.swift",
+]
+let systemPackages: [Package.Dependency] = portableOnly
+    ? [.package(name: "TelegramEngine", path: engine), .package(name: "Strings", path: "../Strings"), .package(name: "FoundationUtils", path: "../FoundationUtils")]
+    : [.package(name: "LoomAppKit", path: "../LoomAppKit")]
+let screens: [Target] = [
+    .target(name: "StoryContent", dependencies: [.product(name: "ChatPermissions", package: "ChatModeTypes"), .product(name: "LoomCore", package: "Loom")] + content),
+    .testTarget(name: "StoryContentTests", dependencies: [
+        "StoryContent", .product(name: "AccountTestSupport", package: "TelegramContext"), .product(name: "LoomCompiler", package: "Loom"), .product(name: "LoomCore", package: "Loom"),
+    ] + content + (portableOnly ? engineTests : [])),
+    .target(
+        name: "StoriesUI",
+        dependencies: [
+            .product(name: "TelegramEngineBackend", package: "TelegramCoreBackend"), .product(name: "TelegramScreenBackend", package: "TelegramCoreBackend"),
+            "StoryContent", "StoryCreation", "StoryRules", "StoryViewerPolicy", .product(name: "ChatPermissions", package: "ChatModeTypes"),
+            .product(name: "LoomCore", package: "Loom"),
+            .product(name: "LoomUI", package: "Loom"),
+            .product(name: "LoomTelegram", package: "LoomTelegram"), .product(name: "InputView", package: "InputView"), .product(name: "PlatformServices", package: "PlatformServices"),
+        ] + screenPackages.map { .product(name: $0, package: $0) },
+        path: "Sources/StoriesUI",
+        exclude: ["Loom"], plugins: [.plugin(name: "LoomScreensPlugin", package: "LoomTelegram")]),
+    .testTarget(
+        name: "StoriesUITests",
+        dependencies: [
+            "StoriesUI", "StoryContent", .product(name: "AccountTestSupport", package: "TelegramContext"), .product(name: "UITestSupport", package: "TelegramUtils"), .product(name: "InputView", package: "InputView"), .product(name: "PlatformServices", package: "PlatformServices"),
+            .product(name: "LoomCompiler", package: "Loom"), .product(name: "LoomCore", package: "Loom"), .product(name: "LoomUI", package: "Loom"), .product(name: "LoomTelegram", package: "LoomTelegram"),
+        ] + (["FeatureNavigation", "ChatCore", "SharedCore", "TelegramContext", "ChatModeTypes", "InputDataUI", "TelegramTheme", "InputTextView", "MediaRecorder"] + (portableOnly ? [] : ["LoomAppKit"]))
+            .map { .product(name: $0, package: $0) },
+        path: "Tests/StoriesUITests",
+        exclude: portableOnly ? macOnlyScreenTests : []),
 ]
 
 let package = Package(
     name: "StoriesUI",
-    platforms: [.macOS(.v10_13)],
-    products: [
-        .library(name: "StoriesUI", targets: ["StoriesUI"]),
-    ],
-    dependencies: [
-        .package(name: "rnoise", path: "../../submodules/telegram-ios/third-party/rnnoise"),
-        .package(name: "Loom", path: "../Loom"),
-        .package(name: "LoomTelegram", path: "../LoomTelegram"),
-    ] + deps.map { .package(name: $0.0, path: $0.1) },
-    targets: [
-        .target(
-            name: "StoriesUI",
-            dependencies: [
-                .product(name: "ChatPermissions", package: "ChatModeTypes"),
-                .product(name: "LoomCore", package: "Loom"),
-                .product(name: "LoomUI", package: "Loom"),
-                .product(name: "LoomTelegram", package: "LoomTelegram"),
-            ] + deps.map { .product(name: $0.0, package: $0.0, condition: nil) },
-            path: "Sources/StoriesUI",
-            exclude: ["Loom"],
-            swiftSettings: benchSettings, plugins: [.plugin(name: "LoomScreensPlugin", package: "LoomTelegram")]),
-        .testTarget(
-            name: "StoriesUITests",
-            dependencies: [
-                .product(name: "FeatureNavigation", package: "FeatureNavigation"),
-                "StoriesUI",
-                .product(name: "SharedCore", package: "SharedCore"),
-                .product(name: "TelegramContext", package: "TelegramContext"),
-                .product(name: "AppAnalytics", package: "AppAnalytics"),
-                .product(name: "ChatModeTypes", package: "ChatModeTypes"),
-                .product(name: "InputDataUI", package: "InputDataUI"),
-                .product(name: "LoomCore", package: "Loom"),
-                .product(name: "LoomUI", package: "Loom"),
-                .product(name: "LoomTelegram", package: "LoomTelegram"),
-                .product(name: "AvatarUI", package: "AvatarUI", condition: nil),
-                .product(name: "TelegramTheme", package: "TelegramTheme", condition: nil),
-                .product(name: "rnoise", package: "rnoise"),
-                .product(name: "LoomCompiler", package: "Loom"),
-            ],
-            path: "Tests/StoriesUITests"),
-    ]
+    platforms: portableOnly ? nil : [.macOS(.v10_13)],
+    products: whole ? [.library(name: "StoriesUI", targets: ["StoriesUI"])] : [],
+    dependencies: shared + (whole ? systemPackages + (["LoomTelegram", "InputView", "TelegramCoreBackend"] + screenPackages).map { .package(name: $0, path: "../" + $0) } : []),
+    targets: rules + (whole ? creation + screens : [])
 )

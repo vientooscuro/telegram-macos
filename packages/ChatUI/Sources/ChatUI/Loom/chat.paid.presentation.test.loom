@@ -1,0 +1,40 @@
+test "private chats hide the stamp and grouped messages multiply its Stars" {
+    handle("stamp", args: [3, 2, true])
+    expect(state("output") == nil)
+    handle("stamp", args: [3, 2, false])
+    expect(state("output") == ["text": "6"])
+    handle("stamp", args: [2933, 1, false])
+    expect(state("output") == ["text": "2933"])
+}
+
+test "locked media keeps its localized unlock action even for an administrator" {
+    handle("media", args: [50, true, true, "🤡"])
+    expect(state("output") == ["kind": "unlock", "text": "Unlock for # 50"])
+    handle("media", args: [1, true, false, "🤡"])
+    expect(state("output") == ["kind": "unlock", "text": "Unlock for # 1"])
+}
+
+test "an administrator sees the price while a purchaser sees the localized badge" {
+    handle("media", args: [75, false, true, "🤡"])
+    expect(state("output") == ["kind": "price", "text": "🤡 75"])
+    handle("media", args: [75, false, false, "🤡"])
+    expect(state("output") == ["kind": "purchased", "text": "Purchased"])
+}
+
+test "the unlock plate stays centered with the legacy focus and hit geometry" {
+    handle("mediaOverlay", args: [[42, 8, 221.5, 136.5], [79, 17], true])
+    expect(state("output").plate == ["x": 103, "y": 61, "w": 99, "h": 30])
+    expect(state("output").text == ["x": 113, "y": 68, "w": 79, "h": 17])
+    expect(state("output").radius == 15)
+}
+
+test "the paid badge keeps its top right inset and fractional text size" {
+    handle("mediaOverlay", args: [[42, 8, 221.5, 136.5], [71.5, 12.5], false])
+    expect(state("output").plate.x == 175)
+    expect(state("output").plate.y == 13)
+    expect(state("output").plate.w == 83.5)
+    expect(state("output").plate.h == 16.5)
+    expect(state("output").text.x == 181)
+    expect(state("output").text.y == 15)
+    expect(state("output").radius == 8.25)
+}

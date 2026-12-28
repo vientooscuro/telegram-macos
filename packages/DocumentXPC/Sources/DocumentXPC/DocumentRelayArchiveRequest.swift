@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 public enum DocumentRelayArchivePeer: Equatable {
     case user(Int64)

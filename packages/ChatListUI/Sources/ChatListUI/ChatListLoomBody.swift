@@ -1,35 +1,42 @@
-import Cocoa
+import Foundation
 import FoundationUtils
-import TGUIKit
+import PlatformServices; import Colors
 import Postbox
 import TelegramCore
-import SwiftSignalKit
 import InAppSettings
-import DateUtils
+import SwiftSignalKit
 import TelegramContext
-import InlineStickers
-import Localization
-import PremiumStatusViews
+import InlineStickerLayer
 import TelegramTheme
 import TelegramUtils
-import MessageUtils
-import MessageTextUtils
-import ShortPeerRow
-import AvatarUI
 import InputDataUI
-import InputView
-import TelegramMediaResources
 import LottiePlayer
 import TelegramMediaImages
-import MediaFetchPolicy
-import MediaFileSaving
+import TelegramMedia
+
 import LoomCore
+import LoomTelegramAPI
 import LoomTelegram
 import LoomUI
-import InlineStickerLayer
+
+public struct ChatListDropTarget {
+    public enum Item { case peer(Peer), message(Message, chat: Peer) }
+    public let item: Item, rect: NSRect, cornerRadius: CGFloat
+    private final class Box { let resolve: (NSPoint) -> ChatListDropTarget?; init(_ resolve: @escaping (NSPoint) -> ChatListDropTarget?) { self.resolve = resolve } }
+    private static let resolvers = NSMapTable<LoomView, AnyObject>.weakToStrongObjects()
+    static func register(_ view: LoomView, _ resolve: @escaping (NSPoint) -> ChatListDropTarget?) { resolvers.setObject(Box(resolve), forKey: view) }
+    public static func resolve(in window: PlatformWindow, atWindowPoint point: NSPoint) -> ChatListDropTarget? {
+        var current = window.host(at: point)
+        while let view = current {
+            if let loom = view as? LoomView, let box = resolvers.object(forKey: loom) as? Box, let target = box.resolve(point) { return target }
+            current = view.parentHost
+        }
+        return nil
+    }
+}
 
 extension LoomView {
-    func chatListDropTarget(atWindowPoint point: NSPoint, insets: NSEdgeInsets = NSEdgeInsets(top: 1, left: 2, bottom: 1, right: 2), cornerRadius: CGFloat = 6, item: (String) -> PeerDropTarget.Item?) -> PeerDropTarget? {
+    func chatListDropTarget(atWindowPoint point: NSPoint, insets: NSEdgeInsets = NSEdgeInsets(top: 1, left: 2, bottom: 1, right: 2), cornerRadius: CGFloat = 6, item: (String) -> ChatListDropTarget.Item?) -> ChatListDropTarget? {
         let local = convert(point, from: nil)
         let visible = visibleRect
         guard window != nil, visible.contains(local),
@@ -40,32 +47,40 @@ extension LoomView {
                            width: frame.width - insets.left - insets.right, height: frame.height - insets.top - insets.bottom)
         let rect = inset.intersection(visible)
         guard !rect.isEmpty else { return nil }
-        return PeerDropTarget(item: target, rect: convert(rect, to: nil), cornerRadius: cornerRadius)
+        return ChatListDropTarget(item: target, rect: convert(rect, to: nil), cornerRadius: cornerRadius)
     }
 }
 
 final class ChatListLoomBody {
+    private final class MainThreadRelease {
+        var value: ScreenResources?
+
+        init(_ value: ScreenResources?) {
+            self.value = value
+        }
+    }
+
     private final class ScreenResources {
         let screen: LoomScreenController
-        let avatars: LoomPeerAvatars
+        let avatars: any LoomPeerAvatarSource
         let rowMenu = ChatListRowLoomMenu()
         var refreshTimer: Foundation.Timer?
-        let draftVisibility = MetaDisposable()
-        var backingObserver: NSObjectProtocol?
-        var viewportObserver: NSObjectProtocol?
+        var refreshTime: Double?
+        let rowPreferences = MetaDisposable()
+        var windowWatch: PlatformWindowWatch?
+        var skinObserver: NSObjectProtocol?
         var scrollObserver: Int?
         var pluginBadges: ChatListPluginBadges?
 
-        init(screen: LoomScreenController, avatars: LoomPeerAvatars) {
+        init(screen: LoomScreenController, avatars: any LoomPeerAvatarSource) {
             self.screen = screen
             self.avatars = avatars
         }
 
         deinit {
+            rowPreferences.dispose()
             refreshTimer?.invalidate()
-            draftVisibility.dispose()
-            if let backingObserver { NotificationCenter.default.removeObserver(backingObserver) }
-            if let viewportObserver { NotificationCenter.default.removeObserver(viewportObserver) }
+            if let skinObserver { NotificationCenter.default.removeObserver(skinObserver) }
             if let scrollObserver { screen.loomView?.removeScrollObserver(scrollObserver) }
         }
     }
@@ -74,17 +89,20 @@ final class ChatListLoomBody {
         struct Update {
             var rows: ChatListLoomRows.Prepared
             let folderId: Int32
+            let pagingSnapshot: ChatListPagingSnapshot?
+            let width: CGFloat
             var animated: Bool
             var scrollToTop: Bool?
         }
 
         private let context: any AccountContextProtocol
         private let groupId: EngineChatList.Group
-        private var lastInput: (entries: [AppearanceWrapperEntry<UIChatListEntry>], width: CGFloat, folderId: Int32)?
+        private var lastInput: (entries: [AppearanceWrapperEntry<UIChatListEntry>], width: CGFloat, folderId: Int32, pagingSnapshot: ChatListPagingSnapshot?)?
         let prepared = Atomic<Update?>(value: nil)
         let cache = ChatListLoomRows.Cache()
         let opsSynced = Atomic<Bool>(value: false)
         let firstWindow: Atomic<Int>
+        let viewWidth = Atomic<CGFloat>(value: 0)
 
         init(context: any AccountContextProtocol, groupId: EngineChatList.Group, savedMessages: Bool, window: Int) {
             self.context = context
@@ -93,48 +111,32 @@ final class ChatListLoomBody {
             cache.savedMessages = savedMessages
         }
 
-        func prepareLatest(refresh: Bool, refreshDraftRows: Bool, scrollToTop: Bool?, makeItem: (AppearanceWrapperEntry<UIChatListEntry>) -> ChatListRow) {
-            guard let input = lastInput else { return }
+        func prepareLatest(refresh: Bool = false, resized: Bool = false, scrollToTop: Bool? = nil, makeItem: (AppearanceWrapperEntry<UIChatListEntry>) -> ChatListRow) {
+            guard let input = lastInput, !resized || !cache.tagged.isEmpty && viewWidth.with({ $0 > 0 && $0 != input.width }) else { return }
             if refresh {
                 let now = Date()
                 cache.invalidateExpired(now: now.timeIntervalSince1970, dayStart: Calendar.current.startOfDay(for: now).timeIntervalSince1970)
             }
-            if refreshDraftRows {
-                cache.records.removeAll(keepingCapacity: true)
-                cache.clearOps()
-            }
-            prepare(input.entries, width: input.width, folderId: input.folderId, deferring: false, animated: false, scrollToTop: scrollToTop, makeItem: makeItem)
+            prepare(input.entries, width: input.width, folderId: input.folderId, pagingSnapshot: input.pagingSnapshot, deferring: false, animated: false, scrollToTop: scrollToTop, makeItem: makeItem)
         }
 
-        func prepare(_ entries: [AppearanceWrapperEntry<UIChatListEntry>], width: CGFloat, folderId: Int32 = ChatListUIHooks.shared.chatListFilterId(.allChats), animated: Bool = true, scrollToTop: Bool? = nil, makeItem: (AppearanceWrapperEntry<UIChatListEntry>) -> ChatListRow) {
-            prepare(entries, width: width, folderId: folderId, deferring: true, animated: animated, scrollToTop: scrollToTop, makeItem: makeItem)
-        }
-
-        private func prepare(_ entries: [AppearanceWrapperEntry<UIChatListEntry>], width: CGFloat, folderId: Int32, deferring: Bool, animated: Bool, scrollToTop: Bool?, makeItem: (AppearanceWrapperEntry<UIChatListEntry>) -> ChatListRow) {
-            lastInput = (entries, width, folderId)
+        func prepare(_ entries: [AppearanceWrapperEntry<UIChatListEntry>], width: CGFloat, folderId: Int32 = ChatListFilter.allChats.folderSharingId, pagingSnapshot: ChatListPagingSnapshot? = nil, deferring: Bool = true, animated: Bool = true, scrollToTop: Bool? = nil, makeItem: (AppearanceWrapperEntry<UIChatListEntry>) -> ChatListRow) {
+            let width = viewWidth.with { $0 > 0 ? $0 : width }
+            lastInput = (entries, width, folderId, pagingSnapshot)
             let window = firstWindow.with { $0 }
             let useOps = ChatListLoomBody.useListOps
             let result: ChatListLoomRows.Prepared
             if useOps && opsSynced.with({ $0 }) && !prepared.with({ $0.map { $0.rows.delta == nil } ?? false }) {
-                result = ChatListLoomRows.prepareOps(entries, cache: cache, width: width, groupId: groupId, context: context, window: .max, makeItem: makeItem)
+                result = ChatListLoomRows.prepareOps(entries, cache: cache, width: width, groupId: groupId, context: context, makeItem: makeItem)
             } else {
                 let deferred = deferring && entries.count >= ChatListLoomBody.deferredPreparationMinimum && window > 0 && ChatListLoomRows.deferrable(entries, cache: cache, window: window)
                 result = ChatListLoomRows.prepare(entries, cache: cache, width: width, groupId: groupId, context: context, window: deferred ? window : .max, makeItem: makeItem, seedOps: useOps)
             }
             _ = prepared.modify { pending in
-                var update = Update(rows: result, folderId: folderId, animated: animated && (pending?.animated ?? true), scrollToTop: scrollToTop ?? pending?.scrollToTop)
+                var update = Update(rows: result, folderId: folderId, pagingSnapshot: pagingSnapshot, width: width, animated: animated && (pending?.animated ?? true), scrollToTop: scrollToTop ?? pending?.scrollToTop)
                 guard let previous = pending?.rows else { return update }
                 if var prevDelta = previous.delta, let nextDelta = result.delta {
-                    prevDelta.headOps.append(contentsOf: nextDelta.headOps)
-                    prevDelta.pinnedOps.append(contentsOf: nextDelta.pinnedOps)
-                    prevDelta.restOps.append(contentsOf: nextDelta.restOps)
-                    prevDelta.removedKeys.append(contentsOf: nextDelta.removedKeys)
-                    prevDelta.upsertedEntries.append(contentsOf: nextDelta.upsertedEntries)
-                    prevDelta.upsertedLegacy.append(contentsOf: nextDelta.upsertedLegacy)
-                    prevDelta.removedLegacy.append(contentsOf: nextDelta.removedLegacy)
-                    prevDelta.orderOps.append(contentsOf: nextDelta.orderOps)
-                    if let pk = nextDelta.pinnedKeys { prevDelta.pinnedKeys = pk }
-                    if let pl = nextDelta.preload { prevDelta.preload = pl }
+                    prevDelta.append(nextDelta)
                     update.rows = ChatListLoomRows.Prepared(head: [], pinned: [], rest: [], pinnedKeys: [], entries: [:], legacy: [:], peers: previous.peers + result.peers, keys: [], preload: [], refreshAt: result.refreshAt, pending: false, hideContent: result.hideContent, autohide: result.autohide, delta: prevDelta)
                 } else if !previous.peers.isEmpty {
                     update.rows = ChatListLoomRows.Prepared(head: result.head, pinned: result.pinned, rest: result.rest, pinnedKeys: result.pinnedKeys, entries: result.entries, legacy: result.legacy, peers: previous.peers + result.peers, keys: result.keys, preload: result.preload, refreshAt: result.refreshAt, pending: result.pending, hideContent: result.hideContent, autohide: result.autohide, delta: result.delta)
@@ -145,50 +147,69 @@ final class ChatListLoomBody {
     }
 
     private var screenResources: ScreenResources!
-    private let hostText: LoomHostText
-    private let sessionCard: ChatListSessionCard
-    private var auctionStatusItem: ChatListAuctionInfoItem?
-    private var textAction: (item: ChatListTextActionRowItem, width: CGFloat, height: CGFloat?)?
-    private var birthdayBanner: (item: ChatListRow, width: CGFloat, height: CGFloat)?
-    private var graceBanner: (item: ChatListGraceRowItem, width: CGFloat, height: CGFloat)?
-    private var folderUpdate: (item: ChatListFolderUpdatedRowItem, width: CGFloat, height: CGFloat?)?
-    private var deprecatedNotice: (item: ChatListSystemDeprecatedItem, width: CGFloat, height: CGFloat)?
-    private let emptyCaption: ChatListStateCaptionPublisher
-    private let loadingCaption: ChatListStateCaptionPublisher
-    private var publishedEmptyCaption: Value?
-    private var publishedLoadingCaption: Value?
-    private let emptyForumActions: ChatListEmptyForumActions
-    private var publishedEmptyForumActions: Value?
+    var rowActions: ChatListRowActions?
     var screen: LoomScreenController { screenResources.screen }
     var rowMenu: ChatListRowLoomMenu { screenResources.rowMenu }
-    private var avatars: LoomPeerAvatars { screenResources.avatars }
+    private var avatars: any LoomPeerAvatarSource { screenResources.avatars }
     let preparation: Preparation
     private var cache: ChatListLoomRows.Cache { preparation.cache }
     private let context: any AccountContextProtocol
     var makeItem: ((AppearanceWrapperEntry<UIChatListEntry>) -> ChatListRow)?
     private var update: ((Value) -> Void)?
     private var hasPublishedChatRows = false
+    private var sawLoadingRows = false
+
+    private var fillPending = false
+    private var fillActive = false
+    private var fillDeadline: TimeInterval = 0
+    private var fillWork: DispatchWorkItem?
+
+    private func startFirstFill() {
+        fillActive = true
+        screen.set("filling", .bool(true))
+        _ = screen.handle("beginFill")
+        fillPending = true
+        fillDeadline = ProcessInfo.processInfo.systemUptime + 2.0
+        scheduleFillReveal()
+    }
+
+    private func scheduleFillReveal() {
+        fillWork?.cancel()
+        let delay = max(0, min(0.6, fillDeadline - ProcessInfo.processInfo.systemUptime))
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.fillPending else { return }
+            self.fillPending = false
+            _ = self.screen.handle("revealFill")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                self?.fillActive = false
+                self?.screen.set("filling", .bool(false))
+            }
+        }
+        fillWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
     private var current: Value = .record(["head": .list([]), "pinned": .list([]), "rest": .list([])])
     private(set) var pinnedKeys: [String] = []
-    var onReorder: ((String, String?, Bool) -> Void)?
+    var onReorder: ((String, String, Bool) -> LoomDialogWindow.Move?)?
     private(set) var entries: [String: AppearanceWrapperEntry<UIChatListEntry>] = [:]
     private(set) var legacy: [String: ChatListRow] = [:]
     private(set) var selectedKey: String?
     private var navigationEntryId: UIChatListEntryId?
-    private var shownFolderId = ChatListUIHooks.shared.chatListFilterId(.allChats)
+    private(set) var shownPagingSnapshot: ChatListPagingSnapshot?
+    private var shownFolderId = ChatListFilter.allChats.folderSharingId
     private(set) var order: [String] = []
     private(set) var preload: [ChatHistoryPreloadItem] = []
     private var lastScrollY: CGFloat?
     private var preparationWindow: (height: CGFloat, nearTop: Bool)?
-    private var lastTopRequest: CFTimeInterval = 0
-    private var topRequestedAt: CFTimeInterval?
+    private var lastTopRequest: TimeInterval = 0
+    private var topRequestedAt: TimeInterval?
     static let loadDistance: CGFloat = 1200
 
     var onOpen: ((String) -> Void)?
-    var onMenu: ((String, NSEvent?) -> Void)?
+    var onMenu: ((String, PlatformInputEvent?) -> Void)?
     var onLoadMore: ((ScrollDirection) -> Void)?
-    var onDrop: ((String, [String], NSPasteboard.Name) -> Void)?
-    var onScrollEvent: ((NSEvent) -> Bool)?
+    var onDrop: ((String, [String], String) -> Void)?
+    var onScrollEvent: ((PlatformInputEvent) -> Bool)?
     var onScrolled: (() -> Void)?
     var onScrolledAway: ((Bool) -> Void)?
     var onLiveScrollEnd: (() -> Void)?
@@ -215,34 +236,41 @@ final class ChatListLoomBody {
         guard let baseEnvironment = environment ?? (context as? LoomUIContextProviding)?.loomUI else { return nil }
         let environment = baseEnvironment.derived {
             var context = baseEnvironment.refresh()
-            ChatListLoomRows.applyFolderTagTheme(&context.theme, presentation: theme)
+            ChatListLoomRows.applyRowTheme(&context.theme, presentation: theme)
             return context
         }
         ChatListFolderLoomPointer.register()
-        let hostText = LoomHostText(limit: 19, keepsTextForRegistration: true)
-        guard let screen = try? LoomScreenController(.bundled(id: "chatlist.list", bundle: .module), environment: environment,
-                                                     hostTextRegistry: hostText) else { return nil }
-        self.hostText = hostText
-        self.sessionCard = ChatListSessionCard(registry: hostText)
-        self.emptyCaption = ChatListStateCaptionPublisher(registry: hostText, key: "chatListEmpty", style: .empty)
-        self.loadingCaption = ChatListStateCaptionPublisher(registry: hostText, key: "chatListLoading", style: .loading)
-        self.emptyForumActions = ChatListEmptyForumActions(registry: hostText)
+        guard let screen = try? LoomScreenController(.bundled(id: "chatlist.list", bundle: .module), environment: environment) else { return nil }
         self.context = context
         let rowImages = ChatListLoomRows.RowImages(account: context.account, fallback: (context as? LoomUIContextProviding)?.loomImages)
-        let avatars = LoomPeerAvatars(account: context.account, fallback: rowImages, placeholderFont: ChatListLoomRows.avatarFont)
+        let avatars = LoomPeerAvatars.make(account: context.account, fallback: rowImages, placeholderFont: ChatListLoomRows.avatarFont)
         rowImages.avatars = avatars
+        rowImages.stickers = screen.stickerFiles
         self.screenResources = ScreenResources(screen: screen, avatars: avatars)
-        self.preparation = Preparation(context: context, groupId: groupId, savedMessages: savedMessages, window: Self.windowRows(viewport: NSScreen.main?.visibleFrame.height ?? 1000))
+        self.preparation = Preparation(context: context, groupId: groupId, savedMessages: savedMessages, window: Self.windowRows(viewport: Platform.current.screens.main?.visibleFrame.height ?? 1000))
         rowImages.previewItem = { [weak self] name in self?.previewItem(for: name) }
         screen.account = context
         screen.isEmbeddedPage = true
         screen.images = avatars
         screen.set("smoothText", .bool(context.window.backingScaleFactor == 1))
-        screenResources.backingObserver = NotificationCenter.default.addObserver(forName: NSWindow.didChangeBackingPropertiesNotification, object: context.window, queue: .main) { [weak self] notification in
-            guard let window = notification.object as? NSWindow else { return }
-            self?.screen.set("smoothText", .bool(window.backingScaleFactor == 1))
-            self?.publishSessionCard()
+        screen.set("savedMessages", .bool(savedMessages))
+        screen.set("liteAnimations", .bool(context.isLite(.animations)))
+        if let tokens = LoomSkinHost.chat?.tokens { screen.set("tokens", tokens) }
+        screenResources.skinObserver = NotificationCenter.default.addObserver(forName: LoomSkinHost.changed, object: nil, queue: .main) { [weak self] _ in
+            self?.cancelSelection()
+            self?.screen.set("tokens", LoomSkinHost.chat?.tokens ?? .record(LoomRecord()))
         }
+        screenResources.windowWatch = PlatformWindowWatch([.focus, .scale]) { [weak self, weak context] event in
+            guard let self, let context else { return }
+            if event == .scale { self.screen.set("smoothText", .bool(context.window.backingScaleFactor == 1)) }
+            else { self.screen.set("liteAnimations", .bool(context.isLite(.animations))) }
+        }
+        screenResources.windowWatch?.watch(context.window)
+        let prefs = ForkChatDiagnosticPreference.changed |> map {
+            $0.intersection([.hideEmptyReplyDrafts, .hidePremiumStatuses, .hideVerification, .showsOfflineDot, .removePings, .hideBlockedMessages])
+        } |> distinctUntilChanged
+        screenResources.rowPreferences.set((combineLatest(prefs, BlockedPeerVisibility.changed(accountPeerId: context.peerId), PeerColorSaturation.changed)
+            |> deliverOnMainQueue).start(next: { [weak self] _, _, _ in self?.prepareLatest(preferencesChanged: true) }))
         let nativeEmoji = ChatListLoomBody.nativeEmoji
         if nativeEmoji {
             avatars.inlineEmoji = { id, size, tint in
@@ -251,98 +279,110 @@ final class ChatListLoomBody {
                 return LoomAnimatedEmoji.make(fileId, size: size, tint: tint, context: context, animated: !isStill)
             }
         }
-        let libraries = LoomLibraries([LoomTelegramLibraries.chatList, LoomTelegramLibraries.chatListChrome])
-        libraries.implementSource("chatList.rows") { [weak self] _, _, update in
+        let dialogs = screen.hostObject("dialogs") { LoomDialogWindow() }
+        dialogs.observe = { [weak self] update in
             guard let self else { return {} }
             self.update = update
-            let snapshot = self.current == .null ? (self.screen.loomView?.runtime.value(of: "rows") ?? .record(["head": .list([]), "pinned": .list([]), "rest": .list([])])) : self.current
-            update(snapshot)
+            update(self.current == .null ? (self.screen.loomView?.runtime.value(of: "rows") ?? ["head": [], "pinned": [], "rest": []]) : self.current)
             return { [weak self] in self?.update = nil }
         }
-        libraries.implementAction("chatList.open") { [weak self] args, _ in
-            guard let key = args.first?.asString else { return }
-            self?.onOpen?(key)
-        }
-        libraries.implementAction("chatList.menu") { [weak self] args, _ in
-            guard let self, let key = args.first?.asString else { return }
-            let event = self.screen.loomView?.menuEvent ?? NSApp.currentEvent
-            self.onMenu?(key, event)
-        }
-        libraries.implementAction("chatList.rowMenuPick") { [weak self] args, _ in
-            guard let id = args.first else { return }
-            self?.rowMenu.pick(id)
-        }
-        libraries.implementAction("chatList.rowMenuHover") { [weak self] args, _ in
-            guard let id = args.first else { return }
-            self?.rowMenu.hover(id)
-        }
-        libraries.implementAction("chatList.drop") { [weak self] args, _ in
-            guard args.count == 3, let key = args[0].asString else { return }
-            let files = (args[1].asList ?? []).compactMap { $0.asString }
-            self?.onDrop?(key, files, NSPasteboard.Name(args[2].text))
-        }
-        libraries.implementAction("chatList.reorder") { [weak self] args, _ in
-            guard let self, args.count == 2, let from = args[0].asInt, let to = args[1].asInt else { return }
-            var keys = self.pinnedKeys
-            guard from != to, keys.indices.contains(from), keys.indices.contains(to) else { return }
-            let moved = keys.remove(at: from)
-            keys.insert(moved, at: to)
-            self.pinnedKeys = keys
+        dialogs.page = { [weak self] top in self?.loadMore(top ? .top : .bottom) }
+        dialogs.move = { [weak self] from, to in
+            guard let self, from != to, self.pinnedKeys.indices.contains(from), self.pinnedKeys.indices.contains(to) else { return nil }
+            let reference = self.pinnedKeys[to]
+            let moved = self.pinnedKeys.remove(at: from)
+            self.pinnedKeys.insert(moved, at: to)
             _ = self.cache.pinnedDirty.swap(true)
-            let reference = from < to ? (to > 0 ? keys[to - 1] : nil) : (to + 1 < keys.count ? keys[to + 1] : nil)
-            self.onReorder?(moved, reference, from < to)
+            return self.onReorder?(moved, reference, from < to)
         }
-        libraries.implementAction("chatList.openStory") { [weak self] args, _ in
-            guard let self, let key = args.first?.asString, let makeItem = self.makeItem, let item = self.item(for: key, makeItem: makeItem) as? ChatListRowItem else { return }
-            ChatListLoomRows.openStory(item, key: key, view: self.screen.loomView) { [weak self] on in
-                self?.screen.set("storyLoading", .string(on ? key : ""))
-            }
-        }
-        libraries.implementAction("chatList.openPreview") { [weak self] args, _ in
-            guard let self, let key = args.first?.asString, let makeItem = self.makeItem,
-                  let item = self.item(for: key, makeItem: makeItem) as? ChatListRowItem, item.canPreviewChat else { return }
-            item.previewChat()
-        }
-        libraries.implementAction("chatList.openMiniApp") { [weak self] args, _ in
-            guard let self, let key = args.first?.asString, let makeItem = self.makeItem, let item = self.item(for: key, makeItem: makeItem) as? ChatListRowItem else { return }
-            item.openWebApp()
-        }
-        libraries.implementAction("chatList.openCommunity") { [weak self] args, _ in
-            guard let self, let key = args.first?.asString, let makeItem = self.makeItem, let item = self.item(for: key, makeItem: makeItem) as? ChatListRowItem else { return }
-            item.openCommunityPreview()
-        }
-        libraries.implementAction("chatList.openTopic") { [weak self] args, _ in
-            guard let self, let key = args.first?.asString, let entry = self.entries[key]?.entry,
-                  let topic = ChatListLoomRows.fastTrackTopic(in: entry, context: self.context) else { return }
-            ForumUI.open(topic.peerId, addition: false, context: self.context, threadId: topic.threadId)
-        }
-        libraries.implementAction("chatList.loadMore") { [weak self] args, _ in
-            self?.loadMore(args.first?.asString == "top" ? .top : .bottom)
-        }
-        ChatListChromeLoomLibrary.implementRowActions(in: libraries, item: { [weak self] key in
+        let row: (String) -> ChatListRowItem? = { [weak self] key in
             guard let self, let makeItem = self.makeItem else { return nil }
             return self.item(for: key, makeItem: makeItem) as? ChatListRowItem
-        })
-        ChatListChromeLoomLibrary.implementStateActions(in: libraries, item: { [weak self] key in self?.legacy[key] }, window: { [weak self] in self?.view.window as? Window })
-        ChatListChromeLoomLibrary.implementAppearance(in: libraries) { [weak self] appearance in
-            self?.updateStateCaptions(appearance: appearance)
-            self?.publishSessionCard()
+        }
+        let libraries = LoomLibraries([LoomTelegramLibraries.app])
+        LoomListCommand.install(libraries) { [weak self] command in
+            guard let self else { return }
+            switch command {
+            case let .menu(id, hover):
+                if hover { self.rowMenu.hover(id) } else { self.rowMenu.pick(id) }
+            case let .drop(key, files, board): self.onDrop?(key, files, board)
+            case let .activate(key, target):
+                switch target {
+                case .open: self.onOpen?(key)
+                case .menu: self.onMenu?(key, self.screen.loomView?.menuInput ?? Platform.current.input.currentEvent)
+                case .miniApp: row(key)?.openWebApp()
+                case .community: row(key)?.openCommunityPreview()
+                case .preview:
+                    if let item = row(key), item.canPreviewChat { item.previewChat() }
+                case .story:
+                    guard let item = row(key) else { return }
+                    ChatListLoomRows.openStory(item, key: key, view: self.screen.loomView, loading: { [weak self] on in
+                        self?.screen.set("storyLoading", .string(on ? key : ""))
+                    }, unavailable: { [weak self] in self?.onOpen?(key) })
+                case .topic:
+                    guard let entry = self.entries[key]?.entry,
+                          let topic = ChatListLoomRows.fastTrackTopic(in: entry, context: self.context) else { return }
+                    ForumUI.open(topic.peerId, addition: false, context: self.context, threadId: topic.threadId)
+                }
+            }
+        }
+        let miniAppMenu = ChatListMiniAppMenu()
+        screen.onEvent = { [weak self] event, args in
+            guard let self, let key = args.first?.asString else { return }
+            if event == "applyToChats", let ids = args.last?.asList, !context.isFrozen {
+                let peers = ids.compactMap(PeerId.init(loomArgument:))
+                if key == "read" { ChatListRowItem.markAsRead(context: context, peerIds: peers) }
+                else { ChatListRowItem.move(context: context, peerIds: peers, to: key == "archive" ? .archive : .root) }
+                return
+            }
+            if event == "copyMiniAppText", let view = self.screen.loomView, let caption = args.last?.asString {
+                miniAppMenu.show(key: key, text: caption, in: view)
+                return
+            }
+            if event == "revealAction", let action = args.last?.asString {
+                guard let item = row(key) else { return }
+                switch action {
+                case "topic": item.toggleClosedTopic()
+                case "pin": item.togglePinned()
+                case "mute": item.toggleMuted()
+                case "delete": item.delete()
+                case "read": item.toggleUnread()
+                case "archive": item.toggleArchive()
+                case "hide": item.toggleHideArchive()
+                case "collapse": item.collapseOrExpandArchive()
+                default: break
+                }
+                return
+            }
+            guard let entry = self.entries[key]?.entry, let actions = self.rowActions else { return }
+            switch (event, entry) {
+            case let ("editFilter", .empty(filter, _, _, _, _)): actions.openFilterSettings(filter)
+            case ("newTopic", .empty): actions.createTopic()
+            case let ("openBanner", .custom(banner)): banner.action()
+            case let ("dismissBanner", .custom(banner)): banner.dismiss()
+            case let ("openBanner", .sharedFolderUpdated(updates)): actions.applySharedFolderUpdates(updates)
+            case let ("openBanner", .birthdays(peers)):
+                let view = self.screen.loomView, card = key + "-card"
+                if peers.isEmpty {
+                    context.addBirthday(height: 330, from: view.map { .element(card, in: $0) } ?? .automatic) { [weak self] in self?.screen.handle("closeBirthday", [.int(0)]) }
+                } else {
+                    let anchor = view.map { view in { [weak view] in view?.interactionView(id: card) } }
+                    AppActions.perform(.featureShowMultigift, context, (peers.map { $0.peer.id }, anchor))
+                }
+            default: break
+            }
         }
         screen.libraries = libraries
         screen.layers = { element in
             let name = element.style.image
             if name.hasPrefix(ChatListLoomRows.archiveLottiePrefix) { return ArchiveAvatarLayer(name: name) }
-            if name.hasPrefix(ChatListCallLayer.prefix) { return ChatListCallLayer() }
-            if name.hasPrefix(ChatListActivityLayer.prefix) { return ChatListActivityLayer(savedMessages: savedMessages) }
             if element.style.image.hasPrefix(TopicIconLayer.prefix) { return TopicIconLayer(context: context) }
-            if nativeEmoji, element.style.image.hasPrefix(LoomEmojiStatusLayer.prefix) { return LoomEmojiStatusLayer.make(element, avatars: avatars, context: context) }
-            if element.style.image == "chatlist-stack" { return StackLayer() }
-            return ChatListLoomRows.ringLayer(element)
+            if nativeEmoji, element.style.image.hasPrefix(LoomEmojiStatusLayer.prefix) { return LoomEmojiStatusLayer.make(element, avatars: avatars as? any LoomPeerLookup, context: context) }
+            return nil
         }
         let accountMedia = (context as? LoomUIContextProviding)?.loomMedia
         screen.media = { element, changed in
-            if element.style.image.hasPrefix(ChatListLoomRows.ringPrefix) || element.style.image.hasPrefix(ChatListLoomRows.archiveLottiePrefix) || element.style.image.hasPrefix(TopicIconLayer.prefix) || element.style.image == "chatlist-stack" { return nil }
-            if element.style.image.hasPrefix(ChatListCallLayer.prefix) || element.style.image.hasPrefix(ChatListActivityLayer.prefix) { return nil }
+            if element.style.image.hasPrefix(ChatListLoomRows.archiveLottiePrefix) || element.style.image.hasPrefix(TopicIconLayer.prefix) { return nil }
             if nativeEmoji, element.style.image.hasPrefix(LoomEmojiStatusLayer.prefix) { return nil }
             return accountMedia?(element, changed)
         }
@@ -353,15 +393,15 @@ final class ChatListLoomBody {
         loadRetry?.cancel()
         hideSettle?.cancel()
         if !Thread.isMainThread {
-            let resources = Unmanaged.passRetained(screenResources!)
+            let release = MainThreadRelease(screenResources)
             screenResources = nil
             DispatchQueue.main.async {
-                resources.release()
+                release.value = nil
             }
         }
     }
 
-    var view: NSView { screen.view }
+    var view: PlatformHost { screen.view }
 
     static let deferredPreparationMinimum = 512
 
@@ -380,16 +420,7 @@ final class ChatListLoomBody {
     private func completeDeferred() {
         guard !completing else { return }
         completing = true
-        DispatchQueue.main.async { [weak self] in
-            guard let self, let makeItem = self.makeItem else {
-                self?.completing = false
-                return
-            }
-            self.prepareLatest(makeItem: makeItem) { [weak self] in
-                self?.completing = false
-                self?.flush()
-            }
-        }
+        DispatchQueue.main.async { [weak self] in self?.prepareLatest { self?.completing = false } }
     }
 
     private func updateWindow(_ list: Element? = nil) {
@@ -404,8 +435,24 @@ final class ChatListLoomBody {
         if preparation.firstWindow.with({ $0 }) != rows { _ = preparation.firstWindow.swap(rows) }
     }
 
+    #if DEBUG
+    private var launchRowMarks: Set<String> = []
+
+    private func markLaunchRows(_ count: Int) {
+        for (threshold, name) in [(1, "chatList.firstRows"), (20, "chatList.rows20"), (100, "chatList.rows100"), (500, "chatList.rows500")] where count >= threshold && !launchRowMarks.contains(name) {
+            launchRowMarks.insert(name)
+            Logger.shared.log("LaunchRows", "\(name) \(count)")
+            NotificationCenter.default.post(name: Notification.Name("LaunchTimeline.mark"), object: name)
+        }
+    }
+    #endif
+
     func flush() {
         guard let prepared = preparation.prepared.swap(nil) else { return }
+        defer { if fillPending { scheduleFillReveal() } }
+        #if DEBUG
+        defer { markLaunchRows(entries.count) }
+        #endif
         let result = prepared.rows
         observeScrollIfNeeded()
         let atTop = isAtContentTop()
@@ -414,56 +461,36 @@ final class ChatListLoomBody {
                 resyncFull(scrollToTop: prepared.scrollToTop)
                 return
             }
+            shownPagingSnapshot = prepared.pagingSnapshot
             let previousFirst = firstPagingRow
             ChatListLoomRows.apply(delta, entries: &entries, legacy: &legacy, order: &order)
-            updateShownFolder(prepared.folderId)
-            publishAuctionText()
-            publishFolderUpdateTitle()
-            publishDeprecatedNotice()
-            publishTextAction()
-            publishBirthdayBanner()
-            publishGraceBanner()
-            publishSessionCard()
-            updateStateCaptions()
+            updateSelection(folderId: prepared.folderId)
+            publishStateRows()
             configureScrollPrefetch(loomView)
             if let nextPreload = delta.preload { preload = nextPreload }
             if !result.peers.isEmpty { avatars.update(result.peers) }
             if let nextPinned = delta.pinnedKeys { pinnedKeys = nextPinned }
             autohide = result.autohide
-            let flipped = hideContent.map { $0 != result.hideContent } ?? false
-            hideContent = result.hideContent
-            if flipped { beginHideFlip(collapse: result.hideContent) }
-            let fill = ChatListLoomRows.hex(theme.chatList.activeDraggingBackgroundColor)
-            if fill != litFill {
-                litFill = fill
-                screen.set("litFill", .string(fill))
-            }
             let scrollToTop = prepared.scrollToTop
-            let collapse = takeAutohideCollapse(result.autohide, in: loomView)
-            let hold = scrollToTop == nil ? collapse?.position ?? holdForTopPage(previous: previousFirst, first: firstPagingRow) : nil
-            lastScrollY = nil
+            let (hold, collapse) = prepareViewportForRows(result, previousFirst: previousFirst, scrollToTop: scrollToTop, in: loomView)
             let runtime = loomView.runtime
             if !delta.headOps.isEmpty { runtime.applyListOps("rows", field: "head", delta.headOps) }
             if !delta.pinnedOps.isEmpty { runtime.applyListOps("rows", field: "pinned", delta.pinnedOps) }
             if !delta.restOps.isEmpty { runtime.applyListOps("rows", field: "rest", delta.restOps) }
-            let structural = (delta.headOps + delta.pinnedOps + delta.restOps).contains { $0.changesStructure }
-            finishRowUpdate(in: loomView, animated: prepared.animated && structural, scrollToTop: scrollToTop, hold: hold, collapse: collapse, keepsTop: atTop)
+            let structural = prepared.animated && !fillActive && !fillPending &&
+                (delta.headOps.contains(where: \.changesStructure) || delta.pinnedOps.contains(where: \.changesStructure) || delta.restOps.contains(where: \.changesStructure))
+            let bannerInserted = delta.headOps.contains(where: ChatListLoomBody.insertsBanner)
+            finishRowUpdate(in: loomView, animated: bannerInserted || structural, scrollToTop: scrollToTop, hold: hold, collapse: collapse, keepsTop: atTop)
             scheduleRefresh(at: result.refreshAt)
             updateWindow()
             return
         }
+        shownPagingSnapshot = prepared.pagingSnapshot
         let previousFirst = firstPagingRow
         entries = result.entries
-        updateShownFolder(prepared.folderId)
+        updateSelection(folderId: prepared.folderId)
         legacy = result.legacy
-        publishTextAction()
-        publishAuctionText()
-        publishFolderUpdateTitle()
-        publishDeprecatedNotice()
-        publishBirthdayBanner()
-        publishGraceBanner()
-        publishSessionCard()
-        updateStateCaptions()
+        publishStateRows()
         order = result.keys
         let loomView = screen.loomView
         if let loomView { configureScrollPrefetch(loomView) }
@@ -473,28 +500,22 @@ final class ChatListLoomBody {
         }
         pinnedKeys = result.pinnedKeys
         autohide = result.autohide
-        current = .record(["head": .list(result.head), "pinned": .list(result.pinned), "rest": .list(result.rest)])
-        let flipped = hideContent.map { $0 != result.hideContent } ?? false
-        hideContent = result.hideContent
-        if flipped { beginHideFlip(collapse: result.hideContent) }
-        let fill = ChatListLoomRows.hex(theme.chatList.activeDraggingBackgroundColor)
-        if fill != litFill {
-            litFill = fill
-            screen.set("litFill", .string(fill))
-        }
+        current = .record(["head": .list(result.head), "pinned": .list(result.pinned), "rest": .list(result.rest), "width": .double(Double(prepared.width))])
         let scrollToTop = prepared.scrollToTop
-        let collapse = takeAutohideCollapse(result.autohide, in: loomView)
-        let hold = scrollToTop == nil ? collapse?.position ?? holdForTopPage(previous: previousFirst, first: firstPagingRow) : nil
-        lastScrollY = nil
-        let firstChatSnapshot = !hasPublishedChatRows && update != nil && loomView != nil
-            && result.entries.values.contains { ChatListLoomRows.isNative($0.entry) }
+        let (hold, collapse) = prepareViewportForRows(result, previousFirst: previousFirst, scrollToTop: scrollToTop, in: loomView)
+        let hasChatRows = !hasPublishedChatRows && result.entries.values.contains { ChatListLoomRows.isNative($0.entry) }
+        let firstChatSnapshot = !hasPublishedChatRows && update != nil && loomView != nil && hasChatRows
+        if !hasPublishedChatRows && !hasChatRows { sawLoadingRows = true }
+        if firstChatSnapshot && sawLoadingRows { startFirstFill() }
         if ChatListLoomBody.useListOps, !result.pending, preparation.opsSynced.with({ $0 }),
            let loomView, update != nil {
             loomView.runtime.setKeyedListSnapshot("rows", current)
         } else {
             update?(current)
         }
-        if firstChatSnapshot { hasPublishedChatRows = true }
+        if firstChatSnapshot {
+            hasPublishedChatRows = true
+        }
         if ChatListLoomBody.useListOps {
             if hasPublishedChatRows && !result.pending && loomView != nil && update != nil {
                 let old = current
@@ -511,6 +532,13 @@ final class ChatListLoomBody {
         scheduleRefresh(at: result.refreshAt)
         updateWindow()
         if result.pending { completeDeferred() }
+    }
+
+    static let bannerKinds: Set<String> = ["birthday", "graceBanner", "banner", "deprecated", "notice"]
+
+    static func insertsBanner(_ op: LoomListOp) -> Bool {
+        guard case let .insert(_, record) = op, case let .record(fields) = record, let kind = fields["kind"]?.asString else { return false }
+        return bannerKinds.contains(kind)
     }
 
     private var firstPagingRow: String? {
@@ -541,36 +569,35 @@ final class ChatListLoomBody {
         }
     }
 
-    private func prepareLatest(refresh: Bool = false, refreshDraftRows: Bool = false, scrollToTop: Bool? = nil, makeItem: @escaping (AppearanceWrapperEntry<UIChatListEntry>) -> ChatListRow, done: @escaping () -> Void) {
-        let preparation = self.preparation
-        prepareQueue.async { [weak preparation] in
-            preparation?.prepareLatest(refresh: refresh, refreshDraftRows: refreshDraftRows, scrollToTop: scrollToTop, makeItem: makeItem)
-            Queue.mainQueue().async(done)
+    private func prepareLatest(preferencesChanged: Bool = false, refresh: Bool = false, resized: Bool = false, scrollToTop: Bool? = nil, done: @escaping () -> Void = {}) {
+        guard let makeItem else { return done() }
+        prepareQueue.async { [weak self, weak preparation] in
+            if preferencesChanged, let preparation {
+                preparation.cache.records.removeAll(keepingCapacity: true)
+                preparation.cache.legacy.removeAll(keepingCapacity: true)
+                preparation.cache.clearOps()
+                _ = preparation.opsSynced.swap(false)
+            }
+            preparation?.prepareLatest(refresh: refresh, resized: resized, scrollToTop: scrollToTop, makeItem: makeItem)
+            Queue.mainQueue().async {
+                done()
+                self?.flush()
+            }
         }
     }
 
     private func resyncFull(scrollToTop: Bool?) {
         _ = preparation.opsSynced.swap(false)
-        guard let makeItem else { return }
-        prepareLatest(scrollToTop: scrollToTop, makeItem: makeItem) { [weak self] in self?.flush() }
-    }
-
-    func observeRowPreferences() {
-        let rowOptions: Set<ForkChatDiagnosticPreference> = [.hideEmptyReplyDrafts, .hidePremiumStatuses, .hideVerification, .showsOfflineDot, .removePings]
-        let visible = ForkChatDiagnosticPreference.changed |> map { $0.intersection(rowOptions) } |> distinctUntilChanged |> deliverOnMainQueue
-        let blocked = BlockedPeerVisibility.changed(accountPeerId: context.peerId)
-        screenResources.draftVisibility.set(combineLatest(visible, blocked).start(next: { [weak self] _, _ in
-            guard let self, let makeItem = self.makeItem else { return }
-            self.prepareLatest(refreshDraftRows: true, makeItem: makeItem) { [weak self] in self?.flush() }
-        }))
+        prepareLatest(scrollToTop: scrollToTop)
     }
 
     private func scheduleRefresh(at time: Double) {
+        if screenResources.refreshTime == time, screenResources.refreshTimer?.isValid == true { return }
+        screenResources.refreshTime = time
         screenResources.refreshTimer?.invalidate()
         let delay = max(1, time - Date().timeIntervalSince1970)
         screenResources.refreshTimer = Foundation.Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
-            guard let self, let makeItem = self.makeItem else { return }
-            self.prepareLatest(refresh: true, makeItem: makeItem) { [weak self] in self?.flush() }
+            self?.prepareLatest(refresh: true)
         }
     }
 
@@ -579,7 +606,14 @@ final class ChatListLoomBody {
         select(id.map { ChatListLoomRows.selectionKey($0, folderId: shownFolderId) })
     }
 
-    private func updateShownFolder(_ folderId: Int32) {
+    func copyNavigationSelection(from list: ChatListLoomBody) {
+        selectNavigationEntry(list.navigationEntryId)
+    }
+
+    private func updateSelection(folderId: Int32) {
+        if let highlightedKey, entries[highlightedKey] == nil {
+            highlight(nil)
+        }
         guard shownFolderId != folderId else { return }
         shownFolderId = folderId
         if let navigationEntryId {
@@ -587,7 +621,15 @@ final class ChatListLoomBody {
         }
     }
 
+    @discardableResult
+    func cancelSelection() -> Bool {
+        guard case .record? = screen.loomView?.runtime.value(of: "marked") else { return false }
+        screen.set("marked", .null)
+        return true
+    }
+
     func select(_ key: String?) {
+        cancelSelection()
         guard selectedKey != key else { return }
         closeIdleReveal()
         selectedKey = key
@@ -605,10 +647,10 @@ final class ChatListLoomBody {
         }
     }
 
-    private var focusPulseStart: CFTimeInterval?
+    private var focusPulseStart: TimeInterval?
 
     func pulseFocus(_ key: String) {
-        let start = CACurrentMediaTime()
+        let start = PlatformClock.now
         focusPulseStart = start
         screen.set("focusPulse", .record(["id": .string(key), "start": .double(start)]))
         screen.loomView?.pulseFocus(id: "chatlist-focus-pulse", since: start)
@@ -640,17 +682,24 @@ final class ChatListLoomBody {
         return true
     }
 
-    func moveHighlight(_ direction: Int, canHighlight: (String) -> Bool) {
-        guard direction == -1 || direction == 1 else { return }
+    func visiblePage(in view: LoomView) -> Int {
+        let height = highlightedKey.flatMap { view.element(id: $0)?.frame.height }
+        let row = height ?? (LoomSkinHost.chat?.chatRowHeight).map { CGFloat($0) } ?? ChatListLoomRows.rowHeight
+        return max(1, Int((view.bounds.height - screen.containerContentInsets.bottom - spaceHeight) / max(1, row)))
+    }
+
+    func moveHighlight(_ step: Int, in view: LoomView, canHighlight: (String) -> Bool) {
         let previous = highlightedKey
-        guard let index = previous.flatMap({ order.firstIndex(of: $0) }) ?? (direction > 0 ? -1 : nil) else { return }
-        let end = direction > 0 ? order.count : -1
-        let keys = stride(from: index + direction, to: end, by: direction).lazy.map { self.order[$0] }
+        let direction = step.signum()
+        guard !order.isEmpty, step != 0 else { return }
+        guard let index = previous.flatMap({ order.firstIndex(of: $0) }) ?? (step > 0 ? -1 : step < -1 ? order.count : nil) else { return }
+        let start = min(max(index + step, 0), order.count - 1)
+        let walk = abs(step) == 1 ? stride(from: index + direction, to: direction > 0 ? order.count : -1, by: direction)
+            : stride(from: start, to: index, by: -direction)
+        let keys = walk.lazy.map { self.order[$0] }
         guard let key = keys.first(where: { $0 != selectedKey && isChatRow($0) && canHighlight($0) }) else { return }
         highlight(key)
-        if let view = screen.loomView {
-            ChatListKeyboardSelection.reveal(key, in: view, topInset: spaceHeight, highlightDirection: direction, previous: previous)
-        }
+        ChatListKeyboardSelection.reveal(key, in: view, topInset: spaceHeight, highlightDirection: direction, previous: previous)
     }
 
     func isChatRow(_ key: String) -> Bool {
@@ -669,7 +718,7 @@ final class ChatListLoomBody {
         entries[ChatListLoomRows.selectionKey(id, folderId: shownFolderId)] != nil
     }
 
-    private func peerDropTarget(atWindowPoint point: NSPoint) -> PeerDropTarget? {
+    private func peerDropTarget(atWindowPoint point: NSPoint) -> ChatListDropTarget? {
         screen.loomView?.chatListDropTarget(atWindowPoint: point, insets: NSEdgeInsets(top: 3, left: 3, bottom: 3, right: 4), cornerRadius: 14) { id in
             guard case let .chat(item, _, _, _, _, _, _, _, _, _, _, _)? = self.entries[id]?.entry,
                   let peer = item.renderedPeer.chatMainPeer?._asPeer() else { return nil }
@@ -699,7 +748,7 @@ final class ChatListLoomBody {
         if let item = legacy[key] { return item }
         guard let entry = entries[key] else { return nil }
         let item = makeItem(entry)
-        _ = item.makeSize(view.frame.width, oldWidth: 0)
+        item.makeSize(view.frame.width)
         return item
     }
 
@@ -713,53 +762,6 @@ final class ChatListLoomBody {
         loomView.scroll(list, toOffset: 0, animated: animated)
     }
 
-    func scroll(by dy: CGFloat) {
-        guard let loomView = screen.loomView, let list = scrollElement() else { return }
-        loomView.scroll(list, by: dy)
-    }
-
-    #if DEBUG
-    func storyLabListGeometry() -> StoryRevealLabListGeometry? {
-        guard let loomView = screen.loomView, let list = scrollElement() else { return nil }
-        let visual = loomView.visualScrollOffset(of: list)
-        let visualOffset = visual.y
-
-        func visualFrame(_ layer: CALayer) -> CGRect {
-            if let presented = layer.presentation(), let root = loomView.layer?.presentation() {
-                return presented.convert(presented.bounds, to: root)
-            }
-            return layer.convert(layer.bounds, to: loomView.layer)
-        }
-
-        let firstRowTop = order.lazy.compactMap { key -> CGFloat? in
-            guard self.isChatRow(key), let row = loomView.element(id: key), row.rendered else { return nil }
-            let frame = loomView.rect(of: row)
-            guard frame.intersects(loomView.bounds) else { return nil }
-            let layer = row.renderObject as? CALayer
-            let rowShift = layer.flatMap { layer in layer.presentation().map { $0.frame.minY - layer.frame.minY } } ?? 0
-            return frame.minY + rowShift + list.scrollOffset.y - visualOffset
-        }.first
-
-        var archiveRing: CALayer?
-        var archiveAvatar: CALayer?
-        loomView.element(id: "avatar-\(ChatListLoomRows.key(.groupId(.archive)))")?.forEachDescendant { element in
-            if element.style.image.hasPrefix(ChatListLoomRows.ringPrefix) {
-                archiveRing = element.renderObject as? CALayer
-            } else if element.style.image.hasPrefix(ChatListLoomRows.archiveLottiePrefix) {
-                archiveAvatar = element.renderObject as? CALayer
-            }
-        }
-        let archiveAvatarError: CGFloat?
-        if let archiveAvatar, let archiveRing {
-            archiveAvatarError = abs(visualFrame(archiveAvatar).midY - visualFrame(archiveRing).midY)
-        } else {
-            archiveAvatarError = nil
-        }
-        return StoryRevealLabListGeometry(offset: list.scrollOffset.y, visualOffset: visualOffset, horizontalOffset: visual.x, spaceHeight: loomView.element(id: "space")?.frame.height ?? 0, firstRowTop: firstRowTop, archiveAvatarError: archiveAvatarError)
-    }
-
-    #endif
-
     private func scrollElement() -> Element? {
         screen.loomView?.firstScroll()
     }
@@ -770,7 +772,7 @@ final class ChatListLoomBody {
     private var swipeSettledAt: CFAbsoluteTime = 0
 
     private func beginHideFlip(collapse: Bool) {
-        guard hideSettle == nil, !hideSwiping, CFAbsoluteTimeGetCurrent() - swipeSettledAt > 1 else { return }
+        guard hideSettle == nil, !hideSwiping, Date.timeIntervalSinceReferenceDate - swipeSettledAt > 1 else { return }
         screen.set("hideAnimated", .bool(false))
         screen.set("hideFlip", .bool(!collapse))
         screen.set("hideProgress", .double(collapse ? 1 : 0))
@@ -796,7 +798,7 @@ final class ChatListLoomBody {
         hideSettle?.cancel()
         hideSettle = nil
         hideSwiping = !settle
-        if settle { swipeSettledAt = CFAbsoluteTimeGetCurrent() }
+        if settle { swipeSettledAt = Date.timeIntervalSinceReferenceDate }
         screen.set("hideAnimated", .bool(settle))
         screen.set("hideProgress", .double(Double(max(0, min(1, progress)))))
         guard settle else { return }
@@ -832,236 +834,47 @@ final class ChatListLoomBody {
         if let loomView = screen.loomView {
             setViewportHeight(loomView.bounds.height - height)
         }
-        screen.updateContainerContentInsets(NSEdgeInsets(top: 0, left: 0, bottom: height, right: 0), transition: .immediate)
+        screen.updateContainerContentInsets(NSEdgeInsets(top: 0, left: 0, bottom: height, right: 0))
     }
 
-    private func publishAuctionText() {
-        let item = legacy[ChatListLoomRows.key(.auction)] as? ChatListAuctionInfoItem
-        guard auctionStatusItem !== item else { return }
-        auctionStatusItem = item
-        let spans: [Value]
-        if let item, let layout = item.statusLayout {
-            let generation = hostText.register("chatListAuction", layout.withFixedColors())
-            spans = [LoomHostText.span(id: "chatListAuction", generation: generation, text: item.status.string)]
-        } else {
-            hostText.unregister("chatListAuction")
-            spans = []
-        }
-        screen.set("auctionStatus", .list(spans))
-        let button: Value
-        if let item, let layout = item.buttonTitleLayout {
-            let generation = hostText.register("chatListAuctionButton", layout.withFixedColors())
-            button = .record(["spans": LoomHostText.spans(id: "chatListAuctionButton", generation: generation, text: item.buttonTitle.string), "width": .double(layout.size.width), "height": .double(layout.size.height)])
-        } else {
-            hostText.unregister("chatListAuctionButton")
-            button = .null
-        }
-        screen.set("auctionButton", button)
-        let title: [Value]
-        if let item, let layout = item.titleLayout {
-            let generation = hostText.register("chatListAuctionTitle", layout.withFixedColors())
-            title = [LoomHostText.span(id: "chatListAuctionTitle", generation: generation, text: item.title.string)]
-        } else {
-            hostText.unregister("chatListAuctionTitle")
-            title = []
-        }
-        screen.set("auctionTitle", .list(title))
+    private static func isInsideAccessibilityRowWindow(id: String, order: [String], in view: LoomView, includes: (String) -> Bool) -> Bool {
+        guard let index = order.firstIndex(of: id) else { return false }
+        let nativeRowWindow = 100
+        let nearbyRows = order.prefix(index + nativeRowWindow + 1)
+        guard nearbyRows.count < order.count, let scroll = view.firstScroll(), scroll.scrollOffset.y > 0 else { return true }
+        let viewport = view.rect(of: scroll).intersection(view.bounds)
+        guard !viewport.isEmpty else { return false }
+        let point = CGPoint(x: viewport.midX, y: viewport.minY.nextUp)
+        guard let row = view.deepestElement(at: point, where: { includes($0.style.id) }) else { return false }
+        return nearbyRows.contains(row.style.id)
     }
 
-    private func publishSessionCard() {
-        let item = legacy[ChatListLoomRows.key(.suspicious)]
+    private func publishStateRows() {
         let width = screen.loomView?.bounds.width ?? 0
-        if let record = sessionCard.update(item: item, viewport: width, scale: context.window.backingScaleFactor, appearance: appAppearance) {
-            screen.set("sessionCard", record)
-        }
-    }
-
-    private func publishBirthdayBanner() {
-        guard let item = legacy[ChatListLoomRows.key(.birthdays)], let notice = item as? ChatListBirthdayNotice else {
-            guard birthdayBanner != nil else { return }
-            birthdayBanner = nil
-            hostText.unregister(ChatListBirthdayCaptions.titleKey)
-            hostText.unregister(ChatListBirthdayCaptions.infoKey)
-            screen.set("birthdayBanner", .null)
-            return
-        }
-        let viewport = screen.loomView?.bounds.width ?? 0
-        let width = viewport.isFinite && viewport > 0 ? viewport : item.oldWidth
-        if let birthdayBanner, birthdayBanner.item === item, birthdayBanner.width == width { return }
-        let captions = (width == item.oldWidth ? notice.birthdayLayout : nil) ?? notice.birthdayCaptions.measure(width: width)
-        birthdayBanner = (item, width, captions.height)
-        screen.set("birthdayBanner", captions.registration(in: hostText))
-    }
-
-    private func publishGraceBanner() {
-        let titleKey = "chatListGraceTitle"
-        let infoKey = "chatListGraceInfo"
-        guard let item = legacy[ChatListLoomRows.key(.grace)] as? ChatListGraceRowItem else {
-            guard graceBanner != nil else { return }
-            graceBanner = nil
-            hostText.unregister(titleKey)
-            hostText.unregister(infoKey)
-            screen.set("graceBanner", .null)
-            return
-        }
-        let viewport = screen.loomView?.bounds.width ?? 0
-        let width = viewport.isFinite && viewport > 0 ? viewport : item.oldWidth
-        if let graceBanner, graceBanner.item === item, graceBanner.width == width { return }
-        let layout = (width == item.oldWidth ? item.textLayout : nil) ?? item.measureText(width: width)
-        graceBanner = (item, width, layout.height)
-
-        func register(_ key: String, layout: ChatListPassiveTextLayout) -> Value {
-            var fields: [String: Value] = ["text": .string(layout.text)]
-            if let host = layout.host {
-                fields["host"] = .string(key)
-                fields["gen"] = .int(Int(hostText.register(key, host.withFixedColors())))
-            } else {
-                hostText.unregister(key)
-            }
-            let span = Value.record(fields)
-            return .record(["spans": .list([span]), "width": .double(layout.size.width), "height": .double(layout.size.height)])
-        }
-        screen.set("graceBanner", .record([
-            "title": register(titleKey, layout: layout.title),
-            "info": register(infoKey, layout: layout.info),
-            "height": .double(layout.height),
-        ]))
-    }
-
-    private func publishTextAction() {
-        let titleKey = "chatListTextActionTitle"
-        let infoKey = "chatListTextActionInfo"
-
-        func clear() {
-            hostText.unregister(titleKey)
-            hostText.unregister(infoKey)
-            screen.set("textAction", .null)
-        }
-
-        guard let item = legacy[ChatListLoomRows.key(.custom)] as? ChatListTextActionRowItem else {
-            guard textAction != nil else { return }
-            textAction = nil
-            clear()
-            return
-        }
-        let viewport = screen.loomView?.bounds.width ?? 0
-        let width = viewport.isFinite && viewport > 0 ? viewport : item.oldWidth
-        if let textAction, textAction.item === item, textAction.width == width { return }
-        let layout = width == item.oldWidth ? item.hostedLayout : item.measureHostedText(width: width)
-        textAction = (item, width, layout?.height)
-        guard let layout, let title = layout.title.host, let info = layout.info.host else {
-            clear()
-            return
-        }
-
-        func caption(_ layout: LoomHostTextLayout, key: String) -> Value {
-            let generation = hostText.register(key, layout.withFixedColors())
-            return .record(["spans": LoomHostText.spans(id: key, generation: generation, text: layout.string as String), "width": .double(layout.size.width), "height": .double(layout.size.height)])
-        }
-
-        screen.set("textAction", .record([
-            "title": caption(title, key: titleKey),
-            "info": caption(info, key: infoKey),
-            "height": .double(layout.height),
-            "label": .string(item.accessibilityLabel ?? ""),
-            "value": .string(item.accessibilityValue ?? ""),
-        ]))
-    }
-
-    private func publishFolderUpdateTitle() {
-        let key = "chatListFolderUpdate"
-        guard let item = legacy[ChatListLoomRows.key(.sharedFolderUpdated)] as? ChatListFolderUpdatedRowItem else {
-            guard folderUpdate != nil else { return }
-            folderUpdate = nil
-            hostText.unregister(key)
-            screen.set("folderUpdateTitle", .null)
-            return
-        }
-        let viewport = screen.loomView?.bounds.width ?? 0
-        let width = viewport.isFinite && viewport > 0 ? viewport : item.oldWidth
-        if let folderUpdate, folderUpdate.item === item, folderUpdate.width == width { return }
-        let layout = width == item.oldWidth ? item.titleLayout : item.measureTitle(width: width).1
-        folderUpdate = (item, width, layout.map { $0.size.height + 20 })
-        guard let layout else {
-            hostText.unregister(key)
-            screen.set("folderUpdateTitle", .null)
-            return
-        }
-        let generation = hostText.register(key, layout.withFixedColors())
-        screen.set("folderUpdateTitle", .record([
-            "spans": LoomHostText.spans(id: key, generation: generation, text: item.title.string), "width": .double(layout.size.width), "height": .double(layout.size.height),
-        ]))
-    }
-
-    private func publishDeprecatedNotice() {
-        guard let item = legacy[ChatListLoomRows.key(.systemDeprecated)] as? ChatListSystemDeprecatedItem else {
-            guard deprecatedNotice != nil else { return }
-            deprecatedNotice = nil
-            hostText.unregister(ChatListSystemDeprecatedItem.titleKey)
-            hostText.unregister(ChatListSystemDeprecatedItem.infoKey)
-            screen.set("deprecatedNotice", .null)
-            return
-        }
-        let viewport = screen.loomView?.bounds.width ?? 0
-        let width = viewport.isFinite && viewport > 0 ? viewport : item.oldWidth
-        if let deprecatedNotice, deprecatedNotice.item === item, deprecatedNotice.width == width { return }
-        let captions = item.loomCaptions(width: width, registry: hostText)
-        deprecatedNotice = (item, width, captions.height)
-        screen.set("deprecatedNotice", captions.value)
-    }
-
-    private func updateStateCaptions(appearance: TelegramPresentationTheme = theme) {
-        let row = legacy[ChatListLoomRows.key(.empty)] as? ChatListEmptyRowItem
-        let width = screen.loomView?.bounds.width ?? 0
-        screen.set("viewportWidth", .double(width))
-        let forumTitles = row.flatMap { row -> (create: String, disable: String)? in
-            guard ChatListChromeLoomLibrary.showsEmptyForumActions(mode: row.mode, layout: row.layoutState, peer: row.peer) else { return nil }
-            return (L.chatList.emptyCreateTopic, L.chatList.emptyDisableForum)
-        }
-        let forumActions = emptyForumActions.update(titles: forumTitles, availableWidth: max(0, width - 60), appearance: appearance)
-        if publishedEmptyForumActions != forumActions {
-            publishedEmptyForumActions = forumActions
-            screen.set("emptyForumActions", forumActions ?? .null)
-        }
-        let text = row.flatMap { row in
-            !row.shouldHideContent ? ChatListChromeLoomLibrary.emptyText(filter: row.filter, mode: row.mode) : nil
-        }
-        let empty = emptyCaption.update(text: text, width: width, appearance: appearance)
-        if publishedEmptyCaption != empty {
-            publishedEmptyCaption = empty
-            screen.set("emptyCaption", empty ?? .null)
-        }
-        let loading = legacy[ChatListLoomRows.key(.loading)] as? ChatListLoadingRowItem
-        let loadingText = loading.flatMap { row in
-            row.filter != .allChats && width > 70 ? L.chatList.filterLoading : nil
-        }
-        let measuredLoading = loadingCaption.update(text: loadingText, width: width, appearance: appearance)
-        if publishedLoadingCaption != measuredLoading {
-            publishedLoadingCaption = measuredLoading
-            screen.set("loadingCaption", measuredLoading ?? .null)
-        }
+        screen.set("viewportWidth", .double(Double(width)))
+        if preparation.viewWidth.swap(width) != width { prepareLatest(resized: true) }
     }
 
     private func setViewportHeight(_ height: CGFloat) {
         screen.set("viewportHeight", .double(Double(max(0, height))))
     }
 
-    private func scrollEvent(_ event: NSEvent) -> Bool {
-        if event.momentumPhase.contains(.began) || event.phase.contains(.began) {
+    private func scrollEvent(_ event: PlatformInputEvent) -> Bool {
+        if event.momentumScrollPhase == .began || event.scrollPhase == .began {
             liveEnd?.cancel()
             liveEnd = nil
         }
-        if event.phase.contains(.began), let list = scrollElement() {
+        if event.scrollPhase == .began, let list = scrollElement() {
             liveStart = list.scrollOffset.y
             liveMax = list.scrollOffset.y
         }
         let consumed = onScrollEvent?(event) ?? false
-        if event.momentumPhase.contains(.ended) || event.momentumPhase.contains(.cancelled) {
+        if event.momentumScrollPhase == .ended || event.momentumScrollPhase == .cancelled {
             liveEnd?.cancel()
             liveEnd = nil
             liveStart = nil
             onLiveScrollEnd?()
-        } else if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
+        } else if event.scrollPhase == .ended || event.scrollPhase == .cancelled {
             let work = DispatchWorkItem { [weak self] in
                 self?.liveEnd = nil
                 self?.liveStart = nil
@@ -1082,26 +895,29 @@ final class ChatListLoomBody {
 
     private func observeScrollIfNeeded() {
         guard screenResources.scrollObserver == nil, let loomView = screen.loomView else { return }
+        if !cache.savedMessages {
+            ChatListMessageCounters.observe(loomView, tracker: context.account.viewTracker) { [weak self] key in
+                guard let self, !self.isHiddenRow(key),
+                      case let .chat(item, _, nil, _, _, _, _, _, _, _, _, _)? = self.entries[key]?.entry else { return nil }
+                return item
+            }
+        }
         setViewportHeight(loomView.bounds.height - screen.containerContentInsets.bottom)
-        loomView.postsFrameChangedNotifications = true
-        screenResources.viewportObserver = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: loomView, queue: .main) { [weak self, weak loomView] _ in
+        let resized = loomView.onFrameSizeChange
+        loomView.onFrameSizeChange = { [weak self, weak loomView] previous, current in
+            resized?(previous, current)
             guard let self, let loomView else { return }
             self.setViewportHeight(loomView.bounds.height - self.screen.containerContentInsets.bottom)
-            self.publishFolderUpdateTitle()
-            self.publishDeprecatedNotice()
-            self.publishTextAction()
-            self.publishBirthdayBanner()
-            self.publishGraceBanner()
-            self.publishSessionCard()
-            self.updateStateCaptions()
+            self.publishStateRows()
         }
         ChatListFolderDrag.install(on: loomView, context: context) { [weak self] key in
             self?.folderDragPeer(key)
         }
-        loomView.peerDropTargets = { [weak self] point in
+        ChatListDropTarget.register(loomView) { [weak self] point in
             self?.peerDropTarget(atWindowPoint: point)
         }
         loomView.lazyMargin = 0.25
+        loomView.pausesWhenInactive = true
         loomView.coalescesListScrollUpdates = true
         loomView.fadesOffscreenListMoves = true
         loomView.listMoveBackdrop = "card"
@@ -1112,13 +928,12 @@ final class ChatListLoomBody {
         let birthdayId = ChatListLoomRows.key(.birthdays)
         loomView.fractionalLayerFrameIDs = [birthdayId + "-card", birthdayId + "-open", birthdayId + "-close"]
         let textActionKey = ChatListLoomRows.key(.custom)
-        loomView.preservesPointerFocus = { [weak self, weak loomView] point in
-            let hasHostedAction = self?.textAction?.height != nil
+        loomView.preservesPointerFocus = { [weak loomView] point in
             return loomView?.deepestElement(at: point, where: { element in
                 element.style.id == graceId || element.style.id == sessionId || element.style.id == deprecatedId ||
                     element.style.id == birthdayId || element.style.id == "empty-text" || element.style.id == "loading-text" ||
                     element.style.id.hasPrefix("topic-preview-") || element.style.id.hasPrefix("mini-app-") ||
-                    (hasHostedAction && element.style.id == textActionKey)
+                    element.style.id == textActionKey
             }) != nil
         }
         let bannerTargets = [graceId + "-card", graceId + "-close", textActionKey + "-card", textActionKey + "-close", sessionId + "-accept", sessionId + "-revoke", deprecatedId, birthdayId + "-open", birthdayId + "-close"]
@@ -1126,42 +941,53 @@ final class ChatListLoomBody {
             bannerTargets.contains($0.style.id) || $0.style.id.hasPrefix("topic-preview-") || $0.style.id.hasPrefix("mini-app-")
         }
         loomView.usesWindowPointerForPressTarget = loomView.requiresTopmostPressTarget
-        loomView.usesAccessibilityRowProxy = { [weak self] element in
-            element.style.id == graceId || element.style.id == sessionId || element.style.id == birthdayId ||
-                (self?.textAction?.height != nil && element.style.id == textActionKey)
-        }
+        let proxied = [graceId, sessionId, birthdayId, textActionKey]
+        loomView.usesAccessibilityRowProxy = { proxied.contains($0.style.id) }
         loomView.accessibilityRowProxyPolicy = { [weak self, weak loomView] in
             guard let self, let loomView, let item = self.legacy[sessionId] else { return (sessionId, false, nil) }
-            let includes = ChatListSessionCard.isInsideAccessibilityRowWindow(id: sessionId, order: self.order, in: loomView) {
+            let includes = Self.isInsideAccessibilityRowWindow(id: sessionId, order: self.order, in: loomView) {
                 self.entries[$0] != nil
             }
             return (sessionId, includes, item)
         }
-        loomView.runtime.rowHeightHint = { [weak self] _, item in
+        loomView.runtime.rowHeightHint = { _, item in
             guard case let .record(record) = item, let kind = record["kind"]?.asString,
-                  kind != "space", kind != "empty", kind != "loading", let height = record["height"]?.asDouble else { return nil }
-            if kind == "graceBanner", let height = self?.graceBanner?.height { return height }
-            if kind == "deprecated", let height = self?.deprecatedNotice?.height { return height }
-            if kind == "birthday", let height = self?.birthdayBanner?.height { return height }
-            if record["folderUpdate"]?.isTruthy == true, let height = self?.folderUpdate?.height { return height }
-            if record["id"]?.text == ChatListLoomRows.key(.custom), let height = self?.textAction?.height { return height }
+                  kind != "space", kind != "empty", kind != "loading", kind != "graceBanner", kind != "deprecated", let height = record["height"]?.asDouble else { return nil }
+            if kind == "archive", record["collapsed"]?.isTruthy == true, case let .record(tokens)? = LoomSkinHost.chat?.tokens,
+               let bar = tokens["chatArchiveBarHeight"]?.asDouble {
+                return CGFloat(bar)
+            }
+            if kind == "chat" || (kind == "archive" && record["collapsed"]?.isTruthy != true) {
+                let compact = record["compact"]?.isTruthy == true
+                guard let skinHeight = LoomSkinHost.chat?.chatRowHeight, case let .record(tokens) = LoomSkinHost.chatTokens else { return CGFloat(height) }
+                if compact && record["hidden"]?.isTruthy == true {
+                    return CGFloat(tokens["forumRailWidth"] == nil ? height : tokens["chatTopicRowHeight"]?.asDouble ?? height)
+                }
+                if !compact {
+                    if record["topics"]?.isTruthy == true, let forum = tokens["chatRowForumHeight"]?.asDouble { return CGFloat(forum) }
+                    if record["topicIcon"]?.asString?.isEmpty == false, let topic = tokens["chatTopicRowHeight"]?.asDouble { return CGFloat(topic) }
+                    if record["tags"]?.asList?.isEmpty == false, let tagged = tokens["chatRowTaggedHeight"]?.asDouble { return CGFloat(tagged) }
+                }
+                return CGFloat(skinHeight)
+            }
+            if kind == "birthday" || kind == "banner" || kind == "activeBids" || record["folderUpdate"]?.isTruthy == true { return nil }
             return CGFloat(height)
         }
         loomView.scrollerInsets = NSEdgeInsets(top: spaceHeight, left: 0, bottom: 0, right: 0)
         loomView.requiresHorizontalRevealStart = true
-        loomView.onClaimedRevealScroll = { [weak self] event in _ = self?.onScrollEvent?(event) }
-        loomView.revealScrollInverted = { System.isScrollInverted }
+        loomView.onClaimedRevealScroll = { [weak self] event in if let event = event.platformEvent { _ = self?.onScrollEvent?(event) } }
         loomView.makeRevealIcon = ChatListLoomRevealIcon.make
         loomView.onRevealChange = { [weak self] id in
             self?.screen.set("revealing", .string(id ?? ""))
         }
         loomView.shouldScroll = { [weak self] event in
             if self?.context.window.inLiveSwiping == true { return false }
-            return !(self?.scrollEvent(event) ?? false)
+            return !(event.platformEvent.flatMap { self?.scrollEvent($0) } ?? false)
         }
         refreshPluginBadges()
         screenResources.scrollObserver = loomView.addScrollObserver { [weak self] element in
             guard let self else { return }
+            self.screenResources.pluginBadges?.scheduleUpdate(in: self, context: self.context)
             let y = element.scrollOffset.y
             let previous = self.lastScrollY
             self.lastScrollY = y
@@ -1177,29 +1003,36 @@ final class ChatListLoomBody {
 
     func refreshPluginBadges() {
         screenResources.pluginBadges = nil
-        guard ChatListPluginHooks.hasBadges?(context) == true, let view = screen.loomView else { return }
-        screenResources.pluginBadges = ChatListPluginBadges(view: view) { [weak self] id in
-            guard let self, let entry = self.entries[id]?.entry,
-                  case let .chat(item, _, _, _, _, _, _, _, _, _, _, _) = entry else { return nil }
-            return ChatListPluginHooks.badge?(self.context, item.renderedPeer.peerId)
+        guard ChatListPluginHooks.hasBadges?(context) == true, screen.loomView != nil else { return }
+        let badges = ChatListPluginBadges()
+        screenResources.pluginBadges = badges
+        DispatchQueue.main.async { [weak self, weak badges] in
+            guard let self else { return }
+            badges?.update(in: self, context: self.context)
         }
     }
 
     private func requestTopIfNeeded() {
         guard onLoadMore != nil else { return }
-        let now = CACurrentMediaTime()
+        let now = PlatformClock.now
         guard now - lastTopRequest >= 0.05 else { return }
         lastTopRequest = now
         loadMore(.top)
     }
 
-    var loadBlockedUntil: (() -> CFTimeInterval?)?
+    var loadBlockedUntil: (() -> TimeInterval?)?
     private var loadRetry: DispatchWorkItem?
+
+    func cancelPendingLoadMore() {
+        loadRetry?.cancel()
+        loadRetry = nil
+        topRequestedAt = nil
+    }
 
     func loadMore(_ direction: ScrollDirection) {
         guard onLoadMore != nil else { return }
         loadRetry?.cancel()
-        let now = CACurrentMediaTime()
+        let now = PlatformClock.now
         let remaining = (loadBlockedUntil?() ?? now) - now
         let renderDelay = screen.loomView?.hasPendingUpdate == true ? 1.0 / 120.0 : 0
         let delay = max(renderDelay, remaining > 0 ? remaining + 0.01 : 0)
@@ -1211,7 +1044,7 @@ final class ChatListLoomBody {
                 return
             }
             guard self.wantsMore(direction) else { return }
-            let now = CACurrentMediaTime()
+            let now = PlatformClock.now
             if let until = self.loadBlockedUntil?(), until > now {
                 self.loadMore(direction)
                 return
@@ -1229,9 +1062,24 @@ final class ChatListLoomBody {
         return list.scrollOffset.y + list.frame.height > list.contentSize.height - list.contentInsetBottom - ChatListLoomBody.loadDistance
     }
 
+    private func prepareViewportForRows(_ result: ChatListLoomRows.Prepared, previousFirst: String?, scrollToTop: Bool?, in loomView: LoomView?) -> (LoomView.LoomScrollPosition?, AutohideCollapse?) {
+        let flipped = hideContent.map { $0 != result.hideContent } ?? false
+        hideContent = result.hideContent
+        if flipped { beginHideFlip(collapse: result.hideContent) }
+        let fill = ChatListLoomRows.hex(theme.chatList.activeDraggingBackgroundColor)
+        if fill != litFill {
+            litFill = fill
+            screen.set("litFill", .string(fill))
+        }
+        let collapse = takeAutohideCollapse(result.autohide, in: loomView)
+        let hold = scrollToTop == nil ? collapse?.position ?? holdForTopPage(previous: previousFirst, first: firstPagingRow) : nil
+        lastScrollY = nil
+        return (hold, collapse)
+    }
+
     private func holdForTopPage(previous: String?, first: String?) -> LoomView.LoomScrollPosition? {
         guard let requested = topRequestedAt else { return nil }
-        guard CACurrentMediaTime() - requested < 2 else {
+        guard PlatformClock.now - requested < 2 else {
             topRequestedAt = nil
             return nil
         }
@@ -1304,33 +1152,33 @@ final class ChatListLoomBody {
     }
 
     private func previewItem(for name: String) -> LoomMediaImages.Item? {
-        ChatListLoomRows.previewMediaItem(for: name, account: context.account) { row in
+        ChatListLoomRows.previewMediaItem(for: name, context: context) { row in
             guard let entry = entries[row], case let .chat(item, _, _, _, _, _, _, _, _, _, _, _) = entry.entry else { return nil }
             return item.messages.map { $0._asMessage() }
         }
     }
 
-    private final class ArchiveAvatarLayer: LoomHostedLayer {
+    private final class ArchiveAvatarLayer: LoomHostedArtwork {
         private static let animationName = "archiveAvatar"
         private static let animationData = Bundle.main.url(forResource: animationName, withExtension: "json").flatMap { try? Data(contentsOf: $0) }
         private static let artSize = CGSize(width: 46, height: 46)
 
-        let layer = CALayer()
-        private let art = CALayer()
+        private let art = SimpleLayer()
         private let isVisibleArchive: Bool
         private var player: AnimationPlayerContext?
-        private var color: NSColor?
+        private var color: PlatformColor?
         private var backingScale: Int?
         private var animationRequested = false
         private var request = 0
 
         init(name: String) {
             isVisibleArchive = name.dropFirst(ChatListLoomRows.archiveLottiePrefix.count) == "1"
+            super.init(playsMedia: false)
             layer.masksToBounds = true
             layer.addSublayer(art)
         }
 
-        func update(_ element: Element, size: CGSize, scale: CGFloat, space: CGColorSpace, theme _: LoomTheme) {
+        override func arrange(_ element: Element, size: CGSize, scale: CGFloat, theme _: LoomTheme) {
             layer.cornerRadius = min(size.width, size.height) / 2
             art.frame = CGRect(x: ((size.width - Self.artSize.width) / 2).rounded(), y: ((size.height - Self.artSize.height) / 2).rounded(), width: Self.artSize.width, height: Self.artSize.height)
 
@@ -1340,7 +1188,7 @@ final class ChatListLoomBody {
             let palette = theme.colors
             let shown = palette.isDark && palette.parent.isMonochrome ? palette.revealAction_neutral2_background : palette.revealAction_accent_background
             let color = isVisibleArchive ? shown : palette.grayForeground
-            let backingScale = max(1, Int(scale.rounded()))
+            let backingScale = scale.animationScale
             guard color != self.color || backingScale != self.backingScale || play else { return }
             self.color = color
             self.backingScale = backingScale
@@ -1350,110 +1198,81 @@ final class ChatListLoomBody {
             request += 1
             let generation = request
             let key = LottieAnimationEntryKey(key: .bundle(Self.animationName), size: Self.artSize, backingScale: backingScale)
-            let colors = [LottieColor(keyPath: "box2.box2.Fill 1", color: color.usingColorSpace(.deviceRGB) ?? color)]
+            let colors = [LottieColor(keyPath: "box2.box2.Fill 1", color: color.sRGB)]
             let policy: LottiePlayPolicy = play ? .toEnd(from: 1) : .framesCount(1)
             let animation = LottieAnimation(compressed: data, key: key, cachePurpose: .none, playPolicy: policy, colors: colors, runOnQueue: .mainQueue())
             player = AnimationPlayerContext(animation, displayFrame: { [weak self] frame, _ in
                 let image = frame.image
                 DispatchQueue.main.async {
                     guard let self, self.request == generation else { return }
-                    CATransaction.begin()
-                    CATransaction.setDisableActions(true)
-                    self.art.contents = image
-                    CATransaction.commit()
+                    withoutLayerActions { self.art.contents = image }
                 }
             }, release: {}, updateState: { _ in })
         }
     }
 
-    final class TopicIconLayer: LoomHostedLayer {
+    final class TopicIconLayer: LoomHostedArtwork {
         static let prefix = "chatlist-topic:"
-        private let content = CALayer()
         private let context: any AccountContextProtocol
+        private let isSidebarTag: Bool
+        private var plays = false
         private var icon: InlineStickerItemLayer?
         private var name = ""
-        private weak var host: NSView?
+        private var ink: LoomColor?
 
-        init(context: any AccountContextProtocol) {
+        init(context: any AccountContextProtocol, isSidebarTag: Bool = false) {
             self.context = context
-            content.masksToBounds = false
+            self.isSidebarTag = isSidebarTag
+            super.init(playsMedia: isSidebarTag)
+            layer.masksToBounds = false
         }
 
-        var layer: CALayer { content }
-
-        static func parse(_ name: String) -> (active: Bool, fileId: Int64, color: Int32, general: Bool, title: String)? {
+        static func parse(_ name: String) -> (fileId: Int64, color: Int32, general: Bool, title: String)? {
             let rest = name.dropFirst(prefix.count)
             guard rest.count > 2 else { return nil }
             let parts = rest.dropFirst(2).split(separator: ":", maxSplits: 3, omittingEmptySubsequences: false)
             guard parts.count == 4, let fileId = Int64(parts[0]), let color = Int32(parts[1]) else { return nil }
-            return (rest.hasPrefix("1"), fileId, color, parts[2] == "1", String(parts[3]))
+            return (fileId, color, parts[2] == "1", String(parts[3]))
         }
 
-        func update(_ element: Element, size: CGSize, scale: CGFloat, space: CGColorSpace, theme _: LoomTheme) {
+        override func arrange(_ element: Element, size: CGSize, scale: CGFloat, theme loomTheme: LoomTheme) {
             let name = element.style.image
-            let side = TopicIconLayer.renderSize(size)
-            if name != self.name || icon?.size != side {
+            let side = isSidebarTag ? size : TopicIconLayer.renderSize(size)
+            let ink = loomTheme.color(element.style.tint, default: "accent")
+            if name != self.name || icon?.size != side || ink != self.ink {
                 self.name = name
+                self.ink = ink
                 icon?.removeFromSuperlayer()
                 icon = nil
                 guard let spec = TopicIconLayer.parse(name) else { return }
                 let next: InlineStickerItemLayer
                 if spec.fileId != 0 {
-                    next = InlineStickerItemLayer(account: context.account, inlinePacksContext: context.inlinePacksContext, emoji: .init(fileId: spec.fileId, file: nil, emoji: ""), size: side, playPolicy: .framesCount(1), textColor: spec.active ? theme.colors.listSelectionText : theme.colors.accent)
+                    next = InlineStickerItemLayer(account: context.account, inlinePacksContext: context.inlinePacksContext, emoji: .init(fileId: spec.fileId, file: nil, emoji: ""), size: side, playPolicy: .framesCount(1), textColor: PlatformColor(ink))
                 } else {
-                    next = InlineStickerItemLayer(account: context.account, file: ForumUI.makeIconFile(title: spec.title, iconColor: spec.color, isGeneral: spec.general), size: side, playPolicy: .framesCount(1))
+                    next = InlineStickerItemLayer(account: context.account, file: TopicIcon.file(title: spec.title, iconColor: spec.color, isGeneral: spec.general), size: side, playPolicy: .framesCount(1))
                 }
                 next.superview = host
-                next.isPlayable = host != nil
-                content.addSublayer(next)
+                next.isPlayable = isSidebarTag ? plays : host != nil
+                layer.addSublayer(next)
                 icon = next
             }
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            icon?.frame = CGRect(origin: .zero, size: size)
-            CATransaction.commit()
+            withoutLayerActions { icon?.frame = CGRect(origin: .zero, size: size) }
         }
 
         static func renderSize(_ slot: CGSize) -> NSSize {
             slot.width < 20 ? NSMakeSize(20, 20) : NSMakeSize(30, 30)
         }
 
-        func hosted(in view: NSView?) {
-            host = view
-            icon?.superview = view
-            icon?.isPlayable = view != nil
+        override func hostChanged() {
+            icon?.superview = host
+            if !isSidebarTag { icon?.isPlayable = host != nil }
+        }
+
+        override func playbackChanged() {
+            plays = isPlayable && !isLite(.emoji)
+            icon?.isPlayable = plays
         }
     }
-
-    private final class StackLayer: LoomHostedLayer {
-        private let content = CALayer()
-        private let stack = CALayer()
-        private var palette: AnyObject?
-
-        init() {
-            content.masksToBounds = false
-            stack.contentsGravity = .resize
-            content.addSublayer(stack)
-        }
-
-        var layer: CALayer { content }
-
-        func update(_ element: Element, size: CGSize, scale: CGFloat, space: CGColorSpace, theme _: LoomTheme) {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            stack.contentsScale = scale
-            if palette !== theme.colors {
-                palette = theme.colors
-                stack.contents = NSImage(named: "Icon_Community_AvatarStack")?.precomposed()
-            }
-            let card = ChatListLoomRows.communityStackCard
-            let width = card.width > 0 ? size.width / card.width : size.width
-            let height = card.height > 0 ? size.height / card.height : size.height
-            stack.frame = CGRect(x: size.width / 2 - width / 2, y: size.height / 2 - height / 2, width: width, height: height)
-            CATransaction.commit()
-        }
-    }
-
 }
 
 extension ChatListLoomBody: StoryRevealBody {

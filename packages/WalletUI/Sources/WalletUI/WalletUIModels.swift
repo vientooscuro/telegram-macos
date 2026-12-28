@@ -1,15 +1,6 @@
 import TelegramContext
-import TGUIKit
-import Postbox
-import TelegramCore
-import SwiftSignalKit
-
-func walletUIPeerView(peerId: PeerId, postbox: Postbox) -> Signal<Peer?, NoError> {
-    return postbox.combinedView(keys: [.basicPeer(peerId)]) |> map { view in
-        return (view.views[.basicPeer(peerId)] as? BasicPeerView)?.peer
-    }
-}
-
-func walletUIWindow(_ context: any AccountContextProtocol, _ controller: ViewController?) -> Window {
+import Foundation; import LoomCore; import LoomUI; import PlatformServices
+import InputDataUI
+func walletUIWindow(_ context: any AccountContextProtocol, _ controller: LoomPresentable?) -> PlatformWindow {
     return controller?.window ?? context.window
 }

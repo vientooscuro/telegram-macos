@@ -1,0 +1,246 @@
+test "new program" {
+    set(data: [
+        "duration": 3, "ending": false, "hasProgram": false,
+        "minCommission": 0, "minDuration": 0, "ready": true
+    ])
+    handle("change", args: ["data"])
+    expect(state("bar").title == "Affiliate.Start")
+    handle("done")
+    expectCall("ui.confirmTable", count: 1)
+    handle("applyConfirmed")
+    expectCall("peers.setStarRefProgram", args: ["", 100, 3])
+}
+
+test "one percent" {
+    set(data: [
+        "duration": 3, "ending": false, "hasProgram": true,
+        "minCommission": 10, "minDuration": 3, "ready": true
+    ])
+    handle("change", args: ["data"])
+    expect(state("bar").title == "Affiliate.Update")
+    handle("done")
+    expectCall("ui.confirmTable", count: 1)
+    handle("applyConfirmed")
+    expectCall("peers.setStarRefProgram", args: ["", 10, 3])
+}
+
+test "rounded up" {
+    set(data: [
+        "duration": 6, "ending": false, "hasProgram": true,
+        "minCommission": 11, "minDuration": 6, "ready": true
+    ])
+    handle("change", args: ["data"])
+    expect(state("bar").title == "Affiliate.Update")
+    handle("done")
+    expectCall("ui.confirmTable", count: 1)
+    handle("applyConfirmed")
+    expectCall("peers.setStarRefProgram", args: ["", 11, 6])
+}
+
+test "active at ten percent" {
+    set(data: [
+        "duration": 1, "ending": false, "hasProgram": true,
+        "minCommission": 100, "minDuration": 1, "ready": true
+    ])
+    handle("change", args: ["data"])
+    expect(state("bar").title == "Affiliate.Update")
+    handle("done")
+    expectCall("ui.confirmTable", count: 1)
+    handle("applyConfirmed")
+    expectCall("peers.setStarRefProgram", args: ["", 100, 1])
+}
+
+test "high rounded commission" {
+    set(data: [
+        "duration": 3, "ending": false, "hasProgram": true,
+        "minCommission": 895, "minDuration": 2147483647, "ready": true
+    ], maximumConfig: 900)
+    handle("change", args: ["data"])
+    expect(state("bar").title == "Affiliate.Update")
+    handle("done")
+    expectCall("ui.confirmTable", count: 1)
+    handle("applyConfirmed")
+    expectCall("peers.setStarRefProgram", args: ["", 895, 3])
+}
+
+test "ending program" {
+    set(data: [
+        "duration": 3, "ending": true, "hasProgram": true,
+        "minCommission": 900, "minDuration": 2147483647, "ready": true
+    ], maximumConfig: 900)
+    handle("change", args: ["data"])
+    expect(state("bar").title == "Affiliate.Update")
+    handle("done")
+    expectCall("ui.confirmTable", count: 1)
+    handle("applyConfirmed")
+    expectCall("peers.setStarRefProgram", args: ["", 900, 3])
+}
+
+test "server value below the slider range" {
+    set(data: [
+        "duration": 1, "ending": false, "hasProgram": true,
+        "minCommission": -10, "minDuration": 1, "ready": true
+    ])
+    handle("change", args: ["data"])
+    expect(state("bar").title == "Affiliate.Update")
+    handle("done")
+    expectCall("ui.confirmTable", count: 1)
+    handle("applyConfirmed")
+    expectCall("peers.setStarRefProgram", args: ["", 10, 1])
+}
+
+test "server value above the slider range" {
+    set(data: [
+        "duration": 36, "ending": false, "hasProgram": true,
+        "minCommission": 1200, "minDuration": 36, "ready": true
+    ])
+    handle("change", args: ["data"])
+    expect(state("bar").title == "Affiliate.Update")
+    handle("done")
+    expectCall("ui.confirmTable", count: 1)
+    handle("applyConfirmed")
+    expectCall("peers.setStarRefProgram", args: ["", 800, 36])
+}
+
+test "an edited commission uses the existing lower bound" {
+    set(data: ["ready": true, "minCommission": 200, "hasProgram": true, "duration": 12, "minDuration": 12, "ending": false])
+    handle("update", args: ["commission", 0.1])
+    handle("done")
+    expectCall("ui.confirmTable", count: 1)
+    handle("applyConfirmed")
+    expectCall("peers.setStarRefProgram", args: ["", 200, 12])
+}
+
+test "the commission stays between the limits of the server" {
+    set(data: ["ready": true, "minCommission": 0, "hasProgram": false, "duration": 3, "minDuration": 0, "ending": false])
+    expect(permille() == 100)
+    handle("update", args: ["commission", 1])
+    expect(permille() == 800)
+    handle("update", args: ["commission", 0])
+    expect(permille() == 10)
+    set(minimumConfig: 1, maximumConfig: 500)
+    expect(permille() == 10)
+    handle("update", args: ["commission", 1])
+    handle("done")
+    handle("applyConfirmed")
+    expectCall("peers.setStarRefProgram", args: ["", 500, 3], count: 1)
+    set(minimumConfig: 50)
+    handle("update", args: ["commission", 0])
+    expect(permille() == 50)
+}
+
+test "existing programs opens the list" {
+    scenario("narrow")
+    tap("view_existing")
+    expectCall("ui.open", args: ["affiliate.programs", ["peerId": "", "onlyDemo": true], "push"], count: 1)
+    expect(!element("end").exists)
+}
+
+test "end program asks first, then ends it" {
+    scenario("programTall")
+    tap("end")
+    expectCall("ui.confirm", count: 1)
+    expectCall("peers.setStarRefProgram", count: 0)
+    handle("endConfirmed")
+    expectCall("peers.setStarRefProgram", args: ["", nil, nil], count: 1)
+    expectCall("ui.done", count: 1)
+}
+
+test "a refused program keeps the page and says so" {
+    scenario("refused")
+    handle("done")
+    handle("applyConfirmed")
+    expect(!bar.enabled && bar.loading)
+    handle("done")
+    expectCall("ui.confirmTable", count: 1)
+    advance(25)
+    handle("endConfirmed")
+    advance(25)
+    expectCall("peers.setStarRefProgram", count: 2)
+    expectCall("ui.info", args: ["An error occurred, please try again later."], count: 2)
+    expectCall("ui.toast", count: 0)
+    expectCall("ui.done", count: 0)
+    expect(bar.enabled && !bar.loading)
+}
+
+test "a cancelled program request is not called an error" {
+    scenario("cancelled")
+    handle("endConfirmed")
+    advance(25)
+    expectCall("ui.info", count: 0)
+    expectCall("ui.toast", count: 0)
+    expectCall("ui.done", count: 0)
+    expect(bar.enabled && !bar.loading)
+}
+
+test "a program is accepted when Telegram has what was asked" {
+    expect(accepted(["commission": 100, "months": nil, "endDate": nil], ["commission": 100, "months": nil]))
+    expect(!accepted(["commission": 90, "months": nil, "endDate": nil], ["commission": 100, "months": nil]))
+    expect(!accepted(nil, ["commission": 100, "months": 3]))
+    expect(accepted(["commission": 100, "months": 3, "endDate": 5000], [:]))
+    expect(!accepted(["commission": 100, "months": 3, "endDate": nil], [:]))
+}
+
+test "the commission and duration follow their sliders" {
+    handle("update", args: ["commission", 0.5])
+    handle("select", args: ["duration", 3])
+    expect(state("data").commission == 500)
+    expect(state("data").duration == 12)
+}
+
+test "the bot's program sets the floors once" {
+    set(prepared: false, source: ["program": ["commission": 250, "months": nil, "endDate": nil]])
+    handle("change", args: ["source"])
+    expect(state("data").minCommission == 250)
+    expect(state("data").minDuration == 2147483647)
+    expect(state("data").duration == 2147483647)
+    expect(state("data").hasProgram)
+}
+
+test "a commission change keeps a lifetime program lifetime" {
+    set(prepared: false, source: ["program": ["commission": 250, "months": nil, "endDate": nil]])
+    handle("change", args: ["source"])
+    handle("update", args: ["commission", 0.5])
+    handle("done")
+    handle("applyConfirmed")
+    expectCall("peers.setStarRefProgram", args: ["", 405, nil], count: 1)
+}
+
+test "an ending program delays a new start" {
+    set(source: ["program": ["commission": 250, "months": 12, "endDate": 5000]])
+    handle("done")
+    expectCall("ui.confirmTable", count: 0)
+    expectCall("ui.info", count: 1)
+}
+
+test "a program that has ended delays nothing" {
+    set(source: ["program": ["commission": 250, "months": 12, "endDate": 999]])
+    handle("done")
+    expectCall("ui.confirmTable", count: 1)
+    expectCall("ui.info", count: 0)
+}
+
+test "the rate on the page is the rate that is sent, with its tenth" {
+    handle("update", args: ["commission", 0.01])
+    expect(permille() == 17)
+    expect(affiliateCommission(permille()) == "1.7%")
+    expect(affiliateCommission(100) == "10%" && affiliateCommission(lowest()) == "1%")
+    handle("done")
+    expectCall("ui.confirmTable", count: 1)
+    handle("applyConfirmed")
+    expectCall("peers.setStarRefProgram", args: ["", 17, 3])
+}
+
+test "the caption says the chosen time" {
+    set(data: ["ready": true, "commission": 250, "minCommission": 0, "duration": 1, "minDuration": 0, "hasProgram": false, "ending": false])
+    expect(durationCaption() == "1 MONTH")
+    handle("select", args: ["duration", 1])
+    expect(durationCaption() == "3 MONTHS")
+    handle("select", args: ["duration", 6])
+    expect(durationCaption() == "LIFETIME")
+}
+
+test "the cards stand in the middle of a wide page" {
+    scenario("wide")
+    expect(element("view_existing").frame.x == 168 && element("view_existing").frame.width == 600)
+}

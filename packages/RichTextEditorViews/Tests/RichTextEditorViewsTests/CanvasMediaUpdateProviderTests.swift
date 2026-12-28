@@ -1,34 +1,30 @@
-#if canImport(AppKit)
-import AppKit
+import Foundation
+import LoomNavigation
 import XCTest
 @testable import RichTextEditorViews
+import PlatformServices
 import RichTextEditorCore
 
 @available(macOS 12, *)
 final class CanvasMediaUpdateProviderTests: AppKitTestCase {
-    private final class Slider: NSView {
+    private final class Slider: TestHostView {
         var mediaIDs: [String] = []
         var spoilers: [Bool] = []
         var currentPage = 0
     }
 
-    private func layout(_ canvas: DocumentCanvasView) {
-        canvas.layoutSubtreeIfNeeded()
-        canvas.layoutSubtreeIfNeeded()
-    }
-
-    private func seed(_ canvas: DocumentCanvasView) {
+    private func seed(_ canvas: DocumentCanvasSession) {
         canvas.frame = CGRect(x: 0, y: 0, width: 400, height: 700)
         canvas.setModelBlocks([.mediaGroup(MediaGroupBlock(id: BlockID("group"), kind: .slideshow, mediaIDs: ["a", "b"]))], width: 400)
         layout(canvas)
     }
 
     func test_updateProviderRebindsSameViewAcrossEditsAndUndoRedo() throws {
-        let canvas = DocumentCanvasView()
+        let canvas = DocumentCanvasSession()
         var updates = 0
         var removals = 0
         canvas.mediaBlockViewWillRemove = { _ in removals += 1 }
-        canvas.mediaGroupSliderUpdateProvider = { ids, spoilers, width, existing in
+        canvas.mediaGroupSliderUpdateProvider = hostedSlider { ids, spoilers, width, existing in
             updates += 1
             let view = (existing as? Slider) ?? Slider(frame: .zero)
             view.mediaIDs = ids
@@ -69,9 +65,9 @@ final class CanvasMediaUpdateProviderTests: AppKitTestCase {
     }
 
     func test_updateProviderReceivesRestoredSpoilersAndWidth() throws {
-        let canvas = DocumentCanvasView()
+        let canvas = DocumentCanvasSession()
         var updates = 0
-        canvas.mediaGroupSliderUpdateProvider = { ids, spoilers, width, existing in
+        canvas.mediaGroupSliderUpdateProvider = hostedSlider { ids, spoilers, width, existing in
             updates += 1
             let view = (existing as? Slider) ?? Slider(frame: .zero)
             view.mediaIDs = ids
@@ -104,11 +100,11 @@ final class CanvasMediaUpdateProviderTests: AppKitTestCase {
     }
 
     func test_updateProviderReplacementAndFailureTearDownExactlyOnce() throws {
-        let canvas = DocumentCanvasView()
+        let canvas = DocumentCanvasSession()
         var fail = false
-        var removed: [NSView] = []
-        canvas.mediaBlockViewWillRemove = { removed.append($0) }
-        canvas.mediaGroupSliderUpdateProvider = { ids, spoilers, width, _ in
+        var removed: [TestHostView] = []
+        canvas.mediaBlockViewWillRemove = { removed.append($0.view.appKitView!) }
+        canvas.mediaGroupSliderUpdateProvider = hostedSlider { ids, spoilers, width, _ in
             guard !fail else { return nil }
             let view = Slider(frame: CGRect(x: 0, y: 0, width: width, height: 140))
             view.mediaIDs = ids
@@ -121,7 +117,7 @@ final class CanvasMediaUpdateProviderTests: AppKitTestCase {
         layout(canvas)
         XCTAssertEqual(removed.count, 1)
         XCTAssertTrue(removed.first === original)
-        XCTAssertNil(original.superview)
+        XCTAssertNil(original.appKitView?.superview)
         fail = true
         canvas.replaceGroupMedia(groupID: "group", index: 0, newMediaID: "d")
         layout(canvas)
@@ -137,9 +133,26 @@ final class CanvasMediaUpdateProviderTests: AppKitTestCase {
     func test_legacyRegistrationReplacesUpdateProvider() {
         let editor = RichTextEditorView()
         editor.registerMediaGroupSliderProvider { _, _, _, _ in nil }
-        XCTAssertNotNil(editor.canvas.mediaGroupSliderUpdateProvider)
-        editor.registerMediaGroupSliderProvider { _, width in NSView(frame: CGRect(x: 0, y: 0, width: width, height: 160)) }
-        XCTAssertNil(editor.canvas.mediaGroupSliderUpdateProvider)
+        editor.registerMediaGroupSliderProvider { _, _, width, _ in TestHostView(frame: CGRect(x: 0, y: 0, width: width, height: 160)) }
+        seed(editor.canvas)
+        XCTAssertEqual(editor.canvas.mediaGroupTileViews["group#slider"]?.view.frame.height, 160)
+    }
+
+    func test_updateRegistrationReleasesLegacyProvider() {
+        let editor = RichTextEditorView()
+        weak var retained: NSObject?
+        do {
+            let token = NSObject()
+            retained = token
+            editor.registerMediaGroupSliderProvider { [token] _, _, _, _ in
+                XCTFail("Replaced provider called: \(token)")
+                return nil
+            }
+        }
+        XCTAssertNotNil(retained)
+        editor.registerMediaGroupSliderProvider { _, _, _, _ in nil }
+        XCTAssertNil(retained)
+        seed(editor.canvas)
+        XCTAssertTrue(editor.canvas.mediaGroupTileViews.isEmpty)
     }
 }
-#endif

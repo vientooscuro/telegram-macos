@@ -1,11 +1,18 @@
+import InputDataUI
 import InAppSettings
 import LoomCore
 import LoomTelegram
 import SwiftSignalKit
 
-enum MessageMenuSettingsLoomLibrary {
+final class MessageMenuSettingsLoomLibrary: LoomBoundLibrary {
+    private let libraries: LoomLibraries
+    init?(_ arguments: LoomScreenArguments) {
+        libraries = Self.make()
+    }
+    func bind(_ screen: inout LoomScreenConfiguration) { screen.libraries = screen.libraries?.merged(with: libraries) ?? libraries }
+
     static func make() -> LoomLibraries {
-        let libraries = LoomLibraries([LoomTelegramLibraries.messageMenuSettings])
+        let libraries = LoomLibraries([LoomTelegramLibraries.library("messageMenuSettings")])
         libraries.implementSource("messageMenuSettings.state") { _, _, update in
             let disposable = (MessageMenuPreferences.changed |> deliverOnMainQueue).start(next: { settings in
                 let ordered = settings.orderedItems

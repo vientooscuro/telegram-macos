@@ -1,5 +1,5 @@
+import ContentDigest
 import Foundation
-import CommonCrypto
 
 public struct LoomStoreNamespace: Hashable, CustomStringConvertible {
     public enum Kind: String, CaseIterable {
@@ -9,7 +9,7 @@ public struct LoomStoreNamespace: Hashable, CustomStringConvertible {
         case document
     }
 
-    public static let idLength = Int(CC_SHA256_DIGEST_LENGTH)
+    public static let idLength = SHA256Digest.byteCount
 
     public let kind: Kind
     public let label: String
@@ -25,9 +25,7 @@ public struct LoomStoreNamespace: Hashable, CustomStringConvertible {
             input.append(Data(bytes: &length, count: 4))
             input.append(bytes)
         }
-        var digest = [UInt8](repeating: 0, count: LoomStoreNamespace.idLength)
-        input.withUnsafeBytes { _ = CC_SHA256($0.baseAddress, CC_LONG(input.count), &digest) }
-        self.id = Data(digest)
+        self.id = Data(SHA256Digest.hash(input))
     }
 
     init(kind: Kind, label: String, id: Data) {
@@ -69,11 +67,18 @@ public struct LoomStoreNamespace: Hashable, CustomStringConvertible {
     static let maxLabel = 128
 
     static func cleanLabel(_ label: String) -> String {
+        guard !label.utf8.isEmpty else { return "" }
+        if LoomStoreKey.isValid(label, maxBytes: maxLabel) { return label }
+        return filteredLabel(label)
+    }
+
+    private static func filteredLabel(_ label: String) -> String {
         var out = String.UnicodeScalarView()
+        out.reserveCapacity(min(maxLabel, label.utf8.count))
         var bytes = 0
         for scalar in label.unicodeScalars {
-            guard LoomStoreKey.isValid(String(scalar)) else { continue }
-            let n = String(scalar).utf8.count
+            guard LoomStoreKey.isValidScalar(scalar) else { continue }
+            let n = scalar.value < 128 ? 1 : String(scalar).utf8.count
             guard bytes + n <= maxLabel else { break }
             bytes += n
             out.append(scalar)

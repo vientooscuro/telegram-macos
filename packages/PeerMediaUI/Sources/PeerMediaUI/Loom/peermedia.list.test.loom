@@ -1,0 +1,425 @@
+test "row corners and border match Swift PeerMediaRowPosition.edges fixtures 1" {
+    expect(rowTop("first", false) == true)
+    expect(rowBottom("first", false) == false)
+    expect(rowBorder("first", false, false) == false)
+    expect(rowTop("first", false) == true)
+    expect(rowBottom("first", false) == false)
+    expect(rowBorder("first", false, true) == true)
+    expect(rowTop("first", true) == false)
+    expect(rowBottom("first", true) == false)
+    expect(rowBorder("first", true, false) == false)
+    expect(rowTop("first", true) == false)
+    expect(rowBottom("first", true) == false)
+    expect(rowBorder("first", true, true) == true)
+    expect(rowTop("inner", false) == false)
+    expect(rowBottom("inner", false) == false)
+    expect(rowBorder("inner", false, false) == false)
+    expect(rowTop("inner", false) == false)
+    expect(rowBottom("inner", false) == false)
+    expect(rowBorder("inner", false, true) == true)
+    expect(rowTop("inner", true) == false)
+    expect(rowBottom("inner", true) == false)
+    expect(rowBorder("inner", true, false) == false)
+    expect(rowTop("inner", true) == false)
+    expect(rowBottom("inner", true) == false)
+    expect(rowBorder("inner", true, true) == true)
+    expect(rowTop("last", false) == false)
+    expect(rowBottom("last", false) == true)
+    expect(rowBorder("last", false, false) == false)
+    expect(rowTop("last", false) == false)
+    expect(rowBottom("last", false) == true)
+    expect(rowBorder("last", false, true) == false)
+    expect(rowTop("last", true) == false)
+    expect(rowBottom("last", true) == false)
+    expect(rowBorder("last", true, false) == false)
+    expect(rowTop("last", true) == false)
+    expect(rowBottom("last", true) == false)
+    expect(rowBorder("last", true, true) == true)
+    expect(rowTop("single", false) == true)
+    expect(rowBottom("single", false) == true)
+    expect(rowBorder("single", false, false) == false)
+    expect(rowTop("single", false) == true)
+    expect(rowBottom("single", false) == true)
+    expect(rowBorder("single", false, true) == false)
+    expect(rowTop("single", true) == false)
+    expect(rowBottom("single", true) == false)
+    expect(rowBorder("single", true, false) == false)
+    expect(rowTop("single", true) == false)
+    expect(rowBottom("single", true) == false)
+    expect(rowBorder("single", true, true) == true)
+}
+
+test "links without previews use the uppercased initial or L" {
+    expect(linkInitial("") == "L")
+    expect(linkInitial("я") == "Я")
+    expect(linkInitial("ß") == "SS")
+    expect(linkInitial("a") == "A")
+}
+
+test "placeholder thumbnails play music or select the message" {
+    set(data: [
+        "thumbFill": "background", "note": "media:note", "noteWidth": 18, "noteHeight": 22,
+        "selecting": false, "rows": [
+            ["id": "song", "kind": "music", "thumb": "", "fileName": "Song"]
+        ]
+    ])
+    tap("thumb_song")
+    expectCall("media.playOrPause", args: ["song"], count: 1)
+    set(data: [
+        "thumbFill": "background", "selecting": true, "rows": [
+            ["id": "site", "kind": "link", "thumb": "", "initial": "s", "links": [], "spans": []]
+        ]
+    ])
+    tap("thumb_site")
+    expectCall("ui.publish", args: [["action": "messageAction", "id": "site", "choice": "select"]], count: 1)
+}
+
+test "the file caption uses the local day after subtracting the clock offset" {
+    set(data: ["timeDifference": 1.5, "decimalSeparator": ",", "rows": [
+        ["id": "doc", "kind": "file", "title": "Plan", "postedAt": 1704067201 - dateParts(1704067200).tzOffset, "bytes": 1536, "thumb": "", "status": ""]
+    ]])
+    expect(formattedRow(data.rows[0]).subtitle == "1,5 KB • " + formatDate(1704067199, "medium", nil, "UTC"))
+    expect(element("doc").text == "Plan " + formattedRow(data.rows[0]).subtitle)
+    set(data: [...data, "timeDifference": 0, "decimalSeparator": "."])
+    expect(element("doc").text == "Plan 1.5 KB • " + formatDate(1704067200, "medium", nil, "UTC"))
+    set(data: [...data, "rows": [[...data.rows[0], "status": "local", "complete": true, "fileProtected": false]]])
+    expect(element("finder_doc").exists)
+    expect(formattedRow(data.rows[0]).subtitle == "1.5 KB • " + formatDate(1704067200, "medium", nil, "UTC"))
+    expect(formattedRow(["kind": "file", "postedAt": 1704067200]).subtitle == "0 B • " + formatDate(1704067200, "medium"))
+}
+
+test "music uses a padded duration with the performer or a rounded size without one" {
+    set(data: ["decimalSeparator": ",", "rows": [
+        ["id": "song", "kind": "music", "title": "Track", "performer": "Artist", "duration": 65.9, "size": 1536, "thumb": ""],
+        ["id": "recording", "kind": "music", "fileName": "live.mp3", "performer": "", "duration": 90, "size": 1536, "thumb": ""]
+    ]])
+    expect(element("song").text == "Track 01:05 • Artist")
+    expect(element("recording").text == "live.mp3 1.5 KB")
+    expect(formattedRow(["kind": "music", "title": "Track", "performer": "Artist", "size": 1536]).subtitle == "Artist")
+    expect(formattedRow(["kind": "music", "title": "Track", "performer": "Artist", "duration": 3602]).subtitle == "1:00:02 • Artist")
+    expect(formattedRow(["kind": "music", "title": "Track", "performer": "Artist", "duration": 0]).subtitle == "00:00 • Artist")
+    expect(formattedRow(["kind": "music", "size": 2047]).subtitle == "2.0 KB")
+    tap("song")
+    expectCall("media.playOrPause", args: ["song"], count: 1)
+}
+
+test "music keeps the title and performer independently" {
+    set(data: ["selecting": false, "rows": [
+        ["id": "named", "kind": "music", "title": "White Nights", "fileName": "track_07.mp3", "size": 4194304, "thumb": ""],
+        ["id": "artist", "kind": "music", "performer": "June Park", "fileName": "session_03.m4a", "duration": 65, "size": 3145728, "thumb": ""]
+    ]])
+    expect(element("named").text == "White Nights 4 MB")
+    expect(element("artist").text == "session_03.m4a 01:05 • June Park")
+    tap("artist")
+    expectCall("media.playOrPause", args: ["artist"])
+}
+
+test "music ignores blank tags and file names" {
+    expect(trackTitle(["title": "  ", "fileName": " live.flac "]) == "live.flac")
+    expect(trackTitle(["title": "", "fileName": "  "]) == "Untitled")
+    expect(trackTitle(["title": " Morning Tram "]) == "Morning Tram")
+    expect(trackSubtitle(["performer": " June Park "]) == "June Park")
+    expect(trackSubtitle(["performer": "  ", "duration": 90, "size": 1536]) == "1.5 KB")
+    expect(trackSubtitle(["performer": "  "]) == nil)
+}
+
+test "a song with no performer or size keeps its file name and has no caption" {
+    set(data: ["ready": true, "loading": false, "selecting": false, "rows": [
+        ["id": "untitled", "kind": "music", "fileName": "Untitled.wav", "duration": 90, "thumb": ""]
+    ]])
+    expect(formattedRow(data.rows[0]).subtitle == nil)
+    expect(element("untitled").text == "Untitled.wav")
+    tap("untitled")
+    expectCall("media.playOrPause", args: ["untitled"], count: 1)
+}
+
+test "month titles and the dates of files and links follow the Telegram language" {
+    set(appLocale: ["language": "de"])
+    expect(sectionTitle(["timestamp": 1760529600]) == "Oktober 2025")
+    expect(fileSubtitle(["postedAt": 1760529600, "bytes": 1024]) == "1 KB • 15.10.2025")
+    expect(sharedLink(["postedAt": 1760529600, "title": "Plan", "links": []], nil).day == "15. Oktober")
+    set(appLocale: ["language": "ja"])
+    expect(sectionTitle(["timestamp": 1760529600]) == "2025年10月")
+    expect(fileSubtitle(["postedAt": 1760529600, "bytes": 1024]) == "1 KB • 2025/10/15")
+    expect(sharedLink(["postedAt": 1760529600, "title": "Plan", "links": []], nil).day == "10月15日")
+    set(appLocale: ["language": "ru"])
+    expect(startsWith(sectionTitle(["timestamp": 1760529600]), "октябрь 2025"))
+    expect(startsWith(fileSubtitle(["postedAt": 1760529600, "bytes": 1024]), "1 KB • 15 окт. 2025"))
+    expect(sharedLink(["postedAt": 1760529600, "title": "Plan", "links": []], nil).day == "15 октября")
+}
+
+test "an unheard voice keeps its date heading, broadcast author and playback target" {
+    set(data: ["mode": "history", "section": "secondary", "secondary": "secondary", "timeDifference": -1, "rows": [
+        ["kind": "date", "id": "today", "timestamp": 1704067200],
+        ["kind": "voice", "id": "clip", "postedAt": 1704067199 - dateParts(1704067200).tzOffset, "author": "Radio", "consumed": false, "status": "local", "thumb": ""]
+    ]])
+    expect(upper(element("today").text) == upper(formatDate(1704067200, "yMMMM")))
+    expect(endsWith(element("clip").text, formatDate(1704067200, "medium", nil, "UTC") + " Radio"))
+    expect(element("unheard_clip").exists)
+    expect(element("thumb_clip").frame.width == 40)
+    tap("thumb_clip")
+    expectCall("media.playOrPause", args: ["clip"], count: 1)
+    set(audio: ["id": "clip", "playing": true], data: [...data, "rows": [[...data.rows[1], "consumed": true]]])
+    expect(!element("unheard_clip").exists && element("playing_clip").exists)
+}
+
+test "search and history have distinct empty states" {
+    set(data: ["mode": "history", "ready": true, "loading": false, "kind": "file", "rows": []])
+    expect(element("historyEmpty").exists)
+    set(data: ["mode": "search", "rows": []])
+    expect(element("searchEmpty").exists)
+    expect(!element("historyEmpty").exists)
+}
+
+test "a media search names what was not found" {
+    set(data: ["ready": true, "loading": false, "mode": "search", "search": ["harbour", true, true], "rows": []])
+    expect(contains(element("searchEmpty").text, "No Results Found") && contains(element("searchEmpty").text, "\"harbour\""))
+}
+
+test "a row whose links are all hidden leads to its message" {
+    set(data: ["selecting": false, "rows": [["id": "site", "kind": "link", "thumb": "", "title": "", "subtitle": "Open ⠂⠄", "hasPage": false, "links": []]]])
+    tap("site")
+    tap("thumb_site")
+    expectCall("ui.publish", args: [["action": "messageAction", "id": "site", "choice": "goto"]], count: 2)
+    set(data: [...data, "selecting": true])
+    tap("site")
+    tap("thumb_site")
+    expectCall("ui.publish", args: [["action": "messageAction", "id": "site", "choice": "select"]], count: 2)
+}
+
+test "a link opens its URL or selects its message" {
+    set(data: ["selecting": false, "rows": [
+        ["id": "site", "kind": "link", "thumb": "", "spans": [], "links": [["id": 1, "url": "https://example.org"]]]
+    ]])
+    tap("link_site_1")
+    expectCall("ui.publish", args: [["action": "openLink", "id": "site", "url": "https://example.org"]], count: 1)
+    set(data: [...data, "selecting": true])
+    tap("link_site_1")
+    expectCall("ui.publish", args: [["action": "messageAction", "id": "site", "choice": "select"]], count: 1)
+    expectCall("ui.publish", args: [["action": "openLink", "id": "site", "url": "https://example.org"]], count: 1)
+}
+
+test "a protected link offers the menu of its row, not its address" {
+    set(data: ["selecting": false, "rows": [["id": "site", "kind": "link", "thumb": "", "title": "Site", "copyProtected": true, "links": [["id": 1, "url": "https://example.org"]]]]])
+    menu("link_site_1")
+    expectCall("ui.menu", args: ["rowMenu", menuItems(data.rows[0])], count: 1)
+    expect(count(menuItems(data.rows[0])) == 2)
+    expectCall("ui.menu", count: 1)
+}
+
+test "link previews preserve UTF-16 ranges and keep the heading separate" {
+    set(data: ["title": "Site", "subtitle": "🐈 example.org!", "entities": [["type": "textUrl", "offset": 3, "length": 11, "url": "https://example.org"]]])
+    expect(previewSpans(data, "link")[0].weight == "medium" && previewSpans(data, "link")[1].text == "\n")
+    expect(previewSpans(data, "link")[2].text == "🐈 " && previewSpans(data, "link")[2].link == nil)
+    expect(previewSpans(data, "link")[3].text == "example.org" && previewSpans(data, "link")[3].size == 12 && previewSpans(data, "link")[3].color == "link")
+    expect(previewTarget(data, previewSpans(data, "link")[3].link) == "https://example.org")
+    expect(previewSpans(data, "link")[4].text == "!" && previewSpans(data, "link")[4].link == nil)
+    expect(count(previewSpans(["title": "Site"], "link")) == 1)
+    expect(count(previewSpans([:], "link")) == 0)}
+
+test "file subtitles use binary units and the locale decimal separator" {
+    expect(fileSizeText(0, ".") == "0 B")
+    expect(fileSizeText(1536, ",") == "1,5 KB")
+    expect(fileSizeText(2047, ".") == "1.9 KB")
+    expect(fileSizeText(1048575, ".") == "1023.9 KB")
+    expect(fileSizeText(1048576, ".") == "1 MB")
+    expect(fileSizeText(1610612736, ".") == "1.5 GB")
+    expect(thumbnailRadius(["kind": "file", "hasDimensions": false]) == 0)
+    expect(thumbnailRadius(["kind": "file", "hasDimensions": true]) == 5)
+    expect(thumbnailRadius(["kind": "music"]) == 8)
+    expect(thumbnailRadius(["kind": "voice"]) == 20)
+}
+
+test "focus alone keeps the list in place and a new search resets it once" {
+    set(data: ["ready": true, "search": ["", false, false], "rows": []])
+    set(data: ["ready": true, "search": ["", true, false], "rows": []])
+    expectCall("scroll.toOffset", count: 0)
+    set(data: ["ready": true, "loading": true, "mode": "search", "search": ["cat", true, true], "rows": []])
+    expect(element("historySkeleton").exists && !element("searchEmpty").exists)
+    set(data: [...data, "loading": false])
+    expect(element("searchEmpty").exists)
+    expectCall("scroll.toOffset", args: ["shared", 0, false], count: 1)
+}
+
+test "profile link directory groups by local day and preserves the displayed link text and destination" {
+    set(data: ["kind": "link", "ready": true, "loading": false, "mode": "history", "selecting": false, "rows": [
+        ["kind": "link", "id": "first", "title": "www.example.org", "thumb": "", "postedAt": 1729598400, "message": "Details about the trip\nSee itinerary", "links": [["id": 0, "url": "https://www.example.org/trip", "label": "See itinerary"]]],
+        ["kind": "link", "id": "second", "thumb": "", "postedAt": 1729598400, "message": "", "links": []],
+        ["kind": "date", "id": "month", "timestamp": 1727740800],
+        ["kind": "link", "id": "third", "thumb": "", "postedAt": 1728907200, "message": "", "links": []]
+    ]])
+    expect(linkDirectory(data.rows)[0].headline == "Example")
+    expect(linkDirectory(data.rows)[0].snippet == "Details about the trip")
+    expect(linkDirectory(data.rows)[1].day == "")
+    expect(linkDirectory(data.rows)[2].day != "")
+    expect(element("link_first_0").text == (listRows(data.rows)[0].directory == true ? "See itinerary" : "https://www.example.org/trip"))
+    tap("link_first_0")
+    expectCall("ui.publish", args: [["action": "openLink", "id": "first", "url": "https://www.example.org/trip"]], count: 1)
+}
+
+test "file action icons switch on download state without changing row hit targets" {
+    set(data: ["selecting": false, "tinted": false, "accent": "accent", "text": "text", "secondary": "secondary", "rows": [
+        ["id": "doc", "kind": "file", "thumb": "", "title": "Report.pdf", "status": "remote", "complete": false, "size": 2048]
+    ]])
+    expect(element("fileAction_doc").exists && element("fileAction_doc").frame.width == 11)
+    tap("thumb_doc")
+    expectCall("media.fetch", count: 1)
+    set(data: ["selecting": false, "tinted": true, "accent": "#3390ecff", "text": "#111111ff", "secondary": "#666666ff", "rows": [
+        ["id": "doc", "kind": "file", "thumb": "", "title": "Report.pdf", "status": "fetching", "complete": false, "size": 2048, "progress": 0.5]
+    ]])
+    expect(element("fileAction_doc").exists && element("fileAction_doc").frame.width == 11)
+    tap("thumb_doc")
+    expectCall("media.cancel", count: 1)
+}
+
+test "a downloaded file that may not be saved has no download icon" {
+    set(data: [...data, "rows": [
+        ["id": "doc", "kind": "file", "thumb": "", "title": "Report.pdf", "status": "local", "complete": true, "fileProtected": true, "bytes": 2048, "postedAt": 1704067200]
+    ]])
+    expect(!element("finder_doc").exists && !element("fileAction_doc").exists)
+    set(data: [...data, "rows": [[...data.rows[0], "status": "remote", "complete": false]]])
+    expect(element("fileAction_doc").exists)
+    set(data: [...data, "rows": [[...data.rows[0], "status": "paused"]]])
+    expect(element("fileAction_doc").exists)
+}
+
+test "voice pause and instant view icons render from skin components in normal and tinted lists" {
+    set(data: ["selecting": false, "tinted": false, "voiceInk": "#ffffffff", "voiceBackground": "#3390ecff", "instantBackground": "#00000066", "secondary": "secondary", "rows": [
+        ["id": "clip", "kind": "voice", "thumb": "", "title": "Voice", "subtitle": "10:24", "status": "local", "instantVideo": false],
+        ["id": "article", "kind": "link", "thumb": "", "instant": true, "spans": [], "links": [["id": 1, "url": "https://example.org"]]]
+    ]])
+    set(audio: ["id": "clip", "playing": true])
+    expect(element("playing_clip").exists && element("thumb_clip").frame.width == 40)
+    expect(element("instant_article").exists && element("instant_article").frame.width == 8 && element("instant_article").frame.height == 10)
+    set(data: [...data, "tinted": true, "voiceInk": "#1c1c1eff", "secondary": "#8e8e93ff"])
+    expect(element("instant_article").exists && element("instant_article").frame.width == 8)
+    tap("thumb_clip")
+    expectCall("media.playOrPause", args: ["clip"], count: 1)
+}
+
+test "month headers format the section timestamp at render time with stable ids" {
+    set(data: ["mode": "history", "locale": "en_US", "zone": "UTC", "rows": [
+        ["kind": "date", "id": "date_first", "timestamp": 1767225600],
+        ["kind": "date", "id": "date_last", "timestamp": 1769903999],
+        ["kind": "date", "id": "date_next", "timestamp": 1769904000],
+        ["kind": "date", "id": "date_earlier", "timestamp": 1736899200]
+    ]])
+    expect(upper(element("date_first").text) == "JANUARY 2026")
+    expect(upper(element("date_last").text) == "JANUARY 2026")
+    expect(upper(element("date_next").text) == "FEBRUARY 2026")
+    expect(upper(element("date_earlier").text) == "JANUARY 2025")
+    set(data: [...data, "zone": "Asia/Tokyo"])
+    expect(upper(element("date_last").text) == "FEBRUARY 2026")
+    set(data: [...data, "locale": "de_DE", "zone": "UTC"])
+    expect(upper(element("date_first").text) == "JANUAR 2026")
+    expect(upper(element("date_next").text) == "FEBRUAR 2026")
+    expect(upper(element("date_earlier").text) == "JANUAR 2025")
+    expect(element("date_first").frame.y < element("date_next").frame.y)
+}
+
+test "list pagination and a return from search restore the message below a date header" {
+    scenario("voice")
+    set(session: "files", viewport: ["height": 160, "y": 80, "items": [["id": "v2", "x": 0, "y": -12, "height": 64]]], width: 276)
+    expectCall("scroll.to", args: ["v2", "top", false, 12], count: 1)
+    handle("loadMore", args: ["shared"])
+    expectCall("media.page", args: ["files", "history"], count: 1)
+    set(viewport: ["height": 160, "y": 80, "items": [["id": "v2", "x": 0, "y": -12, "height": 64]]],
+        data: [...data, "mode": "search", "search": ["winter", true, true]])
+    expectCall("media.page", args: ["files", "search"], count: 1)
+    set(data: [...data, "search": ["", true, true], "mode": "history", "rows": [], "loading": true])
+    handle("loadMore", args: ["shared"])
+    expectCall("media.page", args: ["files", "history"], count: 1)
+    set(width: 700)
+    set(data: [...data, "rows": [["kind": "unsupported", "id": "v2"]], "loading": false])
+    expectCall("scroll.to", args: ["v2", "top", false, 12], count: 2)
+    expectCall("scroll.toOffset", args: ["shared", 0, false], count: 1)
+}
+
+test "flat list facts use the grid order and start a new group below the first month" {
+    scenario("paging")
+    expect(element("budget").frame.y < element("report").frame.y)
+    expect(element("report").frame.y < element("date_notes").frame.y)
+    expect(element("date_notes").frame.y < element("notes").frame.y)
+    expect(element("notes").frame.y < element("plan").frame.y)
+    expect(!element("date_budget").exists && !element("historySkeleton").exists)
+    expect(listRows(data.rows)[0].position == "inner" && listRows(data.rows)[0].hasNext)
+    expect(listRows(data.rows)[1].position == "last" && !listRows(data.rows)[1].hasNext)
+    expect(listRows(data.rows)[2].timestamp == 1793386800)
+    expect(listRows(data.rows)[3].position == "first" && listRows(data.rows)[4].position == "last")
+    expect(listPosition(0, 1, true) == "last" && listPosition(0, 1, false) == "single")
+    expect(listPosition(1, 3, false) == "inner")
+    set(viewport: ["height": 180, "y": 130, "items": [["id": "notes", "x": 0, "y": 13, "height": 64]]],
+        data: [...data, "loading": false, "rows": slice(data.rows, 1)])
+    expectCall("scroll.to", args: ["notes", "top", false, -13], count: 1)
+}
+
+test "list initial and following requests use the viewport height" {
+    set(session: "list", height: 500)
+    handle("appear")
+    expect(batch == 15)
+    expectCall("media.page", args: ["list", "history"], count: 1)
+    set(height: 800, data: ["ready": true, "loading": false, "mode": "history", "rows": []])
+    handle("loadMore", args: ["shared"])
+    expect(batch == 48)
+}
+
+test "equal-time expanded items retain separate stable keys" {
+    set(mediaIndex: ["a": ["messageId": 1, "month": 1], "b": ["messageId": 1, "month": 1], "c": ["messageId": 2, "month": 1]],
+        data: ["ready": true, "rows": [
+            ["kind": "unsupported", "id": "a", "postedAt": 100],
+            ["kind": "unsupported", "id": "b", "postedAt": 100],
+            ["kind": "unsupported", "id": "c", "postedAt": 100]
+        ]])
+    expect(listRows(data.rows)[0].id == "c" && listRows(data.rows)[1].id == "a" && listRows(data.rows)[2].id == "b")
+}
+
+test "the profile row opens the page shown in its preview even when it is the second link" {
+    set(data: ["selecting": false, "rows": [
+        ["id": "preview", "kind": "link", "directory": true, "headline": "Trip", "thumb": "", "instant": false, "pageURL": "https://example.org/trip", "links": [
+            ["id": 0, "url": "https://example.net/other", "webURL": "https://example.net/other"],
+            ["id": 1, "url": "https://example.org/trip", "webURL": "https://example.org/trip"]
+        ]]
+    ]])
+    tap("preview")
+    expectCall("navigate.link", args: ["https://example.org/trip"], count: 1)
+    tap("link_preview_0")
+    expectCall("navigate.link", args: ["https://example.net/other"], count: 1)
+}
+
+test "an Instant View article does not take over other links in the message" {
+    set(data: ["selecting": false, "rows": [
+        ["id": "article", "kind": "link", "thumb": "", "instant": true, "pageURL": "https://example.org/article", "links": [
+            ["id": 0, "url": "https://example.net/other", "webURL": "https://example.net/other"],
+            ["id": 1, "url": "https://example.org/article", "webURL": "https://example.org/article"]
+        ]]
+    ]])
+    tap("link_article_0")
+    expectCall("navigate.link", args: ["https://example.net/other"], count: 1)
+    expectCall("ui.publish", args: [["action": "instant", "id": "article"]], count: 0)
+    tap("link_article_1")
+    expectCall("ui.publish", args: [["action": "instant", "id": "article"]], count: 1)
+    set(data: [...data, "selecting": true])
+    tap("link_article_0")
+    expectCall("ui.publish", args: [["action": "messageAction", "id": "article", "choice": "select"]], count: 1)
+}
+
+test "an Instant View article opens from other ways to write its own link" {
+    set(data: ["selecting": false, "rows": [
+        ["id": "article", "kind": "link", "thumb": "", "instant": true, "pageURL": "https://example.org/article", "links": [
+            ["id": 0, "url": "example.org/article", "webURL": nil],
+            ["id": 1, "url": "https://example.org/article#part", "webURL": "https://example.org/article#part"],
+            ["id": 2, "url": "http://example.org/article/", "webURL": "http://example.org/article/"],
+            ["id": 3, "url": "https://example.org/article/two", "webURL": "https://example.org/article/two"],
+            ["id": 4, "url": "https://example.org/article?page=2", "webURL": "https://example.org/article?page=2"]
+        ]]
+    ]])
+    tap("link_article_0")
+    tap("link_article_1")
+    tap("link_article_2")
+    expectCall("ui.publish", args: [["action": "instant", "id": "article"]], count: 3)
+    tap("link_article_3")
+    expectCall("navigate.link", args: ["https://example.org/article/two"], count: 1)
+    tap("link_article_4")
+    expectCall("navigate.link", args: ["https://example.org/article?page=2"], count: 1)
+    expectCall("ui.publish", args: [["action": "instant", "id": "article"]], count: 3)
+}

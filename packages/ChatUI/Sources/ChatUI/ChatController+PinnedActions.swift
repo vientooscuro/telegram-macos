@@ -1,12 +1,11 @@
-import TGUIKit
+import InputDataUI; import ChatModeTypes; import TelegramUtils
 import TelegramCore
 import Postbox
 import SwiftSignalKit
-import AlertsUI
 import TelegramContext
 
 extension ChatController {
-    func installPinnedActions(chatLocation: @escaping ()->ChatLocation) {
+    func installPinnedActions() {
         let context = self.context
         let chatInteraction = self.chatInteraction
         let peerId: PeerId = self.chatInteraction.peerId
@@ -14,52 +13,32 @@ extension ChatController {
             if let self, self.mode.customChatContents != nil {
                 self.customPinnedIndex.set(self.customPinnedIndexValue.modify { $0 + 1 })
             }
-            self?.chatInteraction.focusMessageId(nil, .init(messageId: messageId, string: nil), .CenterActionEmpty { [weak self] _ in
+            self?.chatInteraction.focusMessageId(nil, .init(messageId: messageId, string: nil), .CenterActionEmpty { [weak self] in
                 self?.chatInteraction.update({$0.withUpdatedTempPinnedMaxId(messageId)})
             })
         }
 
         chatInteraction.updatePinned = { [weak self] pinnedId, dismiss, silent, forThisPeerOnlyIfPossible in
-            if let `self` = self {
-                
-                let pinnedUpdate: PinnedMessageUpdate = dismiss ? .clear(id: pinnedId) : .pin(id: pinnedId, silent: silent, forThisPeerOnlyIfPossible: forThisPeerOnlyIfPossible)
-                let peerId = self.chatInteraction.peerId
-                if let peer = self.chatInteraction.peer as? TelegramChannel {
-                    if peer.hasPermission(.pinMessages) || (peer.isChannel && peer.hasPermission(.editAllMessages)) {
-                        
-                        let verify = dismiss ? verifyAlertSignal(for: context.window, header: L.chat.confirmUnpinHeader, information: L.chat.confirmUnpin, ok: L.chat.confirmUnpinOK) |> map { $0 == .basic } |> filter { $0 } : .single(true)
-                        
-                        self.updatePinnedDisposable.set((verify |> mapToSignal { _ in return
-                            showModalProgress(signal: context.engine.messages.requestUpdatePinnedMessage(peerId: peerId, update: pinnedUpdate) |> `catch` { _ in .complete() }, for: context.window)}).start())
-                    } else {
-                        self.chatInteraction.update({$0.updatedInterfaceState({$0.withAddedDismissedPinnedIds([pinnedId])})})
-                    }
-                } else if self.chatInteraction.peerId.namespace == Namespaces.Peer.CloudUser {
-                    if dismiss {
-                        verifyAlert_button(for: context.window, header: L.chat.confirmUnpinHeader, information: L.chat.confirmUnpin, ok: L.chat.confirmUnpinOK, successHandler: { [weak self] _ in
-                            self?.updatePinnedDisposable.set(showModalProgress(signal: context.engine.messages.requestUpdatePinnedMessage(peerId: peerId, update: pinnedUpdate), for: context.window).start())
-                        })
-                    } else {
-                        self.updatePinnedDisposable.set(showModalProgress(signal: context.engine.messages.requestUpdatePinnedMessage(peerId: peerId, update: pinnedUpdate), for: context.window).start())
-                    }
-                } else if let peer = self.chatInteraction.peer as? TelegramGroup, peer.canPinMessage {
-                    if dismiss {
-                        verifyAlert_button(for: context.window, header: L.chat.confirmUnpinHeader, information: L.chat.confirmUnpin, ok: L.chat.confirmUnpinOK, successHandler: {  [weak self]_ in
-                            self?.updatePinnedDisposable.set(showModalProgress(signal: context.engine.messages.requestUpdatePinnedMessage(peerId: peerId, update: pinnedUpdate), for: context.window).start())
-                        })
-                    } else {
-                        self.updatePinnedDisposable.set(showModalProgress(signal: context.engine.messages.requestUpdatePinnedMessage(peerId: peerId, update: pinnedUpdate), for: context.window).start())
-                    }
-                }
+            guard let interaction = self?.chatInteraction else { return }
+            let groupOrChannel = interaction.peer is TelegramGroup || interaction.peer is TelegramChannel
+            guard peerId.namespace == Namespaces.Peer.CloudUser || (groupOrChannel && interaction.presentation.canPinMessageInPeer) else {
+                guard dismiss, groupOrChannel else { return }
+                interaction.update { $0.updatedInterfaceState { $0.withAddedDismissedPinnedIds([pinnedId]) } }
+                return
             }
+            let pinnedUpdate: PinnedMessageUpdate = dismiss ? .clear(id: pinnedId) : .pin(id: pinnedId, silent: silent, forThisPeerOnlyIfPossible: forThisPeerOnlyIfPossible)
+            let update = context.engine.messages.requestUpdatePinnedMessage(peerId: peerId, update: pinnedUpdate)
+            guard let request = interaction.messageWait(update, on: pinnedId) else { return }
+            let verify = dismiss ? chatAsk(L.chat.confirmUnpin, title: L.chat.confirmUnpinHeader, ok: L.chat.confirmUnpinOK, in: context) |> map { $0.ok } |> filter { $0 } : .single(true)
+            self?.run(.pin(pinnedId), context.sayIfRefused(verify |> castError(UpdatePinnedMessageError.self) |> mapToSignal { _ in request }))
         }
 
         chatInteraction.openPinnedMessages = { [weak self, unowned context] messageId in
             guard let `self` = self else {
                 return
             }
-            let controller = ChatAdditionController(context: context, chatLocation: chatLocation(), mode: .pinned, focusTarget: .init(messageId: messageId))
-            controller.chatInteraction.pinnedMessagesOpener = self
+            let controller = LoomScreens.controller("chat.screen", context: context, native: ["location": self.chatLocation, "mode": ChatMode.pinned, "focus": ChatFocusTarget(messageId: messageId) as Any]) as! LoomScreenController
+            ChatController.binding(controller)?.chatInteraction.pinnedMessagesOpener = self
             self.navigationController?.push(controller)
         }
 
@@ -68,39 +47,15 @@ extension ChatController {
                 return
             }
             
-            guard let peer = self.chatInteraction.presentation.peer else {
-                return
-            }
-            
-            var canManagePin = false
-            if let channel = peer as? TelegramChannel {
-                canManagePin = channel.hasPermission(.pinMessages)
-            } else if let group = peer as? TelegramGroup {
-                switch group.role {
-                case .creator, .admin:
-                    canManagePin = true
-                default:
-                    if let defaultBannedRights = group.defaultBannedRights {
-                        canManagePin = !defaultBannedRights.flags.contains(.banPinMessages)
-                    } else {
-                        canManagePin = true
-                    }
-                }
-            } else if let _ = peer as? TelegramUser, self.chatInteraction.presentation.canPinMessage {
-                canManagePin = true
-            }
-
-            if canManagePin {
+            if self.chatInteraction.presentation.canPinMessageInPeer {
                 let count = self.chatInteraction.presentation.pinnedMessageId?.totalCount ?? 1
                 
-                verifyAlert_button(for: context.window, information: L.chat.unpinAllMessagesConfirmation(count), ok: L.chat.confirmUnpinOK, cancel: L.modal.cancel, successHandler: { [weak self] _ in
-                    let _ = (context.engine.messages.requestUnpinAllMessages(peerId: peerId, threadId: self?.chatLocation.threadId)
-                        |> deliverOnMainQueue).start(error: { _ in
-                            
-                        }, completed: { [weak self] in
-                            self?.navigationController?.back()
-                        })
-                })
+                LoomAppUI.ask(L.chat.unpinAllMessagesConfirmation(count), ok: L.chat.confirmUnpinOK, cancel: L.modal.cancel, for: context.window) { [weak self] answer in
+                    guard answer.ok else { return }
+                    context.sayIfRefused(context.engine.messages.requestUnpinAllMessages(peerId: peerId, threadId: self?.chatLocation.threadId)) { [weak self] in
+                        if $0 { self?.navigationController?.back() }
+                    }
+                }
             } else {
                 self.chatInteraction.update({ state in
                     return state.updatedInterfaceState { $0.withAddedDismissedPinnedIds(state.pinnedMessageId?.others.map { $0 } ?? [] )}

@@ -1,0 +1,102 @@
+test "new group header formats member counts and enforces group limit" {
+    set(
+        limits: ["maxGroupMembers": 2, "maxSupergroupMembers": 200000],
+        initData: ["ready": true, "selected": [["peerId": "10", "title": "Alice"]], "limit": 100],
+        list: [
+            "ready": true,
+            "revision": 1,
+            "items": [
+                ["id": "peer:10", "kind": "peer", "peerId": "10", "shortTitle": "Alice", "title": "Alice", "avatar": "peer:10", "verified": true, "presence": ["status": "present", "timestamp": 1], "enabled": true, "selectLeft": false, "passLeft": false, "actions": []],
+                ["id": "peer:11", "kind": "peer", "peerId": "11", "shortTitle": "Bob", "title": "Bob", "avatar": "peer:11", "premium": true, "presence": ["status": "recently", "lastActivity": -90], "enabled": true, "selectLeft": false, "passLeft": false, "actions": []],
+                ["id": "peer:12", "kind": "peer", "peerId": "12", "shortTitle": "Carol", "title": "Carol", "avatar": "peer:12", "scam": true, "presence": ["status": "recently", "lastActivity": -90], "enabled": true, "selectLeft": false, "passLeft": false, "actions": []]
+            ]
+        ]
+    )
+    handle("change", args: ["initData"])
+    expect(count(selected) == 1)
+    expect(state("bar").enabled == true)
+    expect(contains(state("headerTitle"), "1/"))
+    tap("11")
+    expect(count(selected) == 2)
+    expect(contains(state("headerTitle"), "2/"))
+    tap("12")
+    expect(count(selected) == 2)
+    expectCall("ui.info", count: 1)
+    handle("done", args: [])
+    expectCall("ui.request", args: [["proceed", ["10", "11"]]])
+}
+
+test "a member search names what was not found" {
+    set(query: "harbour", list: ["ready": true, "query": "harbour", "items": [["id": "searchEmpty", "kind": "searchEmpty"]]])
+    expect(contains(element("searchEmpty").text, "No Results Found") && contains(element("searchEmpty").text, "\"harbour\""))
+}
+
+test "picker rows respect entry indices and preserve ties" {
+    set(list: ["ready": true, "items": [
+        ["id": "last", "kind": "separator", "index": 8, "title": "Last"],
+        ["id": "first", "kind": "separator", "index": -1, "title": "First"],
+        ["id": "second", "kind": "separator", "index": -1, "title": "Second"]
+    ]])
+    handle("change", args: ["list"])
+    expect(list.items[0].id == "first" && list.items[1].id == "second" && list.items[2].id == "last")
+}
+
+test "new group reads limits from account.limits and initial peers from peers.list" {
+    set(
+        limits: ["maxGroupMembers": 2, "maxSupergroupMembers": 200000],
+        initialPeerIds: ["10"],
+        initialPeers: [["id": "10", "kind": "user", "firstName": "Alice", "lastName": "", "title": "Alice", "avatar": "peer:10"]],
+        initData: ["ready": true, "selected": [], "limit": 100]
+    )
+    handle("change", args: ["initData"])
+    expect(count(selected) == 1)
+    expect(selected[0].title == "Alice")
+    expect(contains(state("headerTitle"), "1/"))
+    expect(effectiveLimit() == 2)
+    handle("removeToken", args: [10])
+    expect(count(selected) == 0 && !isSelected("10") && contains(state("headerTitle"), "0/"))
+}
+
+test "Return picks the found person and goes on only from an empty field" {
+    set(initData: ["ready": true, "selected": [], "limit": 100], query: "bo", list: ["ready": true, "query": "bo", "items": [
+        ["id": "peer:11", "kind": "peer", "peerId": "11", "shortTitle": "Bob", "enabled": true],
+        ["id": "peer:12", "kind": "peer", "peerId": "12", "shortTitle": "Boris", "enabled": true]
+    ]])
+    handle("key", args: ["return", [], true])
+    expect(count(selected) == 0)
+    handle("key", args: ["return"])
+    expect(selectedIds() == ["11"] && query == "")
+    set(query: "bo")
+    handle("key", args: ["end"])
+    expectCall("ui.pass", count: 1)
+    handle("key", args: ["down"])
+    handle("key", args: ["down"])
+    expect(highlighted == "12")
+    handle("key", args: ["return"])
+    expect(selectedIds() == ["11", "12"] && highlighted == "")
+    set(query: "nobody", list: ["ready": true, "query": "nobody", "items": [["id": "searchEmpty", "kind": "searchEmpty"]]])
+    handle("key", args: ["return"])
+    expect(query == "nobody")
+    expectCall("ui.request", args: [["proceed", ["11", "12"]]], count: 0)
+    set(query: "")
+    handle("key", args: ["return"])
+    expectCall("ui.request", args: [["proceed", ["11", "12"]]], count: 1)
+}
+
+test "a pasted link searches for the person in it" {
+    handle("searchChanged", args: ["https://t.me/ada"])
+    expect(query == "https://t.me/ada")
+    expectCall("ui.request", args: [["search", "@ada"]], count: 1)
+    handle("searchChanged", args: ["Ada L"])
+    expectCall("ui.request", args: [["search", "Ada L"]], count: 1)
+}
+
+test "escape clears the member search before the window closes" {
+    set(initData: ["ready": true, "selected": [], "limit": 100], query: "bo", list: ["ready": true, "query": "bo", "items": []])
+    handle("key", args: ["escape"])
+    expect(query == "")
+    expectCall("ui.request", count: 1)
+    expectCall("ui.pass", count: 0)
+    handle("key", args: ["escape"])
+    expectCall("ui.pass", count: 1)
+}

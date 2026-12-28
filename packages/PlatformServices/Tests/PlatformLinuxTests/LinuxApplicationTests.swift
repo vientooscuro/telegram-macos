@@ -1,0 +1,118 @@
+import Foundation
+import PlatformLinux
+import PlatformServices
+import PlatformTestSupport
+import XCTest
+
+final class LinuxApplicationTests: XCTestCase {
+    func testLauncherTracksHostBadgeAndClearsOnExit() throws {
+        let host = Host()
+        var updates: [LinuxLauncherUpdate] = []
+        let launcher = try XCTUnwrap(LinuxLauncherBadge(desktopFile: "org.telegram.desktop") {
+            updates.append($0)
+            return true
+        })
+        let app = LinuxApplication(host: host, launcher: launcher)
+        host.badge = "42"
+        host.loop = { _, app in
+            app.dockBadgeLabel = "42"
+            app.dockBadgeLabel = nil
+            app.dockBadgeLabel = "2147483647"
+            XCTAssertEqual(app.dockBadgeLabel, "2147483647")
+            launcher.launcherDidRestart()
+        }
+        app.run()
+        XCTAssertEqual(updates.map(\.count), [42, 0, 2147483647, 2147483647, 0])
+        XCTAssertEqual(Set(updates.map(\.uri)), ["application://org.telegram.desktop"])
+    }
+
+    func testLauncherRetriesFailuresAndCoalescesReentrantChanges() throws {
+        var counts: [Int64] = []
+        weak var active: LinuxLauncherBadge?
+        let launcher = try XCTUnwrap(LinuxLauncherBadge(desktopFile: "telegram.desktop") { update in
+            counts.append(update.count)
+            if counts.count == 2 {
+                active?.update("6")
+                active?.update("7")
+            }
+            return counts.count != 1
+        })
+        active = launcher
+        for label in ["5", "5", "007", "-1", "", "abc", "9223372036854775808"] { launcher.update(label) }
+        XCTAssertEqual(counts, [5, 5, 7, 0])
+        for name in [".desktop", "../a.desktop", "foo", "a#b.desktop", String(repeating: "a", count: 248) + ".desktop"] {
+            XCTAssertNil(LinuxLauncherBadge(desktopFile: name) { _ in true })
+        }
+    }
+
+    func testLauncherSignalWireFormat() throws {
+        var messages: [Data] = []
+        let launcher = try XCTUnwrap(LinuxLauncherBadge(desktopFile: "a.desktop") { update in
+            XCTAssertNil(update.message(serial: 0))
+            if let data = update.message(serial: 0x1234) { messages.append(data) }
+            return true
+        })
+        launcher.update("4294967297")
+        launcher.update(nil)
+        let signal = try XCTUnwrap(messages.first)
+        XCTAssertEqual(Array(signal.prefix(12)), [108, 4, 1, 1, 84, 0, 0, 0, 52, 18, 0, 0])
+        XCTAssertNotNil(signal.range(of: Data("com.canonical.Unity.LauncherEntry\0".utf8)))
+        XCTAssertNotNil(signal.range(of: Data("sa{sv}\0".utf8)))
+        var properties = Data([5, 0, 0, 0])
+        properties.append(contentsOf: "count\0\u{1}x\0\0\0\0".utf8)
+        properties.append(contentsOf: [1, 0, 0, 0, 1, 0, 0, 0, 13, 0, 0, 0])
+        properties.append(contentsOf: "count-visible\0\u{1}b\0\0\0\0".utf8)
+        properties.append(contentsOf: [1, 0, 0, 0])
+        XCTAssertEqual(signal.suffix(52), properties)
+        XCTAssertEqual(Array(messages.last?.suffix(4) ?? Data()), [0, 0, 0, 0])
+    }
+
+    private final class Window: PlatformNamedWindow { let name = "chat" }
+
+    final class Host: StandInApplicationHost, LinuxApplicationHost {
+        var loop: ((Host, LinuxApplication) -> Void)?
+        var activations: [Bool] = []
+        var writes = 0
+        var badge: String? { didSet { writes += 1 } }
+        var windowChanged: ((PlatformWindowEvent) -> Void)?
+        init() {
+            super.init(name: "Linux", appearance: .dark)
+            windows = [Window()]
+        }
+        func run(_ application: LinuxApplication) { loop?(self, application) }
+        func activate(force: Bool) { activations.append(force) }
+        override func hide() { windows.removeAll() }
+        func requestAttention(critical: Bool) -> Int { critical ? 2 : 1 }
+        func windowState(_ window: AnyObject) -> PlatformWindowState {
+            PlatformWindowState(isKey: window === windows.first, isVisible: windows.contains { $0 === window })
+        }
+        func observeWindow(_ window: AnyObject, events: [PlatformWindowEvent], handler: @escaping (PlatformWindowEvent) -> Void) -> PlatformObservation {
+            windowChanged = { if events.contains($0) { handler($0) } }
+            return PlatformBlockObservation { [weak self] in self?.windowChanged = nil }
+        }
+        override func relaunchAfterExit() throws { quits += 1 }
+    }
+
+    func testDesktopRequests() {
+        let host = Host(), app = LinuxApplication(host: host)
+        app.activateCooperatively()
+        app.activate(ignoringOtherApps: true)
+        XCTAssertEqual(host.activations, [false, true])
+        XCTAssertFalse(app.isActive)
+        XCTAssertEqual(app.requestUserAttention(.critical), 2)
+        app.dockBadgeLabel = "5"
+        app.dockBadgeLabel = "5"
+        app.dockBadgeLabel = nil
+        XCTAssertEqual(host.writes, 2)
+        XCTAssertEqual(app.systemColor(.red, appearance: nil), PlatformColor(red: 0, green: 0, blue: 0))
+        XCTAssertEqual(app.systemColor(.red, appearance: .light), PlatformColor(red: 1, green: 0, blue: 0))
+    }
+
+    func testOnlyAWindowOnX11TakesAnotherIcon() {
+        let name = "WAYLAND_DISPLAY", before = ProcessInfo.processInfo.environment[name], app = LinuxApplication(host: Host())
+        defer { if let before { setenv(name, before, 1) } else { unsetenv(name) } }
+        let answers = ["", "wayland-0"].map { (value: String) in setenv(name, value, 1) == 0 && app.canChangeIcon }
+        unsetenv(name)
+        XCTAssertEqual(answers + [app.canChangeIcon], [true, false, true])
+    }
+}

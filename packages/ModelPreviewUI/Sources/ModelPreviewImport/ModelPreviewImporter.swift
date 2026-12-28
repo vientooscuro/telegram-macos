@@ -1,58 +1,13 @@
 import Foundation
-import SceneKit
-import SceneKit.ModelIO
-import ModelIO
 import ModelPreviewCore
-import LoomGLTF
+import ModelPreviewGLTF
+import ModelPreviewReaders
+import PlatformRasterMac
 
-public enum ModelPreviewImportError: Error {
-    case unsupportedFormat
-    case tooLarge
-    case emptyModel
-    case tooComplex
-    case notSandboxed
-    case failed
-}
+typealias ModelPreviewImportError = ModelPreviewGLTF.Failure
 
-public enum ModelPreviewImporter {
-
-    public static func importScene(url: URL) throws -> SCNNode {
-        let ext = url.pathExtension.lowercased()
-        guard ModelPreviewFormat.supportedExtensions.contains(ext) else {
-            throw ModelPreviewImportError.unsupportedFormat
-        }
-
-        let scene: SCNScene
-        if ModelPreviewFormat.sceneKitExtensions.contains(ext), let value = try? SCNScene(url: url, options: nil) {
-            scene = value
-        } else {
-            guard MDLAsset.canImportFileExtension(ext) else {
-                throw ModelPreviewImportError.unsupportedFormat
-            }
-            let asset = MDLAsset(url: url, vertexDescriptor: nil, bufferAllocator: nil)
-            guard asset.count > 0 else {
-                throw ModelPreviewImportError.emptyModel
-            }
-            asset.loadTextures()
-            for index in 0 ..< asset.count {
-                prepare(asset.object(at: index))
-            }
-            scene = SCNScene(mdlAsset: asset)
-        }
-
-        let content = SCNNode()
-        for child in scene.rootNode.childNodes {
-            child.removeFromParentNode()
-            content.addChildNode(child)
-        }
-        content.enumerateHierarchy { node, _ in
-            node.camera = nil
-            node.light = nil
-        }
-        return content
-    }
-
-    public static func importPayload(url: URL, limits: ModelPreviewLimits) throws -> ModelPreviewPayload {
+enum ModelPreviewImporter {
+    static func importPayload(url: URL, limits: ModelPreviewLimits) throws -> ModelPreviewPayload {
         let ext = url.pathExtension.lowercased()
         guard ModelPreviewFormat.importExtensions.contains(ext) else {
             throw ModelPreviewImportError.unsupportedFormat
@@ -60,43 +15,29 @@ public enum ModelPreviewImporter {
         if ModelPreviewFormat.gltfExtensions.contains(ext) {
             return try importGLTF(url: url, limits: limits)
         }
-        if ModelPreviewFormat.sceneKitExtensions.contains(ext) {
-            if let scene = try? SCNScene(url: url, options: nil) {
-                let content = SCNNode()
-                for child in scene.rootNode.childNodes {
-                    child.removeFromParentNode()
-                    content.addChildNode(child)
-                }
-                content.enumerateHierarchy { node, _ in
-                    node.camera = nil
-                    node.light = nil
-                }
-                let payload = try ModelPreviewExtractor.extract(content, limits: limits)
-                if payload.skeleton != nil || !MDLAsset.canImportFileExtension(ext) {
-                    return payload
-                }
-                let asset = MDLAsset(url: url, vertexDescriptor: nil, bufferAllocator: nil)
-                if asset.count > 0 {
-                    asset.loadTextures()
-                    if let mdlPayload = try? ModelPreviewExtractor.extract(asset, limits: limits), mdlPayload.skeleton != nil {
-                        return mdlPayload
-                    }
-                }
-                return payload
-            }
-            if MDLAsset.canImportFileExtension(ext) {
-                let asset = MDLAsset(url: url, vertexDescriptor: nil, bufferAllocator: nil)
-                if asset.count > 0 {
-                    asset.loadTextures()
-                    return try ModelPreviewExtractor.extract(asset, limits: limits)
-                }
-            }
+        let data = try read(url, limits: limits)
+        let resources = ModelReaderResources(file: ModelReaderResources.files(in: url.deletingLastPathComponent()),
+                                             texture: texture)
+        do {
+            return try ModelReader.payload(from: data, format: ext, limits: limits, resources: resources)
+        } catch let error as ModelReaderError {
+            throw error.importError
         }
-        let content = try importScene(url: url)
-        return try ModelPreviewExtractor.extract(content, limits: limits)
     }
 
-    public static func importGLTF(url: URL, limits: ModelPreviewLimits) throws -> ModelPreviewPayload {
+    static func importGLTF(url: URL, limits: ModelPreviewLimits) throws -> ModelPreviewPayload {
+        try importGLTF(data: read(url, limits: limits), limits: limits)
+    }
+
+    static func importGLTF(data: Data, limits: ModelPreviewLimits) throws -> ModelPreviewPayload {
+        try ModelPreviewGLTF.payload(data: data, limits: limits)
+    }
+
+    private static func texture(from data: Data, maximumDimension: Int) -> ModelPreviewPayload.Texture? {
+        MacRaster.thumbnail(of: data, maximumDimension: maximumDimension).map { ModelPreviewPayload.Texture(width: $0.width, height: $0.height, pixels: $0.pixels) }
+    }
+
+    private static func read(_ url: URL, limits: ModelPreviewLimits) throws -> Data {
         let handle: FileHandle
         do {
             handle = try FileHandle(forReadingFrom: url)
@@ -108,33 +49,18 @@ public enum ModelPreviewImporter {
         guard Int64(data.count) <= limits.maxFileSize else {
             throw ModelPreviewImportError.tooLarge
         }
-        return try importGLTF(data: data, limits: limits)
+        return data
     }
+}
 
-    public static func importGLTF(data: Data, limits: ModelPreviewLimits) throws -> ModelPreviewPayload {
-        do {
-            return try GLTFImporter.payload(from: data, options: GLTFImportOptions(limits: limits))
-        } catch let error as GLTFError {
-            switch error {
-            case .notGLTF, .unsupported:
-                throw ModelPreviewImportError.unsupportedFormat
-            case .limitExceeded:
-                throw ModelPreviewImportError.tooComplex
-            case .malformed:
-                throw ModelPreviewImportError.failed
-            }
-        }
-    }
-
-    private static func prepare(_ object: MDLObject) {
-        if let mesh = object as? MDLMesh {
-            let hasNormals = mesh.vertexDescriptor.attributeNamed(MDLVertexAttributeNormal) != nil
-            if !hasNormals {
-                mesh.addNormals(withAttributeNamed: MDLVertexAttributeNormal, creaseThreshold: 0.6)
-            }
-        }
-        for child in object.children.objects {
-            prepare(child)
+private extension ModelReaderError {
+    var importError: ModelPreviewImportError {
+        switch self {
+        case .unsupportedFormat: return .unsupportedFormat
+        case .tooLarge: return .tooLarge
+        case .emptyModel: return .emptyModel
+        case .tooComplex: return .tooComplex
+        case .malformed: return .failed
         }
     }
 }

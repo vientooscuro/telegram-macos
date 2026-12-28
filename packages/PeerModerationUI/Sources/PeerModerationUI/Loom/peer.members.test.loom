@@ -1,0 +1,175 @@
+test "hideMembers visibility, editTag self-only and removable matrix match base fixtures" {
+    expect(element("hideMembers").exists)
+    expect(element("add").exists)
+    expect(!element("directorySearch").exists || element("directorySearch").frame.y >= 56)
+    tap("hideMembers")
+    expectCall("peers.setMembersHidden", args: ["100", true])
+
+    handle("remove", args: ["10"])
+    handle("remove", args: ["1"])
+    handle("remove", args: ["31"])
+    expectCall("peers.setBanned", count: 0)
+
+    handle("remove", args: ["30"])
+    expectCall("peers.setBanned", args: ["100", "30", true])
+    handle("remove", args: ["32"])
+    expectCall("peers.setBanned", args: ["100", "32", true])
+
+    handle("picked", args: [["peer": "10", "action": "editTag"]])
+    expectCall("ui.request", args: [["editTag", "10"]])
+    handle("picked", args: [["peer": "32", "action": "editTag"]])
+    expectCall("ui.request", count: 1)
+}
+
+test "small group hides hideMembers below threshold, creator removes adminByOther and removingId blocks actions" {
+    scenario("smallGroup")
+    expect(!element("hideMembers").exists)
+
+    handle("remove", args: ["31"])
+    expectCall("peers.setBanned", args: ["100", "31", true])
+    handle("picked", args: [["peer": "31", "action": "editTag"]])
+    expectCall("ui.request", args: [["editTag", "31"]])
+
+    handle("remove", args: ["32"])
+    handle("picked", args: [["peer": "32", "action": "openInfo"]])
+    expectCall("peers.setBanned", count: 1)
+    expectCall("navigate.peer", count: 0)
+}
+
+test "channel hides hideMembers, add without invite permission and disables editTag" {
+    scenario("channel")
+    expect(!element("hideMembers").exists)
+    expect(!element("add").exists)
+
+    handle("picked", args: [["peer": "32", "action": "editTag"]])
+    expectCall("ui.request", count: 0)
+    handle("remove", args: ["32"])
+    expectCall("peers.setBanned", count: 0)
+    handle("picked", args: [["peer": "32", "action": "openInfo"]])
+    expectCall("navigate.peer", args: ["32"])
+}
+
+test "the document orders members by join date, keeps contacts out of the other members and words their presence" {
+    expect(count(contactRows()) == 2 && contactRows()[0].id == "1" && contactRows()[1].id == "10")
+    expect(count(otherRows()) == 3 && otherRows()[0].id == "30" && otherRows()[2].id == "32")
+    expect(byInvite([["id": "a", "invitedAt": 5], ["id": "b"], ["id": "c", "invitedAt": 1], ["id": "d", "invitedAt": 5]]) == [["id": "b"], ["id": "c", "invitedAt": 1], ["id": "a", "invitedAt": 5], ["id": "d", "invitedAt": 5]])
+    expect(memberStatus(["presence": ["status": "lastWeek"], "isBot": true]) == "last seen within a week")
+    expect(memberStatus(["isBot": true]) == "bot")
+}
+
+test "contacts are left out of the other members, also with thousands of both" {
+    set(data: [...data, "contacts": [["id": "1"], ["id": ""]], "recent": [["id": "3", "title": "Cat"], ["id": "1"], ["title": "No id"], ["id": ""], ["id": "3", "title": "Cat again"], ["id": "2"]]])
+    handle("change", args: ["data"])
+    expect(otherRows() == [["id": "3", "title": "Cat"], ["title": "No id"], ["id": "3", "title": "Cat again"], ["id": "2"]])
+    set(data: [...data, "contacts": [["title": "No id"]]])
+    handle("change", args: ["data"])
+    expect(count(otherRows()) == 5)
+    set(data: [...data, "contacts": jsonParse("[{\"id\":\"" + join(range(3000), "\"},{\"id\":\"") + "\"}]"), "recent": jsonParse("[{\"id\":\"" + join(range(1000, 4000), "\"},{\"id\":\"") + "\"}]")])
+    handle("change", args: ["data"])
+    expect(count(otherRows()) == 1000 && otherRows()[999].id == "3999")
+}
+
+test "the rows on screen follow the join dates and every change of the members" {
+    expect(element("1").frame.y < element("10").frame.y && element("10").frame.y < element("30").frame.y)
+    expect(element("30").frame.y < element("31").frame.y && element("31").frame.y < element("32").frame.y)
+    set(data: [...data, "contacts": [data.contacts[1], ["id": "32", "title": "Regular", "role": "member", "invitedAt": 1700000050], data.contacts[0]], "recent": [data.recent[2], ["id": "41", "title": "New", "role": "member", "invitedAt": 1700000250], data.recent[1], data.recent[0]]])
+    handle("change", args: ["data"])
+    expect(element("1").frame.y < element("32").frame.y && element("32").frame.y < element("10").frame.y && element("10").frame.y < element("30").frame.y)
+    expect(element("30").frame.y < element("41").frame.y && element("41").frame.y < element("31").frame.y)
+    set(data: [...data, "recent": [data.recent[2], ["id": "10", "title": "Self", "invitedAt": 1700000260], data.recent[1], data.recent[3]]])
+    handle("change", args: ["data"])
+    expect(element("31").frame.y - element("41").frame.y == element("41").frame.y - element("30").frame.y)
+    set(data: [...data, "contacts": []])
+    handle("change", args: ["data"])
+    expect(!element("1").exists && element("30").frame.y < element("41").frame.y && element("41").frame.y < element("10").frame.y)
+    expect(element("10").frame.y < element("31").frame.y)
+    set(data: [...data, "contacts": [["id": "10", "title": "Self", "role": "member"]], "recent": [["id": "10", "title": "Self", "role": "member"]]])
+    handle("change", args: ["data"])
+    expect(element("10").exists && !element("30").exists && !element("32").exists)
+}
+
+test "a row opens the menu of its own member in both sections" {
+    tap("10")
+    expectCall("ui.menu", count: 1)
+    menu("31")
+    expectCall("ui.menu", count: 2)
+    handle("barButton", args: ["edit"])
+    tap("10")
+    expectCall("ui.menu", count: 2)
+}
+
+test "Directory search merges contacts and recent peers without duplicates" {
+    expect(count(directoryRows("")) == 5)
+    expect(count(directoryRows("  ADMINby ")) == 2)
+    expect(directoryRows("regular")[0].id == "32")
+    expect(count(directoryRows("nothing")) == 0)
+    handle("button", args: ["1"])
+    handle("button", args: ["10"])
+    expectCall("ui.ask", count: 0)
+}
+
+test "a short list can request the next page when more members arrive" {
+    expectCall("peers.moreChannelMembers", args: ["100"], count: 1)
+    set(data: [...data, "recent": data.recent + [["id": "41", "title": "More", "role": "member"]]])
+    handle("change", args: ["data"])
+    expectCall("peers.moreChannelMembers", args: ["100"], count: 2)
+}
+
+test "a short list also requests the next page when a contact arrives" {
+    set(data: [...data, "contacts": data.contacts + [["id": "42", "title": "Friend", "role": "member"]]])
+    handle("change", args: ["data"])
+    expectCall("peers.moreChannelMembers", args: ["100"], count: 2)
+}
+
+test "a filtered list does not request more pages as members arrive" {
+    set(query: "regular")
+    set(data: [...data, "recent": data.recent + [["id": "41", "title": "More", "role": "member"]]])
+    handle("change", args: ["data"])
+    expectCall("peers.moreChannelMembers", count: 2)
+}
+
+test "a removal in flight stays pending when another member is removed" {
+    scenario("slowRemoval")
+    handle("remove", args: ["30"])
+    handle("remove", args: ["32"])
+    handle("remove", args: ["30"])
+    handle("picked", args: [["peer": "30", "action": "openInfo"]])
+    expectCall("peers.setBanned", count: 2)
+    expectCall("navigate.peer", count: 0)
+    advance(200)
+    handle("picked", args: [["peer": "30", "action": "openInfo"]])
+    expectCall("navigate.peer", args: ["30"])
+}
+
+test "a refused removal is said and the member can be removed again" {
+    scenario("refusedRemoval")
+    handle("remove", args: ["30"])
+    expectCall("ui.info", count: 0)
+    advance(200)
+    expectCall("ui.info", args: ["An error occurred, please try again later."], count: 1)
+    handle("remove", args: ["30"])
+    expectCall("peers.setBanned", args: ["100", "30", true], count: 2)
+}
+
+test "directory close navigates back and edit toggles the shared bar state" {
+    handle("closeDirectory")
+    expectCall("navigate.back", count: 1)
+    handle("barButton", args: ["edit"])
+    expect(editing && (element("directorySearch").exists ? count(bar) == 0 : bar[1].title == "Navigation.Done"))
+    handle("barButton", args: ["edit"])
+    expect(!editing && (element("directorySearch").exists ? count(bar) == 0 : bar[1].title == "Navigation.Edit"))
+}
+
+test "Desktop member search passes the name even when no loaded member matches" {
+    set(query: "Rosa")
+    expect(count(directoryRows(query)) == 0)
+    handle("barButton", args: ["search"])
+    expectCall("ui.request", args: [["search", "Rosa"]])
+}
+
+test "Desktop and grouped rows show roles and custom ranks" {
+    expect(contains(element("1").text, " owner"))
+    expect(contains(element("30").text, " admin"))
+    expect(contains(element("31").text, "Mod") && !contains(element("31").text, " admin"))
+    expect(contains(element("32").text, "Guide"))
+}

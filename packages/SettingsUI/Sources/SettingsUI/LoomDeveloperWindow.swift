@@ -1,19 +1,18 @@
-import Cocoa
-import TGUIKit
+import Foundation
+import PlatformServices
+import LoomCore; import LoomUI
 import TelegramContext
 import InputDataUI
 import AssistantStudio
-import KeyboardKey
-import LoomCore
-import LoomUI
+import Strings
 
-public final class LoomDeveloperWindow: NSObject, NSWindowDelegate {
+public final class LoomDeveloperWindow {
     private static var current: LoomDeveloperWindow?
 
-    private let window: Window
+    private let window: DocumentWindow
     private let screen: LoomScreenController
-    private let undo: UndoManager
     private let workspace: LoomDeveloperWorkspace
+    private var closing: PlatformObservation?
 
     public static func open(context: any AccountContextProtocol) {
         present(context: context)
@@ -55,6 +54,27 @@ public final class LoomDeveloperWindow: NSObject, NSWindowDelegate {
         DispatchQueue.main.async { current?.workspace.screenApplied(id) }
     }
 
+    static var keyWindow: PlatformWindow? {
+        guard let window = current?.window, window.isKeyWindow, Platform.current.application.windowState(window).isOrderedIn else { return nil }
+        return window
+    }
+
+    static func discardAndClose(_ workspace: LoomDeveloperWorkspace) {
+        guard let current, current.workspace === workspace else { return }
+        LoomModals.closeAll(in: current.window)
+        current.window.closeInterceptor = nil
+        current.window.close()
+    }
+
+    private static func workspace(for context: any AccountContextProtocol) -> LoomDeveloperWorkspace {
+        #if !APP_STORE
+        if let shared = LoomDeveloperTools.shared.workspace(for: context) as? LoomDeveloperWorkspace {
+            return shared
+        }
+        #endif
+        return LoomDeveloperWorkspace(context: context)
+    }
+
     @discardableResult
     private static func present(context: any AccountContextProtocol) -> LoomDeveloperWindow? {
         if let current {
@@ -62,31 +82,45 @@ public final class LoomDeveloperWindow: NSObject, NSWindowDelegate {
             return current
         }
         guard let environment = (context as? LoomUIContextProviding)?.loomUI else { return nil }
-        let window = Window(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 800), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: true)
-        window.title = L.loomDeveloper.title
-        window.titlebarAppearsTransparent = true
-        window.titleVisibility = .hidden
-        window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 900, height: 520)
-        window.name = "Telegram.LoomDeveloper"
-        let (libraries, media, workspace) = LoomDeveloperLoomLibrary.make(context: context, window: window)
-        guard let screen = LoomScreens.make(.bundled(id: "developer.workspace", bundle: .module), environment: environment, account: context, libraries: libraries, media: media) as? LoomScreenController else { return nil }
-        screen.bar = NavigationBarStyle(height: 0)
-        let host = LoomDeveloperWindow(window: window, screen: screen, undo: workspace.history.undoManager, workspace: workspace)
+        let window = Hosts.current.documentWindow(name: "Telegram.LoomDeveloper", title: L.loomDeveloper.title,
+                                    size: CGSize(width: 1280, height: 800), minimum: CGSize(width: 900, height: 520))
+        let workspace = Self.workspace(for: context)
+        guard let screen = LoomScreens.make(.bundled(id: "developer.workspace", bundle: .module), environment: environment, account: context, media: workspace.controls) as? LoomScreenController else { return nil }
+        _ = screen.hostObject("developer.workspace") { workspace }
+        workspace.attach(window)
+        screen.barHeight = 0
+        let host = LoomDeveloperWindow(window: window, screen: screen, workspace: workspace)
         current = host
-        window.delegate = host
-        screen._frameRect = window.contentView?.bounds ?? .zero
-        window.contentView = screen.view
-        window.initSaver()
-        host.routeShortcuts()
-        screen.viewWillAppear(false)
-        screen.viewDidAppear(false)
-        window.center()
-        window.makeKeyAndOrderFront(nil)
+        window.undoHistory = workspace.history.undoManager
+        host.closing = Platform.current.application.observeWindow(window, [.close]) { [weak host] _ in host?.windowClosed() }
+        window.closeInterceptor = { [weak host] in
+            guard let host, host.workspace.dirty else { return false }
+            _ = host.screen.handle("requestClose")
+            return true
+        }
+        screen.onPublish = { [weak host] action in
+            if let host, action.asString == "discardAndClose" { discardAndClose(host.workspace) }
+        }
+        window.presentDocument(screen, installHandlers: host.routeShortcuts)
         #if !APP_STORE
-        workspace.startBridge()
+        LoomDeveloperTools.shared.windowOpened(workspace)
         #endif
         return host
+    }
+
+    static func openSkin(context: any AccountContextProtocol, project: SkinProject) {
+        guard let host = present(context: context) else { return }
+        host.workspace.open(LoomDeveloperKind.skin.key(project.id), skin: project)
+        _ = host.screen.handle("browse", [.string("project")])
+    }
+
+    static func updateSkin(_ id: String, _ project: SkinProject?) {
+        guard let workspace = current?.workspace, workspace.skin?.id == id else { return }
+        workspace.skin = project
+        if project == nil { workspace.key = nil }
+        else if project?.files[workspace.path] == nil { workspace.path = project?.entry ?? "" }
+        workspace.load()
+        workspace.publish()
     }
 
     public static func openProject(context: any AccountContextProtocol, folder: URL) {
@@ -97,22 +131,21 @@ public final class LoomDeveloperWindow: NSObject, NSWindowDelegate {
     public static func showChanges(context: any AccountContextProtocol, folder: URL, title: String, text: String) {
         guard let host = present(context: context) else { return }
         host.workspace.open(folder.standardizedFileURL.path)
-        host.workspace.showReadOnly(text, notice: L.loomDeveloper.editedCopyChanges(title))
+        host.workspace.showReadOnly(text, changesOf: title)
     }
 
     public static func run(projectFolder: URL) {
         _ = current?.screen.handle("externalRun", [.string(projectFolder.standardizedFileURL.path)])
     }
 
-    private init(window: Window, screen: LoomScreenController, undo: UndoManager, workspace: LoomDeveloperWorkspace) {
-        self.undo = undo
+    private init(window: DocumentWindow, screen: LoomScreenController, workspace: LoomDeveloperWorkspace) {
         self.window = window
         self.screen = screen
         self.workspace = workspace
     }
 
     private func routeShortcuts() {
-        let shortcuts: [(KeyboardKey, NSEvent.ModifierFlags, HandlerPriority, String)] = [
+        let shortcuts: [(KeyboardKey, PlatformModifierFlags, HandlerPriority, String)] = [
             (.R, [.command], .high, "run"),
             (.Period, [.command], .high, "stop"),
             (.Zero, [.command, .option], .modal, "inspector"),
@@ -126,25 +159,20 @@ public final class LoomDeveloperWindow: NSObject, NSWindowDelegate {
             (.Return, [.command, .option], .high, "preview"),
         ]
         shortcuts.forEach { key, modifiers, priority, name in
-            window.set(handler: { [weak screen] _ in
+            window.set(key, modifiers, with: self, priority: priority) { [weak screen] _ in
                 screen?.handle("shortcut", [.string(name)]) == true ? .invoked : .rejected
-            }, with: self, for: key, priority: priority, modifierFlags: modifiers)
+            }
         }
     }
 
-    public func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? {
-        undo
-    }
-
-    public func windowWillClose(_ notification: Notification) {
-        #if !APP_STORE
-        workspace.bridge?.stop()
-        workspace.bridge = nil
-        #endif
+    private func windowClosed() {
+        closing?.cancel()
         window.removeAllHandlers(for: self)
-        screen.viewWillDisappear(false)
-        screen.viewDidDisappear(false)
-        window.contentView = nil
+        window.detachDocument(screen)
+        workspace.detach()
         Self.current = nil
+        #if !APP_STORE
+        LoomDeveloperTools.shared.windowClosed(workspace)
+        #endif
     }
 }

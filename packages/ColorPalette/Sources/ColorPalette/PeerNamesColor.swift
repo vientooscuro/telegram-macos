@@ -1,6 +1,6 @@
 import Foundation
-import Cocoa
-import IdentifiedEquatable
+import Colors
+import Strings
 
 public class PeerNameColors: ValueEquatable {
     public enum Subject {
@@ -10,51 +10,39 @@ public class PeerNameColors: ValueEquatable {
     }
     
     public struct Colors: Equatable {
-        public let main: NSColor
-        public let secondary: NSColor?
-        public let tertiary: NSColor?
+        public let main: PlatformColor
+        public let secondary: PlatformColor?
+        public let tertiary: PlatformColor?
         
-        public init(main: NSColor, secondary: NSColor?, tertiary: NSColor?) {
+        public init(main: PlatformColor, secondary: PlatformColor?, tertiary: PlatformColor?) {
             self.main = main
             self.secondary = secondary
             self.tertiary = tertiary
         }
         
-        public init(main: NSColor) {
-            self.main = main
-            self.secondary = nil
-            self.tertiary = nil
+        public init(main: PlatformColor) {
+            self.init(main: main, secondary: nil, tertiary: nil)
         }
-        
-        public init?(colors: [NSColor]) {
-            guard let first = colors.first else {
-                return nil
-            }
-            self.main = first
-            if colors.count == 3 {
-                self.secondary = colors[1]
-                self.tertiary = colors[2]
-            } else if colors.count == 2, let second = colors.last {
-                self.secondary = second
-                self.tertiary = nil
-            } else {
-                self.secondary = nil
-                self.tertiary = nil
-            }
+
+        public init?(colors: [PlatformColor]) {
+            guard let first = colors.first else { return nil }
+            self.init(main: first, secondary: (2...3).contains(colors.count) ? colors[1] : nil,
+                      tertiary: colors.count == 3 ? colors[2] : nil)
         }
     }
     
-    public static var defaultSingleColors: [Int32: Colors] {
-        return [
-            0: Colors(main: NSColor(rgb: 0xcc5049)),
-            1: Colors(main: NSColor(rgb: 0xd67722)),
-            2: Colors(main: NSColor(rgb: 0x955cdb)),
-            3: Colors(main: NSColor(rgb: 0x40a920)),
-            4: Colors(main: NSColor(rgb: 0x309eba)),
-            5: Colors(main: NSColor(rgb: 0x368ad1)),
-            6: Colors(main: NSColor(rgb: 0xc7508b))
-        ]
-    }
+    private static let presets: [Int32: (rgb: UInt32, role: PaletteColor)] = [
+        0: (0xcc5049, .groupPeerNameRed),
+        1: (0xd67722, .groupPeerNameOrange),
+        2: (0x955cdb, .groupPeerNameViolet),
+        3: (0x40a920, .groupPeerNameGreen),
+        4: (0x309eba, .groupPeerNameCyan),
+        5: (0x368ad1, .groupPeerNameLightBlue),
+        6: (0xc7508b, .groupPeerNameBlue)
+    ]
+
+    public static let defaultSingleColors = presets.mapValues { Colors(main: PlatformColor(rgb: $0.rgb)) }
+    public static let groupNameRoles = presets.mapValues { $0.role }
     
     public static var defaultValue: PeerNameColors {
         return PeerNameColors(
@@ -119,74 +107,11 @@ public class PeerNameColors: ValueEquatable {
     
     
     public func isValueEqual(to rhs: PeerNameColors) -> Bool {
-    
-    
-        let lhs = self
-        if lhs.colors != rhs.colors {
-            return false
-        }
-        if lhs.darkColors != rhs.darkColors {
-            return false
-        }
-        if lhs.displayOrder != rhs.displayOrder {
-            return false
-        }
-        if lhs.profileColors != rhs.profileColors {
-            return false
-        }
-        if lhs.profileDarkColors != rhs.profileDarkColors {
-            return false
-        }
-        if lhs.profilePaletteColors != rhs.profilePaletteColors {
-            return false
-        }
-        if lhs.profilePaletteDarkColors != rhs.profilePaletteDarkColors {
-            return false
-        }
-        if lhs.profileStoryColors != rhs.profileStoryColors {
-            return false
-        }
-        if lhs.profileStoryDarkColors != rhs.profileStoryDarkColors {
-            return false
-        }
-        if lhs.profileDisplayOrder != rhs.profileDisplayOrder {
-            return false
-        }
-        return true
-    }
-}
-
-public extension NSColor {
-    var accessibilityHueKey: String {
-        let rgb = usingColorSpace(.sRGB) ?? self
-        var hue: CGFloat = 0
-        var saturation: CGFloat = 0
-        var brightness: CGFloat = 0
-        var alpha: CGFloat = 0
-        rgb.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
-        if saturation < 0.15 {
-            if brightness < 0.25 {
-                return "VoiceOver.Color.Black"
-            }
-            return brightness > 0.85 ? "VoiceOver.Color.White" : "VoiceOver.Color.Gray"
-        }
-        switch hue * 360 {
-        case 15 ..< 42:
-            return "VoiceOver.Color.Orange"
-        case 42 ..< 70:
-            return "VoiceOver.Color.Yellow"
-        case 70 ..< 165:
-            return "VoiceOver.Color.Green"
-        case 165 ..< 195:
-            return "VoiceOver.Color.Cyan"
-        case 195 ..< 250:
-            return "VoiceOver.Color.Blue"
-        case 250 ..< 290:
-            return "VoiceOver.Color.Violet"
-        case 290 ..< 345:
-            return "VoiceOver.Color.Pink"
-        default:
-            return "VoiceOver.Color.Red"
-        }
+        colors == rhs.colors && darkColors == rhs.darkColors && displayOrder == rhs.displayOrder
+            && profileColors == rhs.profileColors && profileDarkColors == rhs.profileDarkColors
+            && profilePaletteColors == rhs.profilePaletteColors && profilePaletteDarkColors == rhs.profilePaletteDarkColors
+            && profileStoryColors == rhs.profileStoryColors && profileStoryDarkColors == rhs.profileStoryDarkColors
+            && profileDisplayOrder == rhs.profileDisplayOrder && nameColorsChannelMinRequiredBoostLevel == rhs.nameColorsChannelMinRequiredBoostLevel
+            && nameColorsGroupMinRequiredBoostLevel == rhs.nameColorsGroupMinRequiredBoostLevel
     }
 }

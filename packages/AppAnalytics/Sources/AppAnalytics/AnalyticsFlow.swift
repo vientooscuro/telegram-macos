@@ -1,8 +1,8 @@
 import Foundation
 import TelegramCore
 
-public enum AnalyticsCommon {
-    public static func params() -> [String: JSON] {
+enum AnalyticsCommon {
+    static func params() -> [String: JSON] {
         let info = Bundle.main.infoDictionary ?? [:]
         return [
             "platform": .string(AnalyticsValues.Platform.macos.rawValue),
@@ -12,6 +12,8 @@ public enum AnalyticsCommon {
         ]
     }
 }
+
+private final class AnalyticsFlowOwner {}
 
 public final class AnalyticsFlow<Spec: AnalyticsFlowSpec>: AnalyticsRevocable {
     public typealias Sink = (_ type: String, _ data: JSON) -> Void
@@ -49,7 +51,7 @@ public final class AnalyticsFlow<Spec: AnalyticsFlowSpec>: AnalyticsRevocable {
 
     convenience init(sink: @escaping Sink, clock: @escaping () -> TimeInterval, source: String? = nil) {
         let policy = AnalyticsCollectionPolicy()
-        let owner = NSObject()
+        let owner = AnalyticsFlowOwner()
         policy.setOwner(owner)
         policy.isEnabled = true
         self.init(scope: policy.makeScope(owner: owner, privacy: .ordinary), sink: sink, clock: clock, source: source)
@@ -190,5 +192,144 @@ public final class AnalyticsFlow<Spec: AnalyticsFlowSpec>: AnalyticsRevocable {
 
     deinit {
         finish(.abandoned)
+    }
+}
+
+protocol AnalyticsFlowJourney: AnalyticsRevocable {
+    associatedtype Spec: AnalyticsFlowSpec
+    var scope: AnalyticsScope? { get }
+    var flow: AnalyticsFlow<Spec>? { get set }
+}
+
+extension AnalyticsFlowJourney {
+    static func eligibleScope(for context: AnalyticsContext, source: AnalyticsScreen? = nil) -> AnalyticsScope? {
+        context.isExcluded || source?.isAnalyticsExcluded == true ? nil : context.scope
+    }
+
+    static func countBucket(_ count: Int) -> String {
+        count == 1 ? "1" : count < 4 ? "2_3" : "4_plus"
+    }
+
+    func start(context: AnalyticsContext, source: AnalyticsScreen? = nil, prepare: (AnalyticsFlow<Spec>) -> Void, activate: (AnalyticsFlow<Spec>) -> Void) {
+        scope?.perform {
+            guard let analytics = context.analytics, !context.isExcluded else { return }
+            let flow = AnalyticsFlow<Spec>(analytics: analytics, scope: scope, source: source)
+            prepare(flow)
+            guard scope?.isValid == true else { return }
+            self.flow = flow
+            scope?.observe(self)
+            activate(flow)
+        }
+    }
+
+    func finish(_ outcome: AnalyticsFlowOutcome) {
+        let flow = self.flow
+        self.flow = nil
+        endObservation()
+        flow?.finish(outcome)
+    }
+
+    func finish(step: Spec.Step, _ outcome: AnalyticsFlowOutcome = .fail, set: (AnalyticsFlow<Spec>) -> Void = { _ in }) {
+        if let flow { set(flow) }
+        flow?.step(step)
+        finish(outcome)
+    }
+
+    func resetFlow() {
+        flow?.discard()
+        flow = nil
+    }
+
+    func endObservation() {
+        scope?.policy.sync {
+            revokeAnalytics()
+            scope?.removeObserver(self)
+        }
+    }
+
+    func discardIf(_ condition: () -> Bool) {
+        scope?.policy.sync { if condition() { endObservation() } }
+    }
+
+    func restrictScope(to context: AnalyticsContext, when active: () -> Bool = { true }) {
+        discardIf { active() && (context.isExcluded || context.scope !== scope) }
+    }
+
+    func retained(_ state: @autoclosure () -> [Bool], extra: @autoclosure () -> Int = 0) -> Int {
+        scope?.policy.sync { (flow?.storedStepCount ?? 0) + extra() + state().filter { $0 }.count } ?? 0
+    }
+}
+
+protocol AnalyticsStagedFlowJourney: AnalyticsFlowJourney {
+    associatedtype Stage: Equatable
+    var stage: Stage? { get set }
+}
+
+protocol AnalyticsRetryFlowJourney: AnalyticsStagedFlowJourney {
+    var retryPending: Bool { get set }
+    var retryCount: Int { get set }
+}
+
+extension AnalyticsRetryFlowJourney {
+    func recordRetry(param: Spec.Param, step: Spec.Step) {
+        retryPending = false
+        retryCount = min(retryCount + 1, 4)
+        flow?.setValue(param, .string(Self.countBucket(retryCount)))
+        flow?.step(step)
+    }
+
+    func consumeRetry(param: Spec.Param, step: Spec.Step) {
+        guard retryPending else { return }
+        recordRetry(param: param, step: step)
+    }
+
+    func resetRetryFlow() {
+        resetStagedFlow()
+        retryPending = false
+        retryCount = 0
+    }
+}
+
+extension AnalyticsStagedFlowJourney {
+    func resetStagedFlow() {
+        resetFlow()
+        stage = nil
+    }
+
+    func transition(from expected: Stage, to next: Stage, step: Spec.Step) {
+        transition(when: { stage == expected }, to: next, step: step)
+    }
+
+    func transition(when valid: () -> Bool, to next: Stage, step: Spec.Step, set: (AnalyticsFlow<Spec>) -> Void = { _ in }) {
+        scope?.perform {
+            guard valid() else { return }
+            stage = next
+            if let flow { set(flow) }
+            flow?.step(step)
+        }
+    }
+
+    func step(in expected: Stage, _ step: Spec.Step) {
+        scope?.perform { if stage == expected { flow?.step(step) } }
+    }
+
+    func finishStep(from expected: Stage, step: Spec.Step, outcome: AnalyticsFlowOutcome, set: (AnalyticsFlow<Spec>) -> Void = { _ in }) {
+        finishStep(when: { stage == expected }, step: step, outcome: outcome, set: set)
+    }
+
+    func finishStep(when valid: () -> Bool, step: Spec.Step, outcome: AnalyticsFlowOutcome, set: (AnalyticsFlow<Spec>) -> Void = { _ in }) {
+        scope?.perform {
+            guard valid() else { return }
+            finish(step: step, outcome, set: set)
+        }
+    }
+
+    func finishResult<ResultValue: RawRepresentable>(from expected: Stage, param: Spec.Param, result: ResultValue, outcome: AnalyticsFlowOutcome) where ResultValue.RawValue == String {
+        scope?.perform {
+            guard stage == expected else { return }
+            flow?.setValue(param, .string(result.rawValue))
+            if let step = Spec.Step(rawValue: result.rawValue) { flow?.step(step) }
+            finish(outcome)
+        }
     }
 }

@@ -1,167 +1,182 @@
-import ImageDecodeXPC
-import Cocoa
-import TGUIKit
+import ImageDecodeXPC; import PlatformServices
+import CanvasMetrics; import InputDataUI
+import Colors; import FoundationUtils
+import LoomUI
 import ColorPalette
-import Localization
+import LoomCore
+import TelegramTheme
 
-final class EditImageCanvasInteraction {
-    let state: () -> EditImageCanvasState
-    let update: (Bool, (inout EditImageCanvasState) -> Void) -> Void
-    let pushUndo: () -> Void
-    let commitStroke: (EditImageDrawTouch) -> Void
-    let showEntityMenu: (Int64, NSEvent, NSView) -> Void
-    let openReaction: (Int64) -> Void
-    let beginTextEditing: (Int64) -> Void
-    let endTextEditing: (Bool) -> Void
-    let textChanged: (String) -> Void
-    let addImageSticker: (CGImage) -> Void
-    let zoomChanged: () -> Void
-
-    init(state: @escaping () -> EditImageCanvasState, update: @escaping (Bool, (inout EditImageCanvasState) -> Void) -> Void, pushUndo: @escaping () -> Void, commitStroke: @escaping (EditImageDrawTouch) -> Void, showEntityMenu: @escaping (Int64, NSEvent, NSView) -> Void, openReaction: @escaping (Int64) -> Void, beginTextEditing: @escaping (Int64) -> Void, endTextEditing: @escaping (Bool) -> Void, textChanged: @escaping (String) -> Void, addImageSticker: @escaping (CGImage) -> Void, zoomChanged: @escaping () -> Void) {
-        self.state = state
-        self.update = update
-        self.pushUndo = pushUndo
-        self.commitStroke = commitStroke
-        self.showEntityMenu = showEntityMenu
-        self.openReaction = openReaction
-        self.beginTextEditing = beginTextEditing
-        self.endTextEditing = endTextEditing
-        self.textChanged = textChanged
-        self.addImageSticker = addImageSticker
-        self.zoomChanged = zoomChanged
-    }
-}
-
-final class EditImageCanvasDrawView: View {
-    private(set) var touches: [EditImageDrawTouch] = []
-    private var cache: CGImage?
-    private var cacheSize: NSSize = .zero
-    var blurImage: CGImage? {
+final class EditImageCanvasMedia: LoomImageSource {
+    let cache = EditImageCanvasTextLayoutCache()
+    let animator = EditImageCanvasStickerAnimator()
+    private let photo: LoomPixelImage?
+    private var touches: [EditImageDrawTouch] = []
+    private var entities: [EditImageCanvasEntity] = []
+    private var frames: [Int64: LoomPixelImage] = [:]
+    private var revisions: [Int64: Int] = [:]
+    private var revision = 0
+    private var sequence = 0
+    private var painting: LoomPixelImage?
+    private weak var host: LoomLayerHost?
+    var blurImage: LoomPixelImage? {
         didSet {
-            if oldValue !== blurImage {
-                rebuildCache()
-            }
+            if oldValue !== blurImage { invalidatePaint() }
         }
     }
     var activeTouch: EditImageDrawTouch? {
-        didSet {
-            needsDisplay = true
-        }
+        didSet { updateStroke() }
     }
 
-    required init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        isEventLess = true
-    }
-
-    required convenience init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    func update(touches: [EditImageDrawTouch]) {
-        guard touches.count != self.touches.count || !zip(touches, self.touches).allSatisfy({ $0 === $1 }) else {
-            return
-        }
-        self.touches = touches
-        rebuildCache()
-    }
-
-    private func rebuildCache() {
-        let size = frame.size
-        cacheSize = size
-        guard size.width > 0, size.height > 0, !touches.isEmpty else {
-            cache = nil
-            needsDisplay = true
-            return
-        }
-        let touches = self.touches
-        let blurImage = self.blurImage
-        cache = generateImage(size, contextGenerator: { size, context in
-            context.clear(size.bounds)
-            applyPaints(touches, for: context, imageSize: size, blurImage: blurImage)
-        })
-        needsDisplay = true
-    }
-
-    override func layout() {
-        super.layout()
-        if cacheSize != frame.size {
-            rebuildCache()
-        }
-    }
-
-    override func draw(_ layer: CALayer, in ctx: CGContext) {
-        super.draw(layer, in: ctx)
-        if let cache = cache {
-            ctx.draw(cache, in: bounds)
-        }
-        if let activeTouch = activeTouch {
-            applyPaint(activeTouch, for: ctx, imageSize: bounds.size, blurImage: blurImage)
-            ctx.setBlendMode(.normal)
-        }
-    }
-}
-
-final class EditImageCanvasEntitiesView: View {
-    var entities: [EditImageCanvasEntity] = [] {
-        didSet {
-            if oldValue != entities {
-                cache.prune(Set(entities.map { $0.id }))
-                animator.update(entities: entities)
-                needsDisplay = true
-            }
-        }
-    }
-    private let animator = EditImageCanvasStickerAnimator()
-    private var stickerFrames: [Int64: CGImage] = [:]
-    var excluding: Int64? {
-        didSet {
-            if oldValue != excluding {
-                needsDisplay = true
-            }
-        }
-    }
-    let cache = EditImageCanvasTextLayoutCache()
-
-    required init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        isEventLess = true
+    init(photo: LoomPixelImage? = nil) {
+        self.photo = photo
         animator.updated = { [weak self] frames in
-            self?.applyStickerFrames(frames)
-        }
-    }
-
-    private func applyStickerFrames(_ frames: [Int64: CGImage]) {
-        let ids = Set(frames.keys).union(stickerFrames.keys)
-        stickerFrames = frames
-        for entity in entities where ids.contains(entity.id) {
-            guard let sticker = entity.canvasStickerArtwork else {
-                continue
+            guard let self else { return }
+            for id in Set(self.frames.keys).union(frames.keys) where self.frames[id] !== frames[id] {
+                self.revisions[id, default: 0] += 1
             }
-            let scale = bounds.width / max(1, entity.referenceSize.width)
-            let rect = entity.storyWeather?.layout(referenceSize: entity.referenceSize).iconFrame
-                ?? CGRect(x: -sticker.baseSize.width / 2, y: -sticker.baseSize.height / 2, width: sticker.baseSize.width, height: sticker.baseSize.height)
-            layer?.setNeedsDisplay(rect.applying(entity.localTransform.concatenating(CGAffineTransform(scaleX: scale, y: scale))).insetBy(dx: -2, dy: -2))
+            self.frames = frames
+            self.publishEntities()
         }
     }
 
-    required convenience init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
+    func makeSurface(size: CGSize, scale: CGFloat, sampling: Bool) -> LoomLayerHost? {
+        let id = "imagecanvas.surface"
+        guard let document = LoomArtwork.document(id, bundle: .module) else { return nil }
+        let surface = LoomArtwork.host(id, document: document, state: ["width": .double(size.width), "height": .double(size.height), "sampling": .bool(sampling), "overlay": .bool(photo == nil)],
+            size: size, scale: scale, images: self, rendersInitially: false)
+        host = surface
+        return surface
     }
 
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        animator.isActive = window != nil
+    func overlay(_ items: [EditImageCanvasEntity], size: CGSize, scale: CGFloat = 1) -> LoomLayerHost? {
+        guard let surface = makeSurface(size: size, scale: scale, sampling: false) else { return nil }
+        entities = items
+        publishEntities()
+        surface.updateNow()
+        return surface
     }
 
-    override func layout() {
-        super.layout()
-        needsDisplay = true
+    func resize(_ size: CGSize) {
+        guard let host, host.size != size else { return }
+        invalidatePaint()
+        host.set("width", .double(size.width))
+        host.set("height", .double(size.height))
+        host.size = size
+        host.updateNow()
     }
 
-    override func draw(_ layer: CALayer, in ctx: CGContext) {
-        super.draw(layer, in: ctx)
-        applyEntities(entities, for: ctx, size: bounds.size, excluding: excluding, cache: cache, stickerFrames: stickerFrames)
+    func update(_ state: EditImageCanvasState) {
+        if touches.count != state.touches.count || !touches.elementsEqual(state.touches, by: ===) {
+            touches = state.touches
+            invalidatePaint()
+        }
+        if entities != state.entities {
+            let ids = Set(state.entities.map(\.id))
+            cache.prune(ids)
+            revisions = revisions.filter { ids.contains($0.key) }
+            for entity in state.entities where entities.first(where: { $0.id == entity.id })?.content != entity.content {
+                revisions[entity.id, default: 0] += 1
+            }
+            entities = state.entities
+            animator.update(entities: entities)
+            publishEntities()
+        }
+        host?.set("editing", state.editingEntityId.map { .string(String($0)) } ?? .null)
+        host?.updateNow()
+    }
+
+    private func invalidatePaint() {
+        painting = nil
+        revision += 1
+        host?.set("painted", .bool(!touches.isEmpty))
+        host?.set("revision", .int(revision))
+    }
+
+    func updateStroke() {
+        sequence += 1
+        guard let touch = activeTouch else {
+            host?.set("draft", .null)
+            return
+        }
+        let color = EditImageCanvasColor(touch.color)
+        host?.set("draft", ["sequence": .int(sequence), "action": .string(touch.action.rawValue),
+            "ink": .string("#" + color.hexString), "alpha": .double(color.alpha), "weight": .double(touch.width),
+            "width": .double(touch.canvasSize.width), "height": .double(touch.canvasSize.height),
+            "points": .list(touch.lines.map { [.double($0.x), .double($0.y)] })])
+    }
+
+    private func publishEntities() {
+        let values: [Value] = entities.map { entity in
+            let size = entity.localSize { cache.boxSize(for: $0, referenceSize: $1) }
+            var fields: LoomRecord = ["id": .string(String(entity.id)), "image": .string("asset.\(entity.id).\(revisions[entity.id] ?? 0)"),
+                "reference": [.double(entity.referenceSize.width), .double(entity.referenceSize.height)],
+                "x": .double(entity.position.x), "y": .double(entity.position.y), "rotation": .double(entity.rotation),
+                "zoom": .double(entity.scale), "mirror": .bool(entity.mirrored), "size": [.double(size.width), .double(size.height)]]
+            switch entity.content {
+            case let .shape(shape):
+                fields["kind"] = "shape"
+                fields["ink"] = .string("#" + shape.color.hexString)
+                fields["alpha"] = .double(shape.color.alpha)
+                fields["type"] = .int(shape.type.rawValue)
+                fields["stroke"] = .bool(shape.drawType == .stroke)
+                fields["weight"] = .double(shape.lineWidth)
+            case let .vector(vector):
+                fields["kind"] = "vector"
+                fields["type"] = .int(vector.type.rawValue)
+                fields["ink"] = .string("#" + vector.color.hexString)
+                fields["alpha"] = .double(vector.color.alpha)
+                fields["weight"] = .double(vector.lineWidth)
+                fields["start"] = [.double(vector.start.x), .double(vector.start.y)]
+                fields["end"] = [.double(vector.end.x), .double(vector.end.y)]
+                fields["mid"] = [.double(vector.mid.x), .double(vector.mid.y)]
+            case let .bubble(bubble):
+                fields["kind"] = "bubble"
+                fields["weight"] = .double(bubble.lineWidth)
+                fields["ink"] = .string("#" + bubble.color.hexString)
+                fields["alpha"] = .double(bubble.color.alpha)
+                fields["stroke"] = .bool(bubble.drawType == .stroke)
+                fields["tailX"] = .double(bubble.tailPosition.x)
+                fields["tail"] = .double(bubble.tailPosition.y)
+            case let .reaction(reaction):
+                fields["kind"] = "reaction"
+                fields["dark"] = .bool(reaction.isDark)
+                fields["template"] = .bool(reaction.isTemplate)
+            case .text: fields["kind"] = "text"
+            default: fields["kind"] = "media"
+            }
+            return .record(fields)
+        }
+        host?.set("items", .list(values))
+    }
+
+    func imageSize(_: String, scale _: CGFloat) -> CGSize? { nil }
+
+    func handles(_ name: String) -> Bool {
+        name == "photo" || name.hasPrefix("paint.") || name.hasPrefix("combined.") || name.hasPrefix("asset.") || name.hasPrefix("theme:")
+    }
+
+    func loadImage(_ name: String, size: CGSize, scale: CGFloat, update: @escaping (LoomPixelImage?, Bool) -> Void) -> LoomImageRequest? {
+        if name == "photo" {
+            update(photo, false)
+        } else if name.hasPrefix("theme:") {
+            update(TelegramThemeImage(rawValue: String(name.dropFirst(6))).flatMap { themeImage($0).cgImage }, false)
+        } else if name.hasPrefix("asset."), let key = name.split(separator: ".").dropFirst().first, let id = Int64(key),
+                  let entity = entities.first(where: { $0.id == id }),
+                  let suffix = name.split(separator: ":").last, let zoom = Double(suffix), zoom.isFinite, zoom > 0 {
+            update(editImageCanvasAsset(entity, cache: cache, frame: frames[id], scale: scale * zoom), false)
+        } else if name.hasPrefix("paint.") || name.hasPrefix("combined.") {
+            if painting == nil, !touches.isEmpty {
+                painting = EditImageCanvasPaint.image(touches, size: size, scale: scale, blur: blurImage)
+            }
+            if name.hasPrefix("combined."), let activeTouch {
+                update(EditImageCanvasPaint.image([activeTouch], size: size, scale: scale, blur: blurImage, over: painting), false)
+            } else {
+                update(painting, false)
+            }
+        } else {
+            update(nil, false)
+        }
+        return nil
     }
 }
 
@@ -174,380 +189,195 @@ enum EditImageCanvasHandle: Equatable {
     case vectorMid
 }
 
-final class EditImageCanvasSelectionView: View {
-    var entity: EditImageCanvasEntity? {
-        didSet {
-            needsDisplay = true
-        }
-    }
-    var contentFrame: CGRect = .zero {
-        didSet {
-            needsDisplay = true
-        }
-    }
-    var snapX: Bool = false
-    var snapY: Bool = false
-    var rotationGuide: CGFloat?
-    var textSize: (EditImageCanvasEntity.Text, CGSize) -> CGSize = { _, _ in .zero }
+struct EditImageCanvasSelection {
+    let entity: EditImageCanvasEntity
+    let contentFrame: CGRect
+    let textSize: (EditImageCanvasEntity.Text, CGSize) -> CGSize
 
-    required init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        isEventLess = true
+    private var placement: CanvasPlacement {
+        CanvasPlacement(origin: contentFrame.origin, viewScale: contentFrame.width / max(1, entity.referenceSize.width),
+            position: entity.position, rotation: entity.rotation, scale: entity.scale)
     }
 
-    required convenience init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    private var viewScale: CGFloat {
-        guard let entity = entity else {
-            return 1
-        }
-        return contentFrame.width / max(1, entity.referenceSize.width)
-    }
-
-    func toCanvas(_ point: CGPoint) -> CGPoint {
-        return CGPoint(x: contentFrame.minX + point.x * viewScale, y: contentFrame.minY + point.y * viewScale)
-    }
-
-    private func canvasTransform(_ entity: EditImageCanvasEntity) -> CGAffineTransform {
-        let scale = viewScale
-        var transform = CGAffineTransform(translationX: contentFrame.minX, y: contentFrame.minY)
-        transform = transform.scaledBy(x: scale, y: scale)
-        transform = transform.translatedBy(x: entity.position.x, y: entity.position.y)
-        transform = transform.rotated(by: entity.rotation)
-        transform = transform.scaledBy(x: entity.scale, y: entity.scale)
-        return transform
-    }
+    func toCanvas(_ point: CGPoint) -> CGPoint { placement.canvas(point) }
 
     func handles() -> [(EditImageCanvasHandle, CGPoint)] {
-        guard let entity = entity else {
-            return []
-        }
         switch entity.content {
         case let .vector(vector):
             let mid = editImageCanvasVectorMidPoint(start: vector.start, end: vector.end, mid: vector.mid)
             return [(.vectorStart, toCanvas(vector.start)), (.vectorEnd, toCanvas(vector.end)), (.vectorMid, toCanvas(mid))]
         case .text, .sticker, .location, .link, .reaction, .weather:
-            let rect = selectionRect(entity)
-            let transform = canvasTransform(entity)
-            return [(.scaleRotate, CGPoint(x: rect.minX, y: rect.midY).applying(transform)), (.scaleRotate, CGPoint(x: rect.maxX, y: rect.midY).applying(transform))]
-        case let .shape(shape):
-            return resizeHandles(entity, size: shape.size)
+            return placement.edgeHandles(entity.selectionLocalRect(textSize: textSize).size, inset: outlineInset).map { (.scaleRotate, $0) }
+        case let .shape(shape): return resizeHandles(size: shape.size)
         case let .bubble(bubble):
-            var result = resizeHandles(entity, size: bubble.size)
-            let tail = CGPoint(x: -bubble.size.width / 2.0 + bubble.tailPosition.x * bubble.size.width, y: bubble.size.height / 2.0 + bubble.tailPosition.y)
-            result.append((.tail, tail.applying(canvasTransform(entity))))
-            return result
+            return resizeHandles(size: bubble.size) + [(.tail, placement.tailHandle(bubble.size, tail: bubble.tailPosition, mirrored: entity.mirrored))]
         }
     }
 
-    private func resizeHandles(_ entity: EditImageCanvasEntity, size: CGSize) -> [(EditImageCanvasHandle, CGPoint)] {
-        let transform = canvasTransform(entity)
-        var result: [(EditImageCanvasHandle, CGPoint)] = []
-        for dy in -1 ... 1 {
-            for dx in -1 ... 1 where dx != 0 || dy != 0 {
-                let point = CGPoint(x: CGFloat(dx) * size.width / 2.0, y: CGFloat(dy) * size.height / 2.0)
-                result.append((.resize(dx, dy), point.applying(transform)))
-            }
-        }
-        return result
+    private func resizeHandles(size: CGSize) -> [(EditImageCanvasHandle, CGPoint)] {
+        placement.resizeHandles(size).map { (.resize($0.dx, $0.dy), $0.point) }
     }
 
-    private func selectionRect(_ entity: EditImageCanvasEntity) -> CGRect {
-        let rect = entity.selectionLocalRect(textSize: textSize)
-        let inset: CGFloat
+    private var outlineInset: CGFloat {
         switch entity.content {
-        case .sticker:
-            inset = 18
-        case .text:
-            inset = 15
-        default:
-            inset = 5.5
+        case .sticker: return 18
+        case .text: return 15
+        default: return 5.5
         }
-        let localInset = inset / max(0.001, viewScale * entity.scale)
-        return rect.insetBy(dx: -localInset, dy: -localInset)
     }
 
-    override func draw(_ layer: CALayer, in ctx: CGContext) {
-        super.draw(layer, in: ctx)
-        if snapX || snapY {
-            ctx.setStrokeColor(nightAccentPalette.accent.withAlphaComponent(0.9).cgColor)
-            ctx.setLineWidth(1)
-            if snapX {
-                ctx.move(to: CGPoint(x: contentFrame.midX, y: contentFrame.minY))
-                ctx.addLine(to: CGPoint(x: contentFrame.midX, y: contentFrame.maxY))
-            }
-            if snapY {
-                ctx.move(to: CGPoint(x: contentFrame.minX, y: contentFrame.midY))
-                ctx.addLine(to: CGPoint(x: contentFrame.maxX, y: contentFrame.midY))
-            }
-            ctx.strokePath()
-        }
-        guard let entity = entity else {
-            return
-        }
-        if let angle = rotationGuide {
-            let center = toCanvas(entity.position)
-            let length = max(bounds.width, bounds.height)
-            ctx.saveGState()
-            ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.8).cgColor)
-            ctx.setLineWidth(1)
-            ctx.setLineDash(phase: 0, lengths: [12, 12])
-            ctx.move(to: CGPoint(x: center.x - cos(angle) * length, y: center.y - sin(angle) * length))
-            ctx.addLine(to: CGPoint(x: center.x + cos(angle) * length, y: center.y + sin(angle) * length))
-            ctx.strokePath()
-            ctx.restoreGState()
-        }
+    var outline: (shape: String, center: CGPoint, size: CGSize)? {
         switch entity.content {
         case .text, .sticker, .location, .link, .reaction, .weather:
-            let rect = selectionRect(entity)
-            var transform = canvasTransform(entity)
-            let path: CGPath
-            let dashCount: CGFloat
-            if entity.sticker != nil || entity.isStoryReaction {
-                path = CGPath(ellipseIn: rect, transform: &transform)
-                dashCount = 10
-            } else {
-                let radius = 12.0 / max(0.001, viewScale * entity.scale)
-                path = CGPath(roundedRect: rect, cornerWidth: min(radius, rect.width / 2), cornerHeight: min(radius, rect.height / 2), transform: &transform)
-                dashCount = 12
-            }
-            let bounding = path.boundingBoxOfPath
-            let perimeter = (bounding.width + bounding.height) * 2.0
-            let dash = perimeter / dashCount * 0.25
-            ctx.saveGState()
-            ctx.setShadow(offset: CGSize(width: 0, height: -1), blur: 3, color: NSColor.black.withAlphaComponent(0.3).cgColor)
-            ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.75).cgColor)
-            ctx.setLineWidth(2)
-            ctx.setLineDash(phase: 0, lengths: [dash, dash])
-            ctx.addPath(path)
-            ctx.strokePath()
-            ctx.restoreGState()
-        default:
-            break
-        }
-        for (handle, point) in handles() {
-            let rect = CGRect(x: point.x - 5.5, y: point.y - 5.5, width: 11, height: 11)
-            switch handle {
-            case .tail, .vectorMid:
-                ctx.setFillColor(nightAccentPalette.greenUI.cgColor)
-            default:
-                ctx.setFillColor(nightAccentPalette.accent.cgColor)
-            }
-            ctx.fillEllipse(in: rect)
-            ctx.setStrokeColor(NSColor.white.cgColor)
-            ctx.setLineWidth(1.5)
-            ctx.strokeEllipse(in: rect)
+            let size = placement.outline(entity.selectionLocalRect(textSize: textSize).size, inset: outlineInset)
+            let shape = entity.sticker != nil || entity.isStoryReaction ? "ellipse" : "rounded"
+            return (shape, toCanvas(entity.position), size)
+        default: return nil
         }
     }
 }
 
-final class EditImageCanvasTextEditor: NSTextView {
+final class EditImageCanvasTextEditor: PlatformTextEditorHost {
+    private(set) lazy var input: PlatformTextEditor = {
+        guard let editors = Platform.textEditors else { preconditionFailure("Missing platform text editor") }
+        return editors.makeEditor(size: CGSize(width: 100, height: CGFloat.greatestFiniteMagnitude), attributes: [:], rules: self)
+    }()
+    var responder: LoomFocusTarget? { input.surface as? LoomFocusTarget }
+    var attributesKey: EditImageCanvasEntity.Text?
     var onChange: ((String) -> Void)?
     var onCommit: (() -> Void)?
 
-    override func viewWillMove(toWindow newWindow: NSWindow?) {
-        if newWindow == nil, let textStorage = self.textStorage {
-            self.undoManager?.removeAllActions(withTarget: textStorage)
-        }
-        super.viewWillMove(toWindow: newWindow)
+    init() {
+        input.host = self
+        input.keepTextAsTyped()
+        input.showsFocusRing = false
     }
 
-    override func keyDown(with event: NSEvent) {
-        if (event.keyCode == 36 || event.keyCode == 76) && event.modifierFlags.contains(.command) {
-            onCommit?()
-            return
-        }
-        super.keyDown(with: event)
+    func handleEditorKey(_ event: PlatformInputEvent, insertNewline: () -> Void) -> Bool {
+        guard event.isReturn(withCommand: true) else { return false }
+        onCommit?()
+        return true
     }
 
-    override func didChangeText() {
-        super.didChangeText()
-        onChange?(string)
-    }
-}
-
-final class EditImageCanvasTextEditorBackground: View {
-    weak var editor: EditImageCanvasTextEditor?
-    var text: EditImageCanvasEntity.Text?
-    var unit: CGFloat = 1
-
-    required init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        isEventLess = true
-    }
-
-    required convenience init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func draw(_ layer: CALayer, in ctx: CGContext) {
-        super.draw(layer, in: ctx)
-        guard let editor = editor, let text = text, let frameColor = EditImageCanvasTextLayout.frameColor(for: text), !editor.string.isEmpty, let layoutManager = editor.layoutManager, let container = editor.textContainer, let storage = editor.textStorage else {
-            return
-        }
-        let rects = EditImageCanvasTextLayout.makeBackgroundRects(layoutManager: layoutManager, storage: storage, container: container, alignment: text.alignment)
-        let origin = editor.textContainerOrigin
-        ctx.saveGState()
-        ctx.translateBy(x: origin.x, y: origin.y)
-        ctx.setAlpha(frameColor.alpha)
-        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-        ctx.setFillColor(frameColor.withAlpha(1.0).cgColor)
-        ctx.setStrokeColor(frameColor.withAlpha(1.0).cgColor)
-        ctx.setLineWidth(unit)
-        for path in EditImageCanvasTextLayout.backgroundPaths(rects, unit: unit) {
-            ctx.addPath(path)
-            ctx.drawPath(using: .fillStroke)
-        }
-        ctx.endTransparencyLayer()
-        ctx.restoreGState()
-    }
+    func editorTextChanged() { onChange?(input.string) }
 }
 
 private enum EditImageCanvasDragMode {
     case none
     case stroke
-    case move(id: Int64, start: NSPoint, original: EditImageCanvasEntity, wasSelected: Bool)
-    case handle(id: Int64, handle: EditImageCanvasHandle, start: NSPoint, original: EditImageCanvasEntity)
-    case consumed
+    case move(id: Int64, start: CGPoint, original: EditImageCanvasEntity, wasSelected: Bool)
+    case handle(id: Int64, handle: EditImageCanvasHandle, start: CGPoint, original: EditImageCanvasEntity)
 }
 
-final class EditImageCanvasArea: View {
-    let imageSize: CGSize
-    private let contentView = View()
-    private let imageView = ImageView()
-    let drawView = EditImageCanvasDrawView(frame: .zero)
-    let entitiesView = EditImageCanvasEntitiesView(frame: .zero)
-    let selectionView = EditImageCanvasSelectionView(frame: .zero)
-    private var editingOverlay: Control?
-    private var editorBackground: EditImageCanvasTextEditorBackground?
+final class EditImageCanvasArea {
+    let drawView: EditImageCanvasMedia
+    private let stage = EditImageCanvasStage()
+    private let captions = LoomHostedArtwork(playsMedia: false)
+    private var surface: LoomLayerHost?
+    private var viewport: CanvasViewport
+    weak var host: LoomView?
+    private(set) var selectedEntity: EditImageCanvasEntity?
+    private(set) var snapX = false
+    private(set) var snapY = false
+    private(set) var rotationGuide: CGFloat?
+    private var publishedSize: CGSize = .zero
+    private var caption: LoomLayerHost?
     private(set) var textEditor: EditImageCanvasTextEditor?
     private var editorScale: CGFloat = 1
-    private var editorAttributesKey: EditImageCanvasEntity.Text?
-    var interaction: EditImageCanvasInteraction?
+    weak var session: EditImageCanvasSession?
 
-    private(set) var zoom: CGFloat = 1
-    private var zoomOffset: CGPoint = .zero
     private var dragMode: EditImageCanvasDragMode = .none
     private var didDrag = false
-    private var fillTimer: EditImageCanvasDelayTimer?
+    private var fillTimer: Timer? { willSet { fillTimer?.invalidate() } }
     private var gestureUndoPushed = false
 
-    init(frame frameRect: NSRect, image: CGImage) {
-        self.imageSize = image.size
-        super.init(frame: frameRect)
-        layer?.masksToBounds = true
-        imageView.image = image
-        imageView.setAccessibilityLabel(L.voiceOver.commonPhoto)
-        imageView.background = .white
-        imageView.setAccessibilityLabel(L.voiceOver.commonPhoto)
-        contentView.addSubview(imageView)
-        contentView.addSubview(drawView)
-        contentView.addSubview(entitiesView)
-        contentView.isEventLess = true
-        addSubview(contentView)
-        addSubview(selectionView)
-        selectionView.textSize = { [weak self] text, referenceSize in
-            return self?.entitiesView.cache.boxSize(for: text, referenceSize: referenceSize) ?? .zero
-        }
-        registerForDraggedTypes([.fileURL, .tiff, .png])
-    }
-
-    required init(frame frameRect: NSRect) {
-        fatalError("init(frame:) has not been implemented")
-    }
-
-    required convenience init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    var baseContentFrame: CGRect {
-        let fitted = imageSize.fitted(NSMakeSize(max(1, frame.width), max(1, frame.height)))
-        return CGRect(x: floor((frame.width - fitted.width) / 2.0), y: floor((frame.height - fitted.height) / 2.0), width: fitted.width, height: fitted.height)
-    }
-
-    var contentFrame: CGRect {
-        let base = baseContentFrame
-        let size = NSMakeSize(base.width * zoom, base.height * zoom)
-        var x = (frame.width - size.width) / 2.0 + zoomOffset.x
-        var y = (frame.height - size.height) / 2.0 + zoomOffset.y
-        if size.width > frame.width {
-            x = min(0, max(frame.width - size.width, x))
-        } else {
-            x = (frame.width - size.width) / 2.0
-        }
-        if size.height > frame.height {
-            y = min(0, max(frame.height - size.height, y))
-        } else {
-            y = (frame.height - size.height) / 2.0
-        }
-        return CGRect(x: x, y: y, width: size.width, height: size.height)
-    }
-
-    var viewScale: CGFloat {
-        return contentFrame.width / max(1, imageSize.width)
-    }
-
-    func toReference(_ point: NSPoint) -> CGPoint {
-        let frame = contentFrame
-        let scale = viewScale
-        return CGPoint(x: (point.x - frame.minX) / scale, y: (point.y - frame.minY) / scale)
-    }
-
-    func toCanvas(_ point: CGPoint) -> NSPoint {
-        let frame = contentFrame
-        let scale = viewScale
-        return NSPoint(x: frame.minX + point.x * scale, y: frame.minY + point.y * scale)
-    }
-
-    var visibleReferenceCenter: CGPoint {
-        return toReference(NSMakePoint(frame.width / 2.0, frame.height / 2.0))
-    }
-
-    func setZoom(_ value: CGFloat, anchor: NSPoint?) {
-        let anchor = anchor ?? NSMakePoint(frame.width / 2.0, frame.height / 2.0)
-        let reference = toReference(anchor)
-        zoom = max(1, min(3, value))
-        let base = baseContentFrame
-        let size = NSMakeSize(base.width * zoom, base.height * zoom)
-        let scale = size.width / max(1, imageSize.width)
-        zoomOffset = CGPoint(x: anchor.x - reference.x * scale - (frame.width - size.width) / 2.0, y: anchor.y - reference.y * scale - (frame.height - size.height) / 2.0)
-        clampZoomOffset()
+    init(size: CGSize, image: LoomPixelImage) {
+        viewport = CanvasViewport(size: size, imageSize: image.size)
+        self.drawView = EditImageCanvasMedia(photo: image)
+        (stage.nativeContent as? LoomPlatformLayer)?.masksToBounds = true
+        surface = drawView.makeSurface(size: .zero, scale: System.backingScale, sampling: false)
+        if let surface { (stage.nativeContent as? LoomPlatformLayer)?.addSublayer(surface.layer) }
         layoutContent()
-        interaction?.zoomChanged()
+        stage.resized = { [weak self] size in self?.resize(size) }
+        stage.played = { [drawView] in drawView.animator.isActive = $0 }
     }
 
-    private func clampZoomOffset() {
-        let current = contentFrame
-        zoomOffset = CGPoint(x: current.minX - (frame.width - current.width) / 2.0, y: current.minY - (frame.height - current.height) / 2.0)
+    func layer(for name: String) -> LoomHostedLayer? {
+        switch name {
+        case "canvas:area": return stage
+        case "canvas:caption": return captions
+        default: return nil
+        }
+    }
+
+    var window: LoomHostWindow? { host?.window }
+
+    private var hostRect: CGRect? {
+        guard let host, let element = host.element(id: "canvas-area") else { return nil }
+        return host.rect(of: element)
+    }
+
+    func hostRect(_ rect: CGRect) -> CGRect {
+        rect.offsetBy(dx: hostRect?.minX ?? 0, dy: hostRect?.minY ?? 0)
+    }
+
+    func localPoint(fromWindow point: CGPoint) -> CGPoint? {
+        guard let host, let rect = hostRect else { return nil }
+        let local = host.convert(point, from: nil)
+        return rect.contains(local) ? CGPoint(x: local.x - rect.minX, y: local.y - rect.minY) : nil
+    }
+
+    func resize(_ size: CGSize) {
+        guard self.size != size else { return }
+        viewport.size = size
+        layoutContent()
+        if selectedEntity != nil, publishedSize != size {
+            publishedSize = size
+            DispatchQueue.main.async { [weak self] in
+                self?.session?.publishState()
+            }
+        }
+    }
+
+    var size: CGSize { viewport.size }
+    var imageSize: CGSize { viewport.imageSize }
+    var zoom: CGFloat { viewport.zoom }
+    var contentFrame: CGRect { viewport.contentFrame }
+    var viewScale: CGFloat { viewport.scale }
+    var visibleReferenceCenter: CGPoint { toReference(viewport.center) }
+
+    deinit {
+        fillTimer?.invalidate()
+        textEditor?.input.surface.removeFromSuperview()
+    }
+
+    func toReference(_ point: CGPoint) -> CGPoint { viewport.reference(point) }
+
+    func toCanvas(_ point: CGPoint) -> CGPoint { viewport.canvas(point) }
+
+    func setZoom(_ value: CGFloat, anchor: CGPoint?) {
+        viewport.setZoom(value, anchor: anchor)
+        layoutContent()
+        session?.publishState()
     }
 
     private func layoutContent() {
         let frame = contentFrame
-        contentView.frame = frame
-        imageView.frame = contentView.bounds
-        drawView.frame = contentView.bounds
-        entitiesView.frame = contentView.bounds
-        selectionView.frame = bounds
-        selectionView.contentFrame = frame
-        editingOverlay?.frame = bounds
+        withoutLayerActions { surface?.layer.position = frame.origin }
+        drawView.resize(frame.size)
     }
 
-    override func layout() {
-        super.layout()
-        layoutContent()
+    var selection: EditImageCanvasSelection? {
+        guard let entity = selectedEntity else { return nil }
+        return EditImageCanvasSelection(entity: entity, contentFrame: contentFrame, textSize: { [weak self] text, referenceSize in
+            return self?.drawView.cache.boxSize(for: text, referenceSize: referenceSize) ?? .zero
+        })
     }
 
     func update(state: EditImageCanvasState) {
-        drawView.update(touches: state.touches)
-        entitiesView.entities = state.entities
-        entitiesView.excluding = state.editingEntityId
-        if state.editingEntityId == nil {
-            selectionView.entity = state.selectedEntity
-        } else {
-            selectionView.entity = nil
-        }
+        drawView.update(state)
+        selectedEntity = state.editingEntityId == nil ? state.selectedEntity : nil
+        publishedSize = size
         if let editingId = state.editingEntityId, let entity = state.entity(editingId), let text = entity.text {
             if textEditor == nil {
                 startEditor(entity: entity, text: text)
@@ -560,152 +390,112 @@ final class EditImageCanvasArea: View {
     }
 
     private func startEditor(entity: EditImageCanvasEntity, text: EditImageCanvasEntity.Text) {
-        let overlay = Control(frame: bounds)
-        overlay.backgroundColor = NSColor.black.withAlphaComponent(0.4)
-        overlay.isAccessibilityDecorative = true
-        overlay.set(handler: { [weak self] _ in
-            self?.interaction?.endTextEditing(true)
-        }, for: .Down)
-        addSubview(overlay)
-        editingOverlay = overlay
-
-        let background = EditImageCanvasTextEditorBackground(frame: .zero)
-        addSubview(background)
-        editorBackground = background
-
-        let editor = EditImageCanvasTextEditor(frame: NSMakeRect(0, 0, 100, 40))
-        editor.drawsBackground = false
-        editor.isRichText = false
-        editor.importsGraphics = false
-        editor.allowsUndo = true
-        editor.isAutomaticQuoteSubstitutionEnabled = false
-        editor.isAutomaticDashSubstitutionEnabled = false
-        editor.isAutomaticTextReplacementEnabled = false
-        editor.isVerticallyResizable = false
-        editor.isHorizontallyResizable = false
-        editor.textContainerInset = .zero
-        editor.textContainer?.widthTracksTextView = false
-        editor.textContainer?.heightTracksTextView = false
-        editor.focusRingType = .none
+        guard Platform.textEditors != nil else { return }
+        let editor = EditImageCanvasTextEditor()
         editor.onChange = { [weak self] string in
-            self?.interaction?.textChanged(string)
+            self?.session?.updateEditorText(string)
         }
         editor.onCommit = { [weak self] in
-            self?.interaction?.endTextEditing(true)
+            self?.session?.finishTextEditing(commit: true)
         }
-        addSubview(editor)
-        background.editor = editor
+        host?.attachSlot(editor.input.surface, below: nil)
         textEditor = editor
 
-        let referenceScale = viewScale * entity.scale
-        let layout = EditImageCanvasTextLayout(text: text, referenceSize: entity.referenceSize)
-        let maxWidth = frame.width * 0.95
-        editorScale = min(referenceScale, maxWidth / max(1, layout.boxSize.width))
         applyEditor(entity: entity, text: text, resetString: true)
-        window?.makeFirstResponder(editor)
+        host?.window?.makeFirstResponder(editor.responder)
     }
 
     private func applyEditor(entity: EditImageCanvasEntity, text: EditImageCanvasEntity.Text, resetString: Bool) {
-        guard let editor = textEditor, let background = editorBackground else {
-            return
-        }
+        guard let editor = textEditor else { return }
+        let input = editor.input, content = input.layout
         let unit = EditImageCanvasMetrics.unit(entity.referenceSize)
+        let layout = drawView.cache.layout(for: entity.id, text: text, referenceSize: entity.referenceSize)
+        let placement = layout.placement(in: size, scale: viewScale * entity.scale, locked: resetString ? nil : editorScale)
+        editorScale = placement.dimension("scale")
         let k = editorScale
-        let fontSize = EditImageCanvasMetrics.fontSize(text.fontSize, referenceSize: entity.referenceSize)
-        let font = text.font.font(size: fontSize * k)
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = text.alignment.nsAlignment
-        let textColor = EditImageCanvasTextLayout.textColor(for: text)
-        var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: textColor.nsColor, .paragraphStyle: paragraph]
-        if text.style == .regular {
-            let shadow = NSShadow()
-            shadow.shadowColor = NSColor.black.withAlphaComponent(0.4)
-            shadow.shadowOffset = NSMakeSize(0, -4 * unit * k)
-            shadow.shadowBlurRadius = 8 * unit * k
-            attributes[.shadow] = shadow
-        }
         var key = text
         key.string = ""
-        if resetString || editorAttributesKey != key {
-            editorAttributesKey = key
-            let selection = editor.selectedRange()
+        if resetString || editor.attributesKey != key {
+            editor.attributesKey = key
+            var paragraph = PlatformParagraph()
+            paragraph.alignment = text.alignment.platformAlignment
+            var attributes: [NSAttributedString.Key: Any] = [.font: text.font.font(size: layout.metrics.dimension("size") * k),
+                .foregroundColor: layout.color.ink, .paragraphStyle: paragraph.attribute]
+            if case let .record(shade) = layout.metrics["shade"] {
+                attributes[PlatformTextShadow.key] = PlatformTextShadow(color: PlatformColor.black.withAlphaComponent(shade.dimension("alpha")),
+                    offset: CGSize(width: 0, height: -shade.dimension("y") * k), blur: shade.dimension("blur") * k).attribute
+            }
+            content.linePadding = layout.metrics.dimension("padding") * k
+            input.caretColor = layout.metrics.layoutName("cursor") == "accent" ? nightAccentPalette.accent : .white
+            input.defaultAttributes = attributes
             if resetString {
-                editor.string = text.string
+                content.text.setAttributedString(NSAttributedString(string: text.string, attributes: attributes))
+                input.setSelectedRange(NSRange(location: content.text.length, length: 0))
+            } else {
+                content.text.setAttributes(attributes, range: NSRange(location: 0, length: content.text.length))
             }
-            if let storage = editor.textStorage, storage.length > 0 {
-                storage.setAttributes(attributes, range: NSMakeRange(0, storage.length))
-            }
-            editor.typingAttributes = attributes
-            editor.alignment = text.alignment.nsAlignment
-            editor.insertionPointColor = (text.style == .filled && text.color.lightness > 0.99) ? nightAccentPalette.accent : .white
-            editor.textContainer?.lineFragmentPadding = floor(fontSize * 0.24) * k
-            if !resetString {
-                let length = (editor.string as NSString).length
-                let location = min(selection.location, length)
-                editor.setSelectedRange(NSMakeRange(location, min(selection.length, length - location)))
-            }
+            input.typingAttributes = attributes
         }
 
-        let layout = EditImageCanvasTextLayout(text: text, referenceSize: entity.referenceSize)
-        let size = NSMakeSize(ceil(layout.boxSize.width * k), ceil(layout.boxSize.height * k))
-        editor.textContainer?.size = NSMakeSize(size.width, CGFloat.greatestFiniteMagnitude)
-        let rect = CGRect(x: floor((frame.width - size.width) / 2.0), y: floor((frame.height - size.height) / 2.0), width: size.width, height: size.height)
-        editor.frame = rect
-        background.frame = rect
-        background.text = text
-        background.unit = unit * k
-        background.needsDisplay = true
-        editor.needsDisplay = true
+        let rect = placement.frame("frame")
+        content.size = CGSize(width: rect.width, height: CGFloat.greatestFiniteMagnitude)
+        input.surface.frame = hostRect(rect)
+        caption?.layer.removeFromSuperlayer()
+        caption = EditImageCanvasTextLayout.caption(text, fragments: EditImageCanvasTextLayout.lineFragments(content.lineFragments), size: rect.size, unit: unit * k, scale: System.backingScale)
+        if let layer = caption?.layer {
+            layer.position = rect.origin
+            (captions.nativeContent as? LoomPlatformLayer)?.addSublayer(layer)
+        }
+        input.redraw()
     }
 
     private func stopEditor() {
-        if let editor = textEditor, window?.firstResponder === editor {
-            window?.makeFirstResponder(nil)
-        }
-        textEditor?.removeFromSuperview()
+        if let editor = textEditor, let window = host?.window, window.focusTarget === editor.responder { window.makeFirstResponder(nil) }
+        textEditor?.input.surface.removeFromSuperview()
         textEditor = nil
-        editorBackground?.removeFromSuperview()
-        editorBackground = nil
-        editingOverlay?.removeFromSuperview()
-        editingOverlay = nil
-        editorAttributesKey = nil
+        caption?.layer.removeFromSuperlayer()
+        caption = nil
     }
 
     private func textSize(_ text: EditImageCanvasEntity.Text, _ referenceSize: CGSize) -> CGSize {
-        return entitiesView.cache.boxSize(for: text, referenceSize: referenceSize)
+        return drawView.cache.boxSize(for: text, referenceSize: referenceSize)
     }
 
-    func hitEntity(at point: NSPoint, state: EditImageCanvasState) -> EditImageCanvasEntity? {
+    func hitEntity(at point: CGPoint, state: EditImageCanvasState) -> EditImageCanvasEntity? {
         let reference = toReference(point)
         let tolerance = 8.0 / max(0.0001, viewScale)
         for entity in state.entities.reversed() {
-            if entity.contains(reference, tolerance: tolerance, textSize: textSize) {
-                return entity
-            }
+            if entity.contains(reference, tolerance: tolerance, textSize: textSize) { return entity }
         }
         return nil
     }
 
-    private func hitHandle(at point: NSPoint) -> EditImageCanvasHandle? {
-        for (handle, position) in selectionView.handles().reversed() {
-            if hypot(position.x - point.x, position.y - point.y) <= 12 {
-                return handle
-            }
+    private func hitHandle(at point: CGPoint) -> EditImageCanvasHandle? {
+        for (handle, position) in (selection?.handles() ?? []).reversed() {
+            if hypot(position.x - point.x, position.y - point.y) <= 12 { return handle }
         }
         return nil
     }
 
-    override func mouseDown(with event: NSEvent) {
-        guard let interaction = interaction else {
-            return
+    func pointer(_ phase: String, at point: CGPoint) {
+        let event = Platform.current.input.currentEvent
+        switch phase {
+        case "down": press(at: point, clickCount: event?.clickCount ?? 1)
+        case "drag": drag(to: point)
+        case "up": release(event: event)
+        case "menu": secondaryPress(at: point, event: event)
+        default: break
         }
-        let state = interaction.state()
-        let point = convert(event.locationInWindow, from: nil)
+    }
+
+    func press(at point: CGPoint, clickCount: Int = 1) {
+        guard let session else { return }
+        let state = session.state
         didDrag = false
         gestureUndoPushed = false
         if state.editingEntityId != nil {
-            interaction.endTextEditing(true)
-            dragMode = .consumed
+            session.finishTextEditing(commit: true)
+            dragMode = .none
             return
         }
         if let selected = state.selectedEntity, let handle = hitHandle(at: point) {
@@ -713,14 +503,14 @@ final class EditImageCanvasArea: View {
             return
         }
         if let entity = hitEntity(at: point, state: state) {
-            if event.clickCount == 2, entity.isText {
-                dragMode = .consumed
-                interaction.beginTextEditing(entity.id)
+            if clickCount == 2, entity.isText {
+                dragMode = .none
+                session.beginTextEditing(entity.id)
                 return
             }
             let wasSelected = state.selectedEntityId == entity.id
             if !wasSelected {
-                interaction.update(false, { state in
+                session.updateState(false, { state in
                     state.selectedEntityId = entity.id
                 })
             }
@@ -728,108 +518,86 @@ final class EditImageCanvasArea: View {
             return
         }
         if state.selectedEntityId != nil {
-            interaction.update(false, { state in
+            session.updateState(false, { state in
                 state.selectedEntityId = nil
             })
-            dragMode = .consumed
+            dragMode = .none
             return
         }
-        beginStroke(event: event, state: state)
+        beginStroke(at: point, state: state)
     }
 
-    private func beginStroke(event: NSEvent, state: EditImageCanvasState) {
+    private func beginStroke(at location: CGPoint, state: EditImageCanvasState) {
         let tool = state.tool
         if tool == .eraser && state.touches.isEmpty {
-            dragMode = .consumed
+            dragMode = .none
             return
         }
-        guard let toolState = state.tools[tool] else {
-            dragMode = .consumed
-            return
-        }
-        let point = drawView.convert(event.locationInWindow, from: nil)
-        let width = EditImageCanvasMetrics.strokeWidth(tool: tool, size: toolState.size / zoom, canvasSize: imageSize) * viewScale
-        let color = tool.hasColor ? toolState.color : EditImageCanvasColor.white
-        drawView.activeTouch = EditImageDrawTouch(action: tool.action, point: point, canvasSize: drawView.frame.size, color: color.nsColor, width: width)
+        let frame = contentFrame
+        let point = CGPoint(x: location.x - frame.minX, y: location.y - frame.minY)
+        let width = EditImageCanvasMetrics.strokeWidth(tool: tool, size: state.toolState.size / zoom, canvasSize: imageSize) * viewScale
+        let color = tool.hasColor ? state.drawingColor : EditImageCanvasColor.white
+        drawView.activeTouch = EditImageDrawTouch(action: tool.action, point: point, canvasSize: frame.size, color: color.platformColor, width: width)
         dragMode = .stroke
 
-        let timer = EditImageCanvasDelayTimer(timeout: 0.7, action: { [weak self] in
+        let timer = Timer(fire: Date(timeIntervalSinceNow: 0.7), interval: 0.7, repeats: false) { [weak self] _ in
             self?.fillCanvas()
-        })
+        }
         fillTimer = timer
-        timer.start()
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func fillCanvas() {
         fillTimer = nil
-        guard case .stroke = dragMode, let touch = drawView.activeTouch, touch.lines.count == 1, let interaction = interaction else {
-            return
-        }
-        let state = interaction.state()
-        guard let toolState = state.tools[state.tool] else {
-            return
-        }
+        guard case .stroke = dragMode, let touch = drawView.activeTouch, touch.lines.count == 1, let session else { return }
+        let state = session.state
         let action: EditImageDrawTouch.Action
-        var color = toolState.color
+        var color = state.toolState.color
         switch state.tool {
-        case .eraser:
-            action = .eraseAll
-        case .blur:
-            action = .blurAll
+        case .eraser: action = .eraseAll
+        case .blur: action = .blurAll
         case .marker:
             action = .fill
             color = color.withAlpha(color.alpha * 0.7)
-        default:
-            action = .fill
+        default: action = .fill
         }
-        let fill = EditImageDrawTouch(action: action, point: touch.lines[0], canvasSize: touch.canvasSize, color: color.nsColor, width: touch.width)
+        let fill = EditImageDrawTouch(action: action, point: touch.lines[0], canvasSize: touch.canvasSize, color: color.platformColor, width: touch.width)
         drawView.activeTouch = nil
-        dragMode = .consumed
-        interaction.commitStroke(fill)
+        dragMode = .none
+        session.commitStroke(fill)
     }
 
-    override func mouseDragged(with event: NSEvent) {
-        guard let interaction = interaction else {
-            return
-        }
-        let point = convert(event.locationInWindow, from: nil)
+    func drag(to point: CGPoint) {
+        guard let session else { return }
         switch dragMode {
-        case .none, .consumed:
-            break
+        case .none: break
         case .stroke:
-            guard let touch = drawView.activeTouch else {
-                return
-            }
-            let drawPoint = drawView.convert(event.locationInWindow, from: nil)
-            let state = interaction.state()
-            if let last = touch.lines.last, hypot(last.x - drawPoint.x, last.y - drawPoint.y) < state.tool.filterDistance {
-                return
-            }
-            fillTimer?.invalidate()
+            guard let touch = drawView.activeTouch else { return }
+            let drawPoint = CGPoint(x: point.x - contentFrame.minX, y: point.y - contentFrame.minY)
+            let state = session.state
+            if let last = touch.lines.last, hypot(last.x - drawPoint.x, last.y - drawPoint.y) < state.tool.filterDistance { return }
             fillTimer = nil
             touch.addPoint(drawPoint)
-            drawView.needsDisplay = true
+            drawView.updateStroke()
         case let .move(id, start, original, _):
-            let delta = NSMakePoint(point.x - start.x, point.y - start.y)
-            if !didDrag && hypot(delta.x, delta.y) < 2 {
-                return
-            }
+            let delta = CGPoint(x: point.x - start.x, y: point.y - start.y)
+            if !didDrag && hypot(delta.x, delta.y) < 2 { return }
             if !didDrag {
                 didDrag = true
-                interaction.pushUndo()
+                session.beginGestureEdit()
             }
             moveEntity(id: id, original: original, delta: delta)
         case let .handle(id, handle, start, original):
-            let delta = NSMakePoint(point.x - start.x, point.y - start.y)
+            let delta = CGPoint(x: point.x - start.x, y: point.y - start.y)
             if !didDrag {
                 didDrag = true
-                interaction.pushUndo()
+                session.beginGestureEdit()
             }
             dragHandle(id: id, handle: handle, original: original, start: start, point: point, delta: delta)
         }
     }
 
-    private func moveEntity(id: Int64, original: EditImageCanvasEntity, delta: NSPoint) {
+    private func moveEntity(id: Int64, original: EditImageCanvasEntity, delta: CGPoint) {
         let offset = CGPoint(x: delta.x / viewScale, y: delta.y / viewScale)
         if case var .vector(vector) = original.content {
             vector.start = CGPoint(x: vector.start.x + offset.x, y: vector.start.y + offset.y)
@@ -839,146 +607,88 @@ final class EditImageCanvasArea: View {
             })
             return
         }
-        let center = CGPoint(x: imageSize.width / 2.0, y: imageSize.height / 2.0)
-        let range = 0.02 * frame.width / viewScale
-        var position = CGPoint(x: original.position.x + offset.x, y: original.position.y + offset.y)
-        let snapX = abs(position.x - center.x) < range
-        let snapY = abs(position.y - center.y) < range
-        if (snapX && !selectionView.snapX) || (snapY && !selectionView.snapY) {
-            performAlignmentFeedback()
-        }
-        selectionView.snapX = snapX
-        selectionView.snapY = snapY
-        if selectionView.snapX {
-            position.x = center.x
-        }
-        if selectionView.snapY {
-            position.y = center.y
-        }
+        let (position, snapX, snapY) = CanvasManipulation.moved(original.position, by: offset, in: viewport)
+        if (snapX && !self.snapX) || (snapY && !self.snapY) { performAlignmentFeedback() }
+        self.snapX = snapX
+        self.snapY = snapY
         updateEntity(id, { entity in
             entity.position = position
         })
-        selectionView.needsDisplay = true
     }
 
-    private func snapRotation(_ rotation: CGFloat) -> (CGFloat, Bool) {
-        let step = CGFloat.pi / 4.0
-        let nearest = (rotation / step).rounded() * step
-        if abs(rotation - nearest) < 0.06 {
-            return (nearest, true)
-        }
-        return (rotation, false)
-    }
-
-    private func dragHandle(id: Int64, handle: EditImageCanvasHandle, original: EditImageCanvasEntity, start: NSPoint, point: NSPoint, delta: NSPoint) {
+    private func dragHandle(id: Int64, handle: EditImageCanvasHandle, original: EditImageCanvasEntity, start: CGPoint, point: CGPoint, delta: CGPoint) {
         let referenceDelta = CGPoint(x: delta.x / viewScale, y: delta.y / viewScale)
         switch handle {
-        case .scaleRotate:
-            dragScaleRotate(id: id, original: original, start: start, point: point)
-        case let .resize(dx, dy):
-            dragResize(id: id, original: original, dx: CGFloat(dx), dy: CGFloat(dy), referenceDelta: referenceDelta)
-        case .tail:
-            dragTail(id: id, original: original, point: point)
-        case .vectorStart, .vectorEnd, .vectorMid:
-            dragVectorPoint(id: id, handle: handle, original: original, referenceDelta: referenceDelta)
+        case .scaleRotate: dragScaleRotate(id: id, original: original, start: start, point: point)
+        case let .resize(dx, dy): dragResize(id: id, original: original, dx: dx, dy: dy, referenceDelta: referenceDelta)
+        case .tail: dragTail(id: id, original: original, point: point)
+        case .vectorStart, .vectorEnd, .vectorMid: dragVectorPoint(id: id, handle: handle, original: original, referenceDelta: referenceDelta)
         }
-        selectionView.needsDisplay = true
     }
 
     private func performAlignmentFeedback() {
-        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        Platform.current.haptics.perform(.alignment, performanceTime: .now)
     }
 
     private func updateEntity(_ id: Int64, _ f: (inout EditImageCanvasEntity) -> Void) {
-        interaction?.update(false, { state in
+        session?.updateState(false, { state in
             state.updateEntity(id, f)
         })
     }
 
-    private func dragScaleRotate(id: Int64, original: EditImageCanvasEntity, start: NSPoint, point: NSPoint) {
-        let center = toCanvas(original.position)
-        let from = CGPoint(x: start.x - center.x, y: start.y - center.y)
-        let to = CGPoint(x: point.x - center.x, y: point.y - center.y)
-        let scale = max(0.05, original.scale * hypot(to.x, to.y) / max(1, hypot(from.x, from.y)))
-        let (rotation, snapped) = snapRotation(original.rotation + atan2(to.y, to.x) - atan2(from.y, from.x))
-        if snapped && selectionView.rotationGuide != rotation {
-            performAlignmentFeedback()
-        }
-        selectionView.rotationGuide = snapped ? rotation : nil
+    private func dragScaleRotate(id: Int64, original: EditImageCanvasEntity, start: CGPoint, point: CGPoint) {
+        let (scale, rotation, snapped) = CanvasManipulation.turned(scale: original.scale, rotation: original.rotation,
+            around: toCanvas(original.position), from: start, to: point)
+        if snapped && rotationGuide != rotation { performAlignmentFeedback() }
+        rotationGuide = snapped ? rotation : nil
         updateEntity(id, { entity in
             entity.scale = scale
             entity.rotation = rotation
         })
     }
 
-    private func dragResize(id: Int64, original: EditImageCanvasEntity, dx: CGFloat, dy: CGFloat, referenceDelta: CGPoint) {
+    private func dragResize(id: Int64, original: EditImageCanvasEntity, dx: Int, dy: Int, referenceDelta: CGPoint) {
         let size: CGSize
         var keepAspect = false
         switch original.content {
         case let .shape(shape):
             size = shape.size
             keepAspect = shape.type == .star
-        case let .bubble(bubble):
-            size = bubble.size
-        default:
-            return
+        case let .bubble(bubble): size = bubble.size
+        default: return
         }
-        let unrotate = CGAffineTransform(rotationAngle: -original.rotation)
-        let local = referenceDelta.applying(unrotate)
-        let minimum = min(imageSize.width, imageSize.height) * 0.05
-        var width = max(minimum, size.width + dx * local.x / original.scale)
-        var height = max(minimum, size.height + dy * local.y / original.scale)
-        if dx == 0 {
-            width = size.width
-        }
-        if dy == 0 {
-            height = size.height
-        }
-        if keepAspect {
-            let side = dy == 0 ? width : (dx == 0 ? height : max(width, height))
-            width = side
-            height = side
-        }
-        let shift = CGPoint(x: dx * (width - size.width) / 2.0 * original.scale, y: dy * (height - size.height) / 2.0 * original.scale).applying(CGAffineTransform(rotationAngle: original.rotation))
+        let (resized, shift) = CanvasManipulation.resized(size, dx: dx, dy: dy, by: referenceDelta, scale: original.scale, rotation: original.rotation,
+            minimum: CanvasManipulation.minimumSide(imageSize), keepsAspect: keepAspect)
         updateEntity(id, { entity in
             entity.position = CGPoint(x: original.position.x + shift.x, y: original.position.y + shift.y)
             switch entity.content {
             case var .shape(shape):
-                shape.size = NSMakeSize(width, height)
+                shape.size = resized
                 entity.content = .shape(shape)
             case var .bubble(bubble):
-                bubble.size = NSMakeSize(width, height)
-                bubble.tailPosition.y = min(bubble.tailPosition.y, height)
+                bubble.size = resized
+                bubble.tailPosition.y = min(bubble.tailPosition.y, resized.height)
                 entity.content = .bubble(bubble)
-            default:
-                break
+            default: break
             }
         })
     }
 
-    private func dragTail(id: Int64, original: EditImageCanvasEntity, point: NSPoint) {
+    private func dragTail(id: Int64, original: EditImageCanvasEntity, point: CGPoint) {
         let local = toReference(point).applying(original.localTransform.inverted())
         updateEntity(id, { entity in
-            guard case var .bubble(bubble) = entity.content else {
-                return
-            }
-            let x = (local.x + bubble.size.width / 2.0) / max(1, bubble.size.width)
-            let y = local.y - bubble.size.height / 2.0
-            bubble.tailPosition = CGPoint(x: max(0, min(1, x)), y: max(0, min(bubble.size.height, y)))
+            guard case var .bubble(bubble) = entity.content else { return }
+            bubble.tailPosition = CanvasManipulation.tail(at: local, of: bubble.size)
             entity.content = .bubble(bubble)
         })
     }
 
     private func dragVectorPoint(id: Int64, handle: EditImageCanvasHandle, original: EditImageCanvasEntity, referenceDelta: CGPoint) {
-        guard case let .vector(originalVector) = original.content else {
-            return
-        }
+        guard case let .vector(originalVector) = original.content else { return }
         var vector = originalVector
         switch handle {
-        case .vectorStart:
-            vector.start = CGPoint(x: originalVector.start.x + referenceDelta.x, y: originalVector.start.y + referenceDelta.y)
-        case .vectorEnd:
-            vector.end = CGPoint(x: originalVector.end.x + referenceDelta.x, y: originalVector.end.y + referenceDelta.y)
+        case .vectorStart: vector.start = CGPoint(x: originalVector.start.x + referenceDelta.x, y: originalVector.start.y + referenceDelta.y)
+        case .vectorEnd: vector.end = CGPoint(x: originalVector.end.x + referenceDelta.x, y: originalVector.end.y + referenceDelta.y)
         default:
             let mid = editImageCanvasVectorMidPoint(start: originalVector.start, end: originalVector.end, mid: originalVector.mid)
             vector.mid = editImageCanvasVectorMid(start: originalVector.start, end: originalVector.end, midPoint: CGPoint(x: mid.x + referenceDelta.x, y: mid.y + referenceDelta.y))
@@ -988,10 +698,9 @@ final class EditImageCanvasArea: View {
         })
     }
 
-    override func mouseUp(with event: NSEvent) {
-        fillTimer?.invalidate()
+    func release(event: PlatformInputEvent? = nil) {
         fillTimer = nil
-        guard let interaction = interaction else {
+        guard let session else {
             dragMode = .none
             return
         }
@@ -1002,156 +711,168 @@ final class EditImageCanvasArea: View {
                 if touch.action == .drawArrow {
                     let multiplier = imageSize.width / max(1, touch.canvasSize.width)
                     let points = touch.lines.map { CGPoint(x: $0.x * multiplier, y: $0.y * multiplier) }
-                    if editImageCanvasArrowHead(points: points, lineWidth: touch.width * multiplier, canvasSize: imageSize) == nil {
-                        break
-                    }
+                    if editImageCanvasArrowHead(points: points, lineWidth: touch.width * multiplier, canvasSize: imageSize) == nil { break }
                 }
-                interaction.commitStroke(touch)
+                session.commitStroke(touch)
             }
         case let .move(id, _, original, wasSelected):
             if !didDrag && original.isStoryReaction {
-                interaction.openReaction(id)
+                session.openStoryReactionPicker(id)
             } else if !didDrag && wasSelected {
                 if let content = original.nextBadgeStyle() {
-                    interaction.update(true) { state in
+                    session.updateState(true) { state in
                         state.updateEntity(id) { $0.content = content }
                     }
-                } else {
-                    interaction.showEntityMenu(id, event, self)
+                } else if let event {
+                    session.showEntityMenu(id, event: event)
                 }
             }
-        default:
-            break
+        default: break
         }
-        selectionView.snapX = false
-        selectionView.snapY = false
-        selectionView.rotationGuide = nil
-        selectionView.needsDisplay = true
+        let hadGuides = snapX || snapY || rotationGuide != nil
+        snapX = false
+        snapY = false
+        rotationGuide = nil
         dragMode = .none
         didDrag = false
+        if hadGuides { session.publishState() }
     }
 
-    override func rightMouseDown(with event: NSEvent) {
-        guard let interaction = interaction else {
-            return
-        }
-        let state = interaction.state()
-        guard state.editingEntityId == nil else {
-            return
-        }
-        let point = convert(event.locationInWindow, from: nil)
+    private var idleSession: EditImageCanvasSession? { session?.state.editingEntityId == nil ? session : nil }
+
+    func secondaryPress(at point: CGPoint, event: PlatformInputEvent?) {
+        guard let session = idleSession else { return }
+        let state = session.state
         if let entity = hitEntity(at: point, state: state) {
-            interaction.update(false, { state in
+            session.updateState(false, { state in
                 state.selectedEntityId = entity.id
             })
-            interaction.showEntityMenu(entity.id, event, self)
+            if let event { session.showEntityMenu(entity.id, event: event) }
         }
     }
 
-    override func magnify(with event: NSEvent) {
-        guard let interaction = interaction else {
-            return
+    func magnify(_ magnification: CGFloat, at point: CGPoint, ended: Bool) {
+        guard let session = idleSession else { return }
+        let state = session.state
+        defer {
+            if ended { gestureUndoPushed = false }
         }
-        let state = interaction.state()
-        guard state.editingEntityId == nil else {
-            return
-        }
-        if event.phase == .began {
-            gestureUndoPushed = false
-        }
-        let factor = 1.0 + event.magnification
+        let factor = 1.0 + magnification
         if let entity = state.selectedEntity, !entity.isVector {
             if !gestureUndoPushed {
                 gestureUndoPushed = true
-                interaction.pushUndo()
+                session.beginGestureEdit()
             }
-            let minimum = min(imageSize.width, imageSize.height) * 0.05
-            interaction.update(false, { state in
+            let minimum = CanvasManipulation.minimumSide(imageSize)
+            session.updateState(false, { state in
                 state.updateEntity(entity.id, { entity in
                     switch entity.content {
                     case var .shape(shape):
-                        shape.size = NSMakeSize(max(minimum, shape.size.width * factor), max(minimum, shape.size.height * factor))
+                        shape.size = CanvasManipulation.magnified(shape.size, by: factor, minimum: minimum)
                         entity.content = .shape(shape)
                     case var .bubble(bubble):
-                        bubble.size = NSMakeSize(max(minimum, bubble.size.width * factor), max(minimum, bubble.size.height * factor))
+                        bubble.size = CanvasManipulation.magnified(bubble.size, by: factor, minimum: minimum)
                         bubble.tailPosition.y *= factor
                         entity.content = .bubble(bubble)
-                    case .text:
-                        entity.scale = max(0.1, entity.scale * factor)
-                    default:
-                        entity.scale = max(0.05, entity.scale * factor)
+                    case .text: entity.scale = max(0.1, entity.scale * factor)
+                    default: entity.scale = max(0.05, entity.scale * factor)
                     }
                 })
             })
         } else if state.selectedEntity == nil {
-            setZoom(zoom * factor, anchor: convert(event.locationInWindow, from: nil))
+            setZoom(zoom * factor, anchor: point)
         }
     }
 
-    override func rotate(with event: NSEvent) {
-        guard let interaction = interaction else {
-            return
+    func rotate(_ degrees: CGFloat, ended: Bool) {
+        guard let session = idleSession, let entity = session.state.selectedEntity, !entity.isVector else { return }
+        defer {
+            if ended { gestureUndoPushed = false }
         }
-        let state = interaction.state()
-        guard state.editingEntityId == nil, let entity = state.selectedEntity, !entity.isVector else {
-            return
-        }
-        if event.phase == .began || !gestureUndoPushed {
+        if !gestureUndoPushed {
             gestureUndoPushed = true
-            interaction.pushUndo()
+            session.beginGestureEdit()
         }
-        let delta = -CGFloat(event.rotation) * .pi / 180.0
-        interaction.update(false, { state in
+        let delta = -degrees * .pi / 180.0
+        session.updateState(false, { state in
             state.updateEntity(entity.id, { entity in
                 entity.rotation += delta
             })
         })
     }
 
-    override func scrollWheel(with event: NSEvent) {
-        guard zoom > 1 else {
-            super.scrollWheel(with: event)
-            return
-        }
-        zoomOffset = CGPoint(x: zoomOffset.x + event.scrollingDeltaX, y: zoomOffset.y + event.scrollingDeltaY)
-        clampZoomOffset()
+    func scroll(_ dx: CGFloat, _ dy: CGFloat) {
+        guard zoom > 1 else { return }
+        viewport.scroll(dx, dy)
         layoutContent()
+        if selectedEntity != nil { session?.publishState() }
     }
 
-    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        return isolatedImagePasteboardHasImage(sender.draggingPasteboard) ? .copy : []
-    }
-
-    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        guard isolatedImagePasteboardHasImage(sender.draggingPasteboard) else { return false }
-        isolatedImage(pasteboard: sender.draggingPasteboard) { [weak self] image in
+    func drop(pasteboard name: String) {
+        let pasteboard = Platform.current.pasteboard(named: name)
+        guard isolatedImagePasteboardHasImage(pasteboard) else { return }
+        isolatedImage(pasteboard: pasteboard) { [weak self] image in
             guard let self, self.window != nil,
-                  let cgImage = image?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
-            self.interaction?.addImageSticker(cgImage)
+                  let image else { return }
+            self.session?.addSticker(image)
         }
-        return true
     }
 
-    func makeSnapshot(image: CGImage, state: EditImageCanvasState) -> CGImage? {
+    func makeSnapshot(image: LoomPixelImage, state: EditImageCanvasState) -> LoomPixelImage? {
         let size = contentFrame.size
-        guard size.width > 0, size.height > 0 else {
-            return nil
-        }
-        let touches = state.touches
-        let entities = state.entities
-        let blurImage = drawView.blurImage
-        let paints: CGImage? = touches.isEmpty ? nil : generateImage(size, contextGenerator: { size, context in
-            context.clear(size.bounds)
-            applyPaints(touches, for: context, imageSize: size, blurImage: blurImage)
-        }, scale: 1.0)
-        return generateImage(size, scale: 1.0, rotatedContext: { size, context in
-            context.setFillColor(NSColor.black.cgColor)
-            context.fill(size.bounds)
-            editImageCanvasDrawUpright(image, in: size.bounds, context: context)
-            if let paints = paints {
-                context.draw(paints, in: size.bounds)
-            }
-            applyEntities(entities, for: context, size: size)
-        })
+        guard size.width > 0, size.height > 0 else { return nil }
+        let media = EditImageCanvasMedia(photo: image)
+        media.blurImage = drawView.blurImage
+        guard let sampling = media.makeSurface(size: size, scale: 1, sampling: true) else { return nil }
+        media.update(state)
+        return LoomArtwork.image(of: sampling, space: deviceColorSpace)
     }
+}
+
+final class EditImageCanvasAnimatedPhoto: LoomHostedArtwork {
+    private final class Still: SimpleLayer {
+        var place: (() -> Void)?
+        override func layoutSublayers() { place?() }
+    }
+
+    let media = EditImageCanvasMedia()
+    private(set) var stickers: LoomLayerHost?
+    private var size = CGSize.zero
+    private let still = Still()
+
+    init() {
+        super.init(still)
+        still.contentsGravity = .resizeAspect
+        still.place = { [weak self] in self?.place() }
+    }
+
+    func show(_ photo: LoomPixelImage, _ entities: [EditImageCanvasEntity]) {
+        guard let stickers = media.overlay(entities, size: photo.size, scale: still.contentsScale) else { return }
+        (self.stickers, size) = (stickers, photo.size)
+        withoutLayerActions {
+            still.contents = photo
+            still.addSublayer(stickers.layer)
+            place()
+        }
+        media.animator.update(entities: entities.filter { $0.sticker != nil }, width: photo.size.width)
+    }
+
+    private func place() {
+        guard let stickers, still.bounds.width > 0, still.bounds.height > 0 else { return }
+        let fit = min(still.bounds.width / size.width, still.bounds.height / size.height), fitted = CGSize(width: size.width * fit, height: size.height * fit)
+        withoutLayerActions {
+            stickers.scale = still.contentsScale
+            media.resize(fitted)
+            stickers.layer.position = CGPoint(x: (still.bounds.width - fitted.width) / 2, y: (still.bounds.height - fitted.height) / 2)
+        }
+    }
+
+    override func playbackChanged() { media.animator.isActive = isPlayable }
+}
+
+private final class EditImageCanvasStage: LoomHostedArtwork {
+    var resized: ((CGSize) -> Void)?, played: ((Bool) -> Void)?
+
+    override func playbackChanged() { played?(isPlayable) }
+    override func arrange(_ element: Element, size: CGSize, scale: CGFloat, theme: LoomTheme) { resized?(size) }
 }

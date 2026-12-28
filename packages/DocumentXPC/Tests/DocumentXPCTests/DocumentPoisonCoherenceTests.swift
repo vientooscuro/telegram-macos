@@ -1,96 +1,110 @@
+import PlatformServices
 import XCTest
-import SQLite3
 @testable import DocumentXPC
 
 final class DocumentPoisonCoherenceTests: XCTestCase {
-    private func file() throws -> URL {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("document-poison-coherence-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
-        return directory.appendingPathComponent("poison.bin")
-    }
-
     func testUnreadableJournalAllowsUnknownTransientlyWithoutPoisoningHealthyPayload() throws {
-        let file = try file()
-        var initial = DocumentFailurePolicy(file: file)
-        let poisoned = Data(repeating: 8, count: 32)
+        let seed = try makeTempPoisonFile(prefix: "poison-coherence"), list = seed.appendingPathExtension("keys")
+        let initial = FailureLedger(file: seed)
+        let poisoned = Data(repeating: 8, count: 32), healthy = Data(repeating: 9, count: 32), concurrentCulprit = Data(repeating: 7, count: 32)
         initial.record(poisoned)
-        var database: OpaquePointer?
-        XCTAssertEqual(sqlite3_open(file.appendingPathExtension("sqlite3").path, &database), SQLITE_OK)
-        defer { sqlite3_close(database) }
-        XCTAssertEqual(sqlite3_exec(database, "WITH RECURSIVE keys(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM keys WHERE n < 4096) INSERT INTO poisoned(digest) SELECT CAST(printf('%032d', n) AS BLOB) FROM keys", nil, nil, nil), SQLITE_OK)
-        var policy = DocumentFailurePolicy(file: file)
-        XCTAssertEqual(sqlite3_exec(database, "BEGIN EXCLUSIVE", nil, nil, nil), SQLITE_OK)
-        let healthy = Data(repeating: 9, count: 32)
-        XCTAssertFalse(policy.contains(poisoned))
-        XCTAssertFalse(policy.contains(healthy))
-        let concurrentCulprit = Data(repeating: 7, count: 32)
-        policy.record(concurrentCulprit)
-        XCTAssertTrue(policy.contains(concurrentCulprit))
-        XCTAssertEqual(sqlite3_exec(database, "ROLLBACK", nil, nil, nil), SQLITE_OK)
-        XCTAssertTrue(policy.contains(poisoned))
-        XCTAssertFalse(policy.contains(healthy))
-        XCTAssertTrue(policy.contains(concurrentCulprit))
-        XCTAssertTrue(DocumentFailurePolicy(file: file).contains(concurrentCulprit))
-        XCTAssertFalse(DocumentFailurePolicy(file: file).contains(healthy))
+        try (Data(contentsOf: list) + (1 ... 4096).flatMap { Data(String(format: "%032d", $0).utf8) }).write(to: list)
+        let file = try restarted(seed)
+        try withBlockedPoisonList(file) { release in
+            let policy = FailureLedger(file: file)
+            XCTAssertFalse(policy.contains(poisoned))
+            XCTAssertFalse(policy.contains(healthy))
+            policy.record(concurrentCulprit)
+            XCTAssertTrue(policy.contains(concurrentCulprit))
+            try release()
+            XCTAssertTrue(policy.contains(poisoned))
+            XCTAssertFalse(policy.contains(healthy))
+            XCTAssertTrue(policy.contains(concurrentCulprit))
+        }
+        let next = FailureLedger(file: try restarted(file))
+        XCTAssertTrue(next.contains(concurrentCulprit))
+        XCTAssertTrue(next.contains(poisoned))
+        XCTAssertFalse(next.contains(healthy))
     }
 
     func testLivePoliciesSeeEachOthersAttributedPayloadsBeforeOverflow() throws {
-        let file = try file()
-        var first = DocumentFailurePolicy(file: file)
-        var second = DocumentFailurePolicy(file: file)
-        let firstKey = Data(repeating: 1, count: 32)
-        let secondKey = Data(repeating: 2, count: 32)
+        let file = try makeTempPoisonFile(prefix: "poison-coherence")
+        let first = FailureLedger(file: file), second = FailureLedger(file: file)
+        let firstKey = Data(repeating: 1, count: 32), secondKey = Data(repeating: 2, count: 32)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.appendingPathExtension("keys").path))
         first.record(firstKey)
+        XCTAssertFalse(second.isEmpty)
         XCTAssertTrue(second.contains(firstKey))
         second.record(secondKey)
         XCTAssertTrue(first.contains(secondKey))
     }
 
-    func testRepeatedAttributionRetriesBusyJournalWrite() throws {
-        let file = try file()
-        var policy = DocumentFailurePolicy(file: file)
-        var database: OpaquePointer?
-        XCTAssertEqual(sqlite3_open(file.appendingPathExtension("sqlite3").path, &database), SQLITE_OK)
-        defer { sqlite3_close(database) }
-        XCTAssertEqual(sqlite3_exec(database, "BEGIN IMMEDIATE", nil, nil, nil), SQLITE_OK)
-        let key = Data(repeating: 3, count: 32)
-        policy.record(key)
-        XCTAssertTrue(policy.contains(key))
-        XCTAssertEqual(sqlite3_exec(database, "ROLLBACK", nil, nil, nil), SQLITE_OK)
-        policy.record(key)
-        XCTAssertTrue(DocumentFailurePolicy(file: file).contains(key))
+    func testBlockedJournalWriteFlushesOnRepeatRecordOpenOrLaterAttribution() throws {
+        for mode in 0 ..< 3 {
+            let file = try makeTempPoisonFile(prefix: "poison-busy")
+            let policy = FailureLedger(file: file)
+            let key = Data(repeating: UInt8(3 + mode), count: 32)
+            let extra = Data(repeating: 99, count: 32)
+            try withBlockedPoisonList(file) { release in
+                policy.record(key)
+                XCTAssertTrue(policy.contains(key))
+                try release()
+                if mode == 0 { policy.record(key) }
+                else if mode == 1 { XCTAssertTrue(policy.contains(key)) }
+                else { policy.record(extra) }
+            }
+            let next = FailureLedger(file: try restarted(file))
+            XCTAssertTrue(next.contains(key))
+            if mode == 2 { XCTAssertTrue(next.contains(extra)) }
+        }
     }
 
-    func testRepeatedOpenRetriesBusyJournalWrite() throws {
-        let file = try file()
-        var policy = DocumentFailurePolicy(file: file)
-        var database: OpaquePointer?
-        XCTAssertEqual(sqlite3_open(file.appendingPathExtension("sqlite3").path, &database), SQLITE_OK)
-        defer { sqlite3_close(database) }
-        XCTAssertEqual(sqlite3_exec(database, "BEGIN IMMEDIATE", nil, nil, nil), SQLITE_OK)
-        let key = Data(repeating: 6, count: 32)
-        policy.record(key)
-        XCTAssertEqual(sqlite3_exec(database, "ROLLBACK", nil, nil, nil), SQLITE_OK)
-        XCTAssertTrue(policy.contains(key))
-        XCTAssertTrue(DocumentFailurePolicy(file: file).contains(key))
+    func testCorruptAndSymlinkedStoresAreRecreatedSafely() throws {
+        let corrupt = try makeTempPoisonFile(prefix: "poison-corrupt")
+        try Data(repeating: 0x41, count: 8192).write(to: corrupt.appendingPathExtension("keys"))
+        let policy = FailureLedger(file: corrupt, build: "1")
+        let healthy = Data(repeating: 21, count: 32), culprit = Data(repeating: 22, count: 32)
+        XCTAssertFalse(policy.contains(healthy))
+        XCTAssertTrue(policy.isEmpty)
+        policy.record(culprit)
+        XCTAssertTrue(FailureLedger(file: try restarted(corrupt), build: "1").contains(culprit))
+        XCTAssertFalse(FailureLedger(file: try restarted(corrupt), build: "1").contains(healthy))
+        XCTAssertFalse(FailureLedger(file: try restarted(corrupt), build: "2").contains(culprit))
+
+        let linked = try makeTempPoisonFile(prefix: "poison-symlink")
+        let target = linked.deletingLastPathComponent().appendingPathComponent("elsewhere.db")
+        let original = Data("not ours".utf8)
+        try original.write(to: target)
+        do {
+            try FileManager.default.createSymbolicLink(at: linked.appendingPathExtension("keys"), withDestinationURL: target)
+        } catch {
+            #if os(Windows)
+            throw XCTSkip("Creating symbolic links is unavailable on this host")
+            #else
+            throw error
+            #endif
+        }
+        let linkedPolicy = FailureLedger(file: linked, build: "1")
+        XCTAssertFalse(linkedPolicy.contains(healthy))
+        linkedPolicy.record(culprit)
+        XCTAssertTrue(FailureLedger(file: try restarted(linked), build: "1").contains(culprit))
+        XCTAssertEqual(try Data(contentsOf: target), original)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: linked.appendingPathExtension("keys").path)[.type] as? FileAttributeType, .typeRegular)
     }
 
-    func testLaterAttributionFlushesEarlierTransientWriteFailure() throws {
-        let file = try file()
-        var policy = DocumentFailurePolicy(file: file)
-        var database: OpaquePointer?
-        XCTAssertEqual(sqlite3_open(file.appendingPathExtension("sqlite3").path, &database), SQLITE_OK)
-        defer { sqlite3_close(database) }
-        XCTAssertEqual(sqlite3_exec(database, "BEGIN IMMEDIATE", nil, nil, nil), SQLITE_OK)
-        let firstKey = Data(repeating: 4, count: 32)
-        policy.record(firstKey)
-        XCTAssertTrue(policy.contains(firstKey))
-        XCTAssertEqual(sqlite3_exec(database, "ROLLBACK", nil, nil, nil), SQLITE_OK)
-        let secondKey = Data(repeating: 5, count: 32)
-        policy.record(secondKey)
-        let restarted = DocumentFailurePolicy(file: file)
-        XCTAssertTrue(restarted.contains(firstKey))
-        XCTAssertTrue(restarted.contains(secondKey))
+    func testBlockedStoreAnswersAtOnceAndAllowsUnknownPayloads() throws {
+        let file = try makeTempPoisonFile(prefix: "poison-busy-open")
+        let seed = FailureLedger(file: file, build: "1")
+        let culprit = Data(repeating: 25, count: 32), healthy = Data(repeating: 26, count: 32)
+        seed.record(culprit)
+        let policy = FailureLedger(file: file, build: "1")
+        try withBlockedPoisonList(file) { release in
+            XCTAssertFalse(policy.contains(healthy))
+            XCTAssertTrue(policy.contains(culprit))
+            try release()
+            XCTAssertFalse(policy.contains(healthy))
+            policy.record(healthy)
+            XCTAssertTrue(FailureLedger(file: try restarted(file), build: "1").contains(healthy))
+        }
     }
 }

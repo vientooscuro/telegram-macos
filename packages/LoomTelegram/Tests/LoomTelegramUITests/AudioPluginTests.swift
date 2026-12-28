@@ -1,6 +1,5 @@
 import XCTest
-import AppKit
-import simd
+import Foundation
 @testable import LoomAudio
 import LoomAudioPayload
 import LoomCompiler
@@ -24,7 +23,7 @@ final class AudioPluginTests: XCTestCase {
 
     func view(_ source: String, trust: LoomTrust = .app, size: CGSize = CGSize(width: 400, height: 400), sounds: LoomAudioAssetSource? = nil) throws -> (LoomView, LoomAudioPlugin) {
         let doc = try LoomCompiler.compile(source)
-        let v = LoomView(document: doc, frame: NSRect(origin: .zero, size: size), trust: trust)
+        let v = LoomView(document: doc, frame: CGRect(origin: .zero, size: size), trust: trust)
         v.sounds = sounds
         v.startSources()
         v.updateNow()
@@ -333,12 +332,12 @@ final class AudioPluginTests: XCTestCase {
         p.tick()
         let voice = try XCTUnwrap(p.session.voices.first { $0.active })
         XCTAssertTrue(voice.is3D)
-        XCTAssertEqual(voice.player.renderingAlgorithm, .HRTFHQ)
+        XCTAssertEqual((voice.player as? LoomAudioNodePlayer)?.node.renderingAlgorithm, .HRTFHQ)
         XCTAssertEqual(voice.player.position.x, 4, accuracy: 0.01)
         let listener = try XCTUnwrap(scene.spatialListener())
         XCTAssertEqual(listener.position.z, 10, accuracy: 0.01)
         XCTAssertEqual(listener.forward.z, -1, accuracy: 0.01)
-        XCTAssertEqual(p.session.environment?.listenerPosition.z ?? 0, 10, accuracy: 0.01)
+        XCTAssertEqual((p.session.graph as? LoomAudioNodeGraph)?.environment?.listenerPosition.z ?? 0, 10, accuracy: 0.01)
         XCTAssertEqual(p.session.settings.range, 40)
     }
 
@@ -359,13 +358,20 @@ final class AudioGalleryTests: XCTestCase {
         Loom3D.install()
         Loom3D.headless = true
         let pages = LoomGallery.sections.first { $0.title == "Audio" }?.pages ?? []
-        XCTAssertEqual(pages.map(\.id), ["audio-effects", "audio-music", "audio-2d", "audio-3d", "audio-pause"])
+        XCTAssertEqual(pages.map(\.id), ["audio-effects", "audio-music", "audio-2d", "audio-3d", "audio-pause", "haptics"])
         for page in pages {
             let doc = try LoomCompiler.compile(page.source, prelude: LoomPrelude.telegram)
-            XCTAssertTrue(LoomAudioPlugin.applies(to: doc), page.id)
-            let v = LoomView(document: doc, frame: NSRect(x: 0, y: 0, width: 640, height: 720), trust: .app)
+            let v = LoomView(document: doc, frame: CGRect(x: 0, y: 0, width: 640, height: 720), trust: .app)
             v.startSources()
             v.updateNow()
+            if page.id == "haptics" {
+                XCTAssertTrue(doc.functions.contains("haptic.tap"))
+                XCTAssertTrue(doc.functions.contains("haptic.pattern"))
+                XCTAssertFalse(LoomAudioPlugin.applies(to: doc))
+                XCTAssertNil(v.plugin(LoomAudioPlugin.self))
+                continue
+            }
+            XCTAssertTrue(LoomAudioPlugin.applies(to: doc), page.id)
             let p = try XCTUnwrap(v.plugin(LoomAudioPlugin.self), page.id)
             p.tick()
             switch page.id {

@@ -1,0 +1,73 @@
+import Foundation
+import ImageDecodeXPC
+import PlatformServices
+import Postbox
+import SwiftSignalKit
+import TelegramCore
+import TelegramHelpers
+import TelegramMediaResources
+
+public func prepareAccountMedia() {
+    registerTelegramMediaResources()
+    MediaBox.encryptsNewMediaByDefault = true
+    Queue.concurrentBackgroundQueue().async { removeAbandonedCopies(in: .shared) }
+}
+
+func removeAbandonedCopies(in store: MediaBoxPlaintextLeaseStore) {
+    guard Platform.current.regularFiles.isOwnedDirectory(store.rootPath) else { return }
+    store.removeAbandonedProcessDirectories()
+}
+
+public let telegramAccountAuxiliaryMethods = AccountAuxiliaryMethods(fetchResource: { postbox, resource, range, tag in
+    switch resource {
+    case let resource as LocalFileGifMediaResource: return fetchGifMediaResource(resource: resource)
+    case let resource as LocalFileArchiveMediaResource: return fetchArchiveMediaResource(resource: resource)
+    case let resource as LocalFileVideoMediaResource: return fetchMovMediaResource(resource: resource)
+    case let resource as LottieSoundMediaResource: return fetchLottieSoundData(resource: resource)
+    case is LocalFileMediaResource: return .fail(.generic)
+    default: return nil
+    }
+}, fetchResourceMediaReferenceHash: { resource in
+    return .single(nil) |> runOn(Queue.concurrentDefaultQueue())
+}, prepareSecretThumbnailData: { resource in
+    return nil
+}, backgroundUpload: { _, _, _ in
+    return .single(nil)
+})
+
+public func setupMedia(_ account: Account) {
+    setupAccount(account, fetchCachedResourceRepresentation: fetchCachedResourceRepresentation, transformOutgoingMessageMedia: transformOutgoingMessageMedia)
+}
+
+private func fetchGifMediaResource(resource: LocalFileGifMediaResource) -> Signal<MediaResourceDataFetchResult, MediaResourceDataFetchError> {
+    return Signal { subscriber in
+        subscriber.putNext(.reset)
+
+        let queue: Queue = Queue()
+        let cancelled = Atomic(value: false)
+        let exportPath = temporaryMediaFolder + "\(resource.randomId).mp4"
+        queue.async {
+            guard !cancelled.with({ $0 }) else { return }
+            guard let data = isolatedImageData(contentsOf: URL(fileURLWithPath: resource.path)) else {
+                if !cancelled.with({ $0 }) { subscriber.putError(.generic) }
+                return
+            }
+            IsolatedGifConverter.convert(data, exportPath: exportPath, completion: { path in
+                if cancelled.with({ $0 }) {
+                    try? FileManager.default.removeItem(atPath: path)
+                    return
+                }
+                subscriber.putNext(.moveLocalFile(path: path))
+                subscriber.putCompletion()
+            }, failure: {
+                if !cancelled.with({ $0 }) { subscriber.putError(.generic) }
+            }, isCancelled: {
+                return cancelled.with({ $0 })
+            })
+        }
+
+        return ActionDisposable {
+            _ = cancelled.swap(true)
+        }
+    }
+}

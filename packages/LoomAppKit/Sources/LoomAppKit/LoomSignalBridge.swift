@@ -1,0 +1,261 @@
+import AppKit
+@_exported import LoomCore; @_exported import LoomSignalBridge
+@_exported import LoomUI
+@_exported import PlatformLoom
+import PlatformMac
+@_exported import PlatformServices
+@_exported import WindowChrome
+import ColorPalette; import Strings
+import SwiftSignalKit
+
+extension LoomView: @retroactive MacWidgetSurface {}
+
+public typealias View = LoomHostView
+public extension View {
+    var _window: Window? { super.window as? Window }
+}
+public final class HostedPageStrip: NSPageController, NSPageControllerDelegate, PageStrip {
+    private weak var source: PageStripSource?
+    private let cache = NSCache<NSString, NSViewController>()
+    private let pages = NSMapTable<NSViewController, AnyObject>.weakToStrongObjects()
+    public var selectedPage: HostedPage? { pages.object(forKey: selectedViewController) as? HostedPage }
+
+    public func install(in host: LoomHost, source: PageStripSource, cacheLimit: Int) {
+        self.source = source
+        host.appKitView.map { view = $0 }
+        cache.countLimit = cacheLimit
+        transitionStyle = .horizontalStrip
+        delegate = self
+    }
+
+    public func invalidatePage(_ identifier: String) { cache.removeObject(forKey: identifier as NSString) }
+
+    public func animateSelection(to index: Int) {
+        NSAnimationContext.runAnimationGroup({ _ in self.animator().selectedIndex = index }) { [weak self] in
+            self?.source?.pageTransitionEnded()
+        }
+    }
+
+    public func pageController(_ sender: NSPageController, identifierFor object: Any) -> String {
+        source?.pageIdentifier(for: object) ?? ""
+    }
+
+    public func pageController(_ sender: NSPageController, viewControllerForIdentifier identifier: String) -> NSViewController {
+        if let page = cache.object(forKey: identifier as NSString) { return page }
+        let page = NSViewController()
+        guard let content = source?.makePage(for: identifier), let host = content.pageHost.appKitView else { return page }
+        page.view = host
+        pages.setObject(content, forKey: page)
+        cache.setObject(page, forKey: identifier as NSString)
+        return page
+    }
+
+    public func pageController(_ sender: NSPageController, prepare page: NSViewController, with object: Any?) {
+        guard let object, let content = pages.object(forKey: page) as? HostedPage else { return }
+        source?.prepare(content, for: object)
+    }
+
+    public func pageController(_ sender: NSPageController, frameFor object: Any?) -> CGRect {
+        object.flatMap { source?.pageFrame(for: $0) } ?? view.bounds
+    }
+
+    public func pageControllerWillStartLiveTransition(_ sender: NSPageController) { source?.pageTransitionBegan() }
+    public func pageController(_ sender: NSPageController, didTransitionTo object: Any) {
+        if arrangedObjects.indices.contains(selectedIndex) { source?.pageSelectionChanged(to: selectedIndex) }
+    }
+    public func pageControllerDidEndLiveTransition(_ sender: NSPageController) { source?.pageTransitionEnded() }
+
+    #if !APP_STORE
+    @objc(_updateTemplateImageCache) func skipTemplateImageCache() {}
+    #endif
+}
+
+public extension LoomController {
+    var _window: Window? { get { storedWindow as? Window } set { storedWindow = newValue } }
+    var window: Window? { hostWindow as? Window }
+}
+
+public extension Window {
+    static func makeDocumentWindow(name: String, title: String, size: CGSize, minimum: CGSize) -> Window {
+        let window = Window(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: true)
+        window.name = name
+        window.title = title
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isReleasedWhenClosed = false
+        window.minSize = minimum
+        return window
+    }
+
+    static func makeDialogWindow(_ content: LoomView, title: String, background: PlatformColor, isDark: Bool) -> Window {
+        let window = Window(contentRect: content.frame, styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.title = title
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        if #available(macOS 10.14, *) { window.appearance = .init(named: isDark ? .darkAqua : .aqua) }
+        window.backgroundColor = background.nsColor
+        window.standardWindowButton(.miniaturizeButton)?.isHidden = true
+        window.standardWindowButton(.zoomButton)?.isHidden = true
+        window.contentView = content
+        return window
+    }
+
+    static func makePickerWindow(_ content: LoomScreenHost, name: String, size: CGSize) -> Window {
+        let origin = Platform.current.screens.main.map {
+            CGPoint(x: $0.frame.minX + floorToScreenPixels(System.backingScale, ($0.frame.width - size.width) / 2), y: $0.frame.minY + floorToScreenPixels(System.backingScale, ($0.frame.height - size.height) / 2))
+        } ?? .zero
+        let window = Window(contentRect: CGRect(origin: origin, size: size), styleMask: [.fullSizeContentView, .borderless, .closable, .titled], backing: .buffered, defer: true)
+        window.minSize = size
+        window.name = name
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .visible
+        window.animationBehavior = .alertPanel
+        window.isReleasedWhenClosed = false
+        window.isMovableByWindowBackground = true
+        window.isOpaque = true
+        window.level = .normal
+        window.toolbar = NSToolbar(identifier: "window")
+        window.toolbar?.showsBaselineSeparator = false
+        window.initSaver()
+        window.contentView = content.view
+        return window
+    }
+
+    static func makeGalleryWindow(_ frame: CGRect, title: String, on screen: PlatformScreen?) -> Window {
+        let window = Window(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false, screen: screen?.nativeScreen)
+        window.colorSpace = nil
+        window.contentView?.wantsLayer = true
+        window.level = .popUpMenu
+        window.title = title
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        return window
+    }
+
+    static func makePlaybackWindow(_ frame: CGRect, on screen: PlatformScreen, routingKeysTo parent: Window?) -> Window {
+        let window = Window(contentRect: frame, styleMask: [.fullSizeContentView, .borderless], backing: .buffered, defer: true, screen: screen.nativeScreen)
+        window.keyRoutingParent = parent
+        window.colorSpace = nil
+        window.isReleasedWhenClosed = false
+        window.isOpaque = true
+        window.hasShadow = false
+        window.level = .screenSaver
+        return window
+    }
+
+    var exposure: Signal<Bool, NoError> { combineLatest(visibility, takeOcclusionState) |> map { [weak self] _, _ in self?.isExposed == true } }
+
+    var unoccluded: Signal<Bool, NoError> { takeOcclusionState |> map { $0.contains(.visible) } }
+    var isPinned: Bool { get { level == .popUpMenu } set { level = newValue ? .popUpMenu : .normal } }
+
+    func styleForCall() {
+        isOpaque = true
+        level = .normal
+        applyChrome(.standard)
+    }
+
+    func hostCall(_ page: LoomScreenHost) -> LoomNavigationHost {
+        let navigation = LoomNavigationHost(LoomScreenHost.self, page, self)
+        navigation._frameRect = CGRect(origin: .zero, size: frame.size)
+        navigation.alwaysAnimate = true
+        navigation.viewWillAppear(false)
+        animationBehavior = .none
+        if isVisible { attachCall(navigation) }
+        return navigation
+    }
+
+    func attachCall(_ content: LoomScreenHost) {
+        let view = content.view
+        view.layer?.cornerRadius = 20
+        if #available(macOS 10.15, *) { view.layer?.cornerCurve = .continuous }
+        view.alphaValue = 1
+        view.frame = contentView?.frame ?? .zero
+        contentView = view
+    }
+
+    func detachCall() {
+        contentView?.removeFromSuperview()
+        contentView = nil
+    }
+
+    func contentPoint(of event: PlatformInputEvent) -> CGPoint? {
+        guard let contentView else { return nil }
+        let point = contentView.convert(event.locationInWindow, from: nil)
+        return CGPoint(x: point.x, y: contentView.isFlipped ? point.y : contentView.bounds.height - point.y)
+    }
+
+    func afterFullScreen(_ action: @escaping () -> Void) {
+        toggleFullScreen(nil)
+        _windowDidExitFullScreen = action
+    }
+
+    func presentCall<Flight: LoomWindowFlight>(_ flight: Flight.Type, _ content: LoomScreenHost, source: WindowSource?, completion: @escaping () -> Void) -> Flight? {
+        alphaValue = 1
+        return LoomWindowTransitionHost.present(flight, window: self, content: content.view, source: source as? LoomWindowSource, cornerRadius: 20, attach: { [weak self] in self?.attachCall(content) }, completion: completion)
+    }
+
+    func dismissCall<Flight: LoomWindowFlight>(_ flight: Flight.Type, _ content: LoomScreenHost, source: WindowSource?, completion: @escaping () -> Void) {
+        LoomWindowTransitionHost.dismiss(flight, window: self, content: content.view, source: source as? LoomWindowSource, cornerRadius: 20, completion: completion)
+    }
+
+    func matchLevel(of window: PlatformWindow) { if let window = window as? NSWindow { level = window.level } }
+
+    func presentDialog(size: CGSize) {
+        setContentSize(size)
+        center()
+        Platform.current.application.activate(ignoringOtherApps: true)
+        makeKeyAndOrderFront(nil)
+    }
+
+    func markDocumentEdited(_ edited: Bool) { isDocumentEdited = edited }
+
+    func presentDocument(_ content: LoomScreenHost, installHandlers: () -> Void) {
+        content._frameRect = contentView?.bounds ?? .zero
+        contentView = content.view
+        initSaver()
+        installHandlers()
+        content.viewWillAppear(false)
+        content.viewDidAppear(false)
+        center()
+        makeKeyAndOrderFront(nil)
+    }
+
+    func detachDocument(_ content: LoomScreenHost) {
+        content.viewWillDisappear(false)
+        content.viewDidDisappear(false)
+        contentView = nil
+    }
+
+    func performDrag(_ event: PlatformInputEvent) { (event as? NSEvent).map(performDrag(with:)) }
+
+    static func confirmCritical(_ title: String, _ text: String, keep: String, destroy: String) -> Bool {
+        let alert = NSAlert()
+        (alert.alertStyle, alert.messageText, alert.informativeText) = (.critical, title, text)
+        alert.addButton(withTitle: keep)
+        let button = alert.addButton(withTitle: destroy)
+        if #available(macOS 11.0, *) { button.hasDestructiveAction = true }
+        Platform.current.application.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    private static let loomBridgeInstalled: Void = {
+        LoomView.windowBridge = .routed; CGContext.applyContentFilter = { ContentFilter.current.apply(toNative: $0) }
+        ContainerLayout.onInstallTokens = { Window.applyLayoutTokens($0) }
+        WindowChrome.install()
+        ControllerSignals.install()
+    }()
+
+    static func installLoomBridge() { _ = loomBridgeInstalled }
+}
+
+extension Window: PlatformAppearanceWindow {
+    public func layoutAfterAppearanceChange() { contentView?.layoutSubtreeIfNeeded() }
+    public func apply(appearance: PlatformAppearance, background: PlatformColor, titlebar: PlatformColor) {
+        contentView?.background = background.cgColor
+        contentView?.subviews.first?.background = background.cgColor
+        self.appearance = appearance.nsAppearance
+        if !showsFilledTitlebar { backgroundColor = titlebar.nsColor }
+        titlebarAppearsTransparent = true
+    }
+}

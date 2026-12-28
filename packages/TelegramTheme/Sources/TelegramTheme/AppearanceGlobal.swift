@@ -1,21 +1,26 @@
-import IdentifiedEquatable
-import Cocoa
+import Strings
+import Foundation; import LoomCore; import LoomUI; import ThemeInk
 import FoundationUtils
 import TelegramCore
 import Localization
 import Postbox
 import SwiftSignalKit
-import TGUIKit
 import InAppSettings
+import Colors
+import LoomNavigation
 
 public final class Appearance : ValueEquatable {
     public let language: TelegramLocalization
     public var presentation: TelegramPresentationTheme
+    public let rightToLeft: Bool
+    public let timeZone: String
     public let peerColorSaturation: Int
-    public init(language: TelegramLocalization, presentation: TelegramPresentationTheme, peerColorSaturation: Int = PeerColorSaturation.current) {
+    public init(language: TelegramLocalization, presentation: TelegramPresentationTheme, rightToLeft: Bool = LoomInterfaceDirection.isRightToLeft, timeZone: String = NSTimeZone.default.identifier) {
         self.language = language
         self.presentation = presentation
-        self.peerColorSaturation = peerColorSaturation
+        self.rightToLeft = rightToLeft
+        self.timeZone = timeZone
+        self.peerColorSaturation = PeerColorSaturation.current
     }
     
     public var languageCode: String {
@@ -23,14 +28,13 @@ public final class Appearance : ValueEquatable {
     }
     
     public var locale: Locale {
-        return Locale(identifier: appAppearance.language.languageCode)
+        return Locale(identifier: language.languageCode)
     }
 }
 
 extension Appearance {
     public func isValueEqual(to rhs: Appearance) -> Bool {
-        let lhs = self
-        return lhs.language === rhs.language && lhs.presentation === rhs.presentation && lhs.peerColorSaturation == rhs.peerColorSaturation
+        return language === rhs.language && presentation === rhs.presentation && rightToLeft == rhs.rightToLeft && timeZone == rhs.timeZone && peerColorSaturation == rhs.peerColorSaturation
     }
 }
 
@@ -38,102 +42,196 @@ public var theme: TelegramPresentationTheme {
     if let presentation = presentation as? TelegramPresentationTheme {
         return presentation
     }
-    TelegramThemeHooks.shared.setDefaultTheme(nil)
+    setDefaultTheme()
     return presentation as! TelegramPresentationTheme
 }
 
-public var redActionButton: ControlStyle {
-    return ControlStyle(font: NSFont.normal(.title), foregroundColor: theme.colors.redUI)
+
+public func generateSettingsIcon(_ icon: LoomPixelImage, background: PlatformColor = .white, scale: CGFloat = System.backingScale) -> LoomPixelImage {
+    generateShapeImage(NSMakeSize(24, 24), fill: .rect(background, inset: 3), icon: icon, placement: .fill, scale: scale)
 }
 
-public func generateSettingsIcon(_ icon: CGImage) -> CGImage {
-    return generateImage(NSMakeSize(24, 24), contextGenerator: { size, ctx in
-        ctx.clear(CGRect(origin: CGPoint(), size: size))
-        ctx.setFillColor(.white)
-        ctx.fill(size.bounds.insetBy(dx: 3, dy: 3))
-        ctx.draw(icon, in: CGRect(origin: CGPoint(), size: size))
-    }, scale: System.backingScale)!
+public func monochromeIcon(_ icon: LoomPixelImage) -> LoomPixelImage {
+    ThemeInk.monochromeIcon.bitmap(icon, state: ["width": .int(icon.width), "height": .int(icon.height)]) ?? icon
 }
 
-public func monochromeIcon(_ icon: CGImage) -> CGImage {
-    let bounds = CGRect(x: 0, y: 0, width: icon.width, height: icon.height)
-    guard let context = CGContext(data: nil, width: icon.width, height: icon.height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
-        return icon
-    }
-    context.draw(icon, in: bounds)
-    return context.makeImage() ?? icon
-}
-
-public var blueActionButton: ControlStyle {
-    return ControlStyle(font: NSFont.normal(.title), foregroundColor: theme.colors.accent)
-}
 
 public var appAppearance:Appearance {
     return Appearance(language: appCurrentLanguage, presentation: theme)
 }
 
-private final class AppearanceDayContext {
-    static let shared = AppearanceDayContext()
-    
-    let day: ValuePromise<Int32>
-    private var observers: [NSObjectProtocol] = []
-    private var timer: SwiftSignalKit.Timer?
-    
-    private init() {
-        self.day = ValuePromise(AppearanceDayContext.currentDay(), ignoreRepeated: true)
-        let day = self.day
-        let update: () -> Void = {
-            day.set(AppearanceDayContext.currentDay())
+final class AppearanceObservers {
+    private struct Clock: Equatable {
+        let day: Int32
+        let timeZone = NSTimeZone.default.identifier
+    }
+
+    private let currentDay: () -> Int32
+    private let notificationCenter: NotificationCenter
+    private let observers = Bag<Subscriber<Appearance, NoError>>()
+    private var languageSubscription: Disposable?
+    private var themeSubscription: Disposable?
+    private var saturationSubscription: Disposable?
+    private var directionObserver: NSObjectProtocol?
+    private var language: TelegramLocalization?
+    private var presentation: TelegramPresentationTheme?
+    private var revision = 0
+    private let observedClock = Atomic<Clock?>(value: nil)
+    private var notifications: [NSObjectProtocol] = []
+    private(set) var timer: SwiftSignalKit.Timer?
+    private var stopScheduled = false
+
+    init(notificationCenter: NotificationCenter = .default, currentDay: @escaping () -> Int32 = AppearanceObservers.currentDay) {
+        self.notificationCenter = notificationCenter
+        self.currentDay = currentDay
+    }
+
+    deinit {
+        languageSubscription?.dispose()
+        themeSubscription?.dispose()
+        saturationSubscription?.dispose()
+        if let directionObserver { notificationCenter.removeObserver(directionObserver) }
+        removeClock()
+    }
+
+    private static func currentDay() -> Int32 {
+        let timeinfo = DateUtils.localTime(time(nil))
+        return timeinfo.tm_year * 1000 + timeinfo.tm_yday
+    }
+
+    private func observeClock() {
+        _ = observedClock.swap(Clock(day: currentDay()))
+        guard timer == nil else { return }
+        let update: () -> Void = { [weak self, observedClock, currentDay] in
+            guard let previous = observedClock.with({ $0 }), previous != Clock(day: currentDay()) else { return }
+            Queue.mainQueue().async {
+                guard let self, self.observedClock.with({ $0 }) == previous else { return }
+                let value = Clock(day: self.currentDay())
+                guard previous != value else { return }
+                _ = self.observedClock.swap(value)
+                self.publish()
+            }
         }
-        for name in [Notification.Name.NSCalendarDayChanged, .NSSystemClockDidChange, .NSSystemTimeZoneDidChange] {
-            self.observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil, using: { _ in
-                update()
-            }))
+        #if canImport(Darwin)
+        let names: [Notification.Name] = [.NSCalendarDayChanged, .NSSystemClockDidChange, .NSSystemTimeZoneDidChange]
+        #else
+        let names: [Notification.Name] = [.NSCalendarDayChanged, .NSSystemTimeZoneDidChange]
+        #endif
+        notifications = names.map { name in
+            notificationCenter.addObserver(forName: name, object: nil, queue: nil) { _ in update() }
         }
         let timer = SwiftSignalKit.Timer(timeout: 60.0, repeat: true, completion: update, queue: resourcesQueue)
         self.timer = timer
         timer.start()
     }
-    
-    private static func currentDay() -> Int32 {
-        var now: time_t = time_t(CFAbsoluteTimeGetCurrent() + NSTimeIntervalSince1970)
-        var timeinfo: tm = tm()
-        localtime_r(&now, &timeinfo)
-        return timeinfo.tm_year * 1000 + timeinfo.tm_yday
+
+    private func removeClock() {
+        timer?.invalidate()
+        timer = nil
+        for token in notifications {
+            notificationCenter.removeObserver(token)
+        }
+        notifications.removeAll()
+    }
+
+    private func stopObservingClock() {
+        _ = observedClock.swap(nil)
+        guard !stopScheduled else { return }
+        stopScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.stopScheduled = false
+            if self.observers.isEmpty {
+                self.removeClock()
+            }
+        }
+    }
+
+    func subscribe(_ subscriber: Subscriber<Appearance, NoError>) -> Disposable {
+        if Thread.isMainThread {
+            return add(subscriber)
+        }
+        return (Signal(add) |> runOn(.mainQueue())).start(next: subscriber.putNext)
+    }
+
+    private func add(_ subscriber: Subscriber<Appearance, NoError>) -> Disposable {
+        if observers.isEmpty {
+            observeClock()
+            languageSubscription = languageSignal.start(next: { [weak self] language in
+                guard let self else { return }
+                self.language = language
+                self.publish()
+            })
+            themeSubscription = themeSignal.start(next: { [weak self] presentation in
+                guard let self else { return }
+                self.presentation = presentation
+                self.publish()
+            })
+            var saturation = PeerColorSaturation.current
+            saturationSubscription = (PeerColorSaturation.changed |> deliverOnMainQueue).start(next: { [weak self] value in
+                guard saturation != value else { return }
+                saturation = value
+                self?.publish()
+            })
+            directionObserver = notificationCenter.addObserver(forName: LoomInterfaceDirection.didChange, object: nil, queue: nil) { [weak self] _ in
+                Queue.mainQueue().justDispatch {
+                    self?.publish()
+                }
+            }
+        }
+        let index = observers.add(subscriber)
+        if let language, let presentation {
+            subscriber.putNext(Appearance(language: language, presentation: presentation))
+        }
+        return ActionDisposable {
+            Queue.mainQueue().async {
+                self.observers.remove(index)
+                if self.observers.isEmpty {
+                    self.stopObservingClock()
+                    self.languageSubscription?.dispose()
+                    self.languageSubscription = nil
+                    self.themeSubscription?.dispose()
+                    self.themeSubscription = nil
+                    self.saturationSubscription?.dispose()
+                    self.saturationSubscription = nil
+                    if let observer = self.directionObserver {
+                        self.notificationCenter.removeObserver(observer)
+                        self.directionObserver = nil
+                    }
+                    self.language = nil
+                    self.presentation = nil
+                }
+            }
+        }
+    }
+
+    private func publish() {
+        guard let language, let presentation else { return }
+        revision &+= 1
+        let current = revision
+        for observer in observers.copyItems() {
+            guard revision == current else { break }
+            observer.putNext(Appearance(language: language, presentation: presentation))
+        }
     }
 }
 
-public var appearanceSignal:Signal<Appearance, NoError> {
-    
-    let updateSignal = AppearanceDayContext.shared.day.get() |> map { _ in true }
-    
-    return combineLatest(languageSignal, themeSignal, updateSignal |> deliverOnMainQueue, PeerColorSaturation.changed |> deliverOnMainQueue) |> map {
-        return Appearance(language: $0.0, presentation: $0.1, peerColorSaturation: $0.3)
-    }
-}
+public let appearanceSignal = Signal(AppearanceObservers().subscribe)
 
-public final class AppearanceWrapperEntry<E>: ValueComparable, ValueEquatable, Identifiable where E: Comparable, E:Identifiable {
+public final class AppearanceWrapperEntry<E>: ValueComparable, ValueEquatable where E: Comparable {
     public let entry: E
     public let appearance: Appearance
     public init(entry: E, appearance: Appearance) {
         self.entry = entry
         self.appearance = appearance
     }
-    public var stableId: E.T {
-        return entry.stableId
-    }
-}
 
-extension AppearanceWrapperEntry {
     public func isValueEqual(to rhs: AppearanceWrapperEntry<E>) -> Bool {
-        let lhs = self
-        return lhs.entry == rhs.entry && lhs.appearance == rhs.appearance
+        return entry == rhs.entry && appearance == rhs.appearance
     }
-}
-extension AppearanceWrapperEntry {
+
     public func isValueLess(than rhs: AppearanceWrapperEntry<E>) -> Bool {
-        let lhs = self
-        return lhs.entry < rhs.entry
+        return entry < rhs.entry
     }
 }
 

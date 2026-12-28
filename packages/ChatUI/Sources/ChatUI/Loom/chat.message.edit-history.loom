@@ -1,4 +1,5 @@
 title "Chat.EditHistory.Title"
+requires account, messageId
 meta presentation = "modal"
 meta closeButton = true
 meta width = 460
@@ -7,6 +8,7 @@ meta analytics = "chat.edit_history"
 
 import messageEditHistory
 
+state messageId = nil
 state data = ["local": [], "relay": [], "status": "blocked", "more": false] from messageEditHistory.state()
 state expanded = ""
 

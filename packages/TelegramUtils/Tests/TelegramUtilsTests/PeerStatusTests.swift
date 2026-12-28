@@ -1,0 +1,41 @@
+import Colors
+import Localization
+import Postbox
+import SwiftSignalKit
+import TelegramCore
+import XCTest
+@testable import TelegramUtils
+
+final class PeerStatusTests: XCTestCase {
+    func testGroupStatusJoinsOnlineCountAndBroadcastOmitsIt() throws {
+        let storage = try openFixturePostbox()
+        let group = channel(1, info: .group(.init(flags: [])))
+        let broadcast = channel(2, info: .broadcast(.init(flags: [])))
+        let summary = CachedChannelParticipantsSummary(memberCount: 42, adminCount: nil, bannedCount: nil, kickedCount: nil)
+        _ = awaitSignal(storage.transaction { transaction in
+            transaction.updatePeersInternal([group, broadcast], update: { _, updated in updated })
+            transaction.updatePeerCachedData(peerIds: [group.id, broadcast.id]) { _, _ in
+                CachedChannelData().withUpdatedParticipantsSummary(summary)
+            }
+        })
+
+        let style = PeerStatusStringTheme(titleColor: .black, statusColor: PlatformColor(white: 0.5, alpha: 1), highlightColor: PlatformColor(0x0000ff))
+        let cases = [
+            (group, Int32(1), TelegramUtils.L.peer.statusMember(42)),
+            (group, Int32(3), TelegramUtils.L.peer.statusMember(42) + ", " + TelegramUtils.L.peer.statusMemberOnline(3)),
+            (broadcast, Int32(3), TelegramUtils.L.peer.statusSubscribers(42)),
+        ]
+        for (channel, online, expected) in cases {
+            let view = try XCTUnwrap(awaitSignal(storage.peerView(id: channel.id) |> take(1)))
+            let result = stringStatus(for: view, timeDifference: { 0 }, theme: style, onlineMemberCount: online)
+            XCTAssertEqual(result.title, "Fixture")
+            XCTAssertEqual(result.status, expected)
+            XCTAssertEqual(result.statusColor, style.statusColor)
+            XCTAssertNil(result.presence)
+        }
+    }
+
+    private func channel(_ id: Int64, info: TelegramChannelInfo) -> TelegramChannel {
+        TelegramChannel(id: PeerId(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(id)), accessHash: nil, title: "Fixture", username: nil, photo: [], creationDate: 0, version: 0, participationStatus: .member, info: info, flags: [], restrictionInfo: nil, adminRights: nil, bannedRights: nil, defaultBannedRights: nil, usernames: [], storiesHidden: nil, nameColor: nil, backgroundEmojiId: nil, profileColor: nil, profileBackgroundEmojiId: nil, emojiStatus: nil, approximateBoostLevel: nil, subscriptionUntilDate: nil, verificationIconFileId: nil, sendPaidMessageStars: nil, linkedMonoforumId: nil)
+    }
+}

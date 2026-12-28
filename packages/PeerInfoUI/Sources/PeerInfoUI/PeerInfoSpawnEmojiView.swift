@@ -1,65 +1,37 @@
-import Foundation
-import Cocoa
-import TGUIKit
-import SwiftSignalKit
-import TelegramContext
-import InlineStickers
-import TelegramUtils
+import FoundationUtils
 import InlineStickerLayer
+import LoomCore
+import LoomUI
 
-extension PeerInfoSpawnEmojiView {
-    func placeProfilePattern(in host: CALayer, transition: ContainedViewLayoutTransition) {
-        if superview != nil {
-            removeFromSuperview()
-        }
-        let bounds = CGRect(origin: .zero, size: host.bounds.size)
-        let resized = frame != bounds
-        if resized {
-            frame = bounds
-        }
-        guard patternLayer.superlayer !== host else {
-            if resized {
-                updateLayout(size: bounds.size, transition: .immediate)
-            }
-            return
-        }
-        patternLayer.removeAllAnimations()
-        patternLayer.removeFromSuperlayer()
-        host.addSublayer(patternLayer)
-        updateLayout(size: bounds.size, transition: .immediate)
-        if transition.isAnimated {
-            patternLayer.animateAlpha(from: 0, to: 1, duration: transition.duration, timingFunction: transition.timingFunction)
-        }
+final class PeerInfoPatternMount: LoomLayerProvider, LoomScrollPathContent {
+    private let host = SimpleLayer()
+    private var hostSize: CGSize = .zero
+    private(set) var pattern: PeerInfoSpawnEmojiPattern?
+    let source: String
+    var onScrollPathsChange: (() -> Void)?
+    var scrollPaths: [(layer: LoomHostLayer, path: LoomScrollPath)] { pattern?.scrollPaths ?? [] }
+
+    init(source: String) {
+        self.source = source
     }
 
-    func restoreOwnPattern() {
-        guard let layer, patternLayer.superlayer !== layer else { return }
-        patternLayer.removeAllAnimations()
-        patternLayer.removeFromSuperlayer()
-        layer.addSublayer(patternLayer)
-        updateLayout(size: frame.size, transition: .immediate)
+    var nativeContent: LoomHostLayer { host }
+
+    @discardableResult
+    func show(_ next: PeerInfoSpawnEmojiPattern?) -> Bool {
+        guard pattern !== next else { return false }
+        pattern?.patternLayer.removeFromSuperlayer()
+        pattern = next
+        guard let next else { return true }
+        next.patternLayer.removeAllAnimations()
+        host.addSublayer(next.patternLayer)
+        if hostSize != .zero { next.updateLayout(size: hostSize) }
+        return true
     }
 
-    func removeProfilePattern(animated: Bool) {
-        let pattern = patternLayer
-        guard let host = pattern.superlayer, host !== layer else { return }
-        guard animated else {
-            pattern.removeFromSuperlayer()
-            return
-        }
-        let from = CGFloat(pattern.presentation()?.opacity ?? pattern.opacity)
-        pattern.animateAlpha(from: from, to: 0, duration: 0.2, removeOnCompletion: false, completion: { [weak pattern, weak host] _ in
-            guard let pattern, pattern.superlayer === host else { return }
-            pattern.removeFromSuperlayer()
-        })
-    }
-
-    func updateProfilePattern(center: CGPoint, scrollOffset: CGFloat, headerHeight: CGFloat) {
-        patternCenter = center
-        fraction = min(1, 0.341 + max(0, scrollOffset) / headerHeight)
-    }
-
-    public func set(fileId: Int64, color: NSColor, context: any AccountContextProtocol, animated: Bool) {
-        set(fileId: fileId, color: color, context: context, inlinePacksContext: context.inlinePacksContext, animated: animated)
+    func update(_ element: Element, size: CGSize, scale: CGFloat, space: LoomColorSpace, theme: LoomTheme) {
+        guard hostSize != size else { return }
+        hostSize = size
+        pattern?.updateLayout(size: size)
     }
 }

@@ -1,5 +1,5 @@
-import Cocoa
-import LoomUI
+import Foundation; import PlatformServices
+import LoomSignalBridge; import LoomUI
 
 final class NewsViewUpdates {
     static let shared = NewsViewUpdates()
@@ -14,25 +14,26 @@ final class NewsViewUpdates {
     }
 
     private var pending: [ObjectIdentifier: Pending] = [:]
-    private var observer: CFRunLoopObserver?
+
+    static func joinRunLoopCommit() {
+        Platform.current.compositor.openImplicit()
+    }
+    private var flushes = false
 
     func request(_ view: LoomView?) {
         guard let view else { return }
         pending[ObjectIdentifier(view)] = Pending(view)
-        guard observer == nil else { return }
-        let created = CFRunLoopObserverCreateWithHandler(kCFAllocatorDefault, CFRunLoopActivity.beforeWaiting.rawValue, false, NewsViewUpdates.order) { [weak self] _, _ in
-            self?.flush()
-        }
-        observer = created
-        CFRunLoopAddObserver(CFRunLoopGetMain(), created, .commonModes)
+        guard !flushes else { return }
+        flushes = true
+        _ = Hosts.current.beforeCommit(order: Self.order, idle: true) { [weak self] in self?.flush() }
     }
 
     private func flush() {
-        observer = nil
+        flushes = false
         let views = pending.values.compactMap(\.view)
         pending.removeAll()
+        if views.contains(where: \.hasPendingUpdate) { NewsViewUpdates.joinRunLoopCommit() }
         for view in views where view.hasPendingUpdate {
-            newsJumpNote("coalesced layout")
             NewsFeedTrace.section("layout") { view.updateNow() }
         }
     }

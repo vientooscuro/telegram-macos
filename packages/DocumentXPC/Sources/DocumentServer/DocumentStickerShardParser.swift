@@ -1,8 +1,22 @@
+#if canImport(CommonCrypto)
 import CommonCrypto
+#else
+import ContentDigest
+#endif
 import DocumentXPC
 import Foundation
 
 enum DocumentStickerShardParser {
+    private static func digest(_ data: Data) -> Data {
+        #if canImport(CommonCrypto)
+        var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
+        _ = CC_SHA256(Array(data), CC_LONG(data.count), &digest)
+        return Data(digest)
+        #else
+        return Data(SHA256Digest.hash(data))
+        #endif
+    }
+
     static func parsePart(_ data: Data) -> Data? {
         let header = DocumentStickerShardWire.manifestBytes
         guard data.count >= header + 4, data.count <= header + 4 + DocumentStickerShardWire.maximumShardBytes,
@@ -14,9 +28,7 @@ enum DocumentStickerShardParser {
         let shard = data.subdata(in: (header + 4)..<data.count)
         guard shard.count == expectedLength else { return nil }
         let expectedDigest = data.subdata(in: (manifestOffset + 4)..<(manifestOffset + 36))
-        var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
-        shard.withUnsafeBytes { _ = CC_SHA256($0.baseAddress, CC_LONG($0.count), &digest) }
-        guard expectedDigest == Data(digest) else { return nil }
+        guard expectedDigest == digest(shard) else { return nil }
         let index: DocumentStickerIndex?
         if shard.isEmpty {
             index = nil
@@ -44,9 +56,7 @@ enum DocumentStickerShardParser {
             let shard = data.subdata(in: offset..<(offset + length))
             offset += length
             let expected = data.subdata(in: (manifestOffset + 4)..<(manifestOffset + 36))
-            var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
-            shard.withUnsafeBytes { _ = CC_SHA256($0.baseAddress, CC_LONG($0.count), &digest) }
-            guard expected == Data(digest) else { return nil }
+            guard expected == digest(shard) else { return nil }
             if shard.isEmpty {
                 shards.append(nil)
             } else {

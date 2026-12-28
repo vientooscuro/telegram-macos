@@ -1,0 +1,37 @@
+test "the page title follows the intent" {
+    expect(pageTitle("addPaymentMethod") == "Checkout.NewCard.Title")
+    expect(pageTitle("externalVerification") == "Checkout.WebConfirmation.Title")
+    expect(state("title") == "Checkout.NewCard.Title")
+}
+
+test "a verification page titles itself" {
+    scenario("verification")
+    handle("appear")
+    expect(state("title") == "Checkout.WebConfirmation.Title")
+}
+
+test "dismissing the page invalidates pending verification" {
+    handle("willDisappear")
+    expectCall("ui.publish", args: ["closing"], count: 1)
+}
+
+test "a page that did not open gives its reason" {
+    expect(element("page").exists && !element("reason").exists)
+    handle("pageAnswered", args: ["failed"])
+    expect(contains(element("reason").text, "Something went wrong") && !element("page").exists)
+    expectCall("ui.done", count: 0)
+}
+
+test "a page that lockdown keeps closed says so" {
+    scenario("blocked")
+    expect(element("reason").text == "Payment pages are blocked by your Lockdown Mode settings." && !element("page").exists)
+}
+
+test "a page that is done closes the form" {
+    handle("pageAnswered", args: ["done"])
+    expectCall("ui.done", args: [true], count: 1)
+}
+
+test "the page starts below the header" {
+    expect(element("page").frame.y == 56 && element("page").frame.height == 440 - 56)
+}

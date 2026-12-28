@@ -1,13 +1,29 @@
-import galleryControls
-import galleryThumbs
+import peers
+import ui
+import format
+import motion
+import time
+import timer from "telegram:timer"
 
 meta background = "clear"
 meta acceptsFocus = false
+meta widthState = "viewWidth"
 
-state data = ["phase": "hidden", "entry": ["kind": "keep", "noSave": false, "photoVideo": false], "canShare": true, "hasPeer": false, "avatar": "", "name": "", "author": "", "date": "", "zoomIn": true, "zoomOut": true, "secretVisible": false, "secretCanExpire": false, "secretLabel": ""] from galleryControls.state()
-state strip = ["items": [], "selected": "", "revision": 0, "animated": false] from galleryThumbs.state()
+state viewWidth = 960
+
+state data = ["entry": nil, "entryCanShare": true, "galleryCanShare": true, "author": nil, "zoom": nil]
+state now = nil from time.now(1000, data.secret.begin != nil && data.secret.once != true)
+state person = nil from peers.peer(data.author.id)
+state strip = ["items": [], "selectedKey": nil, "revision": 0, "animated": false]
 state shown = ["zoom": true, "rotate": true, "fastSave": true]
 state hover = ""
+state reduceMotion = false from motion.reduced()
+state idle = false
+state captionBar = nil
+state overBar = false
+state phase = "hidden"
+state phaseTimer = nil
+state idleTimer = nil
 
 func isImageOrVideo(media) = media.kind == "image" || media.video == true
 
@@ -22,7 +38,7 @@ func updateButtons(entry) {
             showButtons(false, false, false)
         } else if media.kind == "image" || media.kind == "file" {
             let canRotate = isImageOrVideo(media) || media.graphic == true
-            let canSave = !entry.secret && !entry.copyProtected && !media.hls
+            let canSave = !entry.protected && !media.hls
             showButtons(true, canRotate, canSave)
         } else if media.kind == "webpage" {
             if media.playable { showButtons(true, false, false) }
@@ -33,122 +49,261 @@ func updateButtons(entry) {
         showButtons(true, entry.videoCount == 0, true)
     } else if entry.kind == "media" {
         showButtons(true, isImageOrVideo(media) || shown.rotate, false)
-    } else if entry.kind == "secureIdDocument" || (entry.kind == "instantMedia" && isImageOrVideo(media)) {
-        showButtons(true, true, true)
+    } else if entry.kind == "instantMedia" && isImageOrVideo(media) {
+        showButtons(true, true, !entry.protected)
     }
 }
 
-on change(name) {
-    if name == "data" { updateButtons(data.entry) }
+func onScreen() = phase == "entering" || phase == "visible"
+func hidesIdle() = data.chrome.idle > 0
+func barOpacity() = onScreen() && !idle ? 1 : 0
+
+func setIdle(value) {
+    idle = value
+    let opacity = hidesIdle() ? barOpacity() : nil
+    if captionBar.opacity != opacity {
+        captionBar = opacity == nil ? nil : ["opacity": opacity, "duration": barDuration()]
+        emit("captionBar", captionBar)
+    }
 }
 
-func onScreen() = data.phase == "in"
+func revealBar() {
+    idleTimer.cancel()
+    setIdle(false)
+    if hidesIdle() && onScreen() {
+        idleTimer = after(data.chrome.idle) { if onScreen() && !overBar { setIdle(true) } }
+    }
+}
+
+func moveTo(passing, settled) {
+    phaseTimer.cancel()
+    phase = passing
+    if barDuration() > 0 {
+        phaseTimer = after(barDuration()) { phase = settled }
+    } else {
+        phase = settled
+    }
+    revealBar()
+}
+
+on show() { if !onScreen() { moveTo("entering", "visible") } }
+on hide() { if onScreen() { moveTo("exiting", "hidden") } }
+
+on pointerMoved(inside) {
+    if hidesIdle() {
+        overBar = inside
+        revealBar()
+    }
+}
+
+on appear() { updateButtons(data.entry) }
+
+on stripChanged(value) {
+    strip = value
+    if strip.animated {
+        debounce("stripAnimation", 0.6) { strip.animated = false }
+    }
+}
+
+on controlsChanged(value) {
+    data = [...data, ...value]
+    if value.chrome != nil { setIdle(idle) }
+    updateButtons(data.entry)
+}
+
+func barDuration() = reduceMotion ? 0 : !onScreen() || !hidesIdle() ? (data.chrome.fade ?? 0.2)
+    : idle ? data.chrome.hide : data.chrome.show
+
+func barHeight() = data.chrome.height ?? 150
 func ad() = data.entry.ad == true
 func canShare() = data.entryCanShare && data.galleryCanShare && !ad()
 func canZoomIn() = data.zoom == nil || data.zoom.value < data.zoom.max
 func canZoomOut() = data.zoom == nil || data.zoom.value > data.zoom.min
 func shortName(name) = count(name) > 30 ? substring(name, 0, 27) + "..." : name
-func hovered(part) = data.phase != "hidden" && hover == part
-func textColor(part) = hovered(part) ? "#ffffff" : "#999999"
-
-component GalleryButton(icon, id, label, enabled = true) {
-    ImageButton(image: "icon.gallery\(icon)Dim", width: 60, height: 60, enabled: enabled, hoverImage: "icon.gallery\(icon)", highlightImage: "icon.gallery\(icon)")
-        .accessibility(l10n(label), role: "button").id(id)
+func authorDate(peer) = peer.timestamp == nil ? peer.date ?? "" : peer.timestamp == 0 ? "" : format.dateTime(peer.timestamp - (peer.timeDifference ?? 0))
+func mediaTitle(entry, index, total) {
+    let name = entry.media.fileName ?? ""
+    let multiple = total > 1 && index != nil && index >= 0 && index < total
+    let position = multiple ? l10n("Chat.Webpage.MediaCount", index + 1, total) : ""
+    return entry == nil || entry.ad ? "" : multiple ? (name == "" ? position : name + " · " + position)
+        : name != "" ? name : entry.kind == "photo" ? l10n("VoiceOver.Common.ProfilePhoto")
+        : entry.media.video ? l10n("VoiceOver.Common.Video") : entry.media.kind == "file" ? l10n("VoiceOver.Common.File")
+        : l10n("VoiceOver.Common.Photo")
 }
 
-component NameText() {
-    Text(shortName(data.author.title ?? "")).font(size: 18, weight: "medium").color(textColor("name")).lineLimit(1)
-        .onHover { hover = hovering ? "name" : (hover == "name" ? "" : hover) }
-        .onTap { if data.author != nil { galleryControls.openInfo() } }
-        .accessibility("", role: "none").id("name")
+func authorPeer() = data.author.id != nil && person.id == data.author.id ? person : nil
+func authorTitle() = authorPeer().title ?? ""
+func author() {
+    let date = authorPeer() == nil ? "" : authorDate(data.author)
+    return [
+        "heading": mediaTitle(data.entry, strip.index, strip.total), "headingWidth": viewWidth / 3,
+        "name": shortName(authorTitle()), "title": authorTitle(), "avatar": authorPeer().avatar ?? "",
+        "date": date, "dateLink": date != "" && data.entry.kind != "photo"
+    ]
 }
+func secretVisible() = data.secret != nil && (!data.secret.incoming || data.secret.begin != nil)
+func secretDeadline(secret) = secret.duration == nil ? secret.begin + secret.timeout
+    : floor(secret.opened) + ceil(max(secret.timeout, secret.duration))
+func secretText(secret) = secret.once || secret.begin == nil ? "🔥"
+    : timer.clock(max(0, secretDeadline(secret) - floor(now ?? secret.opened)))
+func stripWidth() = count(strip.items) > 1 ? min(400, count(strip.items) * 44 + (strip.selectedKey == nil ? 0 : 40)) : 0
+func tools() = ["width": viewWidth, "stripWidth": stripWidth(),
+    "zoom": shown.zoom, "zoomIn": canZoomIn(), "zoomOut": canZoomOut(), "rotate": shown.rotate, "save": shown.fastSave, "share": canShare(), "more": !ad()]
+
+func actionRow(id, title, icon) = ["id": id, "title": title, "icon": icon]
+func attachedStickersRow() = actionRow("attachedStickers", l10n("Gallery.Context.AttachedStickers"), "menu_view_sticker_set")
+func deleteRow(id) = [...actionRow(id, l10n("Gallery.ContextDeletePhoto"), "menu_delete"), "destructive": true]
+func separatorAfter(rows) = count(rows) > 0 ? [["separator": true]] : []
+
+func saveRows(data) {
+    let downloads = map(data.downloads ?? [], choice => [
+        "id": choice.id,
+        "title": (choice.height == nil ? l10n("Gallery.Context.Original") : "\(choice.height)p") + " (" + choice.size + ")"
+    ])
+    return data.protected ? [] : (data.downloads == nil
+        ? [actionRow("save", l10n("Gallery.Context.SaveAs"), "menu_save_as")]
+        : [["title": l10n("Gallery.Context.SaveVideo"), "icon": "menu_save_as", "items": downloads, "picks": false]])
+}
+
+func albumItemTitle(item) = item.photo ? l10n("Gallery.Context.Share.ThisPhoto")
+    : (item.video ? l10n("Gallery.Context.Share.ThisVideo")
+        : (item.graphic ? l10n("Gallery.Context.Share.ThisPhoto") : l10n("Gallery.Context.Share.ThisFile")))
+
+func albumTitle(members) {
+    let length = count(members)
+    return all(members, item => item.photo) ? l10n("Gallery.Context.Share.AllPhotos_other", length)
+        : (all(members, item => item.video) ? l10n("Gallery.Context.Share.AllVideos_other", length)
+            : (all(members, item => item.graphic) ? l10n("Gallery.Context.Share.AllPhotos_other", length)
+                : l10n("Gallery.Context.Share.AllItems_other", length)))
+}
+
+func deleteRows(facts) {
+    let row = deleteRow("deleteMessage")
+    return facts == nil ? [] : (count(facts.members) < 2 ? [row] : [[...row, "items": [
+        actionRow("deleteMessage", albumItemTitle(facts.current), "menu_select_messages"),
+        actionRow("deleteAlbum", albumTitle(facts.members), "menu_select_multiple")
+    ]]])
+}
+
+on notice(kind) {
+    if kind == "gifRemoved" {
+        ui.toast(l10n("Chat.Context.Gif.Removed"))
+    } else if kind == "gifAdded" {
+        ui.toast(l10n("Chat.Context.Gif.Added"))
+    } else if kind == "waitDownloadPhoto" {
+        ui.info(l10n("Gallery.WaitDownload.Photo"))
+    } else if kind == "waitDownloadVideo" {
+        ui.info(l10n("Gallery.WaitDownload.Video"))
+    }
+}
+
+on controlsMenuPick(id) { ui.publish(["perform": id]) }
+
+on galleryDismiss() { ui.publish("dismiss") }
+on galleryClose() { ui.publish("close") }
+on galleryAuthor() {
+    if authorPeer() != nil { ui.publish("openInfo") }
+}
+on galleryDate() { if author().dateLink { ui.publish("openMessage") } }
+on galleryHover(part, hovering) { hover = hovering ? part : (hover == part ? "" : hover) }
+on galleryTool(id) {
+    if id == "zoomOut" {
+        ui.publish("zoomOut")
+    } else if id == "zoomIn" {
+        ui.publish("zoomIn")
+    } else if id == "rotate" {
+        ui.publish("rotate")
+    } else if id == "fastSave" {
+        ui.publish("fastSave")
+    } else if id == "share" {
+        ui.publish("share")
+    } else if id == "more" {
+        ui.publish("more")
+    }
+}
+
+on prepareMoreMenu(data) {
+    let save = saveRows(data)
+    let gif = data.savedGif == nil || (data.protected && !data.savedGif) ? [] : (data.savedGif
+        ? [actionRow("changeGif", l10n("Gallery.RemoveGif"), "menu_remove_gif")]
+        : [actionRow("changeGif", l10n("Gallery.SaveGif"), "menu_add_gif")])
+    let copy = !data.protected && data.downloads == nil
+        ? [actionRow("copy", l10n("Gallery.Context.CopyToClipboard"), "menu_copy")] : []
+    let show = (data.showMessage ? [actionRow("message", l10n("Gallery.Context.ShowMessage"), "menu_show_message")] : [])
+        + (data.showGallery ? [actionRow("gallery", l10n("Gallery.Context.ShowGallery"), "menu_shared_media")] : [])
+        + (data.sendHere && !data.protected ? [actionRow("sendHere", l10n("Gallery.SendHere"), "menu_edit")] : [])
+    let actions = save + gif + copy + (data.attachedStickers ? [attachedStickersRow()] : []) + show
+    let delete = deleteRows(data.delete)
+    let messageRows = count(delete) == 0 ? actions : actions + separatorAfter(actions) + delete
+    let main = data.setMain ? [actionRow("mainPhoto", l10n("Gallery.Context.MainPhoto"), "menu_copy_media")] : []
+    let beforeProfileDelete = messageRows + main
+    let profile = data.ownProfile ? separatorAfter(beforeProfileDelete) + [deleteRow("deleteProfile")] : []
+    ui.menu("controlsMenuPick", beforeProfileDelete + profile)
+}
+
+on prepareContextMenu(actions) {
+    let rows = [
+        actionRow("save", l10n("Gallery.Context.SaveAs"), "menu_save_as"),
+        actionRow("copyText", l10n("Chat.CopySelectedText"), "menu_copy"),
+        actionRow("translateText", l10n("PeerInfo.Translate"), "menu_translate"),
+        actionRow("message", l10n("Gallery.Context.ShowMessage"), "menu_show_message"),
+        actionRow("copy", l10n("Gallery.Context.CopyToClipboard"), "menu_copy_media"),
+        attachedStickersRow(),
+        actionRow("showTranslation", l10n("Gallery.Translate"), "menu_translate"),
+        actionRow("hideTranslation", l10n("Gallery.HideTranslation"), "menu_translate"),
+        actionRow("copySubject", l10n("Gallery.Context.CopySubject"), "menu_copy_media"),
+        actionRow("sendSticker", l10n("Gallery.Context.SendSubjectAsSticker"), "menu_smile")
+    ]
+    ui.menu("controlsMenuPick", filter(rows, row => contains(actions, row.id)))
+}
+
+on prepareShareMenu(data) {
+    ui.menu("controlsMenuPick", [
+        actionRow("shareItem", albumItemTitle(data.current), "menu_share"),
+        actionRow("shareAlbum", albumTitle(data.members), "menu_share")
+    ])
+}
+
+func thumbName(index, total) = l10n("VoiceOver.Common.ItemOf", index + 1, total)
 
 component Thumbs() {
     ZStack {
-        ScrollView(.horizontal, reveal: "selection.\(strip.revision)", justify: .center) {
-            if count(strip.items) > 1 {
-                for item in strip.items key item.id {
-                    ZStack {
-                        Image(item.hasImage ? "media:" + item.id : "").frame(width: 80, height: 80).contentMode("fill").preventsCapture(item.protected)
-                            .offset(x: item.id == strip.selectedKey ? 0 : -20)
-                            .animation(strip.animated ? "snappy" : 0)
-                        Rect().frame(width: 80, height: 80).color("#000000").opacity(item.id == strip.selectedKey ? 0 : 0.35)
-                        if item.id == strip.selectedKey {
-                            Spacer().frame(width: 80, height: 80).id("selection.\(strip.revision)")
+        MediaPlate(kind: "clear", radius: 4, continuous: true) {
+            ScrollView(.horizontal, reveal: "selection.\(strip.revision)", justify: .center) {
+                if count(strip.items) > 1 {
+                    for item, index in strip.items key item.id {
+                        MediaStripThumb(selected: item.id == strip.selectedKey) {
+                            if item.hasImage {
+                                Picture(name: "media:" + item.id).frame(width: 80, height: 80).contentMode("fill").preventsCapture(item.protected)
+                                    .offset(x: item.id == strip.selectedKey ? 0 : -20)
+                                    .animation(strip.animated ? "snappy" : 0)
+                            }
+                            if item.id == strip.selectedKey {
+                                Spacer().frame(width: 80, height: 80).id("selection.\(strip.revision)")
+                            }
                         }
+                        .id(item.id).pressOpacity(1).transition(.fade)
+                        .accessibility(thumbName(index, count(strip.items)), role: "button", selected: item.id == strip.selectedKey)
+                        .animation(strip.animated ? "snappy" : 0)
+                        .onTap { ui.publish(["select": item.id]) }
+                        .margin(trailing: 4)
                     }
-                    .frame(width: item.id == strip.selectedKey ? 80 : 40, height: 80)
-                    .cornerRadius(5, curve: "continuous").clip()
-                    .id(item.id).pressOpacity(1).transition(.fade)
-                    .animation(strip.animated ? "snappy" : 0)
-                    .onTap { galleryThumbs.select(item.id) }
-                    Spacer().frame(width: 4, height: 80)
                 }
-            }
-        }.fillWidth().frame(height: 80).cornerRadius(4, curve: "continuous").clip()
-    }.frame(width: count(strip.items) > 1 ? min(400, count(strip.items) * 44 + (strip.selectedKey == nil ? 0 : 40)) : 0, height: 80)
+            }.fillWidth().frame(height: 80).layoutDirection(.leftToRight)
+        }.fillWidth().frame(height: 80).clip()
+    }.frame(width: stripWidth(), height: 80)
         .animation(duration: strip.animated ? 0.2 : 0, curve: "easeOut")
 }
 
-ZStack(alignment: .topLeading) {
-    Spacer().fillWidth().fillHeight().onTap { galleryControls.dismiss() }.accessibility("", role: "none").id("background")
-
-    Spacer().frame(width: 24, height: 24).margin(top: 63)
-        .onTap { galleryControls.close() }
-        .accessibility(l10n("VoiceOver.Common.Close"), role: "button").id("close")
-
-    Image(data.author.avatar ?? "").frame(width: 60, height: 60).opacity(hovered("photo") ? 1 : 0.7).margin(leading: 80, top: 45)
-        .onHover { hover = hovering ? "photo" : (hover == "photo" ? "" : hover) }
-        .onTap { if data.author != nil { galleryControls.openInfo() } }
-        .accessibility(data.author.title ?? "", role: "button").id("photo")
-
-    let date = data.author.date ?? ""
-    if date != "" {
-        VStack(spacing: 4, alignment: .leading) {
-            ZStack(alignment: .bottomLeading) { NameText() }.frame(height: 73)
-            ZStack(alignment: .topLeading) {
-                Text(date).font(size: 14).color(textColor("date")).lineLimit(1)
-                    .onHover { hover = hovering ? "date" : (hover == "date" ? "" : hover) }
-                    .onTap { galleryControls.openMessage() }
-                    .accessibility(date, role: "button").id("date")
-            }.frame(height: 73)
-        }.margin(leading: 150)
+GalleryControlsBar(author: author(), tools: tools(), hover: phase == "hidden" ? "" : hover) {
+    if secretVisible() {
+        Label(text: secretText(data.secret), role: "titleMedium", tone: "onColor").frame(width: 92, height: 54)
+            .onTap { ui.publish("secretTimeout") }
+            .accessibility(l10n(data.expireEnabled == true && data.secret.begin != nil ? "Gallery.SecretTimer.Expire" : "Gallery.SecretTimer"), role: "button").id("secretTimeout")
     } else {
-        ZStack(alignment: .leading) { NameText() }.frame(height: 150).pixelCenter().margin(leading: 150)
+        Thumbs().id("thumbs")
     }
-
-    Thumbs().alignSelf(.top).margin(top: 35).id("thumbs")
-
-    HStack(spacing: 0) {
-        Spacer()
-        if data.secretVisible {
-            Text(data.secretLabel).font(size: 16, weight: "medium").color("#ffffff").frame(width: 72, height: 60)
-                .onTap { galleryControls.secretTimeout() }
-                .accessibility(l10n(data.secretCanExpire ? "Gallery.SecretTimer.Expire" : "Gallery.SecretTimer"), role: "button").id("secretTimeout")
-        }
-        if shown.zoom {
-            GalleryButton(icon: "ZoomOut", id: "zoomOut", label: "VoiceOver.Common.ZoomOut", enabled: canZoomOut()).onTap { galleryControls.zoomOut() }
-            GalleryButton(icon: "ZoomIn", id: "zoomIn", label: "VoiceOver.Common.ZoomIn", enabled: canZoomIn()).onTap { galleryControls.zoomIn() }
-        }
-        if shown.rotate {
-            GalleryButton(icon: "Rotate", id: "rotate", label: "VoiceOver.Common.Rotate").onTap { galleryControls.rotate() }
-            Spacer().frame(width: 60, height: 60)
-        } else if !shown.fastSave {
-            Spacer().frame(width: 60, height: 60)
-        }
-        if shown.fastSave {
-            GalleryButton(icon: "FastSave", id: "fastSave", label: "VoiceOver.Common.Save").onTap { galleryControls.fastSave() }
-        }
-        if canShare() {
-            GalleryButton(icon: "Share", id: "share", label: "VoiceOver.Common.Share").onTap { galleryControls.share("share") }
-        }
-        if !ad() {
-            GalleryButton(icon: "More", id: "more", label: "VoiceOver.Common.More").onTap { galleryControls.more("more") }
-        } else {
-            Spacer().frame(width: 60, height: 60)
-        }
-    }.padding(trailing: 80).fillWidth().frame(height: 150)
 }
-.fillWidth().frame(height: 150)
-.opacity(onScreen() ? 1 : 0).offset(y: data.phase == "hidden" ? 150 : 0)
-.animation(duration: 0.2, curve: "easeInOut")
+.fillWidth().frame(height: barHeight())
+.opacity(barOpacity()).offset(y: phase == "hidden" ? barHeight() : 0)
+.animation(duration: barDuration(), curve: "easeInOut")

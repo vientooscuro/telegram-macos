@@ -1,59 +1,5 @@
-import Cocoa
-import LoomNative
 import TelegramCore
-import TelegramTheme
 import TelegramUtils
-
-
-
-public enum FolderIconState {
-    case sidebar
-    case sidebarActive
-    case preview
-    case settings
-    var color: NSColor {
-        switch self {
-        case .sidebar:
-            return theme.colors.text.withAlphaComponent(0.75)
-        case .sidebarActive:
-            return theme.colors.accent
-        case .preview:
-            return theme.colors.grayIcon
-        case .settings:
-            return theme.colors.grayIcon
-        }
-    }
-}
-
-public let allSidebarFolderIcons: [FolderIcon] = [FolderIcon(emoticon: .emoji("🐱")),
-                                           FolderIcon(emoticon: .emoji("📕")),
-                                           FolderIcon(emoticon: .emoji("💰")),
-                                           FolderIcon(emoticon: .emoji("📸")),
-                                           FolderIcon(emoticon: .emoji("🎮")),
-                                           FolderIcon(emoticon: .emoji("🏡")),
-                                           FolderIcon(emoticon: .emoji("💡")),
-                                           FolderIcon(emoticon: .emoji("👍")),
-                                           FolderIcon(emoticon: .emoji("🔒")),
-                                           FolderIcon(emoticon: .emoji("❤️")),
-                                           FolderIcon(emoticon: .emoji("➕")),
-                                           FolderIcon(emoticon: .emoji("🎵")),
-                                           FolderIcon(emoticon: .emoji("🎨")),
-                                           FolderIcon(emoticon: .emoji("✈️")),
-                                           FolderIcon(emoticon: .emoji("⚽️")),
-                                           FolderIcon(emoticon: .emoji("⭐")),
-                                           FolderIcon(emoticon: .emoji("🎓")),
-                                           FolderIcon(emoticon: .emoji("🛫")),
-                                           FolderIcon(emoticon: .emoji("👨‍💼")),
-                                           FolderIcon(emoticon: .emoji("👤")),
-                                           FolderIcon(emoticon: .emoji("👥")),
-                                           //FolderIcon(emoticon: .emoji("📢")),
-                                           FolderIcon(emoticon: .emoji("💬")),
-                                           FolderIcon(emoticon: .emoji("✅")),
-                                           FolderIcon(emoticon: .emoji("☑️")),
-                                           FolderIcon(emoticon: .emoji("🤖")),
-                                           FolderIcon(emoticon: .emoji("🗂"))]
-
-
 
 public enum FolderEmoticon {
     case emoji(String)
@@ -85,89 +31,36 @@ public enum FolderEmoticon {
 
     public var iconName: String {
         switch self {
-        case .allChats:
-            return "Icon_Sidebar_AllChats"
-        case .groups:
-            return "Icon_Sidebar_Group"
-        case .read:
-            return "Icon_Sidebar_Read"
-        case .unread:
-            return "Icon_Sidebar_Unread"
-        case .personal:
-            return "Icon_Sidebar_Personal"
-        case .unmuted:
-            return "Icon_Sidebar_Unmuted"
-        case .channels:
-            return "Icon_Sidebar_Channel"
-        case .bots:
-            return "Icon_Sidebar_Bot"
-        case .folder:
-            return "Icon_Sidebar_Folder"
-        case let .emoji(emoji):
-            switch emoji {
-            case "👤":
-                return "Icon_Sidebar_Personal"
-            case "👥":
-                return "Icon_Sidebar_Group"
-            case "📢":
-                return "Icon_Sidebar_Channel"
-            case "💬":
-                return "Icon_Sidebar_AllChats"
-            case "✅":
-                return "Icon_Sidebar_Read"
-            case "☑️":
-                return "Icon_Sidebar_Unread"
-            case "🔔":
-                return "Icon_Sidebar_Unmuted"
-            case "🗂":
-                return "Icon_Sidebar_Folder"
-            case "🤖":
-                return "Icon_Sidebar_Bot"
-            case "🐶", "🐱":
-                return "Icon_Sidebar_Animal"
-            case "📕":
-                return "Icon_Sidebar_Book"
-            case "💰":
-                return "Icon_Sidebar_Coin"
-            case "📸":
-                return "Icon_Sidebar_Flash"
-            case "🎮":
-                return "Icon_Sidebar_Game"
-            case "🏡":
-                return "Icon_Sidebar_Home"
-            case "💡":
-                return "Icon_Sidebar_Lamp"
-            case "👍":
-                return "Icon_Sidebar_Like"
-            case "🔒":
-                return "Icon_Sidebar_Lock"
-            case "❤️":
-                return "Icon_Sidebar_Love"
-            case "➕":
-                return "Icon_Sidebar_Math"
-            case "🎵":
-                return "Icon_Sidebar_Music"
-            case "🎨":
-                return "Icon_Sidebar_Paint"
-            case "✈️":
-                return "Icon_Sidebar_Plane"
-            case "⚽️":
-                return "Icon_Sidebar_Sport"
-            case "⭐":
-                return "Icon_Sidebar_Star"
-            case "🎓":
-                return "Icon_Sidebar_Student"
-            case "🛫":
-                return "Icon_Sidebar_Telegram"
-            case "👨‍💼":
-                return "Icon_Sidebar_Work"
-            case "🍷":
-                return "Icon_Sidebar_Wine"
-            case "🎭":
-                return "Icon_Sidebar_Mask"
-            default:
-                return "Icon_Sidebar_Folder"
-            }
+        case .personal, .emoji("👤"): return "Icon_Sidebar_Personal"
+        case .groups, .emoji("👥"): return "Icon_Sidebar_Group"
+        case .channels, .emoji("📢"): return "Icon_Sidebar_Channel"
+        case .allChats, .emoji("💬"): return "Icon_Sidebar_AllChats"
+        case .read, .emoji("✅"): return "Icon_Sidebar_Read"
+        case .unread, .emoji("☑️"): return "Icon_Sidebar_Unread"
+        case .unmuted, .emoji("🔔"): return "Icon_Sidebar_Unmuted"
+        case .bots, .emoji("🤖"): return "Icon_Sidebar_Bot"
+        case .emoji("🐶"), .emoji("🐱"): return "Icon_Sidebar_Animal"
+        case .emoji("📕"): return "Icon_Sidebar_Book"
+        case .emoji("💰"): return "Icon_Sidebar_Coin"
+        case .emoji("📸"): return "Icon_Sidebar_Flash"
+        case .emoji("🎮"): return "Icon_Sidebar_Game"
+        case .emoji("🏡"): return "Icon_Sidebar_Home"
+        case .emoji("💡"): return "Icon_Sidebar_Lamp"
+        case .emoji("👍"): return "Icon_Sidebar_Like"
+        case .emoji("🔒"): return "Icon_Sidebar_Lock"
+        case .emoji("❤️"): return "Icon_Sidebar_Love"
+        case .emoji("➕"): return "Icon_Sidebar_Math"
+        case .emoji("🎵"): return "Icon_Sidebar_Music"
+        case .emoji("🎨"): return "Icon_Sidebar_Paint"
+        case .emoji("✈️"): return "Icon_Sidebar_Plane"
+        case .emoji("⚽️"): return "Icon_Sidebar_Sport"
+        case .emoji("⭐"): return "Icon_Sidebar_Star"
+        case .emoji("🎓"): return "Icon_Sidebar_Student"
+        case .emoji("🛫"): return "Icon_Sidebar_Telegram"
+        case .emoji("👨‍💼"): return "Icon_Sidebar_Work"
+        case .emoji("🍷"): return "Icon_Sidebar_Wine"
+        case .emoji("🎭"): return "Icon_Sidebar_Mask"
+        case .folder, .emoji: return "Icon_Sidebar_Folder"
         }
     }
 }
@@ -178,11 +71,6 @@ public final class FolderIcon {
     public init(emoticon: FolderEmoticon) {
         self.emoticon = emoticon
     }
-
-    public func icon(for state: FolderIconState, image: (String) -> NSImage) -> CGImage {
-        return image(self.emoticon.iconName).precomposed(state.color, flipVertical: state == .preview)
-    }
-
 }
 
 public enum ChatListFilterType {

@@ -1,0 +1,56 @@
+import InAppSettings
+import Postbox
+import TelegramCore
+
+public enum NotificationSource {
+    case messages([Message], PeerGroupId, MessageHistoryThreadData?)
+    case reaction(Message, Peer, MessageReaction.Reaction, Int32, TelegramMediaFile?, MessageHistoryThreadData?)
+    public var messages: [Message] {
+        switch self {
+        case let .messages(messages, _, _): return messages
+        case let .reaction(message, _, _, _, _, _): return [message]
+        }
+    }
+    public var threadData: MessageHistoryThreadData? {
+        switch self {
+        case let .messages(_, _, threadData), let .reaction(_, _, _, _, _, threadData): return threadData
+        }
+    }
+    public func sender(of message: Message) -> Peer? {
+        switch self {
+        case let .reaction(_, peer, _, _, _, _): return peer
+        case .messages: return message.author
+        }
+    }
+    public var isUnseenReaction: Bool {
+        guard case let .reaction(message, _, _, _, _, _) = self else { return false }
+        return message.reactionsAttribute?.hasUnseen == true
+    }
+    func shouldNotify(_ message: Message, accountPeerId: PeerId) -> Bool {
+        return sender(of: message)?.id != accountPeerId || isScheduledDelivery(message)
+    }
+    public func shouldNotify(_ message: Message, presentation: NotificationPresentation, accountPeerId: PeerId) -> Bool {
+        if message.forwardInfo?.flags.contains(.isImported) == true { return false }
+        let isReaction: Bool = if case .reaction = self { true } else { false }
+        let mentioned = message.attributes.contains { $0 is ConsumablePersonalMentionMessageAttribute }
+        if ForkStoryMentionPolicy.suppressesMention(hasMention: mentioned, isReaction: isReaction, enabled: ForkChatDiagnosticPreference.hideMentionNotifications.isEnabled)
+            || PinnedMessageNotificationVisibility.suppresses(media: message.media, isReaction: isReaction) { return false }
+        if presentation.isMuted(topic: threadData?.notificationSettings.muteState) {
+            let namespace = message.id.peerId.namespace
+            guard MentionPingPolicy.bypassesMute(hasMention: mentioned, isGroupOrChannel: namespace == Namespaces.Peer.CloudGroup || namespace == Namespaces.Peer.CloudChannel,
+                                                 isReaction: isReaction, removePings: ForkExtrasHotFlags.current.removePings) else { return false }
+        }
+        return shouldNotify(message, accountPeerId: accountPeerId)
+    }
+    public func isScheduledDelivery(_ message: Message) -> Bool {
+        guard case .messages = self else { return false }
+        return message.flags.contains(.WasScheduled) || message.attributes.contains { $0 is OutgoingScheduleInfoMessageAttribute }
+    }
+    public func key(for message: Message) -> String {
+        switch self {
+        case let .reaction(_, peer, value, timestamp, _, _):
+            return NotificationKey.reaction(message.id, author: peer.id, value: value, timestamp: timestamp)
+        case .messages: return NotificationKey.message(message.id)
+        }
+    }
+}

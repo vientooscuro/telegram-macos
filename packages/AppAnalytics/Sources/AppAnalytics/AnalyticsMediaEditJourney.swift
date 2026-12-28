@@ -1,6 +1,5 @@
-import Foundation
 
-public final class AnalyticsMediaEditJourney: AnalyticsRevocable {
+public final class AnalyticsMediaEditJourney: AnalyticsRetryFlowJourney {
     public typealias Spec = AnalyticsFlows.ChatMediaEdit
 
     public enum Result {
@@ -8,42 +7,39 @@ public final class AnalyticsMediaEditJourney: AnalyticsRevocable {
         case failed(Spec.LastBlocker)
     }
 
-    private enum Stage {
+    enum Stage {
         case editing
         case submitting
     }
 
-    private let scope: AnalyticsScope?
-    private var flow: AnalyticsFlow<Spec>?
-    private var stage: Stage?
+    let scope: AnalyticsScope?
+    var flow: AnalyticsFlow<Spec>?
+    var stage: Stage?
+    var retryPending = false
+    var retryCount = 0
     private var generation = 0
     private var pendingReplacement: Int?
     private var pendingMode: Spec.MediaMode?
     private var pendingEntry: Spec.EntryPoint?
     private var replacementCount = 0
     private var attempt = 0
-    private var retryPending = false
-    private var retryCount = 0
     private var allowsRetry = false
     private var editingActive = true
 
     public init(context: AnalyticsContext, entry: Spec.EntryPoint, mode: Spec.MediaMode, source: AnalyticsScreen? = nil) {
-        scope = source?.isAnalyticsExcluded == true ? nil : context.scope
-        scope?.perform {
-            guard let analytics = context.analytics, !context.isExcluded else { return }
-            let flow = AnalyticsFlow<Spec>(analytics: analytics, scope: scope, source: source)
-            flow.set(entryPoint: entry)
-            flow.set(mediaMode: mode)
-            flow.set(replacementCount: ._0)
-            flow.set(retryCount: ._0)
-            self.flow = flow
+        scope = Self.eligibleScope(for: context, source: source)
+        start(context: context, source: source, prepare: {
+            $0.set(entryPoint: entry)
+            $0.set(mediaMode: mode)
+            $0.set(replacementCount: ._0)
+            $0.set(retryCount: ._0)
+        }, activate: { _ in
             stage = .editing
-            scope?.observe(self)
-        }
+        })
     }
 
     public func beginReplacement(entry: Spec.EntryPoint, mode: Spec.MediaMode) -> Int? {
-        return scope?.perform { () -> Int? in
+        scope?.perform { () -> Int? in
             if stage == .submitting, allowsRetry, editingActive {
                 stage = .editing
                 retryPending = true
@@ -79,9 +75,7 @@ public final class AnalyticsMediaEditJourney: AnalyticsRevocable {
     public func failedReplacement(_ token: Int, reason: Spec.LastBlocker) {
         scope?.perform {
             guard stage == .editing, pendingReplacement == token else { return }
-            pendingReplacement = nil
-            pendingMode = nil
-            pendingEntry = nil
+            clearPending()
             blocked(reason)
         }
     }
@@ -99,12 +93,11 @@ public final class AnalyticsMediaEditJourney: AnalyticsRevocable {
     public func appliedReplacement(_ token: Int) {
         scope?.perform {
             guard stage == .editing, pendingReplacement == token else { return }
-            pendingReplacement = nil
-            if let pendingMode { flow?.set(mediaMode: pendingMode) }
-            pendingMode = nil
-            pendingEntry = nil
+            let mode = pendingMode
+            clearPending()
+            if let mode { flow?.set(mediaMode: mode) }
             replacementCount += 1
-            flow?.set(replacementCount: Self.bucket(replacementCount))
+            flow?.setValue(.replacementCount, .string(Self.countBucket(replacementCount)))
             flow?.step(.applyReplacement)
         }
     }
@@ -112,10 +105,9 @@ public final class AnalyticsMediaEditJourney: AnalyticsRevocable {
     public func cancelledSelection(_ token: Int) {
         scope?.perform {
             guard stage == .editing, pendingReplacement == token else { return }
-            pendingReplacement = nil
-            pendingMode = nil
-            flow?.step(pendingEntry == .photoEditor ? .cancelEditor : .cancelSelection)
-            pendingEntry = nil
+            let entry = pendingEntry
+            clearPending()
+            flow?.step(entry == .photoEditor ? .cancelEditor : .cancelSelection)
         }
     }
 
@@ -128,12 +120,8 @@ public final class AnalyticsMediaEditJourney: AnalyticsRevocable {
         }
     }
 
-    public func beginSubmission(scheduled: Bool) -> AnalyticsMediaEditSubmission? {
-        return beginSubmission(scheduled: scheduled, allowsRetry: scheduled)
-    }
-
     public func beginSubmission(scheduled: Bool, allowsRetry: Bool) -> AnalyticsMediaEditSubmission? {
-        return scope?.perform { () -> AnalyticsMediaEditSubmission? in
+        scope?.perform { () -> AnalyticsMediaEditSubmission? in
             guard stage == .editing else { return nil }
             guard pendingReplacement == nil, replacementCount > 0, attempt < 256 else {
                 discard()
@@ -142,12 +130,7 @@ public final class AnalyticsMediaEditJourney: AnalyticsRevocable {
             stage = .submitting
             attempt += 1
             self.allowsRetry = allowsRetry
-            if retryPending {
-                retryPending = false
-                retryCount += 1
-                flow?.set(retryCount: Self.retryBucket(retryCount))
-                flow?.step(.retry)
-            }
+            consumeRetry(param: .retryCount, step: .retry)
             flow?.set(scheduled: scheduled)
             flow?.step(.submit)
             return AnalyticsMediaEditSubmission(journey: self, attempt: attempt)
@@ -162,27 +145,17 @@ public final class AnalyticsMediaEditJourney: AnalyticsRevocable {
     }
 
     public func cancelSubmission() {
-        scope?.perform {
-            guard stage == .submitting, allowsRetry, editingActive else { return }
-            stage = .editing
+        transition(when: { stage == .submitting && allowsRetry && editingActive }, to: .editing, step: .cancelSubmission) { _ in
             retryPending = true
-            flow?.step(.cancelSubmission)
         }
     }
 
     public func cancel() {
-        scope?.perform {
-            guard stage == .editing else { return }
-            flow?.step(.cancel)
-            finish(.cancelled)
-        }
+        finishStep(from: .editing, step: .cancel, outcome: .cancelled)
     }
 
     public func discard() {
-        scope?.policy.sync {
-            revokeAnalytics()
-            scope?.removeObserver(self)
-        }
+        endObservation()
     }
 
     fileprivate func complete(attempt: Int, buildResult: () -> Result?) {
@@ -192,16 +165,15 @@ public final class AnalyticsMediaEditJourney: AnalyticsRevocable {
             guard stage == .submitting, self.attempt == attempt, scope?.isValid == true else { return }
             switch result {
             case .applied?:
-                flow?.step(.applied)
-                finish(.success)
+                finish(step: .applied, .success)
             case let .failed(reason)?:
-                flow?.set(lastBlocker: reason)
-                flow?.step(.rejected)
                 if allowsRetry && editingActive {
+                    flow?.set(lastBlocker: reason)
+                    flow?.step(.rejected)
                     stage = .editing
                     retryPending = true
                 } else {
-                    finish(.fail)
+                    finish(step: .rejected) { $0.set(lastBlocker: reason) }
                 }
             case nil:
                 discard()
@@ -210,52 +182,23 @@ public final class AnalyticsMediaEditJourney: AnalyticsRevocable {
     }
 
     fileprivate func end(attempt: Int) {
-        scope?.policy.sync {
-            guard stage == .submitting, self.attempt == attempt else { return }
-            discard()
-        }
+        discardIf { stage == .submitting && self.attempt == attempt }
     }
 
-    private func finish(_ outcome: AnalyticsFlowOutcome) {
-        let flow = self.flow
-        self.flow = nil
-        revokeAnalytics()
-        scope?.removeObserver(self)
-        flow?.finish(outcome)
-    }
-
-    func revokeAnalytics() {
-        flow?.discard()
-        flow = nil
-        stage = nil
-        generation = 0
+    private func clearPending() {
         pendingReplacement = nil
         pendingMode = nil
         pendingEntry = nil
+    }
+
+    func revokeAnalytics() {
+        resetRetryFlow()
+        clearPending()
+        generation = 0
         replacementCount = 0
         attempt = 0
-        retryPending = false
-        retryCount = 0
         allowsRetry = false
         editingActive = false
-    }
-
-    private static func bucket(_ count: Int) -> Spec.ReplacementCount {
-        switch count {
-        case 0: return ._0
-        case 1: return ._1
-        case 2...3: return ._2_3
-        default: return ._4_plus
-        }
-    }
-
-    private static func retryBucket(_ count: Int) -> Spec.RetryCount {
-        switch count {
-        case 0: return ._0
-        case 1: return ._1
-        case 2...3: return ._2_3
-        default: return ._4_plus
-        }
     }
 
     deinit {

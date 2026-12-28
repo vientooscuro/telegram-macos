@@ -1,0 +1,50 @@
+{
+  "scenarios": {
+    "media": {
+      "state": {
+        "data": {
+          "phase": "progress",
+          "peerTitle": "Design Team",
+          "processed": 3600,
+          "total": 4800,
+          "downloadsMedia": true,
+          "media": {
+            "name": "IMG_2041.jpg",
+            "fraction": 0.4
+          }
+        }
+      }
+    },
+    "encrypted": {
+      "state": {
+        "data": {
+          "phase": "encrypting",
+          "fraction": 0.37,
+          "peerTitle": "Design Team",
+          "processed": 4800,
+          "total": 4800,
+          "secret": "x7Kd-29Qa-mP4e-Lw8Z",
+          "downloadsMedia": true,
+          "media": {
+            "name": "",
+            "fraction": 0
+          }
+        }
+      }
+    },
+    "loading": {
+      "state": {
+        "data": {}
+      }
+    }
+  },
+  "state": {
+    "data": {
+      "phase": "progress",
+      "peerTitle": "Design Team",
+      "processed": 1200,
+      "total": 4800,
+      "downloadsMedia": false
+    }
+  }
+}

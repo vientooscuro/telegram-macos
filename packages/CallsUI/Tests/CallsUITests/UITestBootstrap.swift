@@ -1,0 +1,1 @@
+../../../AuthUI/Tests/AuthUITests/UITestBootstrap.swift

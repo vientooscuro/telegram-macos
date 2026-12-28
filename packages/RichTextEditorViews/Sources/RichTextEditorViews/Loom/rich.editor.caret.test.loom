@@ -1,0 +1,10 @@
+test "the caret shows on even beats of a focused collapsed selection" {
+    set(facts: ["frame": ["x": 25.5, "y": 17.25, "width": 2, "height": 20], "anchor": 4, "head": 4, "focused": true, "tableSelected": false, "beat": 0])
+    expect(element("editor-caret").frame.width == 2 && element("editor-caret").frame.height == 20)
+    set(facts: [...facts, "beat": 1])
+    expect(!element("editor-caret").exists)
+    set(facts: [...facts, "beat": 2])
+    expect(element("editor-caret").exists)
+    expect(!shows([...facts, "beat": -1]) && !shows([...facts, "focused": false]) && !shows([...facts, "anchor": 3]))
+    expect(!shows([...facts, "tableSelected": true]) && !shows([...facts, "frame": ["x": 0, "y": 0, "width": 0, "height": 0]]))
+}

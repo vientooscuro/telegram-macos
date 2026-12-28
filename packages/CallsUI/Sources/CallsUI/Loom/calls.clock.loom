@@ -1,0 +1,5 @@
+import "telegram:timer"
+
+func twoDigits(n) = padStart(str(n), 2, "0")
+
+func countdown(seconds) = timerText(seconds)

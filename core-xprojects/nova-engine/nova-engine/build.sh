@@ -1,6 +1,7 @@
 #!/bin/bash
 
 set -euo pipefail
+unset CDPATH
 set -x
 
 SOURCE_DIR="${1:-}"
@@ -40,6 +41,16 @@ else
 fi
 
 REPOSITORY_ROOT="$(cd "$(dirname "$0")/../../.." && pwd -P)"
+if [ "$(uname -s)" = Linux ]; then
+    CARGO="$CARGO_BIN" "$REPOSITORY_ROOT/core-xprojects/nova-engine/nova-engine/build-linux.sh" "$SOURCE_DIR" "$BUILD_DIR" "$PACKAGE_DIR"
+    exit 0
+fi
+case "$(uname -s)" in
+    MINGW* | MSYS*)
+        CARGO="$CARGO_BIN" "$REPOSITORY_ROOT/core-xprojects/nova-engine/nova-engine/build-windows.sh" "$SOURCE_DIR" "$BUILD_DIR" "$PACKAGE_DIR"
+        exit 0
+        ;;
+esac
 . "$REPOSITORY_ROOT/buildbox/cache-paths.sh"
 telegram_configure_caches "$REPOSITORY_ROOT" "$BUILD_DIR"
 ENGINE_CARGO_DIR="$TELEGRAM_CARGO_CACHE_PATH/nova-engine"

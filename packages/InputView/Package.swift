@@ -1,40 +1,63 @@
-// swift-tools-version:5.5
+// swift-tools-version:5.9
 
 import PackageDescription
 
-let package = Package(
+#if os(macOS)
+let portableOnly = Context.environment["LOOM_PORTABLE"] == "1"
+#else
+let portableOnly = true
+#endif
+
+let loom: [Target.Dependency] = [.product(name: "LoomCore", package: "Loom"), .product(name: "LoomUI", package: "Loom")]
+let sharedCore: Target.Dependency = .product(name: "SharedCore", package: "SharedCore")
+let rust: Target.Dependency = .product(name: "TelegramRust", package: "TelegramRust")
+
+let package: Package
+if portableOnly && Context.environment["TELEGRAM_ENGINE"]?.isEmpty == false {
+package = Package(
+    name: "InputView",
+    products: ["ChatInputText", "InputView"].map { .library(name: $0, targets: [$0]) },
+    dependencies: [.package(name: "Loom", path: "../Loom"), .package(name: "LoomTelegram", path: "../LoomTelegram"), .package(name: "PlatformServices", path: "../PlatformServices"), .package(name: "SharedCore", path: "../SharedCore"), .package(name: "Strings", path: "../Strings"), .package(name: "TelegramRust", path: "../TelegramRust")],
+    targets: [
+        .target(name: "ChatInputText", dependencies: loom + [sharedCore, .product(name: "LoomSignalBridge", package: "SharedCore"), rust]),
+        .target(name: "InputView", dependencies: ["ChatInputText"] + loom + [sharedCore], exclude: ["Loom"], plugins: [.plugin(name: "LoomScreensPlugin", package: "LoomTelegram")]),
+        .testTarget(name: "InputViewTests", dependencies: ["InputView", "ChatInputText"] + loom + [sharedCore, .product(name: "LoomSignalBridge", package: "SharedCore"), .product(name: "PlatformServices", package: "PlatformServices"), .product(name: "Colors", package: "Strings")], exclude: ["Portable/DateWithTimeTests.swift"]),
+    ])
+} else if portableOnly {
+package = Package(name: "InputView", dependencies: [.package(name: "PlatformServices", path: "../PlatformServices"), .package(name: "TelegramRust", path: "../TelegramRust")], targets: [
+    .target(name: "InputView", dependencies: ["PlatformServices", rust], path: "Sources/ChatInputText/Portable"),
+    .testTarget(name: "InputViewTests", dependencies: ["InputView", "PlatformServices"], path: "Tests/InputViewTests/Portable"),
+])
+} else {
+package = Package(
     name: "InputView",
     platforms: [.macOS(.v10_13)],
     products: [
-        .library(
-            name: "InputView",
-            targets: ["InputView"]),
+        .library(name: "InputView", targets: ["InputView"]),
+        .library(name: "ChatInputText", targets: ["ChatInputText"]),
     ],
     dependencies: [
-        .package(name: "LoomNative", path: "../LoomNative"),
-        .package(name: "IdentifiedEquatable", path: "../IdentifiedEquatable"),
-        .package(name: "ColorPalette", path: "../ColorPalette"),
-        .package(name: "Localization", path: "../Localization"),
-        .package(name: "ObjcUtils", path: "../ObjcUtils"),
-        .package(name: "Postbox", path: "../../submodules/telegram-ios/submodules/Postbox"),
-        .package(name: "SSignalKit", path: "../../submodules/telegram-ios/submodules/SSignalKit"),
-        .package(name: "TelegramCore", path: "../../submodules/telegram-ios/submodules/TelegramCore"),
+        .package(name: "Loom", path: "../Loom"),
+        .package(name: "LoomTelegram", path: "../LoomTelegram"),
+        .package(name: "LoomAppKit", path: "../LoomAppKit"),
+        .package(name: "SharedCore", path: "../SharedCore"),
+        .package(name: "TelegramRust", path: "../TelegramRust"),
     ],
     targets: [
         .target(
+            name: "ChatInputText",
+            dependencies: loom + [sharedCore, rust]),
+        .target(
             name: "InputView",
             dependencies: [
-                .product(name: "LoomNative", package: "LoomNative", condition: nil),
-                .product(name: "IdentifiedEquatable", package: "IdentifiedEquatable", condition: nil),
-                .product(name: "Localization", package: "Localization", condition: nil),
-                .product(name: "ColorPalette", package: "ColorPalette", condition: nil),
-                .product(name: "ObjcUtils", package: "ObjcUtils", condition: nil),
-                .product(name: "Postbox", package: "Postbox", condition: nil),
-                .product(name: "SwiftSignalKit", package: "SSignalKit", condition: nil),
-                .product(name: "TelegramCore", package: "TelegramCore", condition: nil),
-            ]),
+                "ChatInputText",
+            ] + loom + [sharedCore],
+            exclude: ["Loom"],
+            plugins: [.plugin(name: "LoomScreensPlugin", package: "LoomTelegram")]),
         .testTarget(
             name: "InputViewTests",
-            dependencies: ["InputView"]),
+            dependencies: ["InputView", "ChatInputText", .product(name: "LoomAppKit", package: "LoomAppKit"), .product(name: "LoomUI", package: "Loom"), .product(name: "SharedCore", package: "SharedCore")],
+            exclude: ["Portable/DateWithTimeTests.swift"]),
     ]
 )
+}

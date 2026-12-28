@@ -1,0 +1,63 @@
+title "Communities.NewCommunity"
+meta presentation = "modal"
+meta button = "Communities.Create"
+meta closeButton = true
+meta width = 360
+meta height = 400
+meta returnKey = "primary"
+meta analytics = "community.creation"
+meta host = "FeatureScreensUI.CommunityHost"
+
+import typedName from "telegram:typedName"
+import "./feature.shared.loom"
+import peers
+import ui
+
+state peerId = ""
+state chats = [] from peers.get([peerId])
+state memberCount = nil from peers.memberCount(peerId)
+state title = ""
+state visible = true
+state phase = "idle"
+
+on open(id) {
+    if phase == "idle" && (id == "visible" || id == "hidden") {
+        visible = id == "visible"
+    }
+}
+
+on primary() {
+    if phase == "idle" {
+        let name = typedName.title(title)
+        if name == "" {
+            ui.shake("title")
+        } else {
+            phase = "creating"
+            try {
+                await peers.createCommunity(peerId, name, visible)
+                phase = "finished"
+                ui.done()
+            } catch error {
+                phase = "idle"
+                ui.info(l10n(error == "adminRequired" ? "Communities.AdminRequired" : "Communities.SomethingWentWrong"))
+            }
+        }
+    }
+}
+
+func memberStatus() = (memberCount ?? 0) > 0 ? l10n("Communities.Members_other", memberCount ?? 0) : ""
+
+FormPage(sections: [
+    ["gap": sectionGap, "rows": [["kind": "input", "id": "title", "value": $title, "placeholder": l10n("Communities.CommunityName"), "limit": typedName.titleLimit()]]],
+    ["id": "chat", "hidden": count(chats) == 0],
+    ["id": "visibility", "header": l10n("Communities.ChatVisibility"), "footer": l10n("Communities.CantChangeLater")]
+]) {
+    slot section(s) {
+        if s.id == "chat" {
+            Card { PeerRow(id: "source_peer", avatar: first(chats).avatar, title: first(chats).title, status: memberStatus(), height: 62, photo: 50) }
+        } else {
+            CommunityVisibilityCard(visibleTitle: l10n("Communities.Visible"), visibleInfo: l10n("Communities.VisibleInfo"), hiddenTitle: l10n("Communities.Hidden"), hiddenInfo: l10n("Communities.HiddenInfo"), selected: visible, enabled: phase == "idle")
+        }
+    }
+    Spacer().frame(height: sectionGap)
+}

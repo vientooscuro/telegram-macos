@@ -1,7 +1,7 @@
 import XCTest
 @testable import HTMLBubbles
 
-final class DemoCatalogTests: NovaTestCase {
+final class DemoCatalogTests: WidgetTestCase {
     override class func setUp() {
         super.setUp()
         DemoFixtures.install()
@@ -13,8 +13,9 @@ final class DemoCatalogTests: NovaTestCase {
         let library = try XCTUnwrap(manifest.range(of: ".target("), "the HTMLBubbles target in \(manifestURL.path)")
         let tests = try XCTUnwrap(manifest.range(of: ".testTarget("), "the test target in \(manifestURL.path)")
         XCTAssertFalse(manifest[library.lowerBound..<tests.lowerBound].contains("resources:"), "the HTMLBubbles target declares resources, which the app would ship")
-        let products = Bundle(for: DemoCatalogTests.self).bundleURL.deletingLastPathComponent()
-        XCTAssertFalse(FileManager.default.fileExists(atPath: products.appendingPathComponent("HTMLBubbles_HTMLBubbles.bundle").path), products.path)
+        let screens = try XCTUnwrap(Bundle.module.resourceURL)
+        let shipped = try FileManager.default.contentsOfDirectory(atPath: screens.path)
+        XCTAssertEqual(shipped.filter { $0 != "Loom" && !$0.hasSuffix(".loomb") }, [], "only the target's screens ship with it")
     }
 
     func testEveryCommandHasATwidgetPort() {

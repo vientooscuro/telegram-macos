@@ -1,18 +1,14 @@
+import Foundation
 import InputView
+import PlatformServices
 import Postbox
 import TelegramCore
 
-func pollTextInputForSending(_ state: ChatTextInputState, isPremium: Bool) -> ChatTextInputState {
-    if isPremium {
-        return state
+public func copyPollText(_ text: String, entities: [MessageTextEntity]) {
+    let length = text.utf16.count
+    let emoji = entities.filter {
+        guard case .CustomEmoji = $0.type else { return false }
+        return !$0.range.isEmpty && $0.range.lowerBound >= 0 && $0.range.upperBound <= length
     }
-    let attributes = state.attributes.filter { attribute in
-        if case let .animated(_, _, fileId, file, _) = attribute {
-            guard let file = file, file.fileId == MediaId(namespace: Namespaces.Media.CloudFile, id: fileId), file.isCustomEmoji else {
-                return false
-            }
-        }
-        return true
-    }
-    return ChatTextInputState(inputText: state.inputText, selectionRange: state.selectionRange, attributes: attributes).unique(isPremium: false)
+    if !ChatTextCopy(text: text, attributes: chatTextAttributes(from: TextEntitiesMessageAttribute(entities: emoji))).write() { Platform.current.pasteboard.copy(text) }
 }

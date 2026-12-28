@@ -1,27 +1,29 @@
 import InputDataUI
-import Localization
 import LoomCore
-import TelegramContext
+import LoomTelegram
+import SwiftSignalKit
 import TelegramCore
-import TGUIKit
 
-public enum PremiumShowStatusSource: Equatable {
-    case status
-    case read
+public final class PremiumPrivacy: LoomBoundLibrary {
+    private let libraries = LoomLibraries([LoomTelegramLibraries.premiumPrivacy])
 
-    public var title: String {
-        self == .read ? L.premium.showStatusShowYourReadDate : L.premium.showStatusShowYourLastSeen
+    public init?(_ arguments: LoomScreenArguments) {
+        guard let context = arguments.context else { return nil }
+        libraries.bindAction("premiumPrivacy.update") { (readTime: Bool, _) in
+            _ = (context.engine.privacy.requestAccountPrivacySettings() |> deliverOnMainQueue).startStandalone(next: { privacy in
+                if readTime {
+                    var settings = privacy.globalSettings
+                    settings.hideReadTime = false
+                    _ = context.engine.privacy.updateGlobalPrivacySettings(settings: settings).start()
+                } else {
+                    _ = context.engine.privacy.updateSelectiveAccountPrivacySettings(type: .presence, settings: .enableEveryone(disableFor: [:])).start()
+                }
+            })
+        }
+        libraries.bindAction("premiumPrivacy.subscribe") { _ in
+            context.showPremium(.last_seen, features: true)
+        }
     }
-}
 
-public func PremiumShowStatusController(context: any AccountContextProtocol, peer: EnginePeer, source: PremiumShowStatusSource) -> ModalViewController? {
-    guard let environment = (context as? LoomUIContextProviding)?.loomUI else { return nil }
-    return LoomScreens.make(
-        .bundled(id: "premium.privacy_upsell", bundle: .module),
-        environment: environment,
-        account: context,
-        title: source.title,
-        state: ["readTime": .bool(source == .read), "peer": PremiumShowStatusLoomLibrary.peerRecord(peer)],
-        libraries: PremiumShowStatusLoomLibrary.make(context: context)
-    ) as? ModalViewController
+    public func bind(_ screen: inout LoomScreenConfiguration) { screen.libraries = libraries }
 }

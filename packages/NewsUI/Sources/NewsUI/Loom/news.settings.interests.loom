@@ -1,19 +1,48 @@
 title "News.Settings.EditInterests"
 
-import newsSettings
+meta pageTransition = "morph"
+meta button = "News.Settings.Done"
+
 import ui
+import newsSettings
 import "./news.settings.parts.loom"
 
+state initialInterests = nil
 state interests = nil from newsSettings.interests()
+state startedInterests = false
+state interestAttemptsExhausted = false
 state picked = nil
 
+func topics() = interests ?? initialInterests
+
+on key(name) {
+    if name == "return" { emit("primary") } else { ui.pass() }
+}
+
+on primary() { ui.done(true) }
+
+on appear() {
+    if !startedInterests && initialInterests == nil {
+        startedInterests = true
+        emit("refreshInterests", 1)
+    }
+}
+
+on refreshInterests(attempt) {
+    try { await newsSettings.refreshInterests() } catch err { }
+    if interests == nil {
+        let delay = newsSettingsRetryDelay(attempt)
+        if delay != nil { after(delay) { emit("refreshInterests", attempt + 1) } }
+        else { interestAttemptsExhausted = true }
+    }
+}
+
 on interest(id) {
-    let current = newsSettingsSelectedInterests(interests, picked)
-    picked = contains(current, id) ? filter(current, c => c != id) : current + [id]
+    picked = newsSettingsToggle(newsSettingsSelectedInterests(topics(), picked), id)
     newsSettings.setInterests(picked)
 }
 
 Screen {
-    SectionGap()
-    NewsSettingsInterestsCard(interests: interests, picked: picked)
+    Spacer().frame(height: sectionGap)
+    NewsSettingsInterestsCard(interests: topics() ?? (interestAttemptsExhausted ? ["failed": true] : nil), picked: picked)
 }

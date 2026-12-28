@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 public enum DocumentRelayProvisioningReply: Codable {
     public static let maximumBytes = 4096
@@ -62,7 +65,7 @@ public struct DocumentRelayProvisioningClient {
             case let .failure(error):
                 deliver(.failure(error))
             case let .success(data):
-                let parse = DocumentClient.fast.parseNativeValue(data: data, kind: .relayProvisioning, decode: { data -> DocumentRelayProvisioningReply? in
+                let parse = DocumentClient.fast.parseNative(data: data, kind: .relayProvisioning, decode: { data -> DocumentRelayProvisioningReply? in
                     guard data.count <= DocumentRelayProvisioningReply.maximumBytes,
                           let reply = DocumentWire.decode(DocumentRelayProvisioningReply.self, data: data),
                           reply.isValid else { return nil }

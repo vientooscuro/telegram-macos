@@ -1,40 +1,54 @@
 // swift-tools-version:5.5
-// The swift-tools-version declares the minimum version of Swift required to build this package.
 
 import PackageDescription
+import Foundation
+
+#if os(macOS)
+let portableOnly = ProcessInfo.processInfo.environment["LOOM_PORTABLE"] == "1"
+let excludedArchiveFiles: [String] = []
+#else
+let portableOnly = true
+let excludedArchiveFiles = [
+    "LocalDeletedMessagesDatabase.swift", "LocalDeletedMessagesJournal.swift", "LocalEditHistoryDatabase.swift",
+    "LocalEditHistoryJournal.swift", "LocalEditLegacyParser.swift", "LocalMessageBackupExporter.swift",
+    "LocalMessageRestoreRecovery.swift", "LocalMessageRestoreStage.swift"
+]
+#endif
+let engine = ProcessInfo.processInfo.environment["TELEGRAM_ENGINE"] ?? ""
+if portableOnly && engine.isEmpty {
+    FileHandle.standardError.write(Data("TELEGRAM_ENGINE is not set: run tools/engine/stage.py <folder> and set it to the absolute path of that folder\n".utf8))
+    exit(1)
+}
 
 let package = Package(
     name: "InAppSettings",
     platforms: [.macOS(.v10_13)],
     products: [
-        // Products define the executables and libraries a package produces, and make them visible to other packages.
         .library(
             name: "InAppSettings",
             targets: ["InAppSettings"]),
     ],
-    dependencies: [
-        // Dependencies declare other packages that this package depends on.
-        // .package(url: /* package url */, from: "1.0.0"),
+    dependencies: (portableOnly ? [.package(name: "TelegramEngine", path: engine)] : [
         .package(name: "SSignalKit", path: "../../submodules/telegram-ios/submodules/SSignalKit"),
         .package(name: "Postbox", path: "../../submodules/telegram-ios/submodules/Postbox"),
         .package(name: "TelegramCore", path: "../../submodules/telegram-ios/submodules/TelegramCore"),
-        .package(name: "KeyboardKey", path: "../KeyboardKey"),
+    ]) + [
+        .package(name: "TelegramRust", path: "../TelegramRust"),
         .package(name: "Strings", path: "../Strings"),
-        .package(name: "ObjcUtils", path: "../ObjcUtils"),
-        .package(name: "IdentifiedEquatable", path: "../IdentifiedEquatable"),
+        .package(name: "PlatformServices", path: "../PlatformServices"),
     ],
     targets: [
-        // Targets are the basic building blocks of a package. A target can define a module or a test suite.
-        // Targets can depend on other targets in this package, and on products in packages this package depends on.
         .target(
             name: "InAppSettings",
-            dependencies: [.product(name: "SwiftSignalKit", package: "SSignalKit", condition: nil),
-                           .product(name: "Postbox", package: "Postbox", condition: nil),
-                           .product(name: "KeyboardKey", package: "KeyboardKey", condition: nil),
+            dependencies: [.product(name: "SwiftSignalKit", package: portableOnly ? "TelegramEngine" : "SSignalKit", condition: nil),
+                           .product(name: "Postbox", package: portableOnly ? "TelegramEngine" : "Postbox", condition: nil),
                            .product(name: "Strings", package: "Strings", condition: nil),
-                           .product(name: "IdentifiedEquatable", package: "IdentifiedEquatable", condition: nil),
-                           .product(name: "ObjcUtils", package: "ObjcUtils", condition: nil),
-                           .product(name: "TelegramCore", package: "TelegramCore", condition: nil)],
-            linkerSettings: [.linkedLibrary("sqlite3")]),
+                           .product(name: "PlatformServices", package: "PlatformServices"),
+                           .product(name: "TelegramRust", package: "TelegramRust"),
+                           .product(name: "TelegramCore", package: portableOnly ? "TelegramEngine" : "TelegramCore", condition: nil)],
+            exclude: excludedArchiveFiles,
+            linkerSettings: [.linkedLibrary("sqlite3", .when(platforms: [.macOS]))]),
+        .testTarget(name: "InAppSettingsTests", dependencies: ["InAppSettings", .product(name: "PlatformServices", package: "PlatformServices"), .product(name: "Postbox", package: portableOnly ? "TelegramEngine" : "Postbox"), .product(name: "SwiftSignalKit", package: portableOnly ? "TelegramEngine" : "SSignalKit"),
+                                                               .product(name: "TelegramCore", package: portableOnly ? "TelegramEngine" : "TelegramCore")]),
     ]
 )

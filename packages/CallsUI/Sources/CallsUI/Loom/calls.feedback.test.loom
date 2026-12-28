@@ -1,0 +1,49 @@
+test "a reason or a comment counts as unsaved until it is sent" {
+    expect(!hasDraft())
+    tap("logs")
+    expect(!hasDraft())
+    tap("echo")
+    expect(hasDraft())
+    tap("echo")
+    expect(!hasDraft())
+    type("comment", "Froze")
+    expect(hasDraft())
+    handle("primary")
+    expect(!hasDraft())
+}
+
+test "picked reasons become hashtags in list order after the comment" {
+    set(video: true)
+    tap("echo")
+    tap("pixelated_video")
+    type("comment", "Froze")
+    tap("logs")
+    handle("primary")
+    expectCall("calls.rate", args: ["sample", 2, "Froze\n#pixelated_video #echo", false, false], count: 1)
+    expectCall("ui.done", count: 1)
+}
+
+test "a voice call hides the video reasons" {
+    expect(!element("distorted_video").exists)
+    expect(!element("pixelated_video").exists)
+    expect(element("echo").exists)
+    tap("dropped")
+    tap("dropped")
+    handle("primary")
+    expectCall("calls.rate", args: ["sample", 2, "", false, true], count: 1)
+}
+
+test "a reason longer than its line goes on in a second line" {
+    scenario("narrow")
+    expect(element("interruptions").frame.height > element("echo").frame.height)
+}
+
+test "a comment over the limit is not sent" {
+    type("comment", join(range(256), ""))
+    handle("primary")
+    expectCall("calls.rate", count: 0)
+    expectCall("ui.done", count: 0)
+    set(comment: "Froze")
+    handle("primary")
+    expectCall("calls.rate", count: 1)
+}

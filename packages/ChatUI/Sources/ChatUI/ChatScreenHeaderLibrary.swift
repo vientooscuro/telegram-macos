@@ -1,0 +1,213 @@
+import InAppSettings
+import LoomUI
+import TelegramTheme
+
+import Foundation
+import LoomCore
+import LoomTelegram
+import ChatHeaderPanels
+import ChatHistoryModel
+import ChatPeerRules
+import HiddenChats
+import Postbox
+import SwiftSignalKit
+import TelegramCore
+import TelegramContext
+import TelegramUtils
+
+struct ChatHeaderFacts: LoomEncodableRecord {
+    struct Channel: Encodable { var admin, creator: Bool }
+    struct Topic: Encodable { var closed, owned: Bool }
+    struct Call: Encodable { var participants: Int?; var joined, scheduled: Bool }
+    struct Pin: Encodable { var dismissed, restricted: Bool }
+    var width: CGFloat; var mode: String; var layout: String?; var peerId, accountId: String
+    var messages: Int?; var peer, mainPeer, bot: Bool; var premium: Bool?
+    var blocked, restricted, search, reporting, hidePin, photo, promo, translate, fee: Bool
+    var tags: Int?; var requests: Int32?; var requesters: Int?
+    var channel: Channel?; var topic: Topic?; var call: Call?; var pin: Pin?; var status: ChatPeerStatusFacts?
+}
+
+struct ChatTopicFacts: LoomEncodableRecord {
+    var inherited, available, sidebar, saved, wasSaved, animated: Bool
+    var layout: String?
+}
+
+enum ChatScreenHeaderLibrary {
+    static func search(_ chatInteraction: ChatInteraction) -> ChatSearchInteractions {
+        let context = chatInteraction.interactionContext
+        return ChatSearchInteractions(jump: { [weak chatInteraction, messages = context.engine.messages] message, scroll in
+            if messages.synchronouslyIsMessageDeletedInteractively(ids: [message.id]).isEmpty, messages.synchronouslyIsMessageDeletedRemotely(ids: [message.id]).isEmpty {
+                messages.ensureMessagesAreLocallyAvailable(messages: [.init(message)])
+            }
+            chatInteraction?.focusMessageId(nil, .init(messageId: message.id, string: nil), scroll ?? .center(id: 0, innerId: nil, animated: false, focus: .init(focus: true), inset: 0))
+        }, cancel: { [weak chatInteraction] in
+            chatInteraction?.update({$0.updatedSearchMode(.init(inSearch: false))})
+        }, searchRequest: { [weak chatInteraction] query, fromId, state, tags in
+            guard let chatInteraction = chatInteraction else {
+                return .never()
+            }
+            let chat = chatInteraction.chatLocation
+            let location = SearchMessagesLocation.peer(peerId: chat.peerId, fromId: fromId, tags: chat.threadId == nil ? chatInteraction.mode.tagMask : nil, reactions: tags.map { $0.tag.reaction }, threadId: chat.threadId, minDate: nil, maxDate: nil)
+            let floor = chatInteraction.hiddenChatsFloor
+            let hiddenChatsContext = HiddenChatsContext.context(for: context.account)
+            return context.engine.messages.searchMessages(location: location, query: query, state: state) |> map { result in
+                let messages = result.0.messages.filter({ !($0.extendedMedia is TelegramMediaAction) && (floor == nil || hiddenChatsContext.isVisibleWithoutHistory($0, floor: floor!)) })
+                return (messages, result.1, floor == nil ? result.0.totalCount : Int32(messages.count))
+            }
+        })
+    }
+
+    struct Panel {
+        let state: ChatHeaderState
+        let width: CGFloat
+    }
+
+    static func panel(_ interfaceState: ChatPresentationInterfaceState, chatInteraction: ChatInteraction, search: ChatSearchInteractions, topics: ChatHeaderState.MonoforumData?, width: CGFloat, layout: ChatScreenLoomLayout) -> Panel? {
+        let settings = interfaceState.peerStatus?.peerStatusSettings
+        let fee = settings?.paidMessageStars ?? interfaceState.removePaidMessageFeeData?.amount
+        let channel = interfaceState.peer as? TelegramChannel
+        let call = interfaceState.groupCall
+        let pin = interfaceState.pinnedMessageId
+        let promo: EngineChatList.AdditionalItem.PromoInfo.Content? = if case let .ad(kind)? = interfaceState.initialAction { kind } else { nil }
+        let facts = ChatHeaderFacts(
+            width: width, mode: ChatModePolicy.modeName(interfaceState.chatMode), layout: interfaceState.monoforumState.map { "\($0)" },
+            peerId: "\(chatInteraction.peerId.toInt64())", accountId: "\(chatInteraction.interactionContext.peerId.toInt64())",
+            messages: interfaceState.historyCount, peer: interfaceState.peer != nil, mainPeer: interfaceState.mainPeer != nil,
+            bot: interfaceState.mainPeer?.isBot == true, premium: interfaceState.accountPeer?.isPremium, blocked: interfaceState.isBlocked == true,
+            restricted: interfaceState.peer?.restrictionText(interfaceState.contentSettings) != nil,
+            search: interfaceState.searchMode.inSearch, reporting: interfaceState.reportMode != nil, hidePin: interfaceState.hidePinnedMessage,
+            photo: interfaceState.managedBotNeedsPhoto, promo: promo != nil, translate: interfaceState.translateState?.canTranslate == true,
+            fee: fee != nil, tags: interfaceState.savedMessageTags?.tags.count, requests: interfaceState.inviteRequestsPending,
+            requesters: interfaceState.inviteRequestsPendingPeers?.count,
+            channel: channel.map { .init(admin: $0.adminRights != nil, creator: $0.flags.contains(.isCreator)) },
+            topic: interfaceState.threadInfo.map { .init(closed: $0.isClosed, owned: $0.isOwnedByMe) },
+            call: call?.data.map { .init(participants: $0.participantCount, joined: $0.groupCall != nil, scheduled: call?.activeCall.scheduleTimestamp != nil) },
+            pin: pin.map { .init(dismissed: interfaceState.interfaceState.dismissedPinnedMessageId.contains($0.messageId), restricted: $0.message?.restrictedText(chatInteraction.interactionContext.contentSettings) != nil) },
+            status: settings.map { .init($0, addable: interfaceState.peerStatus?.canAddContact == true) }
+        )
+        guard let plan = layout.request("panels", [facts.loomValue]),
+              let width = plan["width"]?.asFiniteDouble else { return nil }
+        func flag(_ name: String) -> Bool { plan[name]?.isTruthy == true }
+        func pinned() -> ChatHeaderState.Value? {
+            guard let pinnedMessageId = pin else { return nil }
+            let translation = pinnedMessageId.message.flatMap {
+                interfaceState.translateState?.pinnedTranslationResult(for: $0, accountPeerId: chatInteraction.interactionContext.peerId)
+            }
+            return .pinned(pinnedMessageId, translation, doNotChangeTable: interfaceState.chatLocation.threadId != nil)
+        }
+
+        let value: ChatHeaderState.Value
+        switch plan["panel"]?.asString {
+        case "paid":
+            guard let fee, let peer = interfaceState.peer else { return nil }
+            let payer = interfaceState.removePaidMessageFeeData?.peer
+            value = .removePaidMessages(payer: payer ?? EnginePeer(peer), amount: fee, isDirectMessages: payer != nil)
+        case "restart":
+            value = .restartTopic
+        case "photo":
+            value = .setBotPhoto
+        case "requests":
+            guard let count = interfaceState.inviteRequestsPending, let peers = interfaceState.inviteRequestsPendingPeers else { return nil }
+            value = .pendingRequests(Int(count), peers)
+        case "promo":
+            guard let promo else { return nil }
+            value = .promo(promo)
+        case "invitedBot":
+            guard let settings else { return nil }
+            value = .report(autoArchived: settings.contains(.autoArchived), status: nil, invitedBot: settings.invitedBotActions(allowsBlock: flag("allowBlock")))
+        case "request":
+            guard let settings, let requestChatTitle = settings.requestChatTitle, let date = settings.requestChatDate, let mainPeer = interfaceState.mainPeer else { return nil }
+            value = .requestChat(requester: mainPeer.displayTitle, chat: requestChatTitle, date: date, isChannel: settings.requestChatIsChannel == true)
+        case "contact":
+            value = .addContact(block: flag("blockContact"), autoArchived: settings?.contains(.autoArchived) == true)
+        case "report":
+            value = .report(autoArchived: settings?.contains(.autoArchived) == true, status: nil)
+        case "share":
+            value = .shareInfo
+        case "pinned":
+            value = pinned() ?? .none
+        case "search":
+            let tags: [EmojiTag]?
+            if flag("tags"), let savedMessageTags = interfaceState.savedMessageTags {
+                tags = savedMessageTags.tags.compactMap { tag in
+                    let file: TelegramMediaFile?
+                    switch tag.reaction {
+                    case .builtin:
+                        file = chatInteraction.interactionContext.reactions.available?.enabled.first(where: { $0.value == tag.reaction })?.activateAnimation._parse()
+                    case let .custom(fileId):
+                        file = savedMessageTags.files[fileId]
+                    case .stars:
+                        return nil
+                    }
+                    guard let file else { return nil }
+                    return EmojiTag(emoji: tag.reaction.string, tag: tag, file: file)
+                }
+            } else {
+                tags = nil
+            }
+
+            var selected: EmojiTag?
+            if case let .customTag(memoryBuffer, _)? = interfaceState.searchMode.tag {
+                let reaction = ReactionsMessageAttribute.reactionFromMessageTag(tag: memoryBuffer)
+                selected = tags?.first { $0.tag.reaction == reaction }
+            }
+            value = .search(search, interfaceState.searchMode.peer?._asPeer(), interfaceState.searchMode.query, tags, selected, interfaceState.chatLocation)
+        default:
+            value = .none
+        }
+
+        let state = ChatHeaderState(
+            main: value,
+            pinnedBesideSearch: flag("beside") ? pinned() : nil,
+            voiceChat: flag("voice") ? call : nil,
+            translate: flag("translate") ? interfaceState.translateState : nil,
+            botManager: flag("manager") ? interfaceState.connectedBot : nil,
+            botAd: flag("ad") ? interfaceState.adMessage.map { .init(message: $0) } : nil,
+            monoforumHorizontal: flag("horizontal") ? topics : nil
+        )
+        return Panel(state: state, width: CGFloat(width))
+    }
+}
+
+extension ChatControllerView {
+    var panelsHeight: CGFloat {
+        guard case let .record(placed)? = view.runtime.value(of: "laidOut") else { return 0 }
+        return placed.number("headerHeight")
+    }
+
+    func updateHeader(_ interfaceState:ChatPresentationInterfaceState, _ animated:Bool) {
+        let animated = animated && window != nil
+
+        guard let screenLayout, let panel = ChatScreenHeaderLibrary.panel(interfaceState, chatInteraction: chatInteraction, search: searchInteractions, topics: monoforumHorizontalData, width: frame.width, layout: screenLayout) else { return }
+        header.updateState(panel.state, animated: animated, width: panel.width)
+        if view.superview != nil {
+            movePanels(animated: animated)
+        } else if let screen = screenPlan() {
+            updateHeaderInsets(screen)
+        }
+    }
+
+    @discardableResult
+    func updateMonoforumState(state: MonoforumUIState?, items: [EngineChatList.Item], threadId: Int64?, sidebarMode: Bool, saved: Bool = false, wasSaved: Bool = false, inherited: Bool = false, available: Bool = false, animated: Bool) -> Bool {
+        let facts = ChatTopicFacts(inherited: inherited, available: available, sidebar: sidebarMode, saved: saved, wasSaved: wasSaved, animated: animated,
+                                   layout: state.map { "\($0)" })
+        guard let plan = screenLayout?.request("topics", [facts.loomValue]) else { return false }
+        let animated = plan["animate"]?.isTruthy == true
+        monoforumHorizontalData = plan["strip"]?.isTruthy == true ? .init(items: items, selected: threadId) : nil
+        if plan["column"]?.isTruthy == true {
+            showTopics(.init(items: items, selected: threadId), animated: animated && topicTabs != nil)
+        } else {
+            topicTabs = nil
+        }
+        movePanels(animated: animated)
+        let restore = plan["restore"]?.isTruthy == true
+        if restore { screenHost.update("sidebar", .bool(true)) }
+        return restore
+    }
+
+    func mountHeader(_ screen: LoomRecord, animated: Bool) {
+        guard let bar = screen.rect("bar") else { return }
+        bubblesView.updateLayout(frame: bar, plan: screen.record("head"))
+        header.updateLayout(screen["widths"]?.asList ?? [], animated: animated)
+    }
+}

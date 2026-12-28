@@ -1,0 +1,84 @@
+test "group sticker set formats thumbnail media and handles selection and save" {
+    set(
+        peerId: "42",
+        meUrlPrefix: "https://t.me/",
+        installed: [
+            ["id": "1", "title": "Cats", "shortName": "cats", "count": 12, "stored": 1, "thumbnail": "sticker:1"],
+            ["id": "2", "title": "Empty", "shortName": "empty", "count": 0, "stored": 0, "thumbnail": ""]
+        ],
+        initial: ["ready": true, "pack": ["id": "1", "title": "Cats", "shortName": "cats", "count": 12, "stored": 1, "thumbnail": "sticker:1"]]
+    )
+    handle("change", args: ["initial"])
+    expect(element("currentPack").exists)
+    expect(state("input") == "cats")
+    expect(state("canSave") == false)
+    tap("clearLink")
+    expect(state("input") == "")
+    expect(state("canSave") == true)
+    handle("done")
+    expect(state("bar").loading == true)
+    expect(state("bar").enabled == true)
+    handle("done")
+    expectCall("stickers.setGroupPack", args: ["42", ""], count: 1)
+}
+
+test "a refused sticker set keeps the page open with the choice and says so, and leaving stays silent" {
+    scenario("saveFails")
+    handle("open", args: ["2"])
+    handle("done")
+    expectCall("stickers.setGroupPack", args: ["42", "2"], count: 1)
+    advance(25)
+    expectCall("ui.done", count: 0)
+    expectCall("ui.info", args: ["An error occurred, please try again later."], count: 1)
+    expect(state("bar").loading == false && state("bar").enabled == true)
+    expect(selectedId() == "2")
+    handle("done")
+    expectCall("stickers.setGroupPack", args: ["42", "2"], count: 2)
+    advance(25)
+    expectCall("ui.info", count: 1)
+    expectCall("ui.done", count: 0)
+}
+
+test "an emoji pack or a mask pack is not found by the group sticker set and can't be saved" {
+    set(peerId: "42", initial: ["ready": true, "pack": nil])
+    handle("input", args: ["packLink", "labemoji"])
+    set(resolution: ["shortName": "labemoji", "status": "result", "pack": ["id": "71", "kind": "emoji", "title": "Lab Emoji", "shortName": "labemoji", "count": 7, "stored": 7, "thumbnail": ""]])
+    handle("change", args: ["resolution"])
+    expect(element("linkNotFound").exists && !element("currentPack").exists)
+    expect(state("canSave") == false)
+    handle("done")
+    handle("input", args: ["packLink", "masks"])
+    set(resolution: ["shortName": "masks", "status": "result", "pack": ["id": "73", "kind": "masks", "title": "Masks", "shortName": "masks", "count": 7, "stored": 7, "thumbnail": ""]])
+    handle("change", args: ["resolution"])
+    expect(element("linkNotFound").exists && state("canSave") == false)
+    handle("done")
+    expectCall("stickers.setGroupPack", count: 0)
+    handle("input", args: ["packLink", "labstickers"])
+    set(resolution: ["shortName": "labstickers", "status": "result", "pack": ["id": "72", "kind": "stickers", "title": "Lab Stickers", "shortName": "labstickers", "count": 7, "stored": 7, "thumbnail": ""]])
+    handle("change", args: ["resolution"])
+    expect(element("currentPack").exists && !element("linkNotFound").exists)
+    handle("done")
+    expectCall("stickers.setGroupPack", args: ["42", "72"], count: 1)
+}
+
+test "a pasted link becomes the pack short name in the document" {
+    expect(packShortName("t.me/addstickers/Cats_2", "t.me/addstickers/") == "Cats_2")
+    expect(packShortName("see t.me/addstickers/cats!", "t.me/addstickers/") == "cats")
+    expect(packShortName("  котики ", "") == "котики")
+    expect(packShortName("«a/b»", "t.me/addstickers/") == "a/b")
+    expect(packShortName("!!!", "") == "")
+}
+
+test "the link cannot be typed into while the sticker set is saved" {
+    scenario("slow")
+    handle("open", args: ["2"])
+    handle("done")
+    expect(saving)
+    type("packLink", "NEW")
+    expect(input == picked.shortName && picked.id == "2")
+}
+
+test "the button that clears the link stands in the middle of its field" {
+    set(peerId: "42", initial: ["ready": true, "pack": nil])
+    expect(element("clearLink").frame.y * 2 + element("clearLink").frame.height == element("packLink").frame.y * 2 + element("packLink").frame.height)
+}

@@ -1,0 +1,128 @@
+test "titles match the former Swift formatter" {
+    expect(editorRoutineTitle(["kind": "hook", "event": "message_received", "title": "", "chats": nil]) == "When a message arrives in a private chat")
+    expect(editorRoutineTitle(["kind": "hook", "event": "voice_received", "title": "", "chats": []]) == "When a voice message arrives in a private chat")
+    expect(editorRoutineTitle(["kind": "hook", "event": "before_send", "title": "", "chats": []]) == "Before you send a message")
+    expect(editorRoutineTitle(["kind": "hook", "event": "before_send", "title": "", "chats": [42]]) == "Before you send a message in 1 chat")
+    expect(editorRoutineTitle(["kind": "hook", "event": "chat_opened", "title": "", "chats": [42, 42]]) == "When you open 2 chats")
+    expect(editorRoutineTitle(["kind": "hook", "event": "member_joined", "title": "", "chats": [1, 2, 3]]) == "When someone joins 3 chats")
+    expect(editorRoutineTitle(["kind": "hook", "event": "unknown/🤖", "title": "", "chats": [42]]) == "unknown/🤖")
+    expect(editorRoutineTitle(["kind": "hook", "event": "message_received", "title": "  名前 👩🏽‍💻  ", "chats": [42]]) == "  名前 👩🏽‍💻  ")
+    expect(editorRoutineTitle(["kind": "schedule", "title": ""]) == "Routine")
+    expect(editorRoutineTitle(["kind": "watch", "title": ""]) == "Routine")
+    expect(editorRoutineTitle(["kind": "watch", "title": "Check reports"]) == "Watch Check reports")
+}
+
+test "the heading keeps the saved title until the routine is reopened" {
+    handle("appear")
+    expect(heading == "Morning digest")
+    set(name: "Evening digest")
+    expect(heading == "Morning digest")
+    set(routine: ["kind": "schedule", "id": 3, "title": "Evening digest"])
+    handle("appear")
+    expect(heading == "Evening digest")
+}
+
+test "deleting names the routine by its heading" {
+    scenario("hook")
+    handle("appear")
+    expect(heading == "Before you send a message in 2 chats")
+    tap("delete")
+    expectCall("ui.confirm", args: ["deleteConfirmed", "Delete Hook", "\"Before you send a message in 2 chats\" will stop running.", "Delete"])
+}
+
+test "the repeat menu keeps a custom interval in order and updates the selector" {
+    set(everyMinutes: 90)
+    expect(element("repeat").text == "Repeat " + routineDescription(["kind": "schedule", "everyMinutes": 90]))
+    tap("repeat")
+    expectCall("ui.menu", count: 1)
+    expectCall("ui.menu", args: ["every", [
+        ["title": "Once", "id": 0], ["title": "Every hour", "id": 60], ["title": "Every 90 minutes", "id": 90],
+        ["title": "Every 2 hours", "id": 120], ["title": "Every 6 hours", "id": 360], ["title": "Every 12 hours", "id": 720],
+        ["title": "Every day", "id": 1440], ["title": "Every week", "id": 10080],
+    ]])
+    tap("next_run")
+    expectCall("ui.pickDate", args: ["nextPicked", 1765861200, "Next Run", "Done", 60], count: 1)
+    handle("every", args: [120])
+    expect(element("repeat").text == "Repeat Every 2 hours")
+    handle("every", args: [0])
+    expect(element("repeat").text == "Repeat Once")
+}
+
+test "watch intervals keep the minute option and do not duplicate the current choice" {
+    scenario("watch")
+    menu("repeat")
+    expectCall("ui.menu", args: ["every", [
+        ["title": "Every minute", "id": 1], ["title": "Every 5 minutes", "id": 5], ["title": "Every 15 minutes", "id": 15],
+        ["title": "Every 30 minutes", "id": 30], ["title": "Every hour", "id": 60],
+        ["title": "Every 3 hours", "id": 180], ["title": "Every day", "id": 1440],
+    ]])
+    handle("every", args: [1])
+    expect(element("repeat").text == "Check Every minute")
+}
+
+test "schedule descriptions keep the interval and optional next run time" {
+    expect(routineDescription(["kind": "schedule", "everyMinutes": -1]) == "Once")
+    expect(routineDescription(["kind": "schedule", "everyMinutes": 0]) == "Once")
+    expect(routineDescription(["kind": "schedule", "everyMinutes": 0, "nextRunText": "09:00"]) == "Once at 09:00")
+    expect(routineDescription(["kind": "schedule", "everyMinutes": 120]) == "Every 2 hours")
+    expect(routineDescription(["kind": "schedule", "everyMinutes": 2880, "nextRunText": "09:00"]) == "Every 2 days around 09:00")
+}
+
+test "the menu, selector and profile use the same localized week labels" {
+    scenario("fortnight")
+    expect(element("repeat").text == "Wiederholen Alle 2 Wochen")
+    expect(intervalMenu("schedule", everyMinutes)[7] == ["title": "Alle 2 Wochen", "id": 20160])
+    expect(routineDescription(["kind": "schedule", "everyMinutes": 20160, "nextRunText": "09:00"]) == "Alle 2 Wochen gegen 09:00")
+    handle("every", args: [10080])
+    expect(element("repeat").text == "Wiederholen Jede Woche")
+}
+
+test "save sends the routine once while saving" {
+    tap("save")
+    expectCall("ai.saveRoutine", count: 1)
+    expect(element("save").disabled)
+    tap("save")
+    expectCall("ai.saveRoutine", count: 1)
+    set(name: "")
+    tap("save")
+    expectCall("ui.shake", args: ["title"], count: 1)
+}
+
+test "a changed routine counts as unsaved until it is put back or saved" {
+    handle("appear")
+    expect(!hasDraft())
+    type("instructions", "Summarise the news.")
+    handle("appear")
+    expect(hasDraft())
+    set(instructions: "Summarise unread channels.")
+    expect(!hasDraft())
+    handle("every", args: [60])
+    expect(hasDraft())
+    handle("every", args: [1440])
+    handle("nextPicked", args: [1765864800])
+    expect(hasDraft())
+    tap("save")
+    expect(!hasDraft())
+    handle("saved", args: [["kind": "stopped"], nil])
+    expect(hasDraft())
+}
+
+test "the chats of a hook count as unsaved until they are the same again" {
+    scenario("hook")
+    handle("appear")
+    handle("chatMenu", args: [1])
+    expect(hasDraft())
+    handle("chatPicked", args: [["id": 2, "title": "Work"]])
+    expect(!hasDraft())
+    tap("all_chats")
+    expect(hasDraft())
+}
+
+test "a name or instructions over the limit are not saved" {
+    set(name: join(range(81), ""), instructions: "Summarise")
+    handle("save")
+    expectCall("ai.saveRoutine", count: 0)
+    set(name: "Digest", instructions: join(range(8001), ""))
+    handle("save")
+    expectCall("ai.saveRoutine", count: 0)
+}

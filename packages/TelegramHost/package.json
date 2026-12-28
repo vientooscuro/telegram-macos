@@ -1,0 +1,53 @@
+{
+  "script": "build.py",
+  "engine": "../../tools/engine/stage.py",
+  "programs": ["Telegram"],
+  "sourceData": ["../../Telegram-Mac/*.lproj/Localizable.strings", "../Loom/Devkit/desktop/zoneinfo"],
+  "licenses": {
+    "LICENSE.txt": "../../LICENSE",
+    "LICENSE-Loom.txt": "../Loom/LICENSE",
+    "LICENSE-IBM-Plex.txt": "../Loom/Devkit/gpui/fonts/license.txt",
+    "LICENSE-ffmpeg-formats.txt": "../PlatformServices/LICENSE-ffmpeg.txt",
+    "LICENSE-libwebp.txt": "../PlatformServices/LICENSE-libwebp.txt",
+    "LICENSE-nanosvg.txt": "../Svg/LICENSE-nanosvg.txt",
+    "LICENSE-libphonenumber.txt": "../Strings/Sources/PhoneNumbers/LICENSE",
+    "LICENSE-FFmpeg.txt": "../../core-xprojects/ffmpeg/build/*/build/ffmpeg/COPYING.LGPLv2.1",
+    "LICENSE-Opus.txt": "../../core-xprojects/ffmpeg/build/*/build/opus/COPYING",
+    "LICENSE-libvpx.txt": "../../core-xprojects/ffmpeg/build/*/build/vpx/LICENSE",
+    "LICENSE-OpenH264.txt": "../../core-xprojects/ffmpeg/build/*/build/openh264/LICENSE",
+    "LICENSE-dav1d.txt": "../../core-xprojects/ffmpeg/build/*/build/dav1d/COPYING",
+    "LICENSE-WebRTC.txt": "../../submodules/tg_owt/LICENSE",
+    "LICENSE-tgcalls.txt": "../../submodules/tgcalls/LICENSE",
+    "LICENSE-tlottie.txt": "../../submodules/tlottie/LICENSE",
+    "LICENSE-tinyasr-tinylid.txt": "../../submodules/tinyasr/LICENSE",
+    "LICENSE-SwiftMath.txt": "../../submodules/telegram-ios/third-party/SwiftMath/LICENSE",
+    "LICENSE-SQLCipher.txt": "../../submodules/telegram-ios/submodules/sqlcipher/Sources/sqlite3.c#Begin file sqlcipher.c",
+    "LICENSE-Lean.txt": "../../submodules/telegram-ios/third-party/lean-runtime/lean/LICENSE",
+    "LICENSE-mimalloc.txt": "../../submodules/telegram-ios/third-party/lean-runtime/mimalloc/LICENSE",
+    "LICENSE-OpenSSL.txt": "../../core-xprojects/calls/build/*/build/openssl/LICENSE.txt",
+    "LICENSE-mozjpeg.txt": "../../submodules/telegram-ios/third-party/mozjpeg/mozjpeg/LICENSE.md",
+    "LICENSE-TDLib.txt": "../../submodules/telegram-ios/third-party/td/td/LICENSE_1_0.txt",
+    "LICENSE-ICU.txt": "LICENSE-ICU.txt",
+    "LICENSE-libcom_err.txt": "LICENSE-libcom_err.txt"
+  },
+  "libraries": {
+    "libloom_gpui.so": ["LICENSE-Loom.txt", "LICENSE-IBM-Plex.txt"],
+    "libcall_engine.so": ["LICENSE-WebRTC.txt", "LICENSE-tgcalls.txt"],
+    "libcall_media.so": ["LICENSE-WebRTC.txt"],
+    "lib_FoundationICU.so": ["LICENSE-ICU.txt"],
+    "libcom_err.so.2": ["LICENSE-libcom_err.txt"]
+  },
+  "rustCrates": [
+    "engine:native",
+    {"cwd": "../Loom/Devkit/gpui", "manifest": "../../rust/window/Cargo.toml"},
+    "../Loom/Devkit/media",
+    "../Loom/Devkit/webkit",
+    "../../submodules/tlottie",
+    "../../core-xprojects/tinyasr/build/source",
+    {"cwd": "../../core-xprojects/speech-native/build/cargo", "cwdEnv": "TELEGRAM_CARGO_CACHE_PATH", "subdir": "speech-native"}
+  ],
+  "desktop": {"entry": "telegram.desktop", "icon": "../../Telegram-Mac/Assets.xcassets/AppIcon.appiconset/Logo_256.png"},
+  "setup": "telegram.iss",
+  "smoke": ["--open", "settings.general", "--wait", "10"],
+  "oldest": {"GLIBC": "2.35", "GLIBCXX": "3.4.30", "CXXABI": "1.3.13"}
+}

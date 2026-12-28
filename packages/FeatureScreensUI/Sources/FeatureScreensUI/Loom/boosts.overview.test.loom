@@ -1,0 +1,77 @@
+test "the boost counter badge is as wide as its digits at the widest rounded digit, plus the bolt and insets" {
+    expect(boostDigitWidth() == 14)
+    expect(counterBadgeWidth("7") == 64)
+    expect(counterBadgeWidth("64") == 78)
+    expect(counterBadgeWidth("1") == counterBadgeWidth("8"))
+}
+
+test "boost thresholds use the server's exact integer or the feature default" {
+    expect(boostLevel(nil, 10) == 10)
+    expect(boostLevel(0, 10) == 0)
+    expect(boostLevel(7, 10) == 7)
+    expect(boostLevel(0.5, 10) == 10)
+    expect(boostLevel("2", 10) == 10)
+    expect(boostLevel(true, 10) == 10)
+    expect(boostLevel(2147483648, 10) == 10)
+    expect(boostLevel(-2147483649, 10) == 10)
+}
+
+test "the admin's boost link is composed from the public username or the private channel id" {
+    set(facts: ["peer": ["id": "-1000042", "channelId": "42", "username": "design", "title": "Design Weekly", "compactTitle": "Design", "group": false, "creator": true],
+        "target": ["kind": "basic", "amount": 0], "infoOnly": true, "onlyFeatures": false, "linkPrefix": "https://t.me/", "colorLevels": []])
+    expect(boostLink() == "https://t.me/design?boost")
+    tap("copy")
+    expectCall("ui.copy", args: ["https://t.me/design?boost", "Copied to Clipboard"], count: 1)
+    set(facts: ["peer": ["id": "-1000042", "channelId": "42", "title": "Design Weekly", "compactTitle": "Design", "group": false, "creator": true],
+        "target": ["kind": "basic", "amount": 0], "infoOnly": true, "onlyFeatures": false, "linkPrefix": "https://t.me/", "colorLevels": []])
+    expect(boostLink() == "https://t.me/c/42?boost")
+}
+
+test "the peer chip draws the peer's avatar with 12 pt letters only away from that chat" {
+    set(facts: ["peer": ["id": "-1000042", "channelId": "42", "title": "Design Weekly", "compactTitle": "Design", "group": false, "creator": false],
+        "target": ["kind": "basic", "amount": 0], "location": "-1000042", "infoOnly": false, "onlyFeatures": false, "linkPrefix": "", "colorLevels": []])
+    expect(!element("peer").exists)
+    expect(avatar() == "peer:-1000042:letters:12")
+    set(facts: ["peer": ["id": "-1000042", "channelId": "42", "title": "Design Weekly", "compactTitle": "Design", "group": false, "creator": false],
+        "target": ["kind": "basic", "amount": 0], "infoOnly": false, "onlyFeatures": false, "linkPrefix": "", "colorLevels": []])
+    expect(element("peer").exists)
+    tap("peer")
+    expectCall("ui.done", count: 1)
+    expectCall("navigate.chat", args: ["-1000042"], count: 1)
+}
+
+test "free slots read from the raw status boost this peer" {
+    set(facts: ["peer": ["id": "-1000042", "channelId": "42", "title": "Design Weekly", "compactTitle": "Design", "group": false, "creator": false],
+        "target": ["kind": "basic", "amount": 0], "infoOnly": false, "onlyFeatures": false, "linkPrefix": "", "colorLevels": []])
+    set(status: ["level": 2, "count": 7, "floor": 5, "next": 10, "boosted": false, "slots": [["id": 3], ["id": 4, "peerId": "-1000042"]]])
+    expect(firstFreeSlot() == 3)
+    expect(appliedBoostCount() == 1)
+    handle("accept")
+    expectCall("boosts.boost", args: ["-1000042", 3], count: 1)
+}
+
+test "the next level adds as many custom reactions as its number" {
+    set(facts: ["peer": ["id": "10", "group": false, "creator": true], "target": ["kind": "reactions", "amount": 0], "infoOnly": true], status: ["level": 0, "count": 0, "floor": 0, "next": 1, "slots": []])
+    expect(indexOf(infoText(), "Your channel needs to reach **Level 1** to add 1 custom emoji as reactions.") == 0)
+    set(status: ["level": 2, "count": 5, "floor": 4, "next": 6, "slots": []])
+    expect(indexOf(infoText(), "Your channel needs to reach **Level 3** to add 3 custom emoji as reactions.") == 0)
+}
+
+test "a group reads its own boost levels and a channel reads the channel ones" {
+    expectCall("account.config", args: ["channel_profile_bg_icon_level_min"])
+    set(facts: [...facts, "peer": [...facts.peer, "group": true]])
+    expectCall("account.config", args: ["group_profile_bg_icon_level_min"])
+    expectCall("account.config", args: ["group_emoji_status_level_min"])
+    expectCall("account.config", args: ["group_wallpaper_level_min"])
+    expectCall("account.config", args: ["group_custom_wallpaper_level_min"])
+}
+
+test "a boost puts its result in the title" {
+    scenario("boosted")
+    handle("appear")
+    expect(heading == "Help Upgrade This Channel")
+    handle("accept")
+    advance(25)
+    expect(status.boosted && status.count == 8)
+    expect(heading == "You Boosted The Channel")
+}

@@ -1,15 +1,7 @@
-import Cocoa
+import ChatCore
 import Foundation
-import TGUIKit
 import TelegramCore
-import ObjcUtils
 import Postbox
-import SwiftSignalKit
-import DateUtils
-import InAppSettings
-import ChatHistoryModel
-import LocalAnimations
-import Localization
 import TelegramContext
 import TelegramTheme
 import TelegramUtils
@@ -23,7 +15,7 @@ enum ChatGiveawayGiftLink {
         
         if fromGiveaway {
             if let slug = slug {
-                ChatHistoryLink.execute(inapp: ChatHistoryLink.gift(link: "", slug: slug, context: context))
+                inAppLink.route(.gift(link: "", slug: slug), context).open()
             } else {
                 switch action.action {
                 case let .prizeStars(amount, _, boostPeerId, transactionId, giveawayMessageId):
@@ -31,7 +23,7 @@ enum ChatGiveawayGiftLink {
                         
                         let transaction = StarsContext.State.Transaction(flags: [.isGift], id: transactionId, count: .init(amount: .init(value: amount, nanos: 0), currency: .stars), date: message.timestamp, peer: .peer(.init(peer)), title: nil, description: nil, photo: nil, transactionDate: nil, transactionUrl: nil, paidMessageId: nil, giveawayMessageId: giveawayMessageId, media: [], subscriptionPeriod: nil, starGift: nil, floodskipNumber: nil, starrefCommissionPermille: nil, starrefPeerId: nil, starrefAmount: nil, paidMessageCount: nil, premiumGiftMonths: nil, adsProceedsFromDate: nil, adsProceedsToDate: nil)
                         
-                        ChatNavigationHooks.shared.showGiftTransaction(context, .init(peer), transaction, .payment, nil, nil)
+                        showGiftTransaction(transaction, from: .init(peer), context: context)
                     }
                 default:
                     break
@@ -39,7 +31,7 @@ enum ChatGiveawayGiftLink {
                 
             }
         } else {
-            ChatNavigationHooks.shared.showPremiumGift(context, fromId, toId, days, slug, unclaimed, nil)
+            context.showPremium(.gift(from: fromId, to: toId, months: days, slug: slug, unclaimed: unclaimed))
         }
     }
 }

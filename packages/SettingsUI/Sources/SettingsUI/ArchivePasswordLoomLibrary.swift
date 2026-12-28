@@ -1,3 +1,4 @@
+import InputDataUI
 import Foundation
 import InAppSettings
 import LoomCore
@@ -6,9 +7,17 @@ import LoomUI
 import SwiftSignalKit
 import TelegramContext
 
-enum ArchivePasswordLoomLibrary {
+final class ArchivePasswordLoomLibrary: LoomBoundLibrary {
+    private let libraries: LoomLibraries
+    init?(_ arguments: LoomScreenArguments) {
+        guard let context = arguments.context else { return nil }
+        guard let mode: ArchiveLockPasswordMode = arguments.native("mode") else { return nil }
+        libraries = Self.make(context: context, mode: mode)
+    }
+    func bind(_ screen: inout LoomScreenConfiguration) { screen.libraries = screen.libraries?.merged(with: libraries) ?? libraries }
+
     static func make(context: any AccountContextProtocol, mode: ArchiveLockPasswordMode) -> LoomLibraries {
-        let libraries = LoomLibraries([LoomTelegramLibraries.archive])
+        let libraries = LoomLibraries([LoomTelegramLibraries.library("archive")])
         let operation = Operation()
         libraries.implementAction("archive.submitPassword") { args, call in
             guard let event = args.first?.text, let view = call.origin as? LoomView else { return }

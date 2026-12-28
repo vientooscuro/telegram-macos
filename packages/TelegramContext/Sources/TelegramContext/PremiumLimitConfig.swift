@@ -1,12 +1,10 @@
-import Foundation
 import TelegramCore
 import InAppSettings
+import Postbox
 
 public final class PremiumBuyConfig {
-    public let botUsername: String?
     public let invoiceSlug: String?
     public init(appConfiguration: AppConfiguration) {
-        self.botUsername = appConfiguration.data?["premium_bot_username"] as? String
         self.invoiceSlug = appConfiguration.data?["premium_invoice_slug"] as? String
     }
 }
@@ -29,149 +27,79 @@ public final class PremiumPromoOrder {
     }
 }
 
-public final class PremiumLimitConfig {
-    public let channels_limit_default: Int
-    public let channels_limit_premium: Int
-    
-    public let channels_public_limit_default: Int
-    public let channels_public_limit_premium: Int
-    
-    public let saved_gifs_limit_default: Int
-    public let saved_gifs_limit_premium: Int
-    
-    public let stickers_faved_limit_default: Int
-    public let stickers_faved_limit_premium: Int
-    
-    public let dialog_filters_limit_default: Int
-    public let dialog_filters_limit_premium: Int
-    
-    public let dialog_filters_chats_limit_default: Int
-    public let dialog_filters_chats_limit_premium: Int
-    
-    public let dialog_filters_pinned_limit_default: Int
-    public let dialog_filters_pinned_limit_premium: Int
-    
-    
-    public let dialog_pinned_limit_default: Int
-    public let dialog_pinned_limit_premium: Int
+public enum PremiumLimit: String, CaseIterable {
+    case channels = "channels_limit"
+    case publicLinks = "channels_public_limit"
+    case savedGifs = "saved_gifs_limit"
+    case favoriteStickers = "stickers_faved_limit"
+    case folders = "dialog_filters_limit"
+    case folderChats = "dialog_filters_chats_limit"
+    case folderLinks = "chatlist_invites_limit"
+    case sharedFolders = "chatlists_joined_limit"
+    case pinnedChats = "dialogs_pinned_limit"
+    case archivedPinnedChats = "dialogs_folder_pinned_limit"
+    case captionLength = "caption_length_limit"
+    case messageLength = "message_length_limit"
+    case aboutLength = "about_length_limit"
+    case uploadBytes = "upload_max_fileparts"
 
-    public let caption_length_limit_default: Int
-    public let caption_length_limit_premium: Int
-    
-    public let upload_max_fileparts_default: Int
-    public let upload_max_fileparts_premium: Int
-    
-    public let dialogs_folder_pinned_limit_default: Int
-    public let dialogs_folder_pinned_limit_premium: Int
-
-    
-    public let about_length_limit_default: Int
-    public let about_length_limit_premium: Int
-    
-    public let premium_purchase_blocked: Bool
-    public let show_premium_gift_in_attach_menu: Bool
-    
-    public let community_invites_limit_default: Int
-    public let community_invites_limit_premium: Int
-
-    public let communities_joined_limit_default: Int
-    public let communities_joined_limit_premium: Int
-
-    
-    public init(appConfiguration: AppConfiguration) {
-        if let data = appConfiguration.data {
-            self.channels_limit_default = Int(data["channels_limit_default"] as? Double ?? 500)
-            self.channels_limit_premium = Int(data["channels_limit_premium"] as? Double ?? 1000)
-
-            self.channels_public_limit_default = Int(data["channels_public_limit_default"] as? Double ?? 5)
-            self.channels_public_limit_premium = Int(data["channels_public_limit_premium"] as? Double ?? 10)
-
-            self.saved_gifs_limit_default = Int(data["saved_gifs_limit_default"] as? Double ?? 25)
-            self.saved_gifs_limit_premium = Int(data["saved_gifs_limit_premium"] as? Double ?? 200)
-
-            self.stickers_faved_limit_default = Int(data["stickers_faved_limit_default"] as? Double ?? 5)
-            self.stickers_faved_limit_premium = Int(data["stickers_faved_limit_premium"] as? Double ?? 200)
-
-            self.dialog_filters_limit_default = Int(data["dialog_filters_limit_default"] as? Double ?? 10)
-            self.dialog_filters_limit_premium = Int(data["dialog_filters_limit_premium"] as? Double ?? 20)
-
-            self.dialog_filters_chats_limit_default = Int(data["dialog_filters_chats_limit_default"] as? Double ?? 100)
-            self.dialog_filters_chats_limit_premium = Int(data["dialog_filters_chats_limit_premium"] as? Double ?? 200)
-
-            self.dialog_filters_pinned_limit_default = Int(data["dialog_filters_chats_limit_default"] as? Double ?? 100)
-            self.dialog_filters_pinned_limit_premium = Int(data["dialog_filters_chats_limit_premium"] as? Double ?? 200)
-
-            self.dialog_pinned_limit_default = Int(data["dialog_pinned_limit_default"] as? Double ?? 5)
-            self.dialog_pinned_limit_premium =  Int(data["dialog_pinned_limit_premium"] as? Double ?? 10)
-            
-            self.caption_length_limit_default = Int(data["caption_length_limit_default"] as? Double ?? 1024)
-            self.caption_length_limit_premium = Int(data["caption_length_limit_premium"] as? Double ?? 2048)
-            
-            self.upload_max_fileparts_default = Int(data["upload_max_fileparts_default"] as? Double ?? 4000) / 2 * 1024 * 1024
-            self.upload_max_fileparts_premium = Int(data["upload_max_fileparts_premium"] as? Double ?? 8000) / 2 * 1024 * 1024
-
-            self.dialogs_folder_pinned_limit_default = Int(data["dialogs_folder_pinned_limit_default"] as? Double ?? 100)
-            self.dialogs_folder_pinned_limit_premium = Int(data["dialogs_folder_pinned_limit_premium"] as? Double ?? 200)
-
-            self.about_length_limit_default = Int(data["about_length_limit_default"] as? Double ?? 70)
-            self.about_length_limit_premium = Int(data["about_length_limit_premium"] as? Double ?? 140)
-            
-            self.premium_purchase_blocked = data["premium_purchase_blocked"] as? Bool ?? true
-            self.show_premium_gift_in_attach_menu = data["premium_gift_attach_menu_icon"] as? Bool ?? false
-            
-            self.community_invites_limit_default = Int(data["community_invites_limit_default"] as? Double ?? 3)
-            self.community_invites_limit_premium = Int(data["community_invites_limit_premium"] as? Double ?? 100)
-
-            self.communities_joined_limit_default = Int(data["communities_joined_limit_default"] as? Double ?? 2)
-            self.communities_joined_limit_premium = Int(data["communities_joined_limit_premium"] as? Double ?? 20)
-
-        } else {
-            self.channels_limit_default = 500
-            self.channels_limit_premium = 1000
-
-            self.channels_public_limit_default = 5
-            self.channels_public_limit_premium = 10
-
-            self.saved_gifs_limit_default = 25
-            self.saved_gifs_limit_premium = 200
-
-            self.stickers_faved_limit_default = 5
-            self.stickers_faved_limit_premium = 200
-            
-            self.dialog_filters_limit_default = 10
-            self.dialog_filters_limit_premium = 20
-
-            self.dialog_filters_chats_limit_default = 100
-            self.dialog_filters_chats_limit_premium = 200
-
-            self.dialog_filters_pinned_limit_default = 100
-            self.dialog_filters_pinned_limit_premium = 200
-            
-            self.dialog_pinned_limit_default = 5
-            self.dialog_pinned_limit_premium = 10
-            
-            self.caption_length_limit_default = 1024
-            self.caption_length_limit_premium = 2048
-            
-            self.upload_max_fileparts_default = 4000 / 2 * 1024 * 1024
-            self.upload_max_fileparts_premium = 8000 / 2 * 1024 * 1024
-            
-            self.dialogs_folder_pinned_limit_default = 100
-            self.dialogs_folder_pinned_limit_premium = 200
-            
-            self.about_length_limit_default = 70
-            self.about_length_limit_premium = 140
-            
-            self.premium_purchase_blocked = true
-            self.show_premium_gift_in_attach_menu = false
-            
-            self.community_invites_limit_default = 3
-            self.community_invites_limit_premium = 100
-
-            self.communities_joined_limit_default = 2
-            self.communities_joined_limit_premium = 20
-
-
+    var builtIn: (free: Int, premium: Int) {
+        switch self {
+        case .channels: return (500, 1000)
+        case .publicLinks: return (10, 20)
+        case .savedGifs: return (200, 400)
+        case .favoriteStickers: return (5, 10)
+        case .folders: return (10, 30)
+        case .folderChats, .archivedPinnedChats: return (100, 200)
+        case .folderLinks: return (3, 100)
+        case .sharedFolders: return (2, 20)
+        case .pinnedChats: return (5, 10)
+        case .captionLength: return (1024, 2048)
+        case .messageLength: return (4096, 4096)
+        case .aboutLength: return (70, 140)
+        case .uploadBytes: return (4000, 8000)
         }
+    }
+}
+
+public struct PremiumLimitConfig {
+    private let configuration: AppConfiguration
+
+    public init(appConfiguration: AppConfiguration) { configuration = appConfiguration }
+
+    public var premium_purchase_blocked: Bool { Self.isPurchaseBlocked(in: configuration) }
+    public var show_premium_gift_in_attach_menu: Bool { configuration.getBoolValue("premium_gift_attach_menu_icon", orElse: false) }
+
+    public static func isPurchaseBlocked(in configuration: AppConfiguration) -> Bool {
+        guard case let .dictionary(values)? = configuration.data, case let .bool(blocked)? = values["premium_purchase_blocked"] else {
+            return true
+        }
+        return blocked
+    }
+
+    public func value(_ limit: PremiumLimit, premium: Bool) -> Int {
+        let builtIn = premium ? limit.builtIn.premium : limit.builtIn.free
+        let number = served(limit.rawValue + (premium ? "_premium" : "_default")) ?? builtIn
+        switch limit {
+        case .messageLength: return max(4096, number)
+        case .uploadBytes:
+            let (bytes, overflow) = (number / 2).multipliedReportingOverflow(by: 1024 * 1024)
+            return overflow ? builtIn / 2 * 1024 * 1024 : bytes
+        default: return number
+        }
+    }
+
+    public func offersMore(_ limit: PremiumLimit, count: Int, isPremium: Bool) -> Bool {
+        !isPremium && !premium_purchase_blocked && count >= value(limit, premium: false)
+    }
+
+    public func saveGif(_ gif: FileMediaReference, postbox: Postbox, count: Int, isPremium: Bool) -> Bool {
+        _ = addSavedGif(postbox: postbox, fileReference: gif, limit: value(.savedGifs, premium: isPremium)).start()
+        return offersMore(.savedGifs, count: count, isPremium: isPremium)
+    }
+
+    private func served(_ key: String) -> Int? {
+        guard case let .dictionary(values)? = configuration.data, case let .number(value)? = values[key] else { return nil }
+        return Int(exactly: value.rounded(.towardZero))
     }
 }

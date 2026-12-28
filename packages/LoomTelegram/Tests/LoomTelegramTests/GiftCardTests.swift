@@ -1,4 +1,4 @@
-import CoreGraphics
+import Foundation
 import XCTest
 @testable import LoomCompiler
 @testable import LoomCore
@@ -15,7 +15,7 @@ final class GiftCardTests: XCTestCase {
             "toggle": .null, "height": .int(price ? 135 : 130), "payment": .bool(false),
         ]
         r["price"] = price ? .record(["spans": .list([.record(["text": .string("100")])]), "ink": .string("#3e88f7ff"), "fill": .string("#3e88f733"), "glass": .bool(false), "width": .int(40), "height": .int(26), "dark": .bool(false), "tint": .string(""), "effect": .string("")]) : .null
-        r["ribbon"] = ribbon ? .record(["art": .string("giftRibbon:" + key), "text": .string("giftLettering:" + key), "glass": .bool(false), "outline": .bool(true)]) : .null
+        r["ribbon"] = ribbon ? .record(["colors": .list([.string("#522124"), .string("#653634")]), "text": .string("Rare"), "textColor": .string("#ffffff"), "glass": .bool(false), "outline": .bool(true)]) : .null
         return .record(r)
     }
 
@@ -39,13 +39,6 @@ final class GiftCardTests: XCTestCase {
         return (rt, byId.merging(media) { a, _ in a })
     }
 
-    private func absolute(_ e: Element) -> CGRect {
-        var r = e.frame
-        var p = e.parent
-        while let x = p { r = r.offsetBy(dx: x.frame.minX, dy: x.frame.minY); p = x.parent }
-        return r
-    }
-
     func testCollectibleBackdropIsAnImageInsideTheCardOrFullForPatternOnly() throws {
         let name = "uniqueGiftBackdrop:1,2,3,0,,i,60.0,16.0,0"
         let pattern = "uniqueGiftBackdrop:1,2,3,0,,i,62.0,16.0,1"
@@ -65,7 +58,8 @@ final class GiftCardTests: XCTestCase {
     }
 
     func testTilesFloorTheirWidthAndKeepTheLegacySpacing() throws {
-        let (_, e) = try layout([gift("a"), gift("b"), gift("c")], width: 501)
+        let (rt, e) = try layout([gift("a"), gift("b"), gift("c")], width: 501)
+        defer { withExtendedLifetime(rt) {} }
         let a = absolute(try XCTUnwrap(e["gift.a"])), b = absolute(try XCTUnwrap(e["gift.b"])), c = absolute(try XCTUnwrap(e["gift.c"]))
         XCTAssertEqual(a.width, 147)
         XCTAssertEqual(a.height, 135)
@@ -87,7 +81,8 @@ final class GiftCardTests: XCTestCase {
         let price = Value.record(base.merging(fields) { _, fitted in fitted })
         let card = Value.record(gift.merging(["price": price]) { _, fitted in fitted })
         for (width, expected) in [(501.0, CGSize(width: 135, height: 26)), (440.0, CGSize(width: 115, height: 25)), (390.0, CGSize(width: 102, height: 24))] {
-            let (_, e) = try layout([card], width: width)
+            let (rt, e) = try layout([card], width: width)
+            defer { withExtendedLifetime(rt) {} }
             let frame = absolute(try XCTUnwrap(e["gift.price"]))
             let pill = absolute(try XCTUnwrap(e["price_pill"]))
             XCTAssertEqual(pill.size, expected)
@@ -97,7 +92,8 @@ final class GiftCardTests: XCTestCase {
     }
 
     func testStickerSitsAtFiveAboveAPriceAndCentredWithout() throws {
-        let (_, e) = try layout([gift("a"), gift("b", price: false)], width: 501)
+        let (rt, e) = try layout([gift("a"), gift("b", price: false)], width: 501)
+        defer { withExtendedLifetime(rt) {} }
         let card = absolute(try XCTUnwrap(e["gift.a"]))
         let sticker = absolute(try XCTUnwrap(e["giftSticker:a"]))
         XCTAssertEqual(sticker.size, CGSize(width: 80, height: 80))
@@ -110,16 +106,27 @@ final class GiftCardTests: XCTestCase {
     }
 
     func testRibbonOverhangsTheTopTrailingCorner() throws {
-        let (_, e) = try layout([gift("a", ribbon: true)], width: 500)
+        let (rt, e) = try layout([gift("a", ribbon: true)], width: 500)
+        defer { withExtendedLifetime(rt) {} }
         let card = try XCTUnwrap(e["gift.a"])
-        var ribbon: Element?
-        card.forEachDescendant { if $0.kind == .image, $0.style.image == "giftRibbon:a" { ribbon = $0 } }
-        let art = absolute(try XCTUnwrap(ribbon))
+        let ribbon = try XCTUnwrap(e["gift.ribbon.a"])
+        var gradient: LoomRecord?
+        ribbon.forEachDescendant { if case let .record(value) = $0.style.gradient { gradient = value } }
+        XCTAssertEqual(gradient?["start"], .list([.int(1), .int(1)]))
+        XCTAssertEqual(gradient?["end"], .list([.int(0), .int(0)]))
+        var art = absolute(ribbon)
+        var ancestor: Element? = ribbon
+        while let node = ancestor, node !== card {
+            art = art.offsetBy(dx: node.style.offsetX, dy: node.style.offsetY)
+            ancestor = node.parent
+        }
+        XCTAssertTrue(ancestor === card)
         let frame = absolute(card)
         XCTAssertEqual(art.size, CGSize(width: 58, height: 58))
-        XCTAssertEqual(art.maxX - frame.maxX + (ribbon?.parent?.style.offsetX ?? 0), 2)
+        XCTAssertEqual(art.maxX - frame.maxX, 2)
+        XCTAssertEqual(art.minY - frame.minY, -2)
         var outline: Element?
-        card.forEachDescendant { if $0.kind == .image, $0.style.image.hasPrefix("giftRibbonOutline:") { outline = $0 } }
+        card.forEachDescendant { if $0.kind == .image, $0.style.image == "theme:GiftRibbon" { outline = $0 } }
         let ring = try XCTUnwrap(outline)
         XCTAssertEqual(ring.frame.size, CGSize(width: 66, height: 66))
         XCTAssertEqual(ring.style.padding.leading + ring.style.padding.trailing, 0)

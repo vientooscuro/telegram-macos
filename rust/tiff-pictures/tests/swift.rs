@@ -1,0 +1,393 @@
+use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use telegram_tiff_pictures::{Host, PhotoshopPicture, Profile, Size, TiffPicture, WindowsBitmap};
+
+const RECORDED: &[u8] = include_bytes!("swift.bin");
+const STORED_BLOCK: usize = 5;
+const WANTED: [(usize, usize, u64); 4] = [
+    (1300, 1700, 0x7912_4d62_5663_7063),
+    (333, 277, 0x94a5_2b1b_32ce_02ac),
+    (1299, 900, 0x9e22_1dde_1c6c_a5b9),
+    (1700, 1700, 0xe393_0a68_8131_f94c),
+];
+
+struct Fake {
+    calls: AtomicUsize,
+    stops: Range<usize>,
+}
+
+impl Fake {
+    fn new(stops: Range<usize>) -> Self {
+        Self { calls: AtomicUsize::new(0), stops }
+    }
+}
+
+impl Host for Fake {
+    fn is_cancelled(&self) -> bool {
+        self.stops.contains(&(self.calls.fetch_add(1, Ordering::Relaxed) + 1))
+    }
+
+    fn decoded_jpeg(&self, picture: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
+        let mut state = hash(picture);
+        if state.is_multiple_of(11) {
+            return None;
+        }
+        let whole = width * height * 4;
+        let count = if state.is_multiple_of(5) { (state >> 8) as usize % (whole + 9) } else { whole };
+        Some((0..count).map(|_| random(&mut state) as u8).collect())
+    }
+
+    fn inflated_start(&self, bytes: &[u8], limit: usize) -> Vec<u8> {
+        let mut output = Vec::new();
+        let mut rest = bytes;
+        while let Some(([kind, low, high, _, _], tail)) = rest.split_first_chunk::<STORED_BLOCK>()
+            && kind >> 1 == 0
+        {
+            let count = usize::from(u16::from_le_bytes([*low, *high]));
+            let Some((block, tail)) = tail.split_at_checked(count).filter(|_| output.len() + count <= limit) else {
+                break;
+            };
+            output.extend_from_slice(block);
+            rest = tail;
+            if kind & 1 == 1 {
+                break;
+            }
+        }
+        output
+    }
+
+    fn inflated_zlib(&self, bytes: &[u8], size: usize) -> Option<Vec<u8>> {
+        let output = self.inflated_start(&bytes[2..], size);
+        let (a, b) = output.iter().fold((1, 0), |(a, b), byte| {
+            let a = (a + u32::from(*byte)) % 65521;
+            (a, (a + b) % 65521)
+        });
+        let check = bytes.get(2 + output.len() + STORED_BLOCK..)?;
+        (output.len() == size && check == (b << 16 | a).to_be_bytes()).then_some(output)
+    }
+}
+
+fn hash(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3))
+}
+
+fn random(state: &mut u64) -> usize {
+    *state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+    (*state >> 33) as usize
+}
+
+fn take<const COUNT: usize>(bytes: &mut &[u8]) -> [u8; COUNT] {
+    let (first, rest) = bytes.split_first_chunk().expect("a whole record");
+    *bytes = rest;
+    *first
+}
+
+fn numbers(values: &[usize]) -> Vec<u8> {
+    [1].into_iter().chain(values.iter().flat_map(|value| (*value as u64).to_le_bytes())).collect()
+}
+
+fn pixels(pixels: Option<Vec<u8>>) -> Vec<u8> {
+    match pixels {
+        Some(pixels) => numbers(&[pixels.len()]).into_iter().chain(pixels).collect(),
+        None => vec![0],
+    }
+}
+
+struct Case<'a> {
+    kind: u8,
+    page: i32,
+    target: Size,
+    is_turned: bool,
+    bytes: &'a [u8],
+}
+
+impl Case<'_> {
+    fn answer(&self) -> Option<Vec<u8>> {
+        let host = Fake::new(0..0);
+        let size = |width, height| {
+            let side = |wanted, whole| if wanted == 0 { whole } else { wanted };
+            Size { width: side(self.target.width, width), height: side(self.target.height, height) }
+        };
+        match self.kind {
+            b'T' => {
+                let picture = TiffPicture::new(self.bytes, usize::try_from(self.page).ok()?)?;
+                let mut answer = numbers(&[
+                    picture.width,
+                    picture.height,
+                    picture.orientation,
+                    picture.page_count,
+                    usize::from(picture.has_alpha),
+                    picture.buffer_bytes(),
+                ]);
+                match picture.corrected_size() {
+                    Some((width, height)) => {
+                        answer.extend(numbers(&[width.to_bits() as usize, height.to_bits() as usize]))
+                    }
+                    None => answer.push(0),
+                }
+                let size = size(picture.width, picture.height);
+                answer.extend(pixels(picture.premultiplied_bgra(size, self.is_turned, &host)));
+                Some(answer)
+            }
+            b'P' => {
+                let picture = PhotoshopPicture::new(self.bytes)?;
+                let mut answer = numbers(&[
+                    picture.width,
+                    picture.height,
+                    picture.orientation,
+                    usize::from(picture.has_alpha),
+                    picture.buffer_bytes(),
+                ]);
+                answer.push(0);
+                let size = size(picture.width, picture.height);
+                answer.extend(pixels(picture.premultiplied_bgra(size, self.is_turned, &host)));
+                Some(answer)
+            }
+            b'B' => {
+                let picture = WindowsBitmap::new(self.bytes)?;
+                let mut answer =
+                    numbers(&[picture.width, picture.height, usize::from(picture.has_alpha), picture.buffer_bytes()]);
+                let drawn = picture.premultiplied_bgra(size(picture.width, picture.height), &host);
+                let is_opaque = drawn.as_ref().map(|(_, is_opaque)| u8::from(*is_opaque));
+                answer.extend(pixels(drawn.map(|(pixels, _)| pixels)));
+                answer.extend(is_opaque);
+                Some(answer)
+            }
+            _ => self.colors(),
+        }
+    }
+
+    fn colors(&self) -> Option<Vec<u8>> {
+        let levels = self.target.width;
+        let profile = if self.page == 1 { Profile::display_p3() } else { Profile::new(self.bytes, levels)? };
+        let mut answer = vec![1, profile.channels as u8];
+        let mut state = 7;
+        for _ in 0..512 {
+            let mut level = || random(&mut state) % levels;
+            answer.extend(if profile.channels == 1 {
+                profile.color(level(), 0, 0)
+            } else {
+                let (red, green, blue) = (level(), level(), level());
+                profile.color(red, green, blue)
+            });
+        }
+        Some(answer)
+    }
+}
+
+#[test]
+fn recorded_answers_of_swift() {
+    let mut rest = RECORDED;
+    let mut different = Vec::new();
+    let mut count = 0;
+    while !rest.is_empty() {
+        let [kind, turn] = take(&mut rest);
+        let page = i32::from_le_bytes(take(&mut rest));
+        let [width, height, size] = [(); 3].map(|()| u32::from_le_bytes(take(&mut rest)) as usize);
+        let wanted = u64::from_le_bytes(take(&mut rest));
+        let (bytes, tail) = rest.split_at(size);
+        rest = tail;
+        let case = Case { kind, page, target: Size { width, height }, is_turned: turn == 1, bytes };
+        if hash(&case.answer().unwrap_or(vec![0])) != wanted {
+            different.push(count);
+        }
+        count += 1;
+    }
+    assert!(count > 800 && different.is_empty(), "{count} cases, different: {different:?}");
+}
+
+struct Entry(u16, u16, Vec<u32>);
+
+fn tiff(entries: Vec<Entry>, cells: &[Vec<u8>], pages: usize) -> Vec<u8> {
+    let mut file = b"II\x2a\0\0\0\0\0".to_vec();
+    let mut starts = Vec::new();
+    for cell in cells {
+        starts.push(file.len() as u32);
+        file.extend_from_slice(cell);
+    }
+    let counts = cells.iter().map(|cell| cell.len() as u32).collect();
+    let mut entries: Vec<Entry> = entries.into_iter().chain([Entry(273, 4, starts), Entry(279, 4, counts)]).collect();
+    entries.sort_by_key(|entry| entry.0);
+    let mut link = 4;
+    for page in 0..pages {
+        let mut directory = (entries.len() as u16).to_le_bytes().to_vec();
+        for Entry(tag, kind, values) in &entries {
+            directory.extend(tag.to_le_bytes());
+            directory.extend(kind.to_le_bytes());
+            directory.extend((values.len() as u32).to_le_bytes());
+            let bytes: Vec<u8> = values.iter().flat_map(|value| value.to_le_bytes()).collect();
+            if bytes.len() > 4 && page == 0 {
+                directory.extend((file.len() as u32).to_le_bytes());
+                file.extend(bytes);
+            } else {
+                directory.extend(&bytes[..4]);
+            }
+        }
+        let start = (file.len() as u32).to_le_bytes();
+        file[link..link + 4].copy_from_slice(&start);
+        file.extend(directory);
+        link = file.len();
+        file.extend([0; 4]);
+    }
+    file
+}
+
+fn preview(side: usize, bits: usize, samples: usize, bytes: Vec<u8>) -> Vec<u8> {
+    let model = if samples == 1 { 1 } else { 2 };
+    let entries = [(256, side), (257, side), (258, bits), (259, 32773), (262, model), (277, samples)];
+    let mut strip = vec![bytes.len() as u8 - 1];
+    strip.extend(bytes);
+    let file = tiff(entries.map(|(tag, value)| Entry(tag, 4, vec![value as u32])).into(), &[strip], 1);
+    TiffPicture::new(&file, 0)
+        .unwrap()
+        .premultiplied_bgra(Size { width: 1, height: 1 }, false, &Fake::new(0..0))
+        .unwrap()
+}
+
+#[test]
+fn half_size_rgb_includes_a_short_last_row() {
+    assert_eq!(preview(2, 8, 3, vec![8, 4, 12, 4, 8, 16, 16]), [7, 3, 7, 255]);
+}
+
+#[test]
+fn third_size_gray_averages_before_repeating_the_channel() {
+    assert_eq!(preview(3, 8, 1, vec![0, 0, 255, 0, 0, 255, 0, 0, 254]), [84, 84, 84, 255]);
+}
+
+#[test]
+fn quarter_size_rgba_premultiplies_before_averaging() {
+    let bytes = [200, 0, 0, 128, 0, 255, 255, 0].repeat(8);
+    assert_eq!(preview(4, 8, 4, bytes), [0, 0, 50, 64]);
+}
+
+#[test]
+fn rgb_words_are_rounded_before_averaging() {
+    let bytes = [128u16, 129, 65535, 128, 129, 65535, 128, 129, 65535, 132, 129, 65535]
+        .into_iter()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    assert_eq!(preview(2, 16, 3, bytes), [255, 1, 0, 255]);
+}
+
+fn picture(width: usize, height: usize, rows: usize, run: usize) -> Vec<u8> {
+    let mut state = 11;
+    let cells: Vec<Vec<u8>> = (0..height.div_ceil(rows))
+        .map(|strip| {
+            let count = width * 3 * rows.min(height - strip * rows);
+            let bytes: Vec<u8> = (0..count).map(|index| (index / 5 + random(&mut state) % 9) as u8).collect();
+            bytes.chunks(run).flat_map(|run| [&[run.len() as u8 - 1], run].concat()).collect()
+        })
+        .collect();
+    let entries = [(256, width), (257, height), (258, 8), (259, 32773), (262, 2), (277, 3), (278, rows)];
+    tiff(entries.map(|(tag, value)| Entry(tag, 4, vec![value as u32])).into(), &cells, 1)
+}
+
+#[test]
+fn several_threads_draw_the_pixels_of_swift() {
+    let file = picture(1300, 1700, 7, 128);
+    let picture = TiffPicture::new(&file, 0).expect("a picture");
+    for (width, height, wanted) in WANTED {
+        let pixels = picture.premultiplied_bgra(Size { width, height }, true, &Fake::new(0..0)).expect("pixels");
+        assert_eq!(hash(&pixels), wanted, "{width} x {height}");
+    }
+}
+
+#[test]
+fn more_than_4096_pages_are_refused() {
+    let entries = || [(256, 1), (257, 1), (258, 8), (262, 1)].map(|(tag, value)| Entry(tag, 4, vec![value])).into();
+    let count = |pages| TiffPicture::new(&tiff(entries(), &[vec![7]], pages), 0).map(|picture| picture.page_count);
+    assert_eq!(count(4096), Some(4096));
+    assert_eq!(count(4097), None);
+}
+
+#[test]
+fn every_check_for_a_stop_ends_the_work() {
+    for (width, height, rows, run, minimum) in [(90, 200, 40, 128, 11), (300, 100, 100, 1, 6)] {
+        let file = picture(width, height, rows, run);
+        let picture = TiffPicture::new(&file, 0).expect("a picture");
+        let size = Size { width, height };
+        let host = Fake::new(0..0);
+        assert!(picture.premultiplied_bgra(size, false, &host).is_some());
+        let checks = host.calls.into_inner();
+        assert!(checks >= minimum);
+        for stop in 1..=checks {
+            let host = Fake::new(stop..stop + 1);
+            assert!(picture.premultiplied_bgra(size, false, &host).is_none(), "check {stop} of {checks}");
+        }
+    }
+}
+
+#[test]
+fn a_stop_ends_the_work_of_every_thread() {
+    let file = picture(1300, 1700, 7, 128);
+    let picture = TiffPicture::new(&file, 0).expect("a picture");
+    let size = Size { width: 1300, height: 1700 };
+    let host = Fake::new(0..0);
+    assert!(picture.premultiplied_bgra(size, false, &host).is_some());
+    let checks = host.calls.into_inner();
+    for stop in (1..=checks).step_by(checks / 9) {
+        let host = Fake::new(stop..stop + 1);
+        assert!(picture.premultiplied_bgra(size, false, &host).is_none(), "check {stop} of {checks}");
+        let calls = host.calls.into_inner();
+        assert!(calls < stop + 4, "{calls} checks after a stop at {stop}");
+    }
+}
+
+#[test]
+fn turned_pictures_include_the_partial_tiles_on_both_edges() {
+    let size = Size { width: 1031, height: 1019 };
+    let file = picture(size.width, size.height, 7, 128);
+    let mut image = TiffPicture::new(&file, 0).unwrap();
+    let host = Fake::new(0..0);
+    let original = image.premultiplied_bgra(size, false, &host).unwrap();
+    for orientation in 5..=8 {
+        image.orientation = orientation;
+        let turned = image.premultiplied_bgra(size, true, &host).unwrap();
+        assert_eq!(turned.len(), original.len());
+        for (i, pixel) in original.as_chunks::<4>().0.iter().enumerate() {
+            let (x, y) = (i % size.width, i / size.width);
+            let (column, row) = match orientation {
+                5 => (y, x),
+                6 => (size.height - 1 - y, x),
+                7 => (size.height - 1 - y, size.width - 1 - x),
+                _ => (y, size.width - 1 - x),
+            };
+            assert_eq!(turned.as_chunks::<4>().0[row * size.height + column], *pixel);
+        }
+    }
+}
+
+#[test]
+fn gray_and_alpha_match_swift_at_rounding_boundaries() {
+    let words: [u16; 18] = [
+        65535, 0, 65535, 128, 129, 65535, 65535, 129, 32767, 32768, 32768, 32768, 65535, 32767, 12345, 45678, 65535,
+        65535,
+    ];
+    let bytes = vec![255, 0, 255, 0, 1, 255, 255, 1, 127, 128, 128, 128, 255, 127, 48, 178, 255, 255];
+    let alpha = [0, 0, 255, 1, 128, 128, 127, 178, 255];
+    let size = Size { width: 9, height: 1 };
+    for (bits, strip) in [(8, bytes), (16, words.into_iter().flat_map(u16::to_le_bytes).collect())] {
+        for (extra, gray) in [(1, [0, 0, 1, 1, 127, 128, 127, 48, 255]), (2, [0, 0, 1, 1, 64, 64, 127, 34, 255])] {
+            let entries = [(256, 9), (257, 1), (258, bits), (262, 1), (277, 2), (278, 1), (338, extra)];
+            let entries = entries.map(|(tag, value)| Entry(tag, 4, vec![value])).into();
+            let file = tiff(entries, std::slice::from_ref(&strip), 1);
+            let image = TiffPicture::new(&file, 0).unwrap();
+            let pixels = image.premultiplied_bgra(size, false, &Fake::new(0..0)).unwrap();
+            let expected: Vec<_> = gray.into_iter().zip(alpha).flat_map(|(g, a)| [g, g, g, a]).collect();
+            assert_eq!(pixels, expected, "{bits} bits, extra sample {extra}");
+        }
+    }
+}
+
+#[test]
+fn clear_rows_still_count_in_a_vertical_average() {
+    let entries = [(256, 64), (257, 3), (258, 16), (262, 1), (277, 2), (278, 3), (338, 2)];
+    let mut strip = vec![0; 3 * 256];
+    strip[256..512].fill(255);
+    let file = tiff(entries.map(|(tag, value)| Entry(tag, 4, vec![value])).into(), &[strip], 1);
+    let picture = TiffPicture::new(&file, 0).unwrap();
+    let size = Size { width: 32, height: 2 };
+    let pixels = picture.premultiplied_bgra(size, false, &Fake::new(0..0)).unwrap();
+    assert_eq!(&pixels[..128], &[0; 128]);
+    assert_eq!(&pixels[128..], &[127; 128]);
+}

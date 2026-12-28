@@ -16,7 +16,7 @@ telegram_configure_caches "$PWD" "$(dirname "$archive")"
 derived_data_paths+=("$TELEGRAM_DERIVED_DATA_PATH")
 case "${TELEGRAM_COMPILATION_CACHE:-NO}" in
     YES)
-        set -- "$@" "COMPILATION_CACHE_ENABLE_CACHING=YES" \
+        set -- "$@" "COMPILATION_CACHE_ENABLE_CACHING=YES" "SWIFT_ENABLE_EXPLICIT_MODULES=YES" \
             "COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES" \
             "COMPILATION_CACHE_CAS_PATH=$TELEGRAM_CAS_PATH"
         ;;
@@ -30,6 +30,14 @@ printf 'build-cache: DerivedData=%s SwiftPM=%s CAS=%s compilation=%s\n' \
 intermediates="$TELEGRAM_DERIVED_DATA_PATH/Build/Intermediates.noindex/ArchiveIntermediates/Release"
 install_root="$intermediates/InstallationBuildProductsLocation"
 build_products="$intermediates/BuildProductsPath/Release"
+untracked_inputs_stamp="$intermediates/.untracked-inputs.sha256"
+untracked_inputs_hash=$(cat packages/Loom/Package.swift buildbox/prelink-ld.sh | shasum -a 256 | cut -d ' ' -f 1)
+if [ ! -f "$untracked_inputs_stamp" ] || [ "$(cat "$untracked_inputs_stamp")" != "$untracked_inputs_hash" ]; then
+    echo "build-cache: refreshing Release archive outputs for the Loom package manifest or the prelink wrapper"
+    rm -rf "$intermediates"
+    mkdir -p "$intermediates"
+    printf '%s\n' "$untracked_inputs_hash" > "$untracked_inputs_stamp"
+fi
 
 package_archive() {
     rm -rf "$archive"
@@ -138,4 +146,5 @@ elif [ "$relink_status" -ne 0 ]; then
     exit "$relink_status"
 fi
 sh scripts/time-step.sh sharedcore-check bash buildbox/sharedcore-check.sh "$app" "$list_dir" "$archive/dSYMs" "$expected_archs"
+bash buildbox/rust-library-check.sh "$app"
 cp "${log}.archive" "$log"

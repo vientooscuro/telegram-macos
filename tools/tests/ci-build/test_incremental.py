@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -37,6 +38,7 @@ class TemporaryTest(unittest.TestCase):
         return directory.name
 
 
+@unittest.skipUnless(sys.platform == "darwin", "scripts/flatc is a Mac binary")
 class FlatSerializationTests(TemporaryTest):
     def setUp(self):
         super().setUp()
@@ -89,6 +91,9 @@ package="$(cd "$(dirname "$0")" && pwd)"
 printf 'run\n' >> "$package/../../../../../runs"
 out="$package/SwiftPMGenerated"
 swift_out="$package/../Sources/State/Core/SwiftPMGenerated"
+index_out="$package/../../Postbox/Sources/SwiftPMGenerated"
+mkdir -p "$index_out"
+printf 'index\n' > "$index_out/SyncIndexBindings.swift"
 rm -rf "$out" "$swift_out"
 mkdir -p "$out/src" "$swift_out"
 cat "$package/SyncCore/Core.lean" > "$out/src/core.c"
@@ -136,6 +141,14 @@ class LeanGenerationTests(TemporaryTest):
         self.assertIn("up to date", result.stdout)
         self.assertEqual(self.runs(), 1)
         self.assertEqual(before, self.output.stat().st_mtime_ns)
+
+    def test_missing_postbox_bindings_regenerate(self):
+        index = self.core.parent / "Postbox/Sources/SwiftPMGenerated/SyncIndexBindings.swift"
+        self.assertEqual(self.prepare().returncode, 0)
+        index.unlink()
+        self.assertEqual(self.prepare().returncode, 0)
+        self.assertEqual(index.read_text(), "index\n")
+        self.assertEqual(self.runs(), 2)
 
     def test_changed_inputs_regenerate(self):
         self.prepare()
@@ -187,6 +200,7 @@ class LeanGenerationTests(TemporaryTest):
 
 
 class SyncTests(TemporaryTest):
+    @unittest.skipUnless(shutil.which("rsync"), "sync-headers.sh needs rsync")
     def test_headers_preserve_unchanged_files_repair_changes_and_remove_stale_files(self):
         source = self.root / "source"
         target = self.root / "target"
@@ -210,6 +224,7 @@ class SyncTests(TemporaryTest):
         run(command)
         self.assertFalse(copied.exists())
 
+    @unittest.skipUnless(sys.platform == "darwin", "sync-source.sh serves the Mac build and needs the Mac sh")
     def test_source_sync_preserves_only_build_owned_paths(self):
         source = self.root / "checkout"
         target = self.root / "build"
@@ -219,6 +234,7 @@ class SyncTests(TemporaryTest):
             "core-xprojects/libopus/build/libopus.a",
             "core-xprojects/tlottie/build/libtlottie.a",
             "packages/WalletEngine/wallet_engineFFI.xcframework/Info.plist",
+            "packages/WalletEngine/Sources/WalletEngineFFI/WalletEngineFFI.swift",
             "submodules/telegram-ios/submodules/MTProtoRustEngine/MTProtoEngineFFI.xcframework/Info.plist",
             "submodules/tgcalls/SharedHeaders/api.h",
             "submodules/telegram-ios/submodules/OpusBinding/SharedHeaders/api.h",
@@ -246,9 +262,11 @@ class SyncTests(TemporaryTest):
         self.assertEqual((target / "tracked.swift").read_text(), "new")
         for name in preserved:
             (source / name).unlink()
+        shutil.rmtree(source / "packages/WalletEngine/Sources")
         run(["sh", str(ROOT / "buildbox/sync-source.sh"), str(source), str(target)])
         self.assertTrue(all((target / name).exists() for name in preserved))
 
+    @unittest.skipUnless(sys.platform == "darwin", "sync-source.sh serves the Mac build and needs the Mac sh")
     def test_source_sync_keeps_the_build_copy_timestamps_of_rewritten_unchanged_files(self):
         source = self.root / "checkout"
         target = self.root / "build"
@@ -275,12 +293,16 @@ class SyncTests(TemporaryTest):
         self.assertEqual(timing.read_text().split("\t")[::2], ["failure", "37\n"])
 
 
+@unittest.skipUnless(sys.platform == "darwin", "configure_frameworks.sh builds the Mac frameworks and needs the Mac sh")
 class FrameworkTests(TemporaryTest):
-    libraries = ["OpenH264", "OpenSSL", "libopus", "libvpx", "mozjpeg", "libwebp", "dav1d", "ffmpeg", "webrtc", "tde2e", "wallet-engine", "mtproto-engine", "nova-engine"]
-    projects = ["OpenH264", "OpenSSLEncryption", "libopus", "libvpx", "Mozjpeg", "libwebp", "dav1d", "ffmpeg", "webrtc", "tde2e", "WalletEngine", "MTProtoEngine", "NovaEngine"]
+    libraries = ["OpenH264", "OpenSSL", "libopus", "libvpx", "mozjpeg", "libwebp", "dav1d", "ffmpeg", "webrtc", "tde2e", "wallet-engine", "mtproto-engine", "nova-engine", "speech-native"]
+    projects = ["OpenH264", "OpenSSLEncryption", "libopus", "libvpx", "Mozjpeg", "libwebp", "dav1d", "ffmpeg", "webrtc", "tde2e", "WalletEngine", "MTProtoEngine", "NovaEngine", "SpeechNative"]
 
     def setUp(self):
         super().setUp()
+        helper = Path("tools/farm/fwlib/framework_inputs.py")
+        (self.root / helper.parent).mkdir(parents=True)
+        shutil.copy2(ROOT / helper, self.root / helper)
         for name in ["configure_frameworks.sh", "framework-inputs.sh", "sync-headers.sh", "time-step.sh", "check-wallet-engine-bindings.sh"]:
             destination = self.root / "scripts" / name
             destination.parent.mkdir(exist_ok=True)
@@ -294,7 +316,12 @@ class FrameworkTests(TemporaryTest):
         write(self.root / "core-xprojects/tinyasr/build.sh", "exit 0\n")
         write(self.root / "core-xprojects/litehtml-parser/build.sh", "exit 0\n")
         write(self.root / "core-xprojects/tinyasr/build.sh", "exit 0\n")
+        write(self.root / "core-xprojects/wallet-engine/wallet-engine/prune-ffi.py", "import sys\nsys.stdout.write(open(sys.argv[2]).read())\n")
+        write(self.root / "core-xprojects/wallet-engine/wallet-engine/ffi-allowlist.txt", "fixture\n")
         write(self.root / "submodules/telegram-ios/third-party/opus/opus-1.6.1.tar.gz", "opus fixture")
+        write(self.root / "third-party/speech-native/Cargo.toml", "speech fixture\n")
+        write(self.root / "submodules/telegram-ios/third-party/tinyasr/patches/0001-fixture.patch", "patch fixture\n")
+        write(self.root / "submodules/telegram-ios/third-party/mtproto-engine/rust-toolchain.toml", 'channel = "fixture"\n')
         for lib, project in zip(self.libraries, self.projects):
             write(self.root / f"core-xprojects/{lib}/{project}.xcodeproj/project.pbxproj", "fixture")
         for name in ["submodules/telegram-ios/third-party/rnnoise/PublicHeaders/api.h", "submodules/telegram-ios/submodules/EncryptionProvider/PublicHeaders/api.h", "submodules/telegram-ios/third-party/mozjpeg/mozjpeg/api.h", "submodules/telegram-ios/third-party/td/td/api.h"]:
@@ -324,6 +351,9 @@ if [ "$LIB" = "wallet-engine" ]; then
 fi
 if [ "$LIB" = "nova-engine" ]; then
     (cd "$ROOT/third-party/widget-sandbox/packages/nova-engine" && shasum -a 256 BUILD_INFO NovaEngineFFI.xcframework/Info.plist > manifest.sha256)
+fi
+if [ "$LIB" = "speech-native" ]; then
+    (cd "$ROOT/core-xprojects/speech-native/build" && shasum -a 256 libtelegram_speech.a > manifest.sha256)
 fi
 if [ "$LIB" = "${INCOMPLETE_LIB:-}" ]; then
     output=$(framework_required_outputs "$ROOT" "$LIB" | head -1)
@@ -359,31 +389,31 @@ fi
         (self.root / "core-xprojects/libopus/build/libopus/lib/libopus.a").unlink()
         shutil.rmtree(self.root / "packages/WalletEngine/wallet_engineFFI.xcframework")
         self.configure()
-        self.assertEqual(self.runs()[13:], ["libopus", "wallet-engine"])
+        self.assertEqual(self.runs()[len(self.libraries):], ["libopus", "wallet-engine"])
         self.configure()
-        self.assertEqual(len(self.runs()), 15)
+        self.assertEqual(len(self.runs()), len(self.libraries) + 2)
 
     def test_changed_input_rebuilds_dependents_and_force_rebuilds_all(self):
         self.configure()
         write(self.root / "core-xprojects/libopus/libopus.xcodeproj/project.pbxproj", "changed")
         self.configure()
-        self.assertEqual(self.runs()[13:], ["libopus", "ffmpeg", "webrtc"])
+        self.assertEqual(self.runs()[len(self.libraries):], ["libopus", "ffmpeg", "webrtc"])
         write(self.root / "core-xprojects/libopus/libopus.xcodeproj/project.pbxproj", "changed again")
         self.configure()
-        self.assertEqual(self.runs()[16:], ["libopus", "ffmpeg", "webrtc"])
+        self.assertEqual(self.runs()[len(self.libraries) + 3:], ["libopus", "ffmpeg", "webrtc"])
         write(self.root / "scripts/rebuild", "yes")
         self.configure()
-        self.assertEqual(self.runs()[-13:], self.libraries)
+        self.assertEqual(self.runs()[-len(self.libraries):], self.libraries)
 
     def test_libopus_source_and_webrtc_headers_are_inputs_and_outputs(self):
         self.configure()
         write(self.root / "submodules/telegram-ios/third-party/opus/opus-1.6.1.tar.gz", "opus 1.6.2 fixture")
         self.configure()
-        self.assertEqual(self.runs()[13:], ["libopus", "ffmpeg", "webrtc"])
+        self.assertEqual(self.runs()[len(self.libraries):], ["libopus", "ffmpeg", "webrtc"])
         self.assertTrue((self.root / "submodules/tgcalls/SharedHeaders/libopus/webrtc/third_party/opus/src/include/opus.h").is_file())
         (self.root / "core-xprojects/libopus/build/libopus/webrtc/third_party/opus/src/include/opus.h").unlink()
         self.configure()
-        self.assertEqual(self.runs()[16:], ["libopus"])
+        self.assertEqual(self.runs()[len(self.libraries) + 3:], ["libopus"])
 
     def test_failed_or_incomplete_build_is_never_stamped(self):
         for variable in ["FAIL_LIB", "INCOMPLETE_LIB"]:
@@ -397,9 +427,32 @@ fi
         self.configure()
         write(self.root / "packages/WalletEngine/Sources/WalletEngineFFI/WalletEngineFFI.swift", "wrong ABI")
         self.configure()
-        self.assertEqual(self.runs()[13:], ["wallet-engine"])
+        self.assertEqual(self.runs()[len(self.libraries):], ["wallet-engine"])
+
+    def test_missing_swift_bindings_triggers_repair(self):
+        self.configure()
+        bindings = self.root / "packages/WalletEngine/Sources/WalletEngineFFI/WalletEngineFFI.swift"
+        bindings.unlink()
+        self.configure()
+        self.assertEqual(self.runs()[len(self.libraries):], ["wallet-engine"])
+        self.assertTrue(bindings.is_file())
+        self.configure()
+        self.assertEqual(len(self.runs()), len(self.libraries) + 1)
+
+    def test_speech_native_input_and_manifest_validation(self):
+        self.configure()
+        count = len(self.libraries)
+        write(self.root / "third-party/speech-native/Cargo.toml", "speech updated\n")
+        self.configure()
+        self.assertEqual(self.runs()[count:], ["speech-native"])
+        write(self.root / "core-xprojects/speech-native/build/libtelegram_speech.a", "corrupted")
+        self.configure()
+        self.assertEqual(self.runs()[count + 1:], ["speech-native"])
+        self.configure()
+        self.assertEqual(len(self.runs()), count + 2)
 
 
+@unittest.skipUnless(sys.platform == "darwin", "build-mac.sh builds the Mac app and needs the Mac sh")
 class ArchiveTests(TemporaryTest):
     def setUp(self):
         super().setUp()
@@ -409,9 +462,12 @@ class ArchiveTests(TemporaryTest):
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, destination)
         write(self.source / "scripts/configure_frameworks.sh", 'exit "${PREPARE_RESULT:-0}"\n')
-        for name in ["buildbox/sharedcore-exports.sh", "buildbox/sharedcore-relink.py", "buildbox/sharedcore-check.sh", "buildbox/loom-publish.py", "buildbox/loom-strip-sources.py"]:
+        for name in ["buildbox/sharedcore-exports.sh", "buildbox/sharedcore-relink.py", "buildbox/sharedcore-check.sh", "buildbox/rust-library-check.sh", "buildbox/loom-publish.py", "buildbox/loom-strip-sources.py"]:
             write(self.source / name, "")
         write(self.source / "tools/loom/require-engine.sh", "exit 0\n")
+        write(self.source / "packages/Loom/Package.swift", "fixture")
+        write(self.source / "buildbox/prelink-ld.sh", "fixture")
+        write(self.source / "skins/pack.py", 'import sys\nfrom pathlib import Path\nassert sys.argv[1:] == ["--official"]\nPath("skins/OfficialSkins").mkdir(exist_ok=True)\n')
         write(self.source / "Telegram-Mac/Release.xcconfig", "STABLE")
         for channel in ["Beta", "Alpha", "Stable", "Appstore", "AppStore"]:
             write(self.source / "configurations" / (channel + ".xcconfig"), channel)
@@ -423,12 +479,16 @@ from pathlib import Path
 import plistlib
 import sys
 arguments = sys.argv[1:]
+assert arguments[0] == "install"
+assert Path("skins/OfficialSkins").is_dir()
 Path(os.environ["ARCHIVE_RECORD"]).write_text(json.dumps(arguments))
 if os.environ.get("ARCHIVE_RESULT"):
     print("error: deliberate archive failure")
     sys.exit(int(os.environ["ARCHIVE_RESULT"]))
 root = Path(next(argument for argument in arguments if argument.startswith("DSTROOT=")).split("=", 1)[1])
 app = root / "Applications/Telegram.app/Contents"
+(app / "MacOS").mkdir(parents=True, exist_ok=True)
+(app / "MacOS/Telegram").touch()
 (app / "Frameworks/SharedCore.framework").mkdir(parents=True, exist_ok=True)
 (app / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "org.telegram.fixture", "CFBundleVersion": "1"}))
 products = Path(arguments[arguments.index("-derivedDataPath") + 1]) / "Build/Intermediates.noindex/ArchiveIntermediates/Release/BuildProductsPath/Release"
@@ -438,6 +498,7 @@ for name in ["Telegram.app.dSYM", "SharedCore.framework.dSYM"]:
 print("Build Timing Summary\\nCompileSwift: fixture")
 ''')
         mock.chmod(0o755)
+        write(self.root / "bin/otool", '#!/bin/sh\ntest -f "$4" || exit 1\necho "${ARCHIVE_DEPENDENCY:-/usr/lib/libSystem.B.dylib}"\n').chmod(0o755)
         self.logs = self.source / ".ci-build-logs/job"
         self.logs.mkdir(parents=True)
         self.environment = dict(os.environ, PATH=str(mock.parent) + os.pathsep + os.environ["PATH"],
@@ -483,8 +544,15 @@ print("Build Timing Summary\\nCompileSwift: fixture")
         self.assertFalse((self.root / "builds/build-Beta/Telegram.app").exists())
         self.assertIn("deliberate archive failure", (self.logs / "xcodebuild.log.archive").read_text())
 
+    def test_archive_linking_libapr_is_not_packaged(self):
+        with self.assertRaises(subprocess.CalledProcessError) as failure:
+            self.build(ARCHIVE_DEPENDENCY="/usr/lib/libapr-1.dylib")
+        self.assertIn("Telegram links libapr", failure.exception.stderr)
+        self.assertFalse((self.root / "builds/build-Beta/Telegram.app").exists())
+
 
 class TlottieTests(TemporaryTest):
+    @unittest.skipUnless(sys.platform == "darwin", "tlottie/build.sh builds the Mac universal library with lipo")
     def test_warm_build_preserves_library_and_does_not_reinstall_toolchain(self):
         script = self.root / "core-xprojects/tlottie/build.sh"
         script.parent.mkdir(parents=True)
@@ -518,6 +586,29 @@ cat "$2" "$3" > "$5"
         self.assertEqual(before, output.stat().st_mtime_ns)
         run(["sh", str(script)], env=dict(environment, LIBRARY_CONTENT="changed"))
         self.assertEqual(output.read_text(), "changedchanged")
+
+    def test_linux_finds_a_rustup_that_is_not_on_the_path(self):
+        script = self.root / "core-xprojects/tlottie/build.sh"
+        script.parent.mkdir(parents=True)
+        shutil.copy2(ROOT / "core-xprojects/tlottie/build.sh", script)
+        write(self.root / "submodules/tlottie/Cargo.toml", "fixture")
+        uname = write(self.root / "bin/uname", "#!/bin/sh\necho Linux\n")
+        cargo = write(self.root / "home/.cargo/bin/cargo", '''#!/bin/sh
+mkdir -p "$CARGO_TARGET_DIR/release"
+printf library > "$CARGO_TARGET_DIR/release/libtlottie.a"
+''')
+        rustup = write(self.root / "home/.cargo/bin/rustup", "#!/bin/sh\n")
+        for executable in [uname, cargo, rustup]:
+            executable.chmod(0o755)
+        for name in ["dirname", "mkdir", "cp"]:
+            (uname.parent / name).symlink_to(shutil.which(name))
+        environment = {"HOME": str(self.root / "home"), "PATH": str(uname.parent)}
+        run(["/bin/sh", str(script)], env=environment)
+        self.assertEqual((script.parent / "build/libtlottie.a").read_text(), "library")
+        rustup.unlink()
+        with self.assertRaises(subprocess.CalledProcessError) as failure:
+            run(["/bin/sh", str(script)], env=environment)
+        self.assertIn("rustup was not found", failure.exception.stdout)
 
 
 if __name__ == "__main__":

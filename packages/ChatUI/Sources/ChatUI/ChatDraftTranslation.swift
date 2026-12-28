@@ -1,39 +1,31 @@
-import Cocoa
+import Foundation
+import ChatCore
+import ChatModeTypes
 import InputView
-import LocalAnimations
 import Localization
+import LoomCore
+import OnDeviceSpeech
 import Postbox
 import SwiftSignalKit
 import TelegramCore
-import TelegramTheme
-import TGUIKit
+import TelegramContext
 import Translate
 
+func chatTranslationLanguageOptions() -> [(code: String, title: String)] {
+    Translate.codes.compactMap { language in
+        language.code.first.map { (code: $0, title: _NSLocalizedString(language.localizationKey)) }
+    }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+}
+
 extension ChatInteraction {
-    func draftTranslationMenuItems() -> [ContextMenuItem] {
-        guard canTranslateCurrentDraft else { return [] }
-        let targetKey = draftTranslationTargetKey
-        let last = UserDefaults.standard.string(forKey: targetKey).flatMap { Translate.find($0) }
-        var items: [ContextMenuItem] = []
-        if let last, let code = last.code.first {
-            let name = _NSLocalizedString(last.localizationKey)
-            items.append(ContextMenuItem(L.chat.draftTranslationTo(name), handler: { [weak self] in
-                self?.translateDraft(to: code)
-            }, itemImage: MenuAnimation.menu_translate.value))
-        }
-        let picker = ContextMenuItem(L.chat.draftTranslationChooseLanguage, itemImage: MenuAnimation.menu_translate.value)
-        let languages = ContextMenu()
-        for language in Translate.codes.sorted(by: {
-            _NSLocalizedString($0.localizationKey).localizedStandardCompare(_NSLocalizedString($1.localizationKey)) == .orderedAscending
-        }) {
-            guard let code = language.code.first else { continue }
-            languages.addItem(ContextMenuItem(_NSLocalizedString(language.localizationKey), handler: { [weak self] in
-                self?.translateDraft(to: code)
-            }))
-        }
-        picker.submenu = languages
-        items.append(picker)
-        return items
+    func addDraftTranslationMenu(facts: inout [String: Value], actions: inout [String: () -> Void]) {
+        guard canTranslateCurrentDraft else { return }
+        let last = UserDefaults.standard.string(forKey: draftTranslationTargetKey)
+        facts["translationLanguages"] = .list(chatTranslationLanguageOptions().map { option in
+            let key = "draftTranslation." + option.code
+            actions[key] = { [weak self] in self?.translateDraft(to: option.code) }
+            return .record(["id": .string(key), "title": .string(option.title), "last": .bool(last == option.code)])
+        })
     }
 
     private var canTranslateCurrentDraft: Bool {
@@ -53,9 +45,9 @@ extension ChatInteraction {
 
     private func translateDraft(to language: String) {
         guard canTranslateCurrentDraft else { return }
+        let location = chatLocation
         let original = presentation.effectiveInput
         let context = interactionContext
-        let undo = (context.window.firstResponder as? NSTextView)?.undoManager ?? context.window.undoManager
         UserDefaults.standard.set(language, forKey: draftTranslationTargetKey)
         let externalAllowed = presentation.peer.map {
             TranslationProviders.canUseExternalProvider(peer: $0, cachedData: presentation.cachedData)
@@ -71,22 +63,27 @@ extension ChatInteraction {
             $0.inputText == $1.inputText && $0.attributes == $1.attributes
         }
         _ = (request |> deliverOnMainQueue).startStandalone(next: { [weak self] value in
-            guard let self, canTranslateCurrentDraft, matches(presentation.effectiveInput, original) else { return }
+            guard let self, chatLocation == location, canTranslateCurrentDraft, matches(presentation.effectiveInput, original) else { return }
+            guard !value.result.isEmpty else {
+                showToaster(L.chat.draftTranslationFailed)
+                return
+            }
             let length = (value.result as NSString).length
-            var attributes = chatTextAttributes(from: TextEntitiesMessageAttribute(entities: value.entities), associatedMedia: original.inlineMedia)
+            let media = original.inlineMedia
+            var attributes = chatTextAttributes(from: TextEntitiesMessageAttribute(entities: value.entities)).map { attribute -> ChatTextInputAttribute in
+                guard case let .animated(range, key, id, _, collection) = attribute else { return attribute }
+                return .animated(range, key, id, media[MediaId(namespace: Namespaces.Media.CloudFile, id: id)] as? TelegramMediaFile, collection)
+            }
             if original.hasExcludedAnalytics {
                 attributes.append(.analyticsExcluded(0 ..< length))
             }
             let translated = ChatTextInputState(inputText: value.result, selectionRange: length ..< length, attributes: attributes)
+            replaceDraftForTranslation?(translated)
             update { $0.withUpdatedEffectiveInputState(translated) }
-            undo?.registerUndo(withTarget: self) { interaction in
-                guard matches(interaction.presentation.effectiveInput, translated) else { return }
-                interaction.update { $0.withUpdatedEffectiveInputState(original) }
-            }
-            showToaster(NSAttributedString(string: L.chat.draftTranslationDone))
+            showToaster(L.chat.draftTranslationDone)
         }, error: { [weak self] _ in
-            guard let self, canTranslateCurrentDraft, matches(presentation.effectiveInput, original) else { return }
-            showToaster(NSAttributedString(string: L.chat.draftTranslationFailed))
+            guard let self, chatLocation == location, canTranslateCurrentDraft, matches(presentation.effectiveInput, original) else { return }
+            showToaster(L.chat.draftTranslationFailed)
         })
     }
 }

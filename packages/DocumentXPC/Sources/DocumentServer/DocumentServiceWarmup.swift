@@ -1,7 +1,9 @@
-import AppKit
-import CoreText
-import Vision
+import Foundation
+import DocumentImportCore
 import DocumentXPC
+import MacPixels
+import PlatformRasterMac
+import PlatformServices
 
 final class DocumentServiceWarmup {
     private var pdfReady = false
@@ -9,6 +11,7 @@ final class DocumentServiceWarmup {
     private var textReady = false
     private var contactReady = false
     private var subjectReady = false
+    static let pdfSample = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>> endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>> endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 64 64]/Contents 4 0 R>> endobj\n4 0 obj<</Length 18>>stream\n1 g 0 0 64 64 re f\nendstream endobj\nxref\n0 5\n0000000000 65535 f \n0000000009 00000 n \n0000000053 00000 n \n0000000103 00000 n \n0000000180 00000 n \ntrailer<</Size 5/Root 1 0 R>>\nstartxref\n244\n%%EOF"
     static let contactSample = "BEGIN:VCARD\r\nVERSION:3.0\r\nN:Sample;Document;;;\r\nFN:Document Sample\r\nTEL;TYPE=CELL:+1 202 555 0100\r\nEMAIL:sample@example.org\r\nEND:VCARD\r\n"
 
     func prepareText() -> Bool {
@@ -26,34 +29,27 @@ final class DocumentServiceWarmup {
 
     func prepareContact() -> Bool {
         if contactReady { return true }
-        contactReady = DocumentNativeParser.parseContact(Data(Self.contactSample.utf8)) != nil
+        contactReady = DocumentImporter.contact(Data(Self.contactSample.utf8)) != nil
         return contactReady
     }
 
     func preparePDF() -> Bool {
         if pdfReady { return true }
-        let data = NSMutableData()
-        var box = CGRect(x: 0, y: 0, width: 64, height: 64)
-        guard let consumer = CGDataConsumer(data: data), let context = CGContext(consumer: consumer, mediaBox: &box, nil) else { return false }
-        context.beginPDFPage(nil)
-        context.setFillColor(CGColor(gray: 1, alpha: 1))
-        context.fill(box)
-        context.endPDFPage()
-        context.closePDF()
-        pdfReady = DocumentParser.renderReceivedPDFPreviewParts(data: data as Data) != nil
+        pdfReady = DocumentParser.renderReceivedPDFSurface(data: Data(Self.pdfSample.utf8)) != nil
         return pdfReady
     }
 
     @available(macOS 14.0, *)
-    func prepareSubject(register: (([VNRequest]) -> Void)? = nil) -> Bool {
+    func prepareSubject(register: (([() -> Void]) -> Void)? = nil) -> Bool {
         if subjectReady { return true }
         let side = 128
-        guard let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return false }
-        context.setFillColor(CGColor(gray: 0.92, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: side, height: side))
-        context.setFillColor(CGColor(red: 0.85, green: 0.2, blue: 0.15, alpha: 1))
-        context.fillEllipse(in: CGRect(x: 32, y: 24, width: 64, height: 80))
-        guard let image = context.makeImage(), DocumentSubjectLifting.lift(image: image, point: nil, register: register) != nil else { return false }
+        let image = MacRaster.image(width: side, height: side, space: CGColorSpaceCreateDeviceRGB(), .bgra) { context in
+            context.setFillColor(gray: 0.92, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: side, height: side))
+            context.setFillColor(red: 0.85, green: 0.2, blue: 0.15, alpha: 1)
+            context.fillEllipse(in: CGRect(x: 32, y: 24, width: 64, height: 80))
+        }.map { PlatformImage($0) }
+        guard let image, DocumentSubjectLifting.lift(image: image, point: nil, register: register) != nil else { return false }
         subjectReady = true
         return true
     }
@@ -61,13 +57,12 @@ final class DocumentServiceWarmup {
     @available(macOS 10.15, *)
     func prepareRecognition(runtime: DocumentRecognitionRuntime) -> Bool {
         if visionReady { return true }
-        guard let context = CGContext(data: nil, width: 320, height: 120, bitsPerComponent: 8, bytesPerRow: 1280, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
-        context.setFillColor(CGColor(gray: 1, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: 320, height: 120))
-        context.textPosition = CGPoint(x: 12, y: 50)
-        let text = NSAttributedString(string: "Document service 0123456789", attributes: [NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, 20, nil), NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 0, alpha: 1)])
-        CTLineDraw(CTLineCreateWithAttributedString(text), context)
-        guard let image = context.makeImage() else { return false }
+        let image = MacRaster.image(width: 320, height: 120, space: CGColorSpaceCreateDeviceRGB()) { context in
+            context.setFillColor(gray: 1, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: 320, height: 120))
+            MacRaster.draw("Document service 0123456789", font: "Helvetica", size: 20, at: CGPoint(x: 12, y: 50), in: context)
+        }.map { PlatformImage($0) }
+        guard let image else { return false }
         visionReady = DocumentParser.recognize(image: image, mode: .textAndQR, runtime: runtime) != nil
         return visionReady
     }

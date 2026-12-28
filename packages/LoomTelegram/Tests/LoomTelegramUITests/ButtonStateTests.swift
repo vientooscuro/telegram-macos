@@ -1,41 +1,23 @@
-import AppKit
 import XCTest
 @testable import LoomCore
 @testable import LoomUI
 import LoomCompiler
-import LoomTelegram
 
-final class ButtonStateTests: XCTestCase {
-    private var windows: [NSWindow] = []
-
+final class ButtonStateTests: WindowTestCase {
     override func tearDown() {
-        windows.forEach { $0.close() }
-        windows = []
+        closeTestWindows()
         LoomView.longPressDelay = 0.35
         super.tearDown()
     }
 
     private func makeView(_ source: String) throws -> LoomView {
-        let doc = try LoomCompiler.compile(source, prelude: LoomPrelude.telegram)
-        let view = LoomView(document: try Document(data: doc.encoded()), frame: NSRect(x: 0, y: 0, width: 240, height: 120))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 120), styleMask: [.borderless], backing: .buffered, defer: true)
-        window.isReleasedWhenClosed = false
-        window.contentView = view
-        windows.append(window)
-        view.updateNow()
-        return view
+        try makeButtonTestView(source, windows: &windows)
     }
 
     private func button(_ view: LoomView) throws -> Element {
         var found: Element?
         view.runtime.root.forEachDescendant { if found == nil, $0.kind == .button { found = $0 } }
         return try XCTUnwrap(found)
-    }
-
-    private func mouse(_ type: NSEvent.EventType, at e: Element, in view: LoomView, dx: CGFloat = 0) -> NSEvent {
-        let r = view.rect(of: e)
-        let p = view.convert(NSPoint(x: r.midX + dx, y: r.midY), to: nil)
-        return NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: 0, windowNumber: view.window!.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
     }
 
     private func background(_ e: Element) -> CGColor? { (e.renderObject as? CALayer)?.backgroundColor }
@@ -124,7 +106,7 @@ final class ButtonStateTests: XCTestCase {
         view.mouseUp(with: mouse(.leftMouseUp, at: b, in: view, dx: 10))
         view.updateNow()
         XCTAssertEqual(view.runtime.value(of: "longs"), .int(0))
-        XCTAssertEqual(view.runtime.value(of: "taps"), .int(1))
+        XCTAssertEqual(view.runtime.value(of: "taps"), .int(0))
     }
 
     func testButtonViewIsReleased() throws {
@@ -133,8 +115,7 @@ final class ButtonStateTests: XCTestCase {
             let view = try? makeView("VStack { TextButton(title: \"Send\", width: 200, height: 40, hover: \"track\").onTap { emit(\"tap\") }.onLongPress { emit(\"long\") } }")
             if let view = view, let b = try? button(view) { view.mouseMoved(with: mouse(.mouseMoved, at: b, in: view)); view.mouseDown(with: mouse(.leftMouseDown, at: b, in: view)) }
             weakView = view
-            windows.forEach { $0.contentView = nil; $0.close() }
-            windows = []
+            closeTestWindows(detach: true)
         }
         let deadline = Date().addingTimeInterval(5)
         while weakView != nil && Date() < deadline {

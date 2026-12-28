@@ -1,4 +1,5 @@
 import Foundation
+import PlatformServices
 import SwiftSignalKit
 
 public struct MessageMarkerPreferences: Equatable {
@@ -10,15 +11,15 @@ public struct MessageMarkerPreferences: Equatable {
     private static let value = ValuePromise<MessageMarkerPreferences>(load(), ignoreRepeated: true)
 
     private static func load() -> MessageMarkerPreferences {
-        MessageMarkerPreferences(deleted: UserDefaults.standard.string(forKey: deletedKey) ?? "🧹", edited: UserDefaults.standard.string(forKey: editedKey) ?? "")
+        MessageMarkerPreferences(deleted: UserDefaults.settings.string(forKey: deletedKey) ?? "🧹", edited: UserDefaults.settings.string(forKey: editedKey) ?? "")
     }
 
     public static var current: MessageMarkerPreferences { load() }
     public static var changed: Signal<MessageMarkerPreferences, NoError> { value.get() }
 
     public static func update(deleted: String? = nil, edited: String? = nil) {
-        if let deleted { UserDefaults.standard.set(deleted, forKey: deletedKey) }
-        if let edited { UserDefaults.standard.set(edited, forKey: editedKey) }
+        if let deleted { UserDefaults.settings.set(deleted, forKey: deletedKey) }
+        if let edited { UserDefaults.settings.set(edited, forKey: editedKey) }
         value.set(load())
     }
 }

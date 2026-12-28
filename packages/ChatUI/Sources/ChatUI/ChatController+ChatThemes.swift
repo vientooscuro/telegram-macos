@@ -1,37 +1,35 @@
-import Cocoa
+import Foundation
+import InputDataUI
 import TelegramCore
 
 extension ChatController {
     func showChatThemeSelector() {
-        
         guard themeSelector == nil else {
             return
         }
-        
         let context = self.context
-        
         if let peer = chatInteraction.peer as? TelegramChannel {
-            if peer.hasPermission(.changeInfo), let controller = ChatNavigationHooks.shared.makeSelectColorController(context, peer) {
-                navigationController?.push(controller)
+            if peer.hasPermission(.changeInfo), let navigation = page?.navigationController {
+                LoomScreens.open("settings.selectcolor", context: context, native: ["peer": peer], presentation: .push, navigation: navigation)
             }
             return
         }
-        
         guard let peer = chatInteraction.peer else { return }
         let previewID = UUID()
-        guard let selector = ChatThemeSelectorLoomController(context: context, peer: peer, installed: uiState.with { $0.presentation_emoticon }, chatTheme: chatThemeValue.get(), preview: { [weak self] preview in
+        let assets = ChatThemeAssets(context, peer, uiState.emoticon, chatThemeValue.get()) { [weak self] preview in
             guard let self, self.themeSelectorPreviewID == previewID else { return }
             self.chatThemeTempValue.set(.single(preview))
-        }, onResult: { [weak self] result in
+        }
+        guard let selector = LoomScreens.controller("chat.themeSelector", context: context, native: ["assets": assets], onResult: { [weak self] result in
             guard let self, self.themeSelectorPreviewID == previewID else { return }
             if result.isTruthy {
                 self.themeSelectorPreviewID = nil
                 self.chatThemeTempValue.set(.single(nil))
             }
-            self.genericView.hideChatThemeSelector(animated: true)
+            self.genericView.setThemeSelector(nil)
             self.themeSelector = nil
             self.chatInteraction.update { $0.updatedInterfaceState { $0.withUpdatedThemeEditing(false) } }
-        }) else { return }
+        }) as? LoomScreenController else { return }
         if themeSelectorPreviewID != nil { chatThemeTempValue.set(.single(nil)) }
         themeSelector = selector
         themeSelectorPreviewID = previewID
@@ -39,10 +37,10 @@ extension ChatController {
         let showIfReady = { [weak self, weak selector] in
             guard let self, let selector, self.themeSelector === selector,
                   selector.currentState["ready"]?.isTruthy == true, selector.view.superview == nil else { return }
-            self.genericView.showChatThemeSelector(selector.view, animated: true)
+            self.genericView.setThemeSelector(.init(selector.view))
         }
         selector.observe("ready") { _ in showIfReady() }
-        selector.loadViewIfNeeded(NSMakeRect(0, frame.maxY, frame.width, 230))
+        selector.loadViewIfNeeded(genericView.view.bounds)
         showIfReady()
     }
 }

@@ -1,0 +1,69 @@
+import CallsUI
+import Foundation
+import HiddenChats
+import InAppSettings
+import Postbox
+import SwiftSignalKit
+import TelegramCallsCore
+import TelegramContext
+import TelegramCore
+
+public final class IncomingCalls: Disposable {
+    private let shared: AppShared & SharedAccountContextProtocol
+    private let isUpdating: (Account) -> Signal<Bool, NoError>
+    private let accounts = MetaDisposable()
+    private var ringing: [AccountRecordId: Disposable] = [:]
+    private var presentingId: CallSessionInternalId?
+
+    public init(_ shared: AppShared & SharedAccountContextProtocol, isUpdating: @escaping (Account) -> Signal<Bool, NoError> = { $0.stateManager.isUpdating }) {
+        (self.shared, self.isUpdating) = (shared, isUpdating)
+        accounts.set((shared.activeAccounts |> deliverOnMainQueue).start(next: { [weak self] in self?.follow($0.accounts.map { $0.1 }) }))
+    }
+
+    deinit { dispose() }
+
+    public func dispose() {
+        accounts.dispose()
+        for disposable in ringing.values { disposable.dispose() }
+    }
+
+    private func follow(_ accounts: [Account]) {
+        let activeIds = Set(accounts.map { $0.id })
+        for (id, disposable) in ringing where !activeIds.contains(id) {
+            disposable.dispose()
+            ringing.removeValue(forKey: id)
+            HiddenChatsContext.remove(accountId: id)
+        }
+        let shared = shared
+        for account in accounts where ringing[account.id] == nil {
+            let hiddenChats = HiddenChatsContext.context(for: account), engine = TelegramEngine(account: account)
+            let blocked = engine.accountData.simBindState() |> map { $0?.restricted == true } |> distinctUntilChanged
+            let protectedPeers = archiveProtectedPeerIds(account: account, session: shared.archiveLockSession)
+            let calls = combineLatest(isUpdating(account), account.callSessionManager.ringingStates(), blocked, protectedPeers) |> mapToSignal { loading, states, blocked, protected -> Signal<(CallSessionRingingState, PCallSession.InitialData?, Bool, Bool), NoError> in
+                guard !loading, !blocked, let state = states.first else { return .complete() }
+                if protected.contains(state.peerId) { return .single((state, nil, false, true)) }
+                let accepted: Signal<Bool, NoError> = state.conferenceSource != nil ? currentSessionAcceptsIncomingCalls(engine) : .single(true)
+                return combineLatest(getPrivateCallSessionData(account, sharedContext: shared, peerId: state.peerId), hiddenChats.currentWhenLoaded, accepted)
+                    |> map { data, visibility, accepted in (state, Optional(data), visibility.allowsActivity(from: state.peerId), accepted) }
+            }
+            ringing[account.id] = (calls |> deliverOnMainQueue).start(next: { [weak self] in self?.ring(account, $0, $1, isAllowed: $2, isAccepted: $3) })
+        }
+    }
+
+    private func ring(_ account: Account, _ state: CallSessionRingingState, _ data: PCallSession.InitialData?, isAllowed: Bool, isAccepted: Bool) {
+        let drop = { (reason: DropCallReason) in account.callSessionManager.drop(internalId: state.id, reason: reason, debugLog: .single(nil)) }
+        switch incomingRingingAction(state.id, hasActiveCall: shared.hasActiveCall, activeCallId: shared.getCrossAccountCallSession()?.internalId, activeConferenceSourceId: shared.getCrossAccountGroupCall()?.call.conferenceSource,
+                                      presentingId: presentingId, protectedByArchive: data == nil, acceptedOnThisDevice: isAccepted) {
+        case .dropAsMissed: drop(.missed)
+        case .dropForPrivacy: drop(.hangUp)
+        case .ignore: break
+        case .present:
+            guard isAllowed else { return drop(.busy) }
+            guard let data, state.peerId != account.peerId else { return }
+            presentingId = state.id
+            showCallWindow(PCallSession(sharedContext: shared, account: account, isOutgoing: false, incomingConferenceSource: state.conferenceSource, incomingParticipants: state.otherParticipants, peerId: state.peerId, id: state.id,
+                                        initialState: nil, startWithVideo: state.isVideo, isVideoPossible: state.isVideoPossible, data: data))
+            DispatchQueue.main.async { [weak self] in self?.presentingId = nil }
+        }
+    }
+}

@@ -2,33 +2,68 @@ import XCTest
 @testable import MediaDecodeXPC
 
 final class MediaDecodeRequestTests: XCTestCase {
-    func testCancellationBeforeSubmissionRunsInstalledActionOnce() {
-        let request = MediaDecodeRequest()
-        request.cancel()
+    private final class Owner {
+        let release: () -> Void
+        init(_ release: @escaping () -> Void) { self.release = release }
+        deinit { release() }
+    }
+
+    func testCancellationBeforeRegistrationAndAfterCompletion() {
+        let early = MediaDecodeRequest()
+        early.cancel()
         var calls = 0
-        request.onCancel { calls += 1 }
+        early.onCancel { calls += 1; early.cancel() }
+        early.cancel()
+        XCTAssertTrue(early.isCancelled)
+        XCTAssertEqual(calls, 1)
+
+        let finished = MediaDecodeRequest()
+        finished.onCancel { XCTFail("completed request was cancelled") }
+        finished.finish()
+        finished.cancel()
+    }
+
+    func testCancellationFiresOnceAndReleasesOwner() {
+        let request = MediaDecodeRequest()
+        var calls = 0
+        var released = false
+        request.onCancel { [owner = Owner({ released = true })] in
+            _ = owner
+            calls += 1
+            request.cancel()
+        }
+        XCTAssertFalse(released)
+        request.cancel()
         request.cancel()
         XCTAssertEqual(calls, 1)
-        XCTAssertTrue(request.isCancelled)
+        XCTAssertTrue(released)
     }
 
-    func testCompletionReleasesCancellationAndDoesNotCancelReusedSlot() {
-        let request = MediaDecodeRequest()
-        var calls = 0
-        request.onCancel { calls += 1 }
-        request.finish()
-        request.cancel()
-        XCTAssertEqual(calls, 0)
+    func testDiscardedHandlersCanReadCancellationStateOnRelease() {
+        let finished = expectation(description: "finished request")
+        let replaced = expectation(description: "replaced handler")
+        DispatchQueue.global().async {
+            let request = MediaDecodeRequest()
+            request.onCancel { [owner = Owner({ XCTAssertFalse(request.isCancelled); finished.fulfill() })] in _ = owner }
+            request.finish()
+
+            let token = MediaDecodeOpenCancellation()
+            token.register { [owner = Owner({ XCTAssertFalse(token.isCancelled); replaced.fulfill() })] in _ = owner }
+            token.register {}
+        }
+        wait(for: [finished, replaced], timeout: 2)
     }
 
-    func testCancelReleasesItsCapturedOwner() {
-        let request = MediaDecodeRequest()
-        var owner: NSObject? = NSObject()
-        weak var weakOwner = owner
-        request.onCancel { [owner] in _ = owner }
-        owner = nil
-        XCTAssertNotNil(weakOwner)
-        request.cancel()
-        XCTAssertNil(weakOwner)
+    func testRecoveryCancelsEachInputOncePerGeneration() {
+        final class Input: MediaDecodeInputLifecycle {
+            var resets = 0
+            func cancelPendingReads() { resets += 1 }
+        }
+        let first = Input(), second = Input()
+        MediaDecodeInputRecovery.cancelPendingReads([first, first, second])
+        XCTAssertEqual(first.resets, 1)
+        XCTAssertEqual(second.resets, 1)
+        MediaDecodeInputRecovery.cancelPendingReads([second, second])
+        XCTAssertEqual(second.resets, 2)
     }
 }

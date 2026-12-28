@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 enum DocumentRelayArchivePeersRequest {
     static func make(origin: URL, token: String, accountId: Int64, limit: Int, cursor: DocumentRelayArchivePeersCursor?, deferred: DocumentRelayArchivePeersDeferredOptions? = nil) -> URLRequest? {
@@ -107,7 +110,7 @@ public struct ArchivePeersRelayClient {
             case let .failure(error):
                 deliver(.failure(error))
             case let .success(data):
-                let parse = documentClient.parseNativeValue(data: data, kind: .relayArchivePeers, decode: DocumentRelayArchivePeersWire.decode) { page in
+                let parse = documentClient.parseNative(data: data, kind: .relayArchivePeers, decode: DocumentRelayArchivePeersWire.decode) { page in
                     guard let page, page.matches(limit: limit, previous: cursor?.token, deferred: deferred) else {
                         deliver(.failure(.invalidResponse))
                         return

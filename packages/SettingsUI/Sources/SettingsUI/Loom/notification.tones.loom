@@ -25,6 +25,15 @@ let classicTones = [
     ["id": "classic.7", "key": "NotificationsSound.Telegraph"]
 ]
 
+func selectedId(id, legacy) {
+    let limit = legacy.category == "modern" ? count(alertTones) - 2 : legacy.category == "classic" ? count(classicTones) : 0
+    return !legacy.saved && legacy.index != nil && legacy.index >= 0 && legacy.index < limit
+        ? "\(legacy.category).\(legacy.index)" : id
+}
+
+func builtinRow(tone, defaultLabel) = ["id": tone.id, "title": tone.id == "default" ? defaultLabel : l10n(tone.key)]
+func missingCloud(id, files, awaiting) = files != nil && !awaiting && startsWith(id, "cloud.") && !any(files, file => file.id == id)
+
 func name(id) {
     let entries = substring(id, 0, 8) == "classic." ? classicTones : alertTones
     let tone = find(entries, t => t.id == id)
@@ -36,6 +45,40 @@ func defaultTitle(id) {
     return l10n("PeerInfo.NotificationsDefaultSound", label == "" ? l10n("NotificationsSound.Note") : label)
 }
 
-func cloudTitle(file) = file.stem ?? (file.voice ? l10n("NotificationSound.Tone.Voice") : file.fileName ?? "#")
+func fileStem(name) = regexMatches(name, "[^./][^/]*\\.[^./ ]+$") ? substring(name, 0, count(name) - count(last(split(name, "."))) - 1) : name
+func cloudTitle(file) = (file.fileName ?? "") != "" ? fileStem(file.fileName) : file.voice ? l10n("NotificationSound.Tone.Voice") : file.fileName ?? "#"
 func title(id, file) = id == "default" ? l10n("PeerInfo.NotificationsDefault") : substring(id, 0, 6) == "cloud." ? (file == nil ? l10n("PeerInfo.NotificationsDefault") : cloudTitle(file)) : name(id)
-func categoryTitle(id, appTone, defaultCloud, file) = id == "default" || id == defaultCloud ? defaultTitle(appTone) : title(id, file)
+func inheritedTitle(id, files) {
+    let file = find(files ?? [], f => f.id == id)
+    return file == nil ? defaultTitle(id) : l10n("PeerInfo.NotificationsDefaultSound", cloudTitle(file))
+}
+func categoryTitle(id, legacy, settings, files) {
+    let tone = selectedId(id, legacy)
+    return tone == "default" || tone == settings.defaultCloud
+        ? inheritedTitle(selectedId(settings.appTone, settings.appToneLegacy), files) : title(tone, settings.file)
+}
+func exceptionDefaultTitle(settings) {
+    let category = selectedId(settings.categoryTone, settings.categoryToneLegacy)
+    return inheritedTitle(category == "default" || category == settings.defaultCloud ? selectedId(settings.appTone, settings.appToneLegacy) : category, settings.cloud)
+}
+func cloudRows(files) = map(files ?? [], file => ["id": file.id, "title": cloudTitle(file)])
+func builtinRows(list, defaultLabel) = map(list, tone => builtinRow(tone, defaultLabel))
+func removeMenu(id) = [["title": l10n("Context.Remove"), "id": id, "destructive": true, "icon": "menu_delete"]]
+
+component ToneCard(rows, selected, busy = "", pick = false, showUpload = false) {
+    Card {
+        for row, i in rows key row.id {
+            if i > 0 { RowSeparator() }
+            if pick { ChoiceRow(id: row.id, title: row.title, on: row.id == selected, pending: busy == row.id).onTap { emit("pick", row.id) } }
+            else { ChoiceRow(id: row.id, title: row.title, on: row.id == selected, pending: busy == row.id) }
+        }
+        if showUpload {
+            if count(rows) > 0 { RowSeparator() }
+            if pick {
+                Row(id: "upload") { RowIcon(name: "icon.notificationSoundAdd"); RowTitle(text: l10n("NotificationSound.Tones.Upload"), color: "accent"); Spacer(); if busy == "upload" { RowSpinner() } }.onTap { emit("upload") }.busy(busy == "upload")
+            } else {
+                Row(id: "upload") { RowIcon(name: "icon.notificationSoundAdd"); RowTitle(text: l10n("NotificationSound.Tones.Upload"), color: "accent"); Spacer(); if busy == "upload" { RowSpinner() } }.busy(busy == "upload")
+            }
+        }
+    }
+}

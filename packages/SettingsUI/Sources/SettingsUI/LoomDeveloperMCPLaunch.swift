@@ -1,11 +1,11 @@
-import AppKit
 import Foundation
 import LoomDeveloperClient
+import PlatformServices
 
 public enum LoomDeveloperMCPLaunch {
     public static let argument = "--loom-mcp"
     static let serverName = "telegram"
-    static var claudeAdded = false
+    public static var claudeAdded = false
 
     public static func runIfRequested(_ arguments: [String] = CommandLine.arguments) {
         guard arguments.count >= 2, arguments[1] == argument else { return }
@@ -32,10 +32,9 @@ public enum LoomDeveloperMCPLaunch {
         }
     }
 
-    static func copy(_ client: String) -> Bool {
+    public static func copy(_ client: String) -> Bool {
         guard let text = command(for: client) else { return false }
-        NSPasteboard.general.clearContents()
-        return NSPasteboard.general.setString(text, forType: .string)
+        return Platform.current.pasteboard.copy(text)
     }
 
     static var claudeDesktopConfig: URL? {
@@ -47,10 +46,10 @@ public enum LoomDeveloperMCPLaunch {
     static var claudeDesktopInstalled: Bool {
         guard let folder = claudeDesktopConfig?.deletingLastPathComponent() else { return false }
         if FileManager.default.fileExists(atPath: folder.path) { return true }
-        return NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.anthropic.claudefordesktop") != nil
+        return Platform.current.workspace.urlForApplication(withBundleIdentifier: "com.anthropic.claudefordesktop") != nil
     }
 
-    enum ClaudeDesktopResult {
+    public enum ClaudeDesktopResult {
         case added
         case alreadyAdded
         case notInstalled
@@ -58,8 +57,12 @@ public enum LoomDeveloperMCPLaunch {
         case failed
     }
 
-    static func addToClaudeDesktop() -> ClaudeDesktopResult {
+    public static func addToClaudeDesktop() -> ClaudeDesktopResult {
         guard claudeDesktopInstalled, let url = claudeDesktopConfig else { return .notInstalled }
+        return addToClaudeDesktop(config: url)
+    }
+
+    static func addToClaudeDesktop(config url: URL) -> ClaudeDesktopResult {
         var root: [String: Any] = [:]
         if FileManager.default.fileExists(atPath: url.path) {
             guard let data = try? Data(contentsOf: url), data.count <= 4 << 20 else { return .unreadable }
@@ -71,10 +74,13 @@ public enum LoomDeveloperMCPLaunch {
         var servers = root["mcpServers"] as? [String: Any] ?? [:]
         if root["mcpServers"] != nil && root["mcpServers"] as? [String: Any] == nil { return .unreadable }
         let entry: [String: Any] = ["command": executable, "args": [argument]]
-        if let existing = servers[serverName] as? [String: Any], existing["command"] as? String == executable, existing["args"] as? [String] == [argument] {
+        let names = [serverName, "\(serverName)-loom"]
+        let ours = names.first { (servers[$0] as? [String: Any])?["args"] as? [String] == [argument] }
+        guard let name = ours ?? names.first(where: { servers[$0] == nil }) else { return .failed }
+        if let existing = servers[name] as? [String: Any], existing["command"] as? String == executable {
             return .alreadyAdded
         }
-        servers[serverName] = entry
+        servers[name] = entry
         root["mcpServers"] = servers
         guard let data = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]) else { return .failed }
         do {

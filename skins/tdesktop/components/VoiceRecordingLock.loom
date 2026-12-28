@@ -1,0 +1,27 @@
+component VoiceRecordingLock(s, idp = "") {
+    let glassWidth = s.gw ?? 40
+    let animationWidth = s.aw ?? 40
+    let animationHeight = s.ah ?? 40
+    let lockness = s.lockness ?? 0
+    let idle = s.idle ?? (lockness <= 0)
+    let animationX = s.ax ?? ((s.w - animationWidth) / 2)
+    let animationY = s.ay ?? ((min(s.h, glassWidth) - animationHeight) / 2 + 5 * (1 - lockness))
+    ZStack(alignment: .topLeading) {
+        Rect()
+            .frame(width: glassWidth, height: s.h)
+            .background("panelBackground")
+            .border("separator", 1)
+            .cornerRadius(999)
+            .shadow(color: "#00000030|#00000048", radius: 5, y: 1)
+            .margin(leading: s.gx ?? ((s.w - glassWidth) / 2))
+            .animation(s.motion)
+            .id(idp + "lock.glass")
+        RecordingLockGlyph(p: s.pose, idle: idle, ink: "text")
+            .frame(width: animationWidth, height: animationHeight)
+            .margin(leading: animationX, top: animationY)
+            .animation(s.motion)
+            .id(idp + "lock.glyph")
+    }
+        .frame(width: s.w, height: s.h)
+        .animation(s.motion)
+}

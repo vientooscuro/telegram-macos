@@ -28,6 +28,7 @@ public struct HiddenChatsVisibility: Equatable {
     }
 
     public static let unfiltered = HiddenChatsVisibility(hiddenPeerIds: [], privatePeerIds: nil)
+
     public static let groupPreviewLimit = 8
 
     public var isPrivate: Bool {

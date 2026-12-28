@@ -1,18 +1,135 @@
-import chatInputActions
+import ui
+import timer from "telegram:timer"
+
+func fieldButtonVisibility(v) {
+    let idle = v.empty && !v.editing
+    return [
+        "keyboard": v.keyboard, "gift": v.gift && v.empty && !v.custom,
+        "suggestPost": v.allowSuggestion && !v.suggestion,
+        "scheduled": v.scheduled && idle,
+        "mute": v.hasPeer ? v.channel && v.canSend && idle : nil,
+        "secretTimer": v.timer && !v.effect,
+        "timerMenu": v.secret ?? v.timerMenu,
+        "hideEntertainment": v.assistant,
+        "selectEntertainment": !v.custom && v.sidebar
+    ]
+}
+
+func fieldButtonSlots(v, old) {
+    let visible = fieldButtonVisibility(v)
+    let mute = visible.mute ?? old.mute.shown
+    return [
+        "keyboard": ["shown": visible.keyboard], "gift": ["shown": visible.gift],
+        "mute": mute || old.mute != nil ? ["shown": mute] : nil,
+        "suggestPost": visible.suggestPost || old.suggestPost != nil ? ["shown": visible.suggestPost] : nil,
+        "scheduled": visible.scheduled ? ["shown": true] : nil,
+        "secretTimer": visible.secretTimer ? ["shown": true] : nil,
+        "timerMenu": visible.secretTimer && v.secret != nil ? v.secret : old.timerMenu ?? false,
+        "hideEntertainment": visible.hideEntertainment, "selectEntertainment": visible.selectEntertainment
+    ]
+}
+
+func shownButtonIds(buttons) = map(filter(buttons, button => button.state == "shown"), button => button.id)
+
+func fieldButtonUpdate(old, next, animate, ticket) {
+    let ids = map(next.buttons, button => button.id)
+    let changed = animate && sort(shownButtonIds(next.buttons)) != sort(shownButtonIds(old.buttons))
+    let leaving = filter(old.buttons, button => indexOf(ids, button.id) < 0 && (button.state == "gone" || (changed && button.state == "shown")))
+    return [...next, "buttons": next.buttons + map(leaving, button => button.state == "gone" ? button : [...button, "state": "gone", "ticket": ticket]),
+        "anim": changed || old.anim, "ticket": changed ? ticket : old.ticket]
+}
+
+func fieldButtonExpiry(old, ticket) = [...old, "anim": old.anim && old.ticket > ticket,
+    "buttons": filter(old.buttons, button => button.state != "gone" || button.ticket > ticket)]
+
+func fieldButtonOrder() = ["shortcuts", "keyboard", "mute", "gift", "suggestPost", "scheduled", "secretTimer"]
+func fieldButtonRect(x, y, height) = [x, y + (40 - height) / 2, 40, height]
+func fieldButtonHold(id, s) = id == "shortcuts" || (id == "secretTimer" && s.timerMenu) ? "menu"
+    : id == "keyboard" || id == "gift" || id == "suggestPost" ? "activateOnRelease" : "suppressTap"
+func fieldButtonPress(id) = id == "shortcuts" || id == "mute" || id == "gift" || id == "suggestPost" ? 1.03 : 1
+func fieldButtonTimerIcon(ttl) = ttl == nil ? nil : timer.shortPeriod(ttl)
+func fieldButtonLabel(id, s) = id == "entertainments" ? (s.emoji ? l10n("VoiceOver.Common.Emoji") : l10n("VoiceOver.Stickers"))
+    : id == "shortcuts" ? l10n("Chat.InputActionsView.Shortcuts")
+    : id == "keyboard" ? l10n("VoiceOver.BotKeyboard")
+    : id == "mute" ? (s.muted ? l10n("VoiceOver.SilentPostOn") : l10n("VoiceOver.SilentPostOff"))
+    : id == "gift" ? l10n("VoiceOver.Common.Gift")
+    : id == "suggestPost" ? l10n("VoiceOver.SuggestPost")
+    : id == "scheduled" ? l10n("VoiceOver.ScheduledMessages")
+    : id == "secretTimer" ? (s.timerDuration == nil ? l10n("VoiceOver.SelfDestructTimerOff") : l10n("VoiceOver.SelfDestructTimerOn", timer.timerPeriod(s.timerDuration)))
+    : ""
+func fieldButtonHelp(id, s) = id == "shortcuts" ? (s.shortcuts ? l10n("Chat.InputActionsView.HideShortcuts") : l10n("Chat.InputActionsView.ShowShortcuts")) : ""
+func fieldButtonIcon(id, s) = id == "entertainments" ? (s.emoji ? "icon.chatEntertainment" : "icon.chatEntertainmentSticker")
+    : id == "keyboard" ? (s.keyboardClosed ? "icon.chatDisabledReplyMarkup" : "icon.chatActiveReplyMarkup")
+    : id == "mute" ? (s.muted ? "icon.inputChannelUnmute" : "icon.inputChannelMute")
+    : id == "gift" ? "icon.chatInputSendGift"
+    : id == "suggestPost" ? "icon.chatInputSuggestPost"
+    : id == "scheduled" ? "icon.chatInputScheduled"
+    : id == "secretTimer" ? "icon.chatSecretTimer" : ""
+func fieldButtonHeight(id, s) {
+    let size = id == "secretTimer" || id == "shortcuts" ? nil : imageSize(id == "keyboard" ? "icon.chatActiveReplyMarkup" : fieldButtonIcon(id, s))
+    return size == nil ? 40 : size[1]
+}
+func fieldButtonData(id, frame, shown, s) {
+    let icon = fieldButtonIcon(id, s)
+    let size = s.bar && id != "suggestPost" && icon != "" ? [40, 40] : icon == "" ? nil : imageSize(icon)
+    let hover = id == "entertainments" ? icon + ".hover" : ""
+    return [
+        "id": id, "frame": frame, "state": shown ? "shown" : "hidden", "press": fieldButtonPress(id),
+        "x": frame[0], "y": frame[1], "w": frame[2], "h": frame[3],
+        "help": fieldButtonHelp(id, s), "label": fieldButtonLabel(id, s), "hold": fieldButtonHold(id, s), "on": id == "mute" && s.muted,
+        "icon": id == "entertainments" && s.selectEntertainment ? hover : icon, "hover": hover, "hov": id == "entertainments",
+        "iw": size == nil ? 0 : size[0], "ih": size == nil ? 0 : size[1],
+        "facts": id == "secretTimer" ? ["timerMenu": s.timerMenu, "canSetTimer": s.canSetTimer, "hasTimer": s.hasTimer, "secretChat": s.secretChat]
+            : id == "entertainments" ? ["custom": s.custom, "hasSidebar": s.hasSidebar]
+            : id == "keyboard" ? ["keyboardClosed": s.hasClosedKeyboard] : nil,
+        "timerText": id == "secretTimer" ? fieldButtonTimerIcon(s.timerDuration) : nil
+    ]
+}
+
+func fieldButtonTimerOptions(v) {
+    let off = v.canSetTimer && v.hasTimer ? [["title": l10n("SecretTimer.Off"), "seconds": nil]] : []
+    let periods = map(range(30), x => x + 1) + [60, 120, 180, 240, 300, 600, 900, 1800, 3600, 7200, 10800, 18000, 28800, 43200]
+        + map(range(7), x => (x + 1) * 86400)
+    return v.secretChat ? off + map(periods, seconds => ["title": timer.periodTitle(seconds), "seconds": seconds]) : off
+}
+
+func fieldButtonRoute(id, fromPress, v) {
+    let operation = id == "secretTimer" ? (v.timerMenu ? "openTimerMenu" : fromPress ? "openTimerSetup" : "")
+        : id == "shortcuts" ? (fromPress ? "toggleShortcuts" : "openShortcutsMenu")
+        : !fromPress ? ""
+        : id == "entertainments" ? (!v.custom && v.hasSidebar ? "toggleSidebar" : "openEntertainment")
+        : id == "keyboard" ? "setKeyboardClosed"
+        : id == "mute" ? "toggleMute"
+        : id == "gift" ? "sendGift"
+        : id == "suggestPost" ? "suggestPost"
+        : id == "scheduled" ? "openScheduled" : ""
+    let payload = operation == "openTimerMenu"
+        ? ["options": map(fieldButtonTimerOptions(v), option => ["title": option.title, "id": option.seconds ?? "off"]), "fromPress": fromPress]
+        : operation == "setKeyboardClosed" ? ["closed": !v.keyboardClosed]
+        : operation == "toggleMute" ? ["tooltip": v.silent ? l10n("Messages.Silent.Tooltip") : l10n("Messages.Silent.Tooltip.Silent")]
+        : nil
+    return ["button": id, "operation": operation, "payload": payload]
+}
+
+func fieldButtonPopover(v) = v.hover && (v.hidden || (!v.custom && v.sidebar)) ? nil : fieldButtonPopoverPlacement(v, v.tokens ?? [:])
+func fieldButtonPopoverHeight(v, t) = clamp(t.emojiPanelHeightRatio == nil ? v.windowHeight - 250 : round((v.above ?? v.windowHeight) * t.emojiPanelHeightRatio * 0.01) - 20,
+    t.emojiPanelMinHeight ?? 300, max(t.emojiPanelMinHeight ?? 300, t.emojiPanelMaxHeight ?? 550))
+func fieldButtonPopoverPlacement(v, t) = [
+    "frame": [0, 0, t.emojiPanelWidth ?? 350, fieldButtonPopoverHeight(v, t)],
+    "insetX": t.emojiPanelOverhang == nil ? v.width - v.buttonRight + 38 : (v.buttonWidth ?? 40) + t.emojiPanelOverhang - 7,
+    "insetY": (t.emojiPanelGap ?? 17) - 7,
+    "reveal": t.emojiPanelReveal == 1
+]
 
 component ChatInputFieldButtonIcon(idp, b, canHover) {
-    ZStack(alignment: .topLeading) {
-        if canHover && b.hover != "" {
-            Image(b.icon)
-                .hoverImage(b.hover)
-                .frame(width: b.iw, height: b.ih)
-                .margin(leading: b.ix, top: b.iy)
-                .crossfade()
-                .id(idp + "icon." + b.id)
+    ChatIconTarget() {
+        if b.timerText {
+            ZStack {
+                TintedLabel(text: b.timerText, font: 15, ink: "darkGrayText").lineLimit(1).offsetY(1).accessibility(role: "none")
+            }.frame(width: 30, height: 30).clip()
+                .crossfade().id(idp + "icon." + b.id)
         } else {
-            Image(b.icon)
-                .frame(width: b.iw, height: b.ih)
-                .margin(leading: b.ix, top: b.iy)
+            ComposerButtonGlyph(icon: b.icon, hover: canHover ? b.hover : "", width: b.iw, height: b.ih)
                 .crossfade()
                 .id(idp + "icon." + b.id)
         }
@@ -25,8 +142,12 @@ component ChatInputFieldButtonTap(key, idp, b) {
         .pressOpacity(1)
         .tooltip(b.help)
         .accessibility(key == "" ? "" : b.label, role: key == "" ? "none" : "button")
-        .onHover { if b.hov == true { chatInputActions.hover(b.id, hovering) } }
-        .onTap { chatInputActions.tap(b.id) }
+        .onHover { if b.hov == true { emit("partFieldHover", key, b.id, hovering) } }
+        .onTap {
+            let command = fieldButtonRoute(b.id, true, b.id == "mute" ? ["silent": b.on] : b.facts)
+            emit("partFieldButton", key, command)
+            if command.operation == "toggleMute" { ui.tooltip(idp + "tap.mute", command.payload.tooltip) }
+        }
         .id(idp + "tap." + b.id)
 }
 component ChatInputFieldButtonsPart(key, st) {
@@ -41,13 +162,13 @@ component ChatInputFieldButtonsPart(key, st) {
                             if b.state == "shown" {
                                 if b.hold == "menu" {
                                     ChatInputFieldButtonTap(key: key, idp: idp, b: b)
-                                        .onLongPress { chatInputActions.long(b.id) }
-                                        .onMenu { chatInputActions.menu(b.id) }
+                                        .onLongPress { emit("partFieldButton", key, fieldButtonRoute(b.id, false, b.facts)) }
+                                        .onMenu { emit("partFieldButton", key, fieldButtonRoute(b.id, false, b.facts)) }
                                 } else if b.hold == "activateOnRelease" {
                                     ChatInputFieldButtonTap(key: key, idp: idp, b: b)
                                 } else {
                                     ChatInputFieldButtonTap(key: key, idp: idp, b: b)
-                                        .onLongPress { chatInputActions.long(b.id) }
+                                        .onLongPress { emit("partFieldButton", key, fieldButtonRoute(b.id, false, b.facts)) }
                                 }
                             } else {
                                 ChatInputFieldButtonIcon(idp: idp, b: b, canHover: false)

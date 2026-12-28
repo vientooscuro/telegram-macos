@@ -1,0 +1,16 @@
+import "./channel.admin.labels.loom"
+import "./channel.admin.errors.loom"
+
+state event = [:]
+
+func requestedRight(e) {
+    let order = ["changeInfo", "postMessages", "editMessages", "deleteMessages", "banUsers", "inviteUsers", "manageDirect", "manageWelcomeMessages",
+                 "pinMessages", "addAdmins", "anonymous", "manageCalls", "manageTopics", "postStories", "deleteStories", "editStories"]
+    let right = first(order, name => contains(e.rights ?? [], name))
+    return permissionTitle(right, e.group, e.restricted, e.bot)
+}
+
+VStack {
+    let message = event.error == nil ? requestedRight(event) : memberError(event.error)
+    Label(text: message)
+}

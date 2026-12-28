@@ -1,0 +1,97 @@
+title "Checkout.Receipt.Title"
+meta presentation = "modal"
+meta host = "StarsUI.PaymentReceipt"
+meta button = "Modal.Done"
+meta closeButton = true
+meta returnKey = "primary"
+meta analytics = "payments.receipt"
+meta ready = "active"
+meta widthState = "width"
+meta analyticsPeer = "peerId"
+requires account, peerId
+
+import app
+import messages
+import navigate
+import ui
+import format
+import "./payments.shared.loom"
+
+state active = true
+state width = 340
+state invoiceTitle = nil
+state invoiceDescription = ""
+state photo = nil
+state peerId = nil
+state messageId = 0
+state receipt = nil from messages.receipt(active ? peerId : nil, messageId)
+
+func receiptDetails(receipt) = paymentDetails(receipt.requested, receipt.info, receipt.credentialsTitle, receipt.shipping != nil, receipt.shipping.title,
+    ["method": "checkout_payment_method", "address": "checkout_shipping_info", "shipping": "checkout_flex_shipping",
+     "name": "checkout_name", "email": "checkout_email", "phone": "checkout_phone_number"])
+
+on primary() {
+    active = false
+    ui.done()
+}
+on close() {
+    active = false
+    ui.done()
+}
+
+component ReceiptDetail(detail) {
+    let phone = detail.id == "checkout_phone_number"
+    Row(id: detail.id, enabled: false) {
+        RowTitle(text: detail.title, enabled: false).lineLimit(1)
+        Spacer()
+        RowValue(text: detail.value).lineLimit(1).padding(leading: 16).offset(y: phone ? -1 : 0)
+        if phone { RowNext().opacity(0.7).offset(y: -1) }
+    }.pixelCenter("round")
+}
+
+Screen {
+    if invoiceTitle != nil {
+        let side = max(0, (width - 40) / 2 - 42)
+        Spacer().frame(height: 10)
+        InvoicePreviewCard(photo: photo, side: side, clipPhoto: true) {
+            RichLabel(spans: invoicePreviewSpans(invoiceTitle, invoiceDescription, receipt?.botTitle)).accessibility(role: "").selectable().onLink { navigate.url(url) }.id("preview")
+        }
+        SectionGap()
+        if receipt == nil {
+            Card { LoadingRow().id("loading") }
+        } else if receipt.failed == true {
+            Card { Row(id: "failed", enabled: false) { RowTitle(text: l10n("UnknownError"), enabled: false) } }
+        } else {
+            let tip = receipt.tip == nil ? [] : [["label": l10n("Payments.Receipt.Tip"), "amount": receipt.tip]]
+            let prices = receipt.prices + (receipt.shipping?.prices ?? []) + tip
+            if count(prices) > 0 {
+                Card(trailing: 0) {
+                    for price, i in prices key i {
+                        PaymentPriceLine(label: price.label, value: format.currency(price.amount, receipt.currency), top: i == 0 && count(prices) > 1 ? 14 : 7, maxWidth: side, trailingAlign: true).id("checkout_price_\(i)")
+                    }
+                    PaymentPriceLine(label: l10n("Checkout.TotalAmount"), value: format.currency(sum(prices, "amount"), receipt.currency), top: 7, bottom: 14, total: true, maxWidth: side, trailingAlign: true).id("checkout_total")
+                }
+                SectionGap()
+            }
+            let details = receiptDetails(receipt)
+            if count(details) == 2 && details[1].id == "checkout_flex_shipping" {
+                Card { ReceiptDetail(detail: details[0]) }
+                VStack(spacing: 0) {
+                    Surface(role: "card", shape: "cardBottom") {
+                        VStack(spacing: 0) {
+                            ReceiptDetail(detail: details[1])
+                            Spacer().frame(height: 1)
+                        }.fillWidth()
+                    }.clip().fillWidth()
+                }.padding(h: pageInset)
+            } else {
+                Card {
+                    for detail, i in details key detail.id {
+                        if i > 0 { RowSeparator() }
+                        ReceiptDetail(detail: detail)
+                    }
+                }
+            }
+        }
+    }
+}

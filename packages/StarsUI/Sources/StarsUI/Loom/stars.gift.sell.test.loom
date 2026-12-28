@@ -1,0 +1,143 @@
+test "a new listing is confirmed, then a failure gives the button back with the unknown error" {
+    scenario("error")
+    expectCall("ui.confirmGiftSale", args: ["save", 500, "stars"], count: 1)
+    expectCall("gifts.listForSale", args: [500, "stars"], count: 1)
+    expect(state("submitted") == false)
+    expect(state("canClose") == true)
+    expect(state("button").loading == false)
+    expectCall("ui.info", args: ["An error occurred, please try again later."], count: 1)
+    expectCall("ui.done", count: 0)
+}
+
+test "a gift that can't be resold yet shows the date notice" {
+    scenario("too-early")
+    expectCall("gifts.listForSale", count: 1)
+    expect(state("button").loading == false)
+    expectCall("ui.info", count: 0)
+    expectCall("ui.toast", count: 1)
+}
+
+test "a listed gift closes the modal with the listed notice" {
+    scenario("done")
+    expectCall("gifts.listForSale", count: 1)
+    expectCall("ui.done", count: 1)
+    expectCall("ui.toast", count: 1)
+    expect(state("button").loading == true)
+}
+
+test "a price update needs no confirmation" {
+    scenario("price-updated")
+    expectCall("ui.confirmGiftSale", count: 0)
+    expectCall("gifts.listForSale", args: [500, "stars"], count: 1)
+    expectCall("ui.done", count: 1)
+    expectCall("ui.toast", count: 1)
+}
+
+test "a TON price is typed with a comma or a point and keeps two decimals" {
+    set(currency: "ton")
+    handle("input", args: ["amount", "12,3456"])
+    expect(amountText == "12.34")
+    expect(quoteFor(amountText, "ton").amount == 12340000000)
+    expect(quoteFor(".5", "ton").amount == 500000000)
+}
+
+test "switching currency converts the price at the TON rate as the native screen printed it" {
+    expect(convertPrice("1", "ton") == "230")
+    expect(convertPrice("500", "stars") == "2.17")
+    expect(convertPrice("231", "stars") == "1.0")
+    expect(convertPrice("0", "stars") == "0.0")
+    expect(convertPrice("", "stars") == "")
+    expect(convertPrice(".", "ton") == "")
+    expect(convertPrice(".5", "ton") == "115")
+}
+
+test "a look at the price in the other currency brings the typed price back" {
+    handle("input", args: ["amount", "125"])
+    handle("toggle", args: ["onlyTon"])
+    expect(currency == "ton" && amountText == "0.54")
+    handle("toggle", args: ["onlyTon"])
+    expect(currency == "stars" && amountText == "125")
+    handle("toggle", args: ["onlyTon"])
+    handle("input", args: ["amount", "1.5"])
+    handle("toggle", args: ["onlyTon"])
+    expect(amountText == "346")
+    handle("toggle", args: ["onlyTon"])
+    expect(amountText == "1.5")
+}
+
+test "an initial TON price shows without trailing zeros" {
+    expect(tonInputText(1500000000) == "1.5")
+    expect(tonInputText(2000000000) == "2")
+}
+
+test "the quote validates the resale limits and writes the estimate and payout" {
+    expect(quoteFor("500", "stars").amount == 500)
+    expect(quoteFor("500", "stars").usd == "~$" + formatNumber(6.5))
+    expect(quoteFor("100000", "stars").usd == "~$" + formatNumber(1300))
+    expect(contains(quoteFor("1500", "stars").proceeds, "1,200"))
+    expect(quoteFor("100", "stars").amount == nil)
+    expect(quoteFor("", "stars").proceeds == "80%")
+    expect(quoteFor(".5", "ton").amount == 500000000)
+    expect(quoteFor("2.5", "ton").proceeds == "2 TON")
+    expect(quoteFor("2.5", "ton").usd == "~$" + formatNumber(7.5))
+    expect(quoteFor("2.3", "ton").usd == "~$" + formatNumber(6.9))
+    expect(quoteFor("1.15", "ton").proceeds == "0.92 TON")
+    expect(quoteFor("2.3", "ton").proceeds == "1.84 TON")
+    expect(quoteFor("1.149999999", "ton").proceeds == "0.91 TON")
+    expect(payoutUnits(1150000000, 8000) == 920000000)
+    expect(payoutUnits(20408163, 9800) == 19999999)
+    expect(payoutUnits(1000000000000000, 9800) == 980000000000000)
+}
+
+test "an address owner requires TON unless the platform restricts trading to Stars" {
+    expect(defaultCurrency(["addressOwner": true], false) == "ton")
+    expect(defaultCurrency(["addressOwner": true, "tonOnly": true], true) == "stars")
+    expect(defaultCurrency(["tonOnly": true], false) == "ton")
+    expect(needsTon(["tonOnly": true], false) == false)
+    expect(onchainCommission(nil) == 0.98)
+    expect(onchainCommission(-100) == 1.0)
+    expect(onchainCommission(10001) == 0.0)
+}
+
+test "the initial price follows the selected currency and returning keeps an edited price" {
+    set(sale: ["tonOnly": true, "prices": [["currency": "stars", "amount": 300], ["currency": "ton", "amount": 2500000000]]])
+    set(initialized: false)
+    set(amountText: "")
+    handle("appear")
+    expect(currency == "ton")
+    expect(amountText == "2.5")
+    handle("toggle", args: ["onlyTon"])
+    handle("input", args: ["amount", "600"])
+    handle("appear")
+    expect(currency == "stars")
+    expect(amountText == "600")
+}
+
+test "the payout follows live configuration updates and a wallet gift's fee" {
+    set(starsCommission: 900)
+    set(starsMin: 350)
+    expect(quoteFor("340", "stars").amount == nil)
+    expect(quoteFor("", "stars").proceeds == "90%")
+    set(starsCommission: 700)
+    expect(contains(quoteFor("330", "stars").proceeds, "231"))
+    set(sale: ["addressOwner": true, "feeBps": 450])
+    expect(quoteFor("", "ton").proceeds == "95.5%")
+}
+
+test "a price in grams takes the digits of another keyboard" {
+    set(currency: "ton", amountText: "")
+    handle("input", args: ["amount", "٢.٥"])
+    expect(state("amountText") == "2.5")
+}
+
+test "a price in Stars with a fraction is not listed or converted, and a grouped one is" {
+    handle("input", args: ["amount", "125,5"])
+    expect(state("amountText") == "125,5" && quoteFor("125,5", "stars").amount == nil && quoteFor("125.5", "stars").usd == "")
+    handle("submit", args: ["amount"])
+    expectCall("ui.shake", args: ["amount"], count: 1)
+    expectCall("gifts.listForSale", count: 0)
+    expect(convertPrice("125.5", "stars") == "")
+    handle("input", args: ["amount", formatUnits(1255, 0)])
+    handle("primary")
+    expectCall("gifts.listForSale", args: [1255, "stars"], count: 1)
+}

@@ -1,50 +1,31 @@
-import Cocoa
+import Foundation
+import InstantPageDocument
+import LockdownDialogs
+import LockdownMode
+import PlatformServices
 import LoomCore
 import LoomUI
 
-struct InstantPageHostedEmbed {
-    let embedIndex: Int
-    let url: String?
-    let html: String?
-    let enableScrolling: Bool
-    let size: CGSize
+private final class InstantPageEmbedControl: LoomHostedControl {
+    private let page: PlatformWebEmbedPage
+
+    init?(_ page: PlatformWebEmbedPage) {
+        guard let host = page.host as? LoomHost else { return nil }
+        self.page = page
+        super.init(host)
+    }
 }
 
-final class InstantPageEmbedContainerView: NSView {
-    override var isFlipped: Bool { true }
-}
-
-final class InstantPageHostedControl: LoomNativeControl {
-    let view: NSView
-    let wrapper: InstantPageEmbedContainerView
-    weak var session: InstantPageSession?
-    let changed: (Value) -> Void
-    var hostedView: NSView?
-    var webEmbed: InstantPageWebEmbed?
-    private var currentKey: String = ""
-
-    init(session: InstantPageSession, changed: @escaping (Value) -> Void) {
-        self.session = session
-        self.changed = changed
-        self.wrapper = InstantPageEmbedContainerView(frame: .zero)
-        self.view = wrapper
+extension InstantPageHostedEmbed {
+    func control(_ changed: @escaping (Value) -> Void) -> LoomNativeControl? {
+        Platform.current.webEmbed(request(changed)).flatMap { InstantPageEmbedControl($0) }
     }
 
-    func update(_ element: Element, theme: LoomTheme, animated: Bool) {
-        guard let session, let key = InstantPageSession.itemKey(from: element.style.image),
-              let embed = session.hostedEmbed(for: key) else { return }
-        if key != currentKey {
-            currentKey = key
-            hostedView?.removeFromSuperview()
-            hostedView = nil
-            webEmbed = nil
-            buildWebEmbed(embedIndex: embed.embedIndex, url: embed.url, html: embed.html, enableScrolling: embed.enableScrolling, size: embed.size)
-        }
-        let targetFrame = NSRect(origin: .zero, size: element.frame.size)
-        if let hostedView, hostedView.frame != targetFrame {
-            hostedView.frame = targetFrame
-            hostedView.needsLayout = true
-            hostedView.needsDisplay = true
+    func request(_ changed: @escaping (Value) -> Void) -> PlatformWebEmbed {
+        PlatformWebEmbed(url: url, html: html, site: site, scrolls: enableScrolling, restrict: { LockdownMode.applyWebLockdown(to: $0) }, decide: { confirmPageNavigation(of: .webEmbeds, to: $0, completion: $1) }) { event, data in
+            guard event == "resize_frame", let fields = (try? JSONSerialization.jsonObject(with: Data(data.utf8))) as? [String: Any],
+                  let height = fields["height"] as? Int else { return }
+            changed(.double(Double(height)))
         }
     }
 }

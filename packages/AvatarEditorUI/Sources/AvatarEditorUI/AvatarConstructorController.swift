@@ -1,17 +1,162 @@
-import Cocoa
+import PlatformServices
+import ColorPalette
+import Foundation
+import InlineStickerLayer
 import InputDataUI
 import LoomCore
+import LoomTelegram
+import LoomUI
+import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
-import TGUIKit
+import TelegramTheme
+import ThemeSettings
 
-public func AvatarConstructorController(_ context: any AccountContextProtocol, target: AvatarConstructorTarget, videoSignal: @escaping (MediaObjectToAvatar) -> Void) -> ModalViewController? {
-    guard let environment = (context as? LoomUIContextProviding)?.loomUI else { return nil }
-    return avatarConstructorScreen(context, target: target, environment: environment, videoSignal: videoSignal)
+public func presentAvatarConstructor(context: any AccountContextProtocol, for window: PlatformWindow? = nil, deliver: @escaping (MediaObjectToAvatar) -> Void) {
+    LoomScreens.present("avatar.constructor", context: context, native: ["peerId": context.peerId, "avatar": AvatarConstructorSession(context: context, videoSignal: deliver)], window: window)
 }
 
-func avatarConstructorScreen(_ context: any AccountContextProtocol, target: AvatarConstructorTarget, environment: LoomUIEnvironment, state: [String: Value] = [:], wallpapers: Signal<[TelegramWallpaper], NoError>? = nil, emojies: Signal<LoadedStickerPack, NoError>? = nil, videoSignal: @escaping (MediaObjectToAvatar) -> Void) -> ModalViewController? {
-    let screen = AvatarConstructorLoomLibrary.make(context: context, target: target, wallpapers: wallpapers, emojies: emojies, videoSignal: videoSignal)
-    return LoomScreens.make(.bundled(id: "avatar.constructor", bundle: .module), environment: environment, account: context, state: state, libraries: screen.libraries, media: screen.media, layers: screen.layers, images: screen.images) as? ModalViewController
+private final class AvatarConstructorSession: LoomScreenLibrary {
+    private static let premiumPreviewWidth: CGFloat = 540
+    private static let stickerPrefix = "avatarConstructor:sticker:"
+    private let context: any AccountContextProtocol
+    private let videoSignal: (MediaObjectToAvatar) -> Void
+    let gradientSwatches: Value
+    private var files: [String: TelegramMediaFile] = [:]
+    private var pickers: [String: LoomScreenHost] = [:]
+    private var pickerChanged: [String: (Value) -> Void] = [:]
+    let images: AvatarPatternLoomImages
+    private let premiumPreview: StickerPremiumPreview
+    private let wallpapersDisposable = MetaDisposable()
+    private weak var screen: LoomScreenController?
+
+    init(context: any AccountContextProtocol, videoSignal: @escaping (MediaObjectToAvatar) -> Void) {
+        self.context = context
+        self.videoSignal = videoSignal
+        self.premiumPreview = StickerPremiumPreview(account: context.account)
+        self.images = AvatarPatternLoomImages(account: context.account, fallback: (context as? LoomUIContextProviding)?.loomImages)
+        var swatches: [Value] = []
+        for index in 0 ..< 7 {
+            let pair = dayClassicPalette.peerColors(index)
+            let colors = [pair.top, pair.bottom].compactMap { Int(LoomColorHex.clampedSRGB($0, prefixed: false).prefix(6), radix: 16) }
+            swatches.append(.record(["id": .string("g\(index)"), "colors": .list(colors.map { .int($0) })]))
+        }
+        self.gradientSwatches = .list(swatches)
+    }
+
+    deinit {
+        wallpapersDisposable.dispose()
+    }
+
+    func bind(_ screen: inout LoomScreenConfiguration) {
+        screen.state["gradients"] = gradientSwatches
+        screen.libraries = LoomTelegramLibraries.requests { command, args, call in
+            if command == "set", case let .record(still)? = args.first { self.set(still) }
+            call.reply(.null)
+        }
+        (screen.media, screen.layers, screen.images) = (media, layers, images)
+    }
+
+    func attach(_ screen: LoomScreenController) {
+        self.screen = screen
+        let wallpapers = screen.hostObject("avatar.wallpapers") { ValuePromise<[TelegramWallpaper]>(ignoreRepeated: true) }
+        wallpapersDisposable.set((wallpapers.get() |> deliverOnMainQueue).start(next: { [weak self] wallpapers in
+            guard let self else { return }
+            for raw in wallpapers {
+                guard case let .file(file) = raw, file.isPattern else { continue }
+                let wallpaper = Wallpaper(raw)
+                guard case let .file(slug, mediaFile, settings, _, _) = wallpaper, !settings.colors.isEmpty else { continue }
+                self.images.patterns["p\(mediaFile.fileId.id)-\(slug)"] = wallpaper
+            }
+        }))
+    }
+
+    var media: LoomNativeControlFactory {
+        { [weak self] element, changed in
+            guard let self else { return nil }
+            let name = element.style.image
+            guard name.hasPrefix("avatarConstructor:") else { return nil }
+            let kind = String(name.dropFirst("avatarConstructor:".count))
+            guard kind == "emojis" || kind == "stickers" else { return nil }
+            if self.pickers[kind] == nil {
+                let id = kind == "emojis" ? "entertainment.emojies" : "entertainment.stickers"
+                guard let page = LoomScreens.controller(id, context: self.context, state: ["mode": "selectAvatar"]) as? LoomScreenController else { return nil }
+                page.onResult = { [weak self, weak page] result in
+                    guard case let .record(record) = result, let file = page?.stickerFiles.file(record["file"]?.text ?? "") else { return }
+                    self?.send(kind, event: record["premium"] == true ? "premium" : "pick", file: file)
+                }
+                page.loadViewIfNeeded()
+                self.pickers[kind] = page
+            }
+            guard let picker = self.pickers[kind] else { return nil }
+            self.pickerChanged[kind] = changed
+            return LoomViewSlot(picker.view, owner: picker)
+        }
+    }
+
+    var layers: LoomHostedLayerFactory {
+        { [weak self] element in
+            guard let self else { return nil }
+            let name = element.style.image
+            if name.hasPrefix(Self.stickerPrefix) {
+                return self.resolveFile(String(name.dropFirst(Self.stickerPrefix.count))).map { self.premiumPreview.stickerLayer(file: $0) }
+            }
+            return self.premiumPreview.hostedLayer(for: element)
+        }
+    }
+
+    private func resolveFile(_ key: String) -> TelegramMediaFile? {
+        if let file = files[key] { return file }
+        let parts = key.split(separator: ":", maxSplits: 1)
+        if parts.count == 2, let id = Int64(parts[1]) {
+            return screen?.stickerFiles.file(id: id)
+        }
+        return nil
+    }
+
+    private func fileRecord(_ file: TelegramMediaFile) -> Value {
+        let size = file.dimensions?.size
+        return .record([
+            "key": .string("\(file.fileId.namespace):\(file.fileId.id)"),
+            "width": size.map { .double(Double($0.width)) } ?? .null,
+            "height": size.map { .double(Double($0.height)) } ?? .null,
+        ])
+    }
+
+    private func send(_ kind: String, event: String, file: TelegramMediaFile) {
+        files["\(file.fileId.namespace):\(file.fileId.id)"] = file
+        var fields: [String: Value] = [
+            "event": .string(event),
+            "file": fileRecord(file),
+        ]
+        if event == "premium" {
+            fields["preview"] = premiumPreview.rawRecord(file: file, width: Self.premiumPreviewWidth, dark: theme.colors.isDark)
+        }
+        pickerChanged[kind]?(.record(fields))
+    }
+
+    func set(_ still: LoomRecord) {
+        let number = { (key: String) in CGFloat(still[key]?.asDouble ?? 0) }
+        let background: MediaObjectToAvatar.Object.Background
+        if let wallpaper = images.patterns[still["pattern"]?.text ?? ""] {
+            background = .pattern(wallpaper, avatarPatternPalette(dark: still["dark"]?.isTruthy == true))
+        } else {
+            background = .colors(still["colors"]?.asList?.compactMap(\.asInt) ?? [])
+        }
+        let source: MediaObjectToAvatar.Object.Foreground.Source
+        if let file = resolveFile(still["file"]?.text ?? "") {
+            if file.isAnimated && file.isVideo {
+                source = .gif(file)
+            } else if file.isVideoSticker || file.isAnimatedSticker || file.isVideoEmoji {
+                source = .animated(file)
+            } else {
+                source = .sticker(file)
+            }
+        } else {
+            source = .emoji(still["text"]?.text ?? "", size: number("textSize"))
+        }
+        let object = MediaObjectToAvatar(context: context, object: .init(foreground: .init(type: source, zoom: number("scale"), offset: CGPoint(x: number("x"), y: number("y"))), background: background))
+        videoSignal(object)
+    }
 }

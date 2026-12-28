@@ -1,125 +1,71 @@
-import Cocoa
-import TGUIKit
+import Foundation
+import PlatformServices
+import ChatCore
+import ChatHeaderPanels
 import TelegramCore
-import Postbox
-import SwiftSignalKit
-import Localization
 import TelegramContext
-import TelegramTheme
-import TelegramUtils
-import InlineStickerLayer
 import InputDataUI
 import LoomCore
 import LoomUI
+import Postbox
+import SwiftSignalKit
+import TelegramUtils
 
-protocol ChatMonoforumColumn: NSView {
-    func set(items: [MonoforumItem], selected: Int64?, chatInteraction: ChatInteraction, animated: Bool)
-    func updateLayout(size: NSSize, transition: ContainedViewLayoutTransition)
+final class ChatTopicImages: LoomLayeredImageSource {
+    private static let prefix = "topic:"
+    private let account: Account
+    let fallback: LoomImageSource?
+
+    init(account: Account, fallback: LoomImageSource? = nil) {
+        self.account = account
+        self.fallback = fallback
+    }
+
+    static func name(_ info: EngineMessageHistoryThread.Info, general: Bool) -> String {
+        "\(prefix)\(info.icon ?? 0):\(info.iconColor):\(general):\(info.title)"
+    }
+
+    func owns(_ name: String) -> Bool { name.hasPrefix(Self.prefix) }
+
+    func loadOwn(_ name: String, size: CGSize, scale: CGFloat, options: LoomImageOptions, update: @escaping (LoomPixelImage?, Bool) -> Void) -> LoomImageRequest? {
+        let parts = name.dropFirst(Self.prefix.count).split(separator: ":", maxSplits: 3, omittingEmptySubsequences: false)
+        guard parts.count == 4, let icon = Int64(parts[0]), let color = Int32(parts[1]) else { return nil }
+        let info = EngineMessageHistoryThread.Info(title: String(parts[3]), icon: icon == 0 ? nil : icon, iconColor: color)
+        let image = peerAvatarImage(account: account, photo: .topic(info, parts[2] == "true"), displayDimensions: size, scale: scale)
+        let disposable = (image |> deliverOnMainQueue).start(next: { image, _ in update(image, false) })
+        return LoomImageRequest(cancel: disposable.dispose)
+    }
 }
 
-extension MonoforumVerticalView: ChatMonoforumColumn {}
-
-final class ChatScreenMonoforumView: View, ChatMonoforumColumn {
-    private var screen: LoomEmbeddedScreen?
-    private var images: ChatScreenMonoforumImages?
-    private let natives = ChatScreenNatives()
-    private let session = ChatScreenMonoforumSession()
-    private var record: [String: Value] = [:]
-
-    init?(frame frameRect: NSRect, chatInteraction: ChatInteraction) {
-        let context = chatInteraction.interactionContext
-        guard let environment = (context as? LoomUIContextProviding)?.loomUI else { return nil }
-        super.init(frame: frameRect)
-        layer?.masksToBounds = false
-        backgroundColor = .clear
-        let images = ChatScreenMonoforumImages(account: context.account)
-        let natives = self.natives
-        let libraries = ChatScreenMonoforumLoomLibrary.make(session)
-        guard let screen = LoomEmbeddedScreen(.bundled(id: "chat.screen.monoforum", bundle: .module), environment: environment, account: context as AnyObject, frame: bounds, state: ["m": ChatScreenMonoforumView.empty(bounds.size)], libraries: libraries, images: images, media: { element, _ in
-            natives.controls[element.style.image]
-        }) else { return nil }
-        self.screen = screen
-        self.images = images
-        session.view = self
-        session.loomView = screen.view
-        session.chatInteraction = chatInteraction
-        screen.view.frame = bounds
-        addSubview(screen.view)
-    }
-
-    required init(frame frameRect: NSRect) {
-        fatalError("init(frame:) has not been implemented")
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    static func empty(_ size: NSSize) -> Value {
-        .record(LoomRecord([
-            "w": .double(Double(size.width)),
-            "h": .double(Double(size.height)),
-            "toggle": .string(""),
-            "toggleW": .double(0),
-            "toggleH": .double(0),
-            "showToggle": .bool(true),
-            "rows": .list([]),
-            "movable": .list([.int(0), .int(0)]),
-            "fade": .double(Double(fade(size.height))),
-        ]))
-    }
-
-    static func fade(_ height: CGFloat) -> CGFloat {
-        max(0, 1 - ChatScreenMonoforum.fadeHeight / max(1, height))
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        guard let screen, !isHidden, frame.contains(point) else { return nil }
-        return screen.view
-    }
-
-    override func updateLocalizationAndTheme(theme: PresentationTheme) {
-        super.updateLocalizationAndTheme(theme: theme)
-        backgroundColor = .clear
-        if let chatInteraction = session.chatInteraction {
-            set(items: session.items, selected: session.selectedId, chatInteraction: chatInteraction, animated: false)
+extension ChatControllerView {
+    func showTopics(_ topics: ChatHeaderState.MonoforumData, animated: Bool) {
+        topicTabs = topics
+        screenHost.avatars.update(topics.items.compactMap { $0.renderedPeer.chatMainPeer?._asPeer() })
+        let records = topics.records(chatInteraction) { item, id in
+            item.threadData.map { ChatTopicImages.name($0.info, general: id == 1) } ?? item.renderedPeer.chatMainPeer.map { LoomPeerAvatars.name($0.id) }
         }
+        _ = view.runtime.handle("tabs", [.record(records), .bool(animated)])
     }
 
-    func set(items: [MonoforumItem], selected: Int64?, chatInteraction: ChatInteraction, animated: Bool) {
-        guard let images else { return }
-        session.chatInteraction = chatInteraction
-        session.items = items
-        session.selectedId = selected
-        let column = ChatScreenMonoforum.column(items: items, selected: selected, chatInteraction: chatInteraction, size: frame.size, images: images, existing: natives.controls)
-        natives.controls = column.controls
-        session.pinned = column.range.pinned
-        session.lo = column.range.lo
-        record = column.record
-        push(animated: animated)
-    }
-
-    func updateLayout(size: NSSize, transition: ContainedViewLayoutTransition) {
-        guard let screen else { return }
-        transition.updateFrame(view: screen.view, frame: NSRect(origin: .zero, size: size))
-        guard !record.isEmpty else { return }
-        record["w"] = .double(Double(size.width))
-        record["h"] = .double(Double(size.height))
-        record["fade"] = .double(Double(ChatScreenMonoforumView.fade(size.height)))
-        push(animated: transition.isAnimated)
-    }
-
-    private var pushed: Value?
-
-    private func push(animated: Bool) {
-        guard let screen else { return }
-        let value = Value.record(LoomRecord(record))
-        guard value != pushed else { return }
-        pushed = value
-        CATransaction.begin()
-        CATransaction.setDisableActions(!animated)
-        _ = screen.handle("update", [value])
-        screen.view.updateNow()
-        CATransaction.commit()
+    func performTopics(_ name: String, _ args: [Value]) {
+        guard var topics = topicTabs else { return }
+        let index = args.first?.asInt ?? 0, item = topics.items.indices.contains(index - 1) ? topics.items[index - 1] : nil
+        switch name {
+        case "monoforumToggle":
+            chatInteraction.toggleMonoforumState()
+        case "monoforumSelect":
+            let id = item.map(ChatHeaderState.MonoforumData.threadId) ?? 0
+            chatInteraction.updateChatLocationThread(id == 0 ? nil : id)
+        case "monoforumMenu":
+            let menu = chatInteraction.monoforumMenuItems(item)
+            if !menu.isEmpty, let event = view.menuInput { LoomMenuHost.present(menu, event: event, for: view) }
+        case "monoforumMove":
+            guard item != nil, let to = args.last?.asInt, topics.items.indices.contains(to - 1) else { return }
+            topics.items.move(at: index - 1, to: to - 1)
+            showTopics(topics, animated: false)
+            view.updateNow()
+        default:
+            break
+        }
     }
 }

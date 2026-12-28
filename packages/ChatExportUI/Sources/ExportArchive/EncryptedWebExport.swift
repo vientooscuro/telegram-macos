@@ -1,4 +1,5 @@
 import Foundation
+import TelegramRust
 
 public enum EncryptedWebExport {
     public static let viewerFileName = "Telegram Export.html"
@@ -9,11 +10,6 @@ public enum EncryptedWebExport {
     public static let formatVersion = 1
     public static let safetyMargin: Int64 = 256 * 1024 * 1024
     public static let spaceCheckInterval: UInt64 = 64 * 1024 * 1024
-    static let partialPrefix = ".Telegram Export."
-    static let partialSuffix = ".partial"
-    static let lockFileName = ".lock"
-    static let unlockedPartialGracePeriod: TimeInterval = 600
-    static let entryCandidates = ["export_results.html", "messages.html"]
     static let viewerBudget: Int64 = 1 << 20
 
     struct Item {
@@ -22,84 +18,43 @@ public enum EncryptedWebExport {
         let size: UInt64
     }
 
-    struct IndexedFile {
-        let path: String
-        let id: String
-        let size: UInt64
-        let chunks: Int
-    }
-
-    private static let partialLock = NSLock()
-    private static var activePartials = Set<String>()
-
     static func scan(_ folder: URL) throws -> [Item] {
+        let input = Array(folder.path.utf8)
+        guard let bytes = telegram_export_scan(0, input, input.count).bytes, !bytes.isEmpty else {
+            throw ExportArchiveError.io(operation: "list", path: folder.path, code: EIO)
+        }
+        if bytes[0] != 0 {
+            var offset = 0
+            throw ExportWire.decodeError(bytes, at: &offset)
+        }
+        var offset = 1
+        let count = Int(ExportWire.readU32(bytes, at: &offset))
         var items: [Item] = []
-        func walk(_ directory: URL, _ components: [String]) throws {
-            let names: [String]
-            do {
-                names = try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted()
-            } catch {
-                let underlying = (error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError
-                throw ExportArchiveError.io(operation: "list", path: directory.path, code: Int32(truncatingIfNeeded: underlying?.code ?? Int(EIO)))
-            }
-            for name in names {
-                let url = directory.appendingPathComponent(name)
-                var info = stat()
-                guard lstat(url.path, &info) == 0 else {
-                    throw ExportArchiveError.io(operation: "stat", path: url.path, code: errno)
-                }
-                let type = info.st_mode & S_IFMT
-                if type == S_IFDIR {
-                    try walk(url, components + [name])
-                } else if type == S_IFREG {
-                    items.append(Item(url: url, path: (components + [name]).joined(separator: "/"), size: UInt64(max(0, info.st_size))))
-                }
-            }
+        items.reserveCapacity(count)
+        for _ in 0 ..< count {
+            let relative = ExportWire.readString(bytes, at: &offset)
+            let size = ExportWire.readU64(bytes, at: &offset)
+            items.append(Item(url: folder.appendingPathComponent(relative), path: relative, size: size))
         }
-        var info = stat()
-        guard lstat(folder.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR else {
-            throw ExportArchiveError.notADirectory(folder.path)
-        }
-        try walk(folder, [])
         return items
     }
 
-    static func entryPath(_ paths: [String]) -> String? {
-        for candidate in entryCandidates where paths.contains(candidate) {
-            return candidate
-        }
-        return paths.filter { !$0.contains("/") && ($0.hasSuffix(".html") || $0.hasSuffix(".htm")) }.sorted().first
-    }
-
     public static func availableCapacity(_ url: URL) -> Int64? {
-        let fresh = URL(fileURLWithPath: url.path, isDirectory: true)
-        if let values = try? fresh.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]), let value = values.volumeAvailableCapacityForImportantUsage, value > 0 {
-            return value
-        }
-        if let values = try? fresh.resourceValues(forKeys: [.volumeAvailableCapacityKey]), let value = values.volumeAvailableCapacity {
-            return Int64(value)
-        }
-        return nil
-    }
-
-    static func chunkCount(size: UInt64, chunkSize: Int) -> Int {
-        return max(1, Int((size + UInt64(chunkSize) - 1) / UInt64(chunkSize)))
+        ExportFiles.availableCapacity(url)
     }
 
     public static func requiredSpace(fileSizes: [UInt64], chunkSize: Int = defaultChunkSize) -> Int64 {
-        var total: UInt64 = 0
-        var chunks: UInt64 = 0
-        var pathBytes: UInt64 = 0
+        var input: [UInt8] = []
+        input.reserveCapacity(fileSizes.count * 8)
         for size in fileSizes {
-            total += size
-            chunks += UInt64(chunkCount(size: size, chunkSize: chunkSize))
-            pathBytes += 256
+            ExportWire.appendU64(size, to: &input)
         }
-        let sealed = total + chunks * UInt64(ExportCrypto.overhead)
-        let encoded = (sealed + 2) / 3 * 4 + chunks * 64
-        let slack = chunks * 4096
-        let index = (pathBytes + 2) / 3 * 4 + 4096
-        return Int64(clamping: encoded + slack + index) + viewerBudget + safetyMargin
+        var output = [UInt8](repeating: 0, count: 8)
+        guard telegram_export_required_space(UInt64(chunkSize), input, input.count, &output, 8) == TELEGRAM_RUST_DONE else {
+            return Int64.max
+        }
+        var offset = 0
+        return ExportWire.readI64(output, at: &offset)
     }
 
     public static func neutralBaseName(date: Date) -> String {
@@ -110,118 +65,43 @@ public enum EncryptedWebExport {
     }
 
     static func finalName(_ base: String, attempt: Int) -> String {
-        return attempt <= 1 ? base : "\(base) \(attempt)"
-    }
-
-    static func partialName() -> String {
-        return "\(partialPrefix)\(UUID().uuidString)\(partialSuffix)"
+        attempt <= 1 ? base : "\(base) \(attempt)"
     }
 
     static func isPartialName(_ name: String) -> Bool {
-        guard name.hasPrefix(partialPrefix), name.hasSuffix(partialSuffix), name.count > partialPrefix.count + partialSuffix.count else {
+        let input = Array(name.utf8)
+        var out: [UInt8] = [0]
+        guard telegram_export_name_check(0, input, input.count, &out, 1) == TELEGRAM_RUST_DONE else {
             return false
         }
-        let middle = String(name.dropFirst(partialPrefix.count).dropLast(partialSuffix.count))
-        return UUID(uuidString: middle)?.uuidString == middle
-    }
-
-    private static func setActive(_ name: String, _ value: Bool) {
-        partialLock.lock()
-        if value {
-            activePartials.insert(name)
-        } else {
-            activePartials.remove(name)
-        }
-        partialLock.unlock()
-    }
-
-    private static func isActive(_ name: String) -> Bool {
-        partialLock.lock()
-        defer {
-            partialLock.unlock()
-        }
-        return activePartials.contains(name)
-    }
-
-    @discardableResult
-    static func removePartialIfStale(_ url: URL, now: Date = Date()) -> Bool {
-        let name = url.lastPathComponent
-        guard isPartialName(name), !isActive(name) else {
-            return false
-        }
-        var info = stat()
-        guard lstat(url.path, &info) == 0, info.st_uid == getuid() else {
-            return false
-        }
-        switch info.st_mode & S_IFMT {
-        case S_IFREG:
-            guard isUnlockedFile(url.path) else {
-                return false
-            }
-            return unlink(url.path) == 0
-        case S_IFDIR:
-            let lockPath = url.appendingPathComponent(lockFileName).path
-            var lockInfo = stat()
-            if lstat(lockPath, &lockInfo) == 0 {
-                guard (lockInfo.st_mode & S_IFMT) == S_IFREG, isUnlockedFile(lockPath) else {
-                    return false
-                }
-            } else {
-                guard errno == ENOENT else {
-                    return false
-                }
-                let modified = Date(timeIntervalSince1970: TimeInterval(info.st_mtimespec.tv_sec))
-                guard now.timeIntervalSince(modified) > unlockedPartialGracePeriod else {
-                    return false
-                }
-            }
-            do {
-                try FileManager.default.removeItem(at: url)
-                return true
-            } catch {
-                return false
-            }
-        default:
-            return false
-        }
+        return out[0] != 0
     }
 
     @discardableResult
     public static func removeLeftoverPartials(in directory: URL, now: Date = Date()) -> [String] {
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else {
+        var input: [UInt8] = []
+        ExportWire.appendU64(now.timeIntervalSince1970.bitPattern, to: &input)
+        let pool = (try? ExportPassword.secureRandomBytes(512)) ?? []
+        ExportWire.appendBytes(pool, to: &input)
+        input.append(contentsOf: directory.path.utf8)
+        guard let bytes = telegram_export_sweep(0, input, input.count).bytes, bytes.count >= 4 else {
             return []
         }
-        var removed: [String] = []
-        for name in names where isPartialName(name) {
-            if removePartialIfStale(directory.appendingPathComponent(name), now: now) {
-                removed.append(name)
-            }
+        var offset = 0
+        let count = Int(ExportWire.readU32(bytes, at: &offset))
+        var names: [String] = []
+        names.reserveCapacity(count)
+        for _ in 0 ..< count {
+            names.append(ExportWire.readString(bytes, at: &offset))
         }
-        return removed
+        return names
     }
 
-    static func exclusiveRename(_ source: String, _ destination: String) -> Int32 {
-        if renamex_np(source, destination, UInt32(RENAME_EXCL)) == 0 {
-            return 0
-        }
-        return errno
-    }
-
-    static func publish(_ partial: URL, in directory: URL, base: String, rename exclusive: (String, String) -> Int32 = exclusiveRename) throws -> URL {
+    static func publish(_ partial: URL, in directory: URL, base: String, rename exclusive: (String, String) -> Int32 = ExportFiles.exclusiveRename) throws -> URL {
         var attempt = 1
         while true {
             let candidate = directory.appendingPathComponent(finalName(base, attempt: attempt), isDirectory: true)
-            var code = exclusive(partial.path, candidate.path)
-            if code == ENOTSUP || code == EINVAL {
-                if mkdir(candidate.path, 0o700) == 0 {
-                    code = rename(partial.path, candidate.path) == 0 ? 0 : errno
-                    if code != 0 {
-                        _ = rmdir(candidate.path)
-                    }
-                } else {
-                    code = errno
-                }
-            }
+            let code = ExportFiles.publishFallback(from: partial.path, to: candidate.path, code: exclusive(partial.path, candidate.path))
             if code == 0 {
                 return candidate
             }
@@ -234,325 +114,82 @@ public enum EncryptedWebExport {
     }
 
     public static func write(folder: URL, destinationDirectory: URL, baseName: String, password: String, removesSourceFiles: Bool = true, chunkSize: Int = defaultChunkSize, iterations: Int = defaultIterations, spaceCheckInterval: UInt64 = EncryptedWebExport.spaceCheckInterval, availableCapacity: @escaping (URL) -> Int64? = EncryptedWebExport.availableCapacity, onPartial: ((URL?) -> Void)? = nil, isCancelled: @escaping () -> Bool, progress: @escaping (Double) -> Void) throws -> URL {
-        precondition(chunkSize > 0 && chunkSize <= ExportCrypto.maximumChunkSize)
+        precondition(chunkSize > 0 && chunkSize <= 1 << 30)
         guard !password.isEmpty else {
             throw ExportArchiveError.invalidPassword
         }
-        let items = try scan(folder)
-        let totalBytes = items.reduce(UInt64(0)) { $0 + $1.size }
-        var destinationInfo = stat()
-        guard stat(destinationDirectory.path, &destinationInfo) == 0 else {
-            throw ExportArchiveError.io(operation: "open", path: destinationDirectory.path, code: errno)
+        var startInput: [UInt8] = [removesSourceFiles ? 1 : 0, onPartial != nil ? 1 : 0]
+        ExportWire.appendU32(UInt32(chunkSize), to: &startInput)
+        ExportWire.appendU32(UInt32(iterations), to: &startInput)
+        ExportWire.appendU64(spaceCheckInterval, to: &startInput)
+        ExportWire.appendString(baseName, to: &startInput)
+        ExportWire.appendString(password.precomposedStringWithCanonicalMapping, to: &startInput)
+        ExportWire.appendString(destinationDirectory.path, to: &startInput)
+        ExportWire.appendString(folder.path, to: &startInput)
+        guard let handle = telegram_export_session_start(0, startInput, startInput.count).object else {
+            throw ExportArchiveError.io(operation: "export", path: destinationDirectory.path, code: EIO)
         }
-        guard (destinationInfo.st_mode & S_IFMT) == S_IFDIR else {
-            throw ExportArchiveError.notADirectory(destinationDirectory.path)
-        }
-        removeLeftoverPartials(in: destinationDirectory)
-        if let available = availableCapacity(destinationDirectory) {
-            let required = requiredSpace(fileSizes: items.map { $0.size }, chunkSize: chunkSize)
-            if available < required {
-                throw ExportArchiveError.insufficientSpace(required: required, available: available)
-            }
-        }
-        progress(0)
-        let salt = try ExportPassword.secureRandomBytes(ExportCrypto.saltLength)
-        let exportId = try ExportPassword.secureRandomBytes(ExportCrypto.exportIdLength)
-        let keys = try ExportCrypto.deriveKeys(password: password, salt: salt, iterations: iterations)
-        if isCancelled() {
-            throw ExportArchiveError.cancelled
-        }
-
-        let base = baseName.isEmpty || baseName.hasPrefix(".") || baseName.contains("/") ? namePrefix : baseName
-        let name = partialName()
-        setActive(name, true)
-        let partial = destinationDirectory.appendingPathComponent(name, isDirectory: true)
-        guard mkdir(partial.path, 0o755) == 0 else {
-            let code = errno
-            setActive(name, false)
-            throw ExportArchiveError.io(operation: "mkdir", path: partial.path, code: code)
-        }
-        let lockPath = partial.appendingPathComponent(lockFileName).path
-        var lockDescriptor = openLockedFile(lockPath, flags: O_RDWR | O_CREAT | O_EXCL, mode: 0o600)
-        var succeeded = false
-        defer {
-            if !succeeded {
-                try? FileManager.default.removeItem(at: partial)
-            }
-            if lockDescriptor >= 0 {
-                _ = close(lockDescriptor)
-                lockDescriptor = -1
-            }
-            onPartial?(nil)
-            setActive(name, false)
-        }
-        guard lockDescriptor >= 0 else {
-            throw ExportArchiveError.io(operation: "create", path: lockPath, code: errno)
-        }
-        onPartial?(partial)
-
-        let writer = try EncryptedWebExportWriter(root: partial, keys: keys, exportId: exportId, chunkSize: chunkSize, isCancelled: isCancelled, spaceCheckInterval: spaceCheckInterval, checkSpace: {
-            if let available = availableCapacity(destinationDirectory), available < safetyMargin {
-                throw ExportArchiveError.lowDiskSpace(available: available)
-            }
-        })
-        var done: UInt64 = 0
-        var lastReported = 0.0
-        let report: (Int) -> Void = { count in
-            done += UInt64(count)
-            let fraction = totalBytes == 0 ? 1.0 : min(1.0, Double(done) / Double(totalBytes))
-            if fraction - lastReported >= 0.005 {
-                lastReported = fraction
-                progress(fraction)
-            }
-        }
-        var indexed: [IndexedFile] = []
-        indexed.reserveCapacity(items.count)
-        for item in items.shuffled() {
-            if isCancelled() {
-                throw ExportArchiveError.cancelled
-            }
-            let fileId = try writer.newFileId()
-            let chunks = try writer.encryptFile(at: item.url, expectedSize: item.size, fileId: fileId, progress: report)
-            indexed.append(IndexedFile(path: item.path, id: ExportCrypto.hex(fileId), size: item.size, chunks: chunks))
-            if removesSourceFiles {
-                _ = unlink(item.url.path)
-            }
-        }
-        indexed.sort { $0.path < $1.path }
-        let indexId = try writer.newFileId()
-        let indexData = try indexJSON(indexed, entry: entryPath(indexed.map { $0.path }))
-        let indexChunks = try writer.encryptData(indexData, fileId: indexId)
-        let viewer = ExportViewerPage.html(configuration: try configurationJSON(salt: salt, iterations: iterations, check: ExportCrypto.passwordCheck(keys: keys, exportId: exportId), exportId: exportId, indexId: indexId, indexChunks: indexChunks, chunkSize: chunkSize))
-        try writer.writeFile(at: partial.appendingPathComponent(viewerFileName).path, data: Data(viewer.utf8))
-        if isCancelled() {
-            throw ExportArchiveError.cancelled
-        }
-        guard unlink(lockPath) == 0 else {
-            throw ExportArchiveError.io(operation: "unlink", path: lockPath, code: errno)
-        }
-        let published = try publish(partial, in: destinationDirectory, base: base)
-        succeeded = true
-        progress(1.0)
-        return published
-    }
-
-    static func indexJSON(_ files: [IndexedFile], entry: String?) throws -> Data {
-        let object: [String: Any] = [
-            "v": formatVersion,
-            "entry": entry ?? NSNull(),
-            "files": files.map { [$0.path, $0.id, NSNumber(value: $0.size), $0.chunks] as [Any] }
-        ]
-        guard JSONSerialization.isValidJSONObject(object) else {
-            throw ExportArchiveError.invalidName("index")
-        }
-        do {
-            return try JSONSerialization.data(withJSONObject: object, options: [])
-        } catch {
-            throw ExportArchiveError.invalidName("index")
-        }
-    }
-
-    static func configurationJSON(salt: [UInt8], iterations: Int, check: [UInt8], exportId: [UInt8], indexId: [UInt8], indexChunks: Int, chunkSize: Int) throws -> String {
-        let object: [String: Any] = [
-            "format": formatVersion,
-            "kdf": [
-                "name": "PBKDF2-HMAC-SHA256+HKDF-Expand",
-                "iterations": iterations,
-                "salt": Data(salt).base64EncodedString(),
-                "check": ExportCrypto.hex(check)
-            ],
-            "cipher": "AES-256-CTR+HMAC-SHA256",
-            "export": ExportCrypto.hex(exportId),
-            "index": [
-                "id": ExportCrypto.hex(indexId),
-                "chunks": indexChunks
-            ],
-            "chunk": chunkSize
-        ]
-        let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
-        return String(decoding: data, as: UTF8.self)
-    }
-}
-
-final class EncryptedWebExportWriter {
-    let root: URL
-    let data: URL
-    let keys: ExportKeys
-    let exportId: [UInt8]
-    let chunkSize: Int
-    let isCancelled: () -> Bool
-    let spaceCheckInterval: UInt64
-    let checkSpace: () throws -> Void
-    private var usedIds = Set<[UInt8]>()
-    private var shards = Set<String>()
-    private var sinceSpaceCheck: UInt64 = 0
-    private let buffer: UnsafeMutableRawPointer
-
-    init(root: URL, keys: ExportKeys, exportId: [UInt8], chunkSize: Int, isCancelled: @escaping () -> Bool, spaceCheckInterval: UInt64, checkSpace: @escaping () throws -> Void) throws {
-        self.root = root
-        self.data = root.appendingPathComponent(EncryptedWebExport.dataFolderName, isDirectory: true)
-        self.keys = keys
-        self.exportId = exportId
-        self.chunkSize = chunkSize
-        self.isCancelled = isCancelled
-        self.spaceCheckInterval = spaceCheckInterval
-        self.checkSpace = checkSpace
-        self.buffer = UnsafeMutableRawPointer.allocate(byteCount: max(1, chunkSize), alignment: 16)
-        guard mkdir(data.path, 0o755) == 0 else {
-            buffer.deallocate()
-            throw ExportArchiveError.io(operation: "mkdir", path: data.path, code: errno)
-        }
-    }
-
-    deinit {
-        buffer.deallocate()
-    }
-
-    func newFileId() throws -> [UInt8] {
+        defer { _ = loom_bridge_free(handle) }
+        var reply: [UInt8] = [0]
         while true {
-            let candidate = try ExportPassword.secureRandomBytes(ExportCrypto.fileIdLength)
-            if usedIds.insert(candidate).inserted {
-                return candidate
+            guard let event = telegram_export_session_step(handle, reply, reply.count).bytes, !event.isEmpty else {
+                throw ExportArchiveError.io(operation: "export", path: destinationDirectory.path, code: EIO)
             }
-        }
-    }
-
-    func chunkPath(fileId: String, index: Int) throws -> String {
-        let shard = String(fileId.prefix(2))
-        let directory = data.appendingPathComponent(shard, isDirectory: true)
-        if !shards.contains(shard) {
-            if mkdir(directory.path, 0o755) != 0 && errno != EEXIST {
-                throw ExportArchiveError.io(operation: "mkdir", path: directory.path, code: errno)
-            }
-            shards.insert(shard)
-        }
-        return directory.appendingPathComponent("\(fileId).\(index).js").path
-    }
-
-    private func readFully(_ descriptor: Int32, _ count: Int, path: String) throws -> Int {
-        var filled = 0
-        while filled < count {
-            let result = read(descriptor, buffer + filled, count - filled)
-            if result < 0 {
-                if errno == EINTR {
-                    continue
+            switch event[0] {
+            case 1:
+                let path = String(decoding: event[1...], as: UTF8.self)
+                if let value = availableCapacity(URL(fileURLWithPath: path, isDirectory: true)) {
+                    reply = [1, 1]
+                    ExportWire.appendU64(UInt64(bitPattern: value), to: &reply)
+                } else {
+                    reply = [1, 0]
                 }
-                throw ExportArchiveError.io(operation: "read", path: path, code: errno)
-            }
-            if result == 0 {
-                break
-            }
-            filled += result
-        }
-        return filled
-    }
-
-    func encryptFile(at url: URL, expectedSize: UInt64, fileId: [UInt8], progress: (Int) -> Void) throws -> Int {
-        let input = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
-        guard input >= 0 else {
-            throw ExportArchiveError.io(operation: "open", path: url.path, code: errno)
-        }
-        defer {
-            _ = close(input)
-        }
-        var info = stat()
-        guard fstat(input, &info) == 0 else {
-            throw ExportArchiveError.io(operation: "stat", path: url.path, code: errno)
-        }
-        guard (info.st_mode & S_IFMT) == S_IFREG else {
-            throw ExportArchiveError.invalidName(url.path)
-        }
-        let size = UInt64(max(0, info.st_size))
-        guard size == expectedSize else {
-            throw ExportArchiveError.sizeChanged(url.path)
-        }
-        let chunks = EncryptedWebExport.chunkCount(size: size, chunkSize: chunkSize)
-        let idText = ExportCrypto.hex(fileId)
-        var remaining = size
-        for index in 0 ..< chunks {
-            if isCancelled() {
-                throw ExportArchiveError.cancelled
-            }
-            let wanted = Int(min(UInt64(chunkSize), remaining))
-            let got = try readFully(input, wanted, path: url.path)
-            guard got == wanted else {
-                throw ExportArchiveError.sizeChanged(url.path)
-            }
-            remaining -= UInt64(got)
-            let isLast = index == chunks - 1
-            if isLast {
-                var extra: UInt8 = 0
-                let more = read(input, &extra, 1)
-                guard more == 0 else {
-                    throw ExportArchiveError.sizeChanged(url.path)
+            case 2:
+                reply = [2, isCancelled() ? 1 : 0]
+            case 3:
+                var offset = 1
+                let count = Int(ExportWire.readU32(event, at: &offset))
+                for _ in 0 ..< count {
+                    let fraction = Double(bitPattern: ExportWire.readU64(event, at: &offset))
+                    progress(fraction)
                 }
-            }
-            try writeChunk(UnsafeRawBufferPointer(start: buffer, count: got), fileId: fileId, idText: idText, index: index, isLast: isLast)
-            progress(got)
-        }
-        return chunks
-    }
-
-    func encryptData(_ content: Data, fileId: [UInt8]) throws -> Int {
-        let chunks = EncryptedWebExport.chunkCount(size: UInt64(content.count), chunkSize: chunkSize)
-        let idText = ExportCrypto.hex(fileId)
-        try content.withUnsafeBytes { bytes in
-            for index in 0 ..< chunks {
-                if isCancelled() {
-                    throw ExportArchiveError.cancelled
+                reply = [0]
+            case 4:
+                if event.count > 1 && event[1] != 0 {
+                    let path = String(decoding: event[2...], as: UTF8.self)
+                    onPartial?(URL(fileURLWithPath: path, isDirectory: true))
+                } else {
+                    onPartial?(nil)
                 }
-                let start = index * chunkSize
-                let end = min(content.count, start + chunkSize)
-                try writeChunk(UnsafeRawBufferPointer(rebasing: bytes[start ..< end]), fileId: fileId, idText: idText, index: index, isLast: index == chunks - 1)
-            }
-        }
-        return chunks
-    }
-
-    private func writeChunk(_ plaintext: UnsafeRawBufferPointer, fileId: [UInt8], idText: String, index: Int, isLast: Bool) throws {
-        let sealed = try ExportCrypto.seal(plaintext, keys: keys, exportId: exportId, fileId: fileId, index: index, isLast: isLast)
-        let script = ExportCrypto.chunkScript(fileId: idText, index: index, sealed: sealed)
-        try writeFile(at: try chunkPath(fileId: idText, index: index), data: script)
-    }
-
-    func writeFile(at path: String, data content: Data) throws {
-        let descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
-        guard descriptor >= 0 else {
-            throw ExportArchiveError.io(operation: "create", path: path, code: errno)
-        }
-        var closed = false
-        defer {
-            if !closed {
-                _ = close(descriptor)
-            }
-        }
-        try content.withUnsafeBytes { bytes in
-            var done = 0
-            while done < bytes.count {
-                let result = Darwin.write(descriptor, bytes.baseAddress! + done, bytes.count - done)
-                if result < 0 {
-                    if errno == EINTR {
-                        continue
-                    }
-                    throw ExportArchiveError.io(operation: "write", path: path, code: errno)
+                reply = [0]
+            case 6:
+                var offset = 1
+                let count = Int(ExportWire.readU32(event, at: &offset))
+                let random = (try? ExportPassword.secureRandomBytes(count)) ?? []
+                reply = [5] + random
+            case 7:
+                var offset = 1
+                let count = Int(ExportWire.readU32(event, at: &offset))
+                reply = [6]
+                for _ in 0 ..< count {
+                    let fd = ExportWire.readI32(event, at: &offset)
+                    #if os(macOS)
+                    let code: Int32 = fsync(fd) == 0 ? 0 : errno
+                    #else
+                    let code: Int32 = 0
+                    #endif
+                    ExportWire.appendU32(UInt32(bitPattern: code), to: &reply)
                 }
-                if result == 0 {
-                    throw ExportArchiveError.io(operation: "write", path: path, code: EIO)
+            case 10:
+                if event.count > 1 && event[1] == 0 {
+                    let path = String(decoding: event[2...], as: UTF8.self)
+                    return URL(fileURLWithPath: path, isDirectory: true)
                 }
-                done += result
+                var offset = 1
+                throw ExportWire.decodeError(event, at: &offset)
+            default:
+                throw ExportArchiveError.io(operation: "export", path: destinationDirectory.path, code: EIO)
             }
-        }
-        if fsync(descriptor) != 0 {
-            throw ExportArchiveError.io(operation: "sync", path: path, code: errno)
-        }
-        closed = true
-        if close(descriptor) != 0 {
-            throw ExportArchiveError.io(operation: "close", path: path, code: errno)
-        }
-        sinceSpaceCheck += UInt64(content.count)
-        if sinceSpaceCheck >= spaceCheckInterval {
-            sinceSpaceCheck = 0
-            try checkSpace()
         }
     }
 }

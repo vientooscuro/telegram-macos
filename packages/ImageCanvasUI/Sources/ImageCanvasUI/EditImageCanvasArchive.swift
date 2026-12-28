@@ -1,6 +1,5 @@
+import Foundation; import LoomCore; import PlatformServices
 import ImageDecodeXPC
-import Cocoa
-import ImageIO
 
 public enum EditImageCanvasArchive {
     private struct Painting: Codable {
@@ -19,7 +18,7 @@ public enum EditImageCanvasArchive {
         }
 
         var touch: EditImageDrawTouch {
-            return EditImageDrawTouch(action: action, lines: lines, canvasSize: canvasSize, color: color.nsColor, width: width)
+            return EditImageDrawTouch(action: action, lines: lines, canvasSize: canvasSize, color: color.platformColor, width: width)
         }
     }
 
@@ -59,8 +58,8 @@ extension EditImageCanvasEntity.Sticker {
 
     public func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
-        let bitmap = NSBitmapImageRep(cgImage: image)
-        guard let encodedImage = bitmap.representation(using: image.bitmapInfo.contains(.floatComponents) ? .tiff : .png, properties: [:]) else {
+        let isFloat = PlatformImage(image).storage.hasFloatingPointComponents
+        guard let encodedImage = isFloat ? Platform.current.tiffData(image) : Platform.current.pngData(image) else {
             throw EncodingError.invalidValue(image, .init(codingPath: values.codingPath, debugDescription: "Invalid sticker image"))
         }
         try values.encode(encodedImage, forKey: .image)

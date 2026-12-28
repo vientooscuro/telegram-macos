@@ -1,3 +1,5 @@
+import Foundation; import LoomUI
+import UITestSupport
 import XCTest
 import Postbox
 import TelegramCore
@@ -5,7 +7,6 @@ import TelegramCore
 
 final class ChatHistoryEntrySortTests: XCTestCase {
     private let peerId = PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(41))
-
     private func entry(_ value: Int32, timestamp: Int32, kind: Int) -> ChatHistoryEntry {
         let index = MessageIndex(id: MessageId(peerId: self.peerId, namespace: Namespaces.Message.Cloud, id: value), timestamp: timestamp)
         switch kind {
@@ -42,5 +43,63 @@ final class ChatHistoryEntrySortTests: XCTestCase {
             let ordered = entries.sorted()
             XCTAssertEqual(self.signature(sortedHistoryEntries(ordered)), self.signature(ordered))
         }
+    }
+
+    func testAnimatedEmojiCandidateKeySkipsAsciiAndMatchesEmoji() {
+        func makeMsg(_ id: Int32, _ text: String) -> Message {
+            Message(stableId: UInt32(id), stableVersion: 0, id: MessageId(peerId: self.peerId, namespace: Namespaces.Message.Cloud, id: id), globallyUniqueId: nil, groupingKey: nil, groupInfo: nil, threadId: nil, timestamp: 1_700_000_000 + id, flags: [.Incoming], tags: [], globalTags: [], localTags: [], customTags: [], forwardInfo: nil, author: nil, text: text, attributes: [], media: [], peers: SimpleDictionary(), associatedMessages: SimpleDictionary(), associatedMessageIds: [], associatedMedia: [:], associatedThreadInfo: nil, associatedStories: [:])
+        }
+        XCTAssertNil(animatedEmojiStickerCandidateKey(makeMsg(1, "")))
+        XCTAssertNil(animatedEmojiStickerCandidateKey(makeMsg(2, "ok")))
+        XCTAssertNil(animatedEmojiStickerCandidateKey(makeMsg(3, "1234567")))
+        XCTAssertEqual(animatedEmojiStickerCandidateKey(makeMsg(4, "😀")), "😀")
+        XCTAssertEqual(animatedEmojiStickerCandidateKey(makeMsg(5, "👍🏻")), "👍")
+        XCTAssertNil(animatedEmojiStickerCandidateKey(makeMsg(6, "😀😀😀😀")))
+    }
+
+    func testMessageEntriesPreservesUnreadOrderAndPerMessageAdditionalData() {
+        TestTheme.once
+        var history: [MessageHistoryEntry] = []
+        for i in 1 ... 30 {
+            let id = MessageId(peerId: self.peerId, namespace: Namespaces.Message.Cloud, id: Int32(i))
+            let ts: Int32 = 1_704_067_200 + Int32(i) * 60
+            let msg = Message(stableId: UInt32(i), stableVersion: 0, id: id, globallyUniqueId: nil, groupingKey: nil, groupInfo: nil, threadId: nil, timestamp: ts, flags: [.Incoming], tags: [], globalTags: [], localTags: [], customTags: [], forwardInfo: nil, author: nil, text: i % 2 == 0 ? "ok" : "message \(i)", attributes: [], media: [], peers: SimpleDictionary(), associatedMessages: SimpleDictionary(), associatedMessageIds: [], associatedMedia: [:], associatedThreadInfo: nil, associatedStories: [:])
+            history.append(MessageHistoryEntry(message: msg, isRead: i <= 15, location: nil, monthLocation: nil, attributes: MutableMessageHistoryEntryAttributes(authorIsContact: false)))
+        }
+        let m1 = history[0].message.id
+        let m2 = history[1].message.id
+        let m3 = history[2].message.id
+        let m4 = history[3].message.id
+        let unreadIndex = MessageIndex(history[14].message)
+        let entries = messageEntries(
+            history,
+            maxReadIndex: unreadIndex,
+            dayGrouping: true,
+            renderType: .bubble,
+            includeBottom: true,
+            pollAnswersLoading: [m4: ChatPollStateData(identifiers: [Data([1])], isLoading: true)],
+            quoteRevealed: [QuoteMessageIndex(messageId: m2, index: 0)],
+            detailsExpanded: [DetailsMessageIndex(messageId: m3, index: 1)]
+        )
+        XCTAssertEqual(self.signature(entries), self.signature(entries.sorted()))
+        if case .bottom = entries.last {
+        } else {
+            XCTFail("Expected .bottom last")
+        }
+        let unreadPos = entries.firstIndex {
+            if case .UnreadEntry = $0 { return true }
+            return false
+        }
+        XCTAssertNotNil(unreadPos)
+        let byId = Dictionary(uniqueKeysWithValues: entries.compactMap { entry -> (MessageId, MessageEntryAdditionalData)? in
+            guard let msg = entry.message else { return nil }
+            return (msg.id, entry.additionalData)
+        })
+        XCTAssertTrue(byId[m4]?.pollStateData.isLoading == true)
+        XCTAssertEqual(byId[m2]?.quoteRevealed, [0])
+        XCTAssertEqual(byId[m3]?.detailsExpanded, [1])
+        XCTAssertTrue(byId[m1]?.pollStateData.isLoading == false)
+        XCTAssertTrue(byId[m1]?.quoteRevealed.isEmpty == true)
+        XCTAssertTrue(byId[m1]?.detailsExpanded.isEmpty == true)
     }
 }

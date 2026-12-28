@@ -1,49 +1,7 @@
 import Foundation
-
-private final class ImageDecodeMainRunLoopSource {
-    private final class PendingTurn {
-        let lock = NSLock()
-        var action: (() -> Void)?
-
-        func perform() {
-            lock.lock()
-            let action = self.action
-            self.action = nil
-            lock.unlock()
-            action?()
-        }
-    }
-
-    private let pending = PendingTurn()
-    private let source: CFRunLoopSource
-
-    init() {
-        var context = CFRunLoopSourceContext(version: 0, info: Unmanaged.passUnretained(pending).toOpaque(), retain: { info in
-            guard let info = info else { return nil }
-            return UnsafeRawPointer(Unmanaged.passRetained(Unmanaged<PendingTurn>.fromOpaque(info).takeUnretainedValue()).toOpaque())
-        }, release: { info in
-            guard let info = info else { return }
-            Unmanaged<PendingTurn>.fromOpaque(info).release()
-        }, copyDescription: nil, equal: nil, hash: nil, schedule: nil, cancel: nil, perform: { info in
-            guard let info = info else { return }
-            Unmanaged<PendingTurn>.fromOpaque(info).takeUnretainedValue().perform()
-        })
-        source = CFRunLoopSourceCreate(nil, 0, &context)
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-    }
-
-    func schedule(_ action: @escaping () -> Void) {
-        pending.lock.lock()
-        pending.action = action
-        pending.lock.unlock()
-        CFRunLoopSourceSignal(source)
-        CFRunLoopWakeUp(CFRunLoopGetMain())
-    }
-
-    deinit {
-        CFRunLoopSourceInvalidate(source)
-    }
-}
+#if canImport(CoreGraphics)
+import MacPixels
+#endif
 
 public final class ImageDecodeMainDelivery {
     public static let shared = ImageDecodeMainDelivery()
@@ -53,11 +11,16 @@ public final class ImageDecodeMainDelivery {
     private let maximumTurnWork: TimeInterval
     private let maximumCallbacksPerTurn: Int
     private var pending: [() -> Void] = []
+    private var pendingHead = 0
     private var scheduled = false
 
     public init(maximumTurnWork: TimeInterval = 0.001, maximumCallbacksPerTurn: Int = 8) {
-        let source = ImageDecodeMainRunLoopSource()
+        #if canImport(CoreGraphics)
+        let source = MainRunLoopSource()
         self.scheduleTurn = { source.schedule($0) }
+        #else
+        self.scheduleTurn = { DispatchQueue.main.async(execute: $0) }
+        #endif
         self.maximumTurnWork = max(0.0001, maximumTurnWork)
         self.maximumCallbacksPerTurn = max(1, maximumCallbacksPerTurn)
     }
@@ -69,28 +32,28 @@ public final class ImageDecodeMainDelivery {
     }
 
     public func deliver(_ action: @escaping () -> Void) {
-        if Thread.isMainThread {
-            action()
-        } else {
-            enqueue(action)
-        }
+        submit(action, immediately: Thread.isMainThread)
     }
 
     public func enqueue(_ action: @escaping () -> Void) {
+        submit(action, immediately: false)
+    }
+
+    private func submit(_ action: @escaping () -> Void, immediately: Bool) {
         lock.lock()
+        if immediately && pendingHead >= pending.count {
+            lock.unlock()
+            return action()
+        }
         pending.append(action)
         let needsSchedule = !scheduled
-        if needsSchedule { scheduled = true }
+        scheduled = true
         lock.unlock()
-        if needsSchedule {
-            nextTurn()
-        }
+        if needsSchedule { nextTurn() }
     }
 
     private func nextTurn() {
-        scheduleTurn { [weak self] in
-            self?.drain()
-        }
+        scheduleTurn { [weak self] in self?.drain() }
     }
 
     private func drain() {
@@ -98,29 +61,32 @@ public final class ImageDecodeMainDelivery {
         var callbacks = 0
         while true {
             lock.lock()
-            let work = pending
-            pending.removeAll(keepingCapacity: true)
-            lock.unlock()
-            var completed = 0
-            for action in work {
-                action()
-                completed += 1
-                callbacks += 1
-                if callbacks >= maximumCallbacksPerTurn || ProcessInfo.processInfo.systemUptime - started >= maximumTurnWork { break }
+            guard pendingHead < pending.count else {
+                pendingHead = 0
+                pending.removeAll(keepingCapacity: pending.capacity <= 64)
+                scheduled = false
+                lock.unlock()
+                return
             }
-            let elapsed = ProcessInfo.processInfo.systemUptime - started
-            lock.lock()
-            if completed < work.count {
-                pending.insert(contentsOf: work[completed...], at: 0)
-            }
-            let hasPending = !pending.isEmpty
-            scheduled = hasPending
-            lock.unlock()
-            if !hasPending { return }
-            if callbacks >= maximumCallbacksPerTurn || elapsed >= maximumTurnWork {
+            if callbacks >= maximumCallbacksPerTurn || (callbacks > 0 && ProcessInfo.processInfo.systemUptime - started >= maximumTurnWork) {
+                if pendingHead > 64 && pendingHead * 2 >= pending.count {
+                    pending.removeFirst(pendingHead)
+                    pendingHead = 0
+                }
+                lock.unlock()
                 nextTurn()
                 return
             }
+            let action = pending[pendingHead]
+            pending[pendingHead] = {}
+            pendingHead += 1
+            if pendingHead == pending.count {
+                pendingHead = 0
+                pending.removeAll(keepingCapacity: pending.capacity <= 64)
+            }
+            lock.unlock()
+            action()
+            callbacks += 1
         }
     }
 }

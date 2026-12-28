@@ -1,8 +1,8 @@
-import AppKit
+import Foundation
 import DocumentXPC
 import ImageDecodeXPC
 import InAppSettings
-import InputView
+import ChatInputText
 import MediaDecodeXPC
 import Postbox
 import SwiftSignalKit
@@ -10,7 +10,7 @@ import TelegramContext
 import TelegramCore
 import TelegramLinks
 import TelegramUtils
-import VideoToolbox
+import PlatformServices
 
 enum ChatOutgoingSocialMediaResult {
     case original
@@ -80,10 +80,10 @@ enum ChatOutgoingSocialMedia {
             let job = SocialMediaDownloadJob(link: link, hasSlowMode: slowMode, resolve: { input, completion in
                 let request = DocumentClient.shared.resolveSocialMedia(input, completion: completion)
                 return { request.cancel() }
-            }, combineTracks: { video, audio, output, completion in
+            }, combineTracks: MediaDecodeDownloadedTracks.isSupported ? { video, audio, output, completion in
                 let request = MediaDecodeDownloadedTracks.remux(video: video, audio: audio, to: output, completion: completion)
                 return { request.cancel() }
-            })
+            } : nil)
             job.start(progress: { _, _ in }, completion: { result in
                 guard !cancelled.with({ $0 }) else {
                     (try? result.get())?.discard()
@@ -179,11 +179,13 @@ enum ChatOutgoingSocialMedia {
                     completion(nil)
                     return
                 }
-                MediaDecodeClient.shared.thumbnail(path: file.path, maximumSide: 320) { result in
+                preparation.async {
                     guard !cancelled.with({ $0 }) else { completion(nil); return }
-                    let preview = (try? result.get()).flatMap { thumbnail($0, context: context) }
+                    let image = MediaDecodeFiles.current.firstFrame(path: file.path, maximumSize: CGSize(width: 320, height: 320))
+                    guard !cancelled.with({ $0 }) else { completion(nil); return }
+                    let preview = image.flatMap { thumbnail($0, context: context) }
                     let resource = LocalFileReferenceMediaResource(localFilePath: file.path, randomId: randomID(), isUniquelyReferencedTemporaryFile: true, size: size)
-                    let dimensions = PixelDimensions(metadata.displaySize)
+                    let dimensions = PixelDimensions(width: Int32(metadata.width), height: Int32(metadata.height))
                     let attributes: [TelegramMediaFileAttribute] = [.FileName(fileName: file.lastPathComponent), .Video(duration: metadata.duration, size: dimensions, flags: [.supportsStreaming], preloadSize: nil, coverTime: nil, videoCodec: nil)]
                     let media = TelegramMediaFile(fileId: MediaId(namespace: Namespaces.Media.LocalFile, id: randomID()), partialReference: nil, resource: resource, previewRepresentations: [preview].compactMap { $0 }, videoThumbnails: [], immediateThumbnailData: nil, mimeType: "video/mp4", size: size, attributes: attributes, alternativeRepresentations: [])
                     completion([media])
@@ -215,10 +217,8 @@ enum ChatOutgoingSocialMedia {
         return TelegramMediaImage(imageId: MediaId(namespace: Namespaces.Media.LocalImage, id: id), representations: [representation], immediateThumbnailData: nil, reference: nil, partialReference: nil, flags: [])
     }
 
-    private static func thumbnail(_ buffer: CVPixelBuffer, context: any AccountContextProtocol) -> TelegramMediaImageRepresentation? {
-        var output: CGImage?
-        guard VTCreateCGImageFromCVPixelBuffer(buffer, options: nil, imageOut: &output) == 0,
-              let image = output, let data = compressImageToJPEG(image, quality: 0.7) else { return nil }
+    private static func thumbnail(_ image: PlatformImage, context: any AccountContextProtocol) -> TelegramMediaImageRepresentation? {
+        guard let data = Platform.current.jpegData(image.storage.identity, quality: 0.7) else { return nil }
         let resource = LocalFileMediaResource(fileId: randomID(), size: Int64(data.count))
         context.engine.resources.storeResourceData(id: EngineMediaResource.Id(resource.id), data: data)
         let dimensions = PixelDimensions(width: Int32(image.width), height: Int32(image.height))

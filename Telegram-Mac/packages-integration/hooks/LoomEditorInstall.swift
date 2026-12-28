@@ -1,5 +1,5 @@
-import Cocoa
-import TGUIKit
+import QuartzCore
+import AppWiring
 import AssistantStudio
 import ColorPalette
 import ImageDecodeXPC
@@ -35,19 +35,19 @@ enum LoomEditorTools {
             let empty = bundledSources.isEmpty
             DispatchQueue.main.async {
                 if empty {
-                    loomBaselineSources()?.cached { catalog in baseline = catalog }
+                    loomScreenUpdates.baseline?.cached { catalog in baseline = catalog }
                 }
             }
         }
         #else
         if bundledSources.isEmpty {
-            loomBaselineSources()?.cached { catalog in baseline = catalog }
+            loomScreenUpdates.baseline?.cached { catalog in baseline = catalog }
         }
         #endif
     }
 
     static var imageNames: [String] {
-        (["next"] + Array(loomNamedImages(check: nil, icons: theme.icons, upright: { $0 }).keys)).sorted()
+        (["next"] + Array(TelegramLoomImages.named(check: nil, icons: theme.icons).keys)).sorted()
     }
 
     private static var baseline: LoomBaselineSources.Catalog?
@@ -110,7 +110,7 @@ enum LoomEditorTools {
     }
 
     private static func fetchScreens(_ done: @escaping () -> Void) {
-        guard bundledSources.isEmpty, let sources = loomBaselineSources() else { return done() }
+        guard bundledSources.isEmpty, let sources = loomScreenUpdates.baseline else { return done() }
         sources.cached { catalog in
             if let catalog {
                 baseline = catalog
@@ -127,7 +127,7 @@ enum LoomEditorTools {
         var native: [String: Any] = [:]
         if let media = account?.loomMedia { native["media"] = media }
         let build = "\(sources.configuration.flavour) \(sources.configuration.appBuild)"
-        guard let modal = LoomScreens.modal("developer.loomsources", environment: telegramLoomUI, account: account, state: ["build": .string(build)], native: native) as? LoomModalController else { return }
+        guard let modal = LoomScreens.modal("developer.loomsources", environment: telegramLoomUI, account: account, state: ["build": .string(build)], native: native) else { return }
         weak var screen = modal.screen
         weak var presented = modal
         var cancel: (() -> Void)?
@@ -169,7 +169,7 @@ enum LoomEditorTools {
                 break
             }
         }
-        showModal(with: modal, for: window)
+        LoomScreens.present(modal, for: window)
         start()
     }
 
@@ -194,8 +194,7 @@ enum LoomEditorTools {
     static var themes: [(name: String, theme: LoomTheme)] {
         let current = liveTheme(telegramLoomUI.context.theme)
         func make(_ palette: ColorPalette) -> LoomTheme {
-            let next = TelegramThemeHooks.shared.image(.iconGeneralNext).precomposed(palette.grayText.withAlphaComponent(0.5))
-            return LoomTheme.telegram(palette, nextIcon: next, images: { current.images?($0) })
+            return LoomTheme.telegram(palette, nextIcon: TelegramLoomImages.next(palette), images: { current.images?($0) })
         }
         return [("Current", current), ("Day", make(dayClassicPalette)), ("Night", make(nightAccentPalette))]
     }

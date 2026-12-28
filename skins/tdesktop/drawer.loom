@@ -1,0 +1,167 @@
+import skin
+state data = ["name": "", "username": "", "status": false, "night": false, "news": false, "accounts": []] from skin.account()
+state expanded = false
+state hovered = ""
+
+let links = [
+    ["id": "group", "icon": "drawer_group", "title": "Compose.Popover.NewGroup"],
+    ["id": "channel", "icon": "drawer_channel", "title": "Compose.Popover.NewChannel"],
+    ["id": "contacts", "icon": "drawer_contacts", "title": "PeerList.Title.Contacts"],
+    ["id": "calls", "icon": "drawer_calls", "title": "PrivacySettings.VoiceCalls"],
+    ["id": "saved", "icon": "drawer_saved", "title": "Peer.SavedMessages"],
+    ["id": "wallet", "icon": "drawer_wallet", "title": "Account.ViewController.Money"]
+]
+
+let rowHeight = 40
+let menuSkip = 6
+
+func choices() = count(data.accounts) > 1 ? data.accounts : []
+func accountHeight() = menuSkip * 2 + 1 + rowHeight * (count(choices()) + (data.canAdd ? 1 : 0))
+func switchable() = count(choices()) > 0 || data.canAdd
+
+component MenuItem(id, icon, title) {
+    ZStack(alignment: .leading) {
+        ZStack {
+            if id == "addAccount" {
+                Circle().frame(width: 22, height: 22).background("accentFill")
+                Image(icon).tint(.accentText).frame(width: 12, height: 12)
+            } else {
+                Image(icon).tint("rowText").frame(width: 24, height: 24)
+            }
+        }.frame(width: 24, height: 24).pixelCenter().margin(leading: 21)
+        HStack(spacing: 0) {
+            Text(title).font(size: 13, weight: .semibold).color("rowText").lineLimit(1)
+            if id == "wallet" || id == "news" {
+                HStack(spacing: 0) {
+                    Text(l10n("Badge.New")).font(size: 11, weight: .semibold).color(.accentText).lineLimit(1)
+                }.padding(h: 4).frame(height: 17).background("accentFill").cornerRadius(4).margin(leading: 4).id(id + ".new")
+            }
+            Spacer()
+            content
+        }.padding(leading: 61, trailing: 20)
+    }.frame(height: rowHeight).fillWidth().hoverColor(.highlight).ripple("track")
+        .id(id).accessibility(title, role: "button")
+}
+
+component AccountItem(account, active) {
+    ZStack(alignment: .leading) {
+        ZStack {
+            if active {
+                Circle().border("accentFill", 2).frame(width: 26, height: 26)
+            }
+            Circle().background(.accent).frame(width: active ? 20 : 26, height: active ? 20 : 26)
+            if account.avatar != nil {
+                Image(account.avatar).frame(width: active ? 20 : 26, height: active ? 20 : 26)
+            } else {
+                Text(upper(substring(account.name, 0, 1))).font(size: active ? 11 : 13, weight: .semibold).color(.accentText)
+            }
+        }.frame(width: 26, height: 26).pixelCenter().margin(leading: 20)
+        HStack(spacing: 0) {
+            Text(account.name).font(size: 13, weight: .semibold).color("rowText").lineLimit(1)
+            Spacer()
+        }.padding(leading: 61, trailing: 20)
+    }.frame(height: rowHeight).fillWidth().hoverColor(.highlight).ripple("track")
+        .id("account." + account.id).accessibility(account.name, role: "button")
+}
+
+component Hairline() {
+    Rect().frame(height: 1).fillWidth().background("shadowLine").accessibility(role: "none")
+}
+
+component NightToggle(on) {
+    ZStack(alignment: .topLeading) {
+        Rect().frame(width: 31, height: 16).background(on ? "accentFill" : "toggleOff").cornerRadius(8).margin(leading: 1, top: 2)
+            .animation(duration: 0.15, curve: "easeOut")
+        Circle().frame(width: 20, height: 20).background(.card).border(on ? "accentFill" : "toggleOff", 2).margin(leading: on ? 13 : 0)
+            .animation(duration: 0.15, curve: "easeOut")
+    }.frame(width: 33, height: 20).accessibility(role: "none")
+}
+
+component FootLink(id, title, weight) {
+    Text(spans: [["text": title, "underline": hovered == id]]).font(size: 13, weight: weight).color(.secondary).lineLimit(1)
+        .hoverColor("clear").pressColor("clear").pressOpacity(1).pressScale(1).cursor("pointingHand")
+        .onHover { hovered = hovering ? id : "" }.onTap { skin.open(id) }.id(id).accessibility(title, role: "link")
+}
+
+VStack(spacing: 0, alignment: .leading) {
+    ZStack(alignment: .topLeading) {
+        ZStack {
+            if data.hasPhoto == nil {
+                Circle().background(.accent).frame(width: 48, height: 48)
+                Text(data.initials ?? substring(data.name, 0, 1)).font(size: 20, weight: .semibold).color(.accentText).id("avatarLetter")
+            } else { Image("skin.avatar").frame(width: 48, height: 48) }
+        }.frame(width: 48, height: 48).margin(leading: 24, top: 20)
+            .hoverColor("clear").pressColor("clear").pressOpacity(1).pressScale(1).onTap { if switchable() { expanded = !expanded } else { skin.open("profile") } }.id("avatar").accessibility(l10n("AccountSettings.MyProfile"), role: "button")
+        HStack(spacing: 4) {
+            Text(data.name).font(size: 13, weight: .semibold).color("rowText").lineLimit(1).id("accountName")
+            if data.premium {
+                Button {
+                    if data.status { Media("skin.status").frame(width: 16, height: 16).scale(1.5) }
+                    else { Image("symbol:star.fill:14:accent") }
+                }.frame(width: 18, height: 18).justify(.center)
+                    .hoverColor("clear").pressColor("clear").pressOpacity(1).pressScale(1)
+                    .onTap { skin.status() }.id("status").accessibility(l10n("Webapp.SetEmoji.Header"), role: "button")
+            }
+            Spacer()
+        }.frame(height: 18).padding(leading: 26, trailing: switchable() ? 48 : 20).fillWidth().margin(top: 84)
+        if data.premium {
+            let title = l10n(data.status ? "AccountSettings.ChangeStatus" : "Webapp.SetEmoji.Header")
+            Text(title).font(size: 13).color(.accent).lineLimit(1).margin(leading: 26, trailing: 20, top: 103)
+                .hoverColor("clear").pressColor("clear").pressOpacity(1).pressScale(1)
+                .onTap { skin.status() }.id("changeStatus").accessibility(title, role: "button")
+        } else if data.username != "" {
+            Text("@" + data.username).font(size: 13).color(.secondary).lineLimit(1).padding(leading: 26, trailing: 20).margin(top: 103)
+        }
+        if switchable() {
+            HStack(spacing: 0) {
+                Spacer()
+                Path("M1 12 L8 5 L15 12").border(.secondary, 1.5).lineCap("butt").lineJoin("miter")
+                    .frame(width: 16, height: 18).rotation(expanded ? 0 : -180).animation(duration: 0.15, curve: "linear").id("accountsArrow")
+            }.frame(height: 18).padding(trailing: 22).fillWidth().margin(top: 95)
+        }
+        Hairline().margin(top: 133).hitThrough()
+    }.frame(height: 134).fillWidth()
+        .hoverColor("clear").pressColor("clear").pressOpacity(1).pressScale(1).onTap { if switchable() { expanded = !expanded } else { skin.open("profile") } }
+        .id("accounts").accessibility(data.name, role: "button")
+    ScrollView {
+        VStack(spacing: 0, alignment: .leading) {
+            ZStack(alignment: .topLeading) {
+                VStack(spacing: 0, alignment: .leading) {
+                    Spacer().frame(height: menuSkip)
+                    for account in choices() key account.id {
+                        AccountItem(account: account, active: account.id == data.current)
+                            .onTap { skin.switchAccount(account.id) }
+                    }
+                    if data.canAdd {
+                        MenuItem(id: "addAccount", icon: "symbol:plus:12:accentText", title: l10n("AccountSettings.AddAccount")) {}
+                            .onTap { skin.open("addAccount") }
+                    }
+                    Spacer().frame(height: menuSkip)
+                    Hairline()
+                }.frame(height: accountHeight()).fillWidth()
+            }.frame(height: expanded ? accountHeight() : 0).fillWidth().clip().animation(duration: 0.15, curve: "linear")
+            VStack(spacing: 0, alignment: .leading) {
+                Spacer().frame(height: menuSkip)
+                MenuItem(id: "profile", icon: "drawer_profile", title: l10n("AccountSettings.MyProfile")) {}.onTap { skin.open("profile") }
+                Hairline().margin(v: menuSkip)
+                for item in links key item.id {
+                    if item.id != "wallet" || data.wallet != false {
+                        MenuItem(id: item.id, icon: item.icon, title: l10n(item.title)) {}.onTap { skin.open(item.id) }
+                    }
+                }
+                if data.news {
+                    MenuItem(id: "news", icon: "drawer_news", title: l10n("MainViewController.News")) {}.onTap { skin.open("newsFeed") }
+                }
+                MenuItem(id: "settings", icon: "drawer_settings", title: l10n("AccountViewController.Title")) {}.onTap { skin.open("settings") }
+                MenuItem(id: "night", icon: "drawer_night", title: l10n("DarkMode.Confirm.NightMode.Header")) {
+                    NightToggle(on: data.night)
+                }.onTap { skin.night() }
+                Spacer().frame(height: menuSkip)
+            }.fillWidth().animation(duration: 0.15, curve: "linear")
+            VStack(spacing: 4, alignment: .leading) {
+                FootLink(id: "site", title: l10n("Appearance.Skin.Desktop"), weight: "semibold")
+                FootLink(id: "changelog", title: l10n("SessionModal.Controller.Version") + " " + (data.version ?? ""), weight: "regular")
+            }.padding(leading: 25, bottom: 17).frame(minHeight: 80).justify(.end).grow().fillWidth().id("foot")
+        }.fillWidth().fillHeight()
+    }.grow()
+}.fillHeight().fillWidth().background(.card)

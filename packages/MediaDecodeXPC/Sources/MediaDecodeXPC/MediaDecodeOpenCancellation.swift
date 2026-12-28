@@ -7,33 +7,50 @@ public final class MediaDecodeOpenCancellation: @unchecked Sendable {
 
     public init() {}
 
-    public var isCancelled: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return cancelled
-    }
+    public var isCancelled: Bool { lock.withLock { cancelled } }
 
     public func cancel() {
-        lock.lock()
-        guard !cancelled else {
-            lock.unlock()
-            return
+        let action: (() -> Void)? = lock.withLock {
+            cancelled = true
+            defer { handler = nil }
+            return handler
         }
-        cancelled = true
-        let handler = self.handler
-        self.handler = nil
-        lock.unlock()
-        handler?()
+        action?()
     }
 
-    func register(_ handler: @escaping () -> Void) {
-        lock.lock()
-        if cancelled {
-            lock.unlock()
-            handler()
-        } else {
-            self.handler = handler
-            lock.unlock()
+    func register(_ action: (() -> Void)?) {
+        let (isCancelled, previous): (Bool, (() -> Void)?) = lock.withLock {
+            if cancelled { return (true, nil) }
+            defer { handler = action }
+            return (false, handler)
+        }
+        if isCancelled { action?() }
+        withExtendedLifetime(previous) {}
+    }
+}
+
+public final class MediaDecodeRequest {
+    private let cancellation = MediaDecodeOpenCancellation()
+
+    public init() {}
+
+    public var isCancelled: Bool { cancellation.isCancelled }
+    public func cancel() { cancellation.cancel() }
+    func onCancel(_ action: @escaping () -> Void) { cancellation.register(action) }
+    func finish() { cancellation.register(nil) }
+}
+
+public protocol MediaDecodeInputLifecycle: AnyObject {
+    func cancelPendingReads()
+}
+
+enum MediaDecodeInputRecovery {
+    static func cancelPendingReads(_ inputs: [AnyObject]) {
+        var cancelled = Set<ObjectIdentifier>()
+        for input in inputs {
+            guard let lifecycle = input as? MediaDecodeInputLifecycle,
+                  cancelled.insert(ObjectIdentifier(lifecycle)).inserted else { continue }
+            lifecycle.cancelPendingReads()
         }
     }
 }

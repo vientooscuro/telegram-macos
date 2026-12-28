@@ -1,49 +1,35 @@
 #if DEBUG
 import AIAssistantUI
-import AssistantStudio
-import ChatListUI
-import ChatUI
+import AppWiring
 import Cocoa
-import TGUIKit
-import Colors
-import HiddenChats
+import PlatformServices; import Colors
 import LocalAgent
 import LoomUI
 import LoomCore
 import LoomTelegram
 import LoomTools
-import LoomStore
 import LoomTelegramAPI
-import LoomPlugins
-import Postbox
+import Postbox; import TelegramContext
 import SwiftSignalKit
 import TelegramCore
-import TelegramTheme
-import ColorPalette
 import SettingsUI
 import InputDataUI
-import Localization
 
 enum LoomDebugPreview {
     private static let disposable = MetaDisposable()
 
-    static func canOpen(_ media: Media) -> Bool {
-        guard let file = media as? TelegramMediaFile, let name = file.fileName else { return false }
-        return LoomFile.canOpen(fileName: name)
-    }
-
-    static func open(context: AccountContext, media: Media) {
-        guard let file = media as? TelegramMediaFile, let name = file.fileName, LoomFile.canOpen(fileName: name) else { return }
+    static func open(context: any AccountContextProtocol, media: Media) -> Bool {
+        guard let file = media as? TelegramMediaFile, let name = file.fileName, LoomFile.canOpen(fileName: name) else { return false }
         disposable.set((context.account.postbox.mediaBox.resourceData(file.resource) |> filter { $0.complete } |> take(1) |> deliverOnMainQueue).start(next: { data in
             guard let bytes = MediaBoxContent.read(path: data.storagePath), let source = try? LoomFile.source(bytes, fileName: name) else { return }
             LoomDebugEditor.open(source: source, fileName: name)
         }))
+        return true
     }
 }
 
 enum LoomDebugEditor {
-    private static var monitor: Any?
-    private static let activeWorkbenches = NSMapTable<LoomEditorView, StudioWorkbench>.weakToWeakObjects()
+    private static var monitor: PlatformObservation?
 
     private static let themeExport = DispatchQueue(label: "loom-theme-export", qos: .utility)
 
@@ -51,11 +37,7 @@ enum LoomDebugEditor {
         telegramLoomUI.refresh()
         let themes = LoomEditorTools.themes.map { entry -> (name: String, theme: LoomTheme) in
             var theme = entry.theme
-            if let images = theme.images {
-                theme.images = { name in
-                    Thread.isMainThread ? images(name) : DispatchQueue.main.sync { images(name) }
-                }
-            }
+            theme.images = theme.images.map { images in { name in Thread.isMainThread ? images(name) : DispatchQueue.main.sync { images(name) } } }
             return (entry.name, theme)
         }
         let imageNames = LoomEditorTools.imageNames
@@ -65,57 +47,45 @@ enum LoomDebugEditor {
     }
 
     static func installLiveReload() {
-        LoomScreenSource.developmentResolver = { telegramLoomUI.resolver }
-        guard let root = checkoutRoot() else { return }
-        let prelude = root.appendingPathComponent(LoomPrelude.repositoryPath)
-        let libraries = LoomTelegramLibraries.registry()
-        libraries.declare(TelegramReadLibrary.declaration)
-        let registry = LoomLiveRegistry(root: root, prelude: LoomPrelude.telegram, preludePath: LoomPrelude.repositoryPath, libraries: libraries, readPrelude: {
-            (try? String(contentsOf: prelude, encoding: .utf8)).map(LoomPrelude.expand)
-        }, readStrings: {
-            checkoutStrings(root.appendingPathComponent("Telegram-Mac"))
+        guard let registry = LiveLoom.install(resolver: { telegramLoomUI.resolver }, strings: checkoutStrings) else { return }
+        TelegramSkins.shared.observeCheckout(registry.root.appendingPathComponent("skins/OfficialSkins", isDirectory: true))
+        LoomLiveStubs.shared = LoomLiveStubs(registry: registry, screenID: { call in
+            (call.origin as? NSView).flatMap(LoomScreenController.owner(of:))?.screenId
+        }, report: { event, call in
+            showStub(event, origin: call?.origin as? NSView)
         })
-        LoomLiveRegistry.shared = registry
-        LoomScreenSource.liveDocuments = (registry.revisions, registry.register)
-        LoomScreenResolver.developmentPrelude = { registry.prelude }
     }
 
-    private static func checkoutRoot() -> URL? {
-        if let path = ProcessInfo.processInfo.environment["TG_LOOM_SOURCE_ROOT"] {
-            return path.isEmpty ? nil : URL(fileURLWithPath: path, isDirectory: true)
+    private static var lastStubToast: CFTimeInterval = 0
+
+    private static func showStub(_ event: LoomLiveStubs.Event, origin: NSView?) {
+        NSLog("%@", event.line)
+        guard event.kind == .action || event.warning != nil else { return }
+        DispatchQueue.main.async {
+            let now = CACurrentMediaTime()
+            guard now - lastStubToast > 1.5, let window = origin?.window ?? NSApp.keyWindow ?? NSApp.mainWindow else { return }
+            lastStubToast = now
+            LoomAppUI.toast(event.line, for: window)
         }
-        for start in [URL(fileURLWithPath: #filePath).deletingLastPathComponent(), URL(fileURLWithPath: FileManager.default.currentDirectoryPath)] {
-            var candidate = start
-            while candidate.path != "/" {
-                if FileManager.default.fileExists(atPath: candidate.appendingPathComponent("packages/Loom/Package.swift").path) {
-                    return candidate
-                }
-                candidate.deleteLastPathComponent()
-            }
-        }
-        return nil
     }
 
     private static func checkoutStrings(_ root: URL) -> [String: [String: String]]? {
         guard let directories = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return nil }
         var edited: [String: [String: String]] = [:]
         for directory in directories where directory.pathExtension == "lproj" {
-            let language = directory.deletingPathExtension().lastPathComponent
-            let url = directory.appendingPathComponent("Localizable.strings")
+            let language = directory.deletingPathExtension().lastPathComponent, url = directory.appendingPathComponent("Localizable.strings")
             guard FileManager.default.fileExists(atPath: url.path) else { continue }
             if language == "en" {
                 guard let changes = reloadEnglishCatalog(from: url) else { return nil }
-                if !changes.isEmpty { edited[language] = changes }
+                edited[language] = changes.isEmpty ? nil : changes
                 continue
             }
-            let changes: [String: String]? = autoreleasepool {
-                guard let table = try? LoomDirectoryHost.loadCheckoutStrings(url) else { return nil }
-                let baseline = Bundle.main.url(forResource: "Localizable", withExtension: "strings", subdirectory: nil, localization: language)
-                    .map(LoomDirectoryHost.loadStrings) ?? [:]
-                return table.filter { baseline[$0.key] != $0.value }
+            autoreleasepool {
+                guard let table = try? LoomDirectoryHost.loadCheckoutStrings(url) else { return }
+                let baseline = Bundle.main.url(forResource: "Localizable", withExtension: "strings", subdirectory: nil, localization: language).map(LoomDirectoryHost.loadStrings) ?? [:]
+                let changes = table.filter { baseline[$0.key] != $0.value }
+                edited[language] = changes.isEmpty ? nil : changes
             }
-            guard let changes else { continue }
-            if !changes.isEmpty { edited[language] = changes }
         }
         return edited
     }
@@ -123,36 +93,18 @@ enum LoomDebugEditor {
     static func checkoutLocalization(_ key: String) -> String? {
         guard let registry = LoomLiveRegistry.shared else { return nil }
         let language = appCurrentLanguage
-        if let edited = registry.localized(key, language: language.primaryLanguage.languageCode) { return edited }
-        if let secondary = language.secondaryLanguage, let edited = registry.localized(key, language: secondary.languageCode) { return edited }
-        return nil
+        return registry.localized(key, language: language.primaryLanguage.languageCode) ?? language.secondaryLanguage.flatMap { registry.localized(key, language: $0.languageCode) }
     }
 
     static func install() {
-        LoomDemoBrowser.extendConfiguration = { config in
-            config.demoTools?.agent = { agentTools }
-        }
+        LoomDemoBrowser.extendConfiguration = { $0.demoTools?.agent = { agentTools } }
         LoomDemoBrowser.checkoutSource = { LoomLiveRegistry.shared?.checkoutSource(for: $0) }
-        LoomEditorView.openAssistant = { editor in
-            if let target = editor.assistantDefaultContextTarget() {
-                openFloatingAssistant(for: editor, target: target, workbench: activeWorkbenches.object(forKey: editor))
-            } else {
-                openAssistant()
-            }
-        }
-        LoomEditorView.openAssistantWithContext = { editor, target in
-            openFloatingAssistant(for: editor, target: target, workbench: activeWorkbenches.object(forKey: editor))
-        }
-        StudioWorkbench.openAppBubble = { workbench, editor, target in
-            activeWorkbenches.setObject(workbench, forKey: editor)
-            return openFloatingAssistant(for: editor, target: target, workbench: workbench)
-        }
+        LoomEditorView.openAssistantWithContext = openFloatingAssistant
         AIFloatingAssistant.contextTargetAdapter = { _, dropTarget in
             guard let window = dropTarget.window,
                   let editor = editorView(in: window) else {
                 return nil
             }
-            let workbench = activeWorkbenches.object(forKey: editor)
             let hostView = dropTarget.view ?? editor
             let rect = dropTarget.highlightRectInWindow.isEmpty ? hostView.convert(hostView.bounds, to: nil) : dropTarget.highlightRectInWindow
             return AIFloatingWindowTarget(
@@ -166,7 +118,7 @@ enum LoomDebugEditor {
                 conversationKey: dropTarget.conversationKey ?? dropTarget.id,
                 contextTarget: dropTarget,
                 attach: { contents in
-                    contents.attachment = makeDeveloperAttachment(target: dropTarget, editor: editor, workbench: workbench, contents: contents)
+                    contents.attachment = makeDeveloperAttachment(target: dropTarget, editor: editor, contents: contents)
                     editor.isAssistantBubbleActive = true
                 }
             )
@@ -176,7 +128,7 @@ enum LoomDebugEditor {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { exportTheme(to: overrides.appendingPathComponent("theme")) }
         }
         guard monitor == nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+        monitor = Platform.current.input.monitorLocal(matching: .keyDown) { event in
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             guard flags == [.command, .option], event.charactersIgnoringModifiers?.lowercased() == "l" || event.keyCode == 37 else { return event }
             openFront()
@@ -190,137 +142,32 @@ enum LoomDebugEditor {
         LoomDeveloperWindow.openScreen(context: account, id: id == "developer.workspace" ? nil : id)
     }
 
-    static func openAssistant(projectID: String? = nil) {
+    private static func openFloatingAssistant(for editor: LoomEditorView, target: AssistantDropTarget) {
         guard let account = appDelegate?.activeContext(for: nil) else { return }
-        TelegramLoomPlugins.loadStudio(for: account) { studio in
-            guard let studio else { return }
-            openAssistant(studio: studio, projectID: projectID)
-        }
-    }
-
-    private static func openAssistant(studio: AssistantStudio, projectID: String?) {
-        let window = StudioWorkbench.present(studio: studio, model: {
-            makeAssistantModel()
-        }, configure: { workbench in
-            DispatchQueue.main.async {
-                if let editor = workbench.editor {
-                    activeWorkbenches.setObject(workbench, forKey: editor)
-                }
-            }
-        }, selecting: projectID)
-        DispatchQueue.main.async {
-            if let editor = editorView(in: window), let target = editor.assistantDefaultContextTarget() {
-                _ = openFloatingAssistant(for: editor, target: target, workbench: activeWorkbenches.object(forKey: editor))
-            }
-        }
-    }
-
-    @discardableResult
-    private static func openFloatingAssistant(for editor: LoomEditorView, target: AssistantDropTarget, workbench: StudioWorkbench?) -> Bool {
-        guard let account = appDelegate?.activeContext(for: nil) else { return false }
-        let attachment = makeDeveloperAttachment(target: target, editor: editor, workbench: workbench, contents: nil)
-        let opened = AIFloatingAssistant.open(for: account, with: target, attachment: attachment)
-        if opened {
+        let attachment = makeDeveloperAttachment(target: target, editor: editor, contents: nil)
+        if AIFloatingAssistant.open(for: account, with: target, attachment: attachment) {
             editor.isAssistantBubbleActive = true
         }
-        return opened
     }
 
-    private static func makeDeveloperAttachment(target: AssistantDropTarget, editor: LoomEditorView, workbench: StudioWorkbench?, contents: AIAssistantChatContents?) -> AIAssistantAttachment {
-        var commands: [AIAssistantAttachment.Command] = []
-        if let workbench {
-            commands.append(AIAssistantAttachment.Command(text: "tests", description: "Run Loom plugin tests", run: { [weak editor, weak workbench] in
-                editor?.setBottomPanelVisible(true, animated: false)
-                editor?.selectBottomTab("tests", revealPanel: true)
-                workbench?.session.runTests()
-            }))
-            commands.append(AIAssistantAttachment.Command(text: "build", description: "Build and validate plugin", run: { [weak editor, weak workbench] in
-                editor?.openPluginPanel()
-                workbench?.pluginPanel.trigger("button", [.string("build")])
-            }))
-            commands.append(AIAssistantAttachment.Command(text: "export", description: "Export .loomplugin package", run: { [weak workbench] in
-                workbench?.pluginPanel.export()
-            }))
-            if workbench.studio.environment.allowsDraftInstallation {
-                commands.append(AIAssistantAttachment.Command(text: "install", description: "Install plugin (consent sheet)", run: { [weak workbench] in
-                    workbench?.session.install()
-                }))
-            }
-        }
-        commands.append(AIAssistantAttachment.Command(text: "detach", description: "Detach from \(target.chipLabel)", run: { [weak contents, weak editor, weak workbench] in
-            contents?.detach(key: target.id, note: nil)
-            workbench?.session.detachContext()
-            editor?.isAssistantBubbleActive = false
-        }))
-
-        let turnHandler: AIAssistantAttachment.TurnHandler? = workbench.map { workbench in
-            AIAssistantAttachment.TurnHandler { prompt, onProgress, onDelta, completion in
-                let session = workbench.session
-                var finished = false
-                session.attachContext(target)
-                session.onBubbleEvent = { event in
-                    switch event {
-                    case let .delta(text):
-                        onDelta(text)
-                    case let .progress(title, detail, running):
-                        onProgress(["type": "tool", "title": title, "detail": detail, "status": running ? "running" : "done"])
-                    case let .finished(summary):
-                        guard !finished else { return }
-                        finished = true
-                        completion(.success(summary ?? ""))
-                    case let .failed(message):
-                        guard !finished else { return }
-                        finished = true
-                        completion(.failure(AIAssistantAttachment.TurnError(message)))
-                    }
-                }
-                session.send(prompt)
-                return { [weak session] in
-                    guard !finished else { return }
-                    finished = true
-                    session?.stop()
-                }
-            }
-        }
-
-        return AIAssistantAttachment(
+    private static func makeDeveloperAttachment(target: AssistantDropTarget, editor: LoomEditorView, contents: AIAssistantChatContents?) -> AIAssistantAttachment {
+        AIAssistantAttachment(
             key: target.id,
             title: target.title,
             chipLabel: target.chipLabel,
             symbol: target.symbol,
             zone: target.zone,
             context: target.contextSummary,
-            commands: commands,
-            onDetach: { [weak editor, weak workbench] in
-                workbench?.session.detachContext()
+            commands: [AIAssistantAttachment.Command(text: "detach", description: "Detach from \(target.chipLabel)", run: { [weak contents, weak editor] in
+                contents?.detach(key: target.id, note: nil)
                 editor?.isAssistantBubbleActive = false
-            },
-            turnHandler: turnHandler
+            })],
+            onDetach: { [weak editor] in editor?.isAssistantBubbleActive = false }
         )
     }
 
     private static func editorView(in window: NSWindow) -> LoomEditorView? {
-        if let browser = window.contentView as? LoomEditorBrowserView {
-            return browser.editor
-        }
-        return window.contentView as? LoomEditorView
-    }
-
-    private static func makeAssistantModel() -> StudioModel {
-        StudioHostedModel(label: localAgentModelLabel()) { prompt, isAuthorized in
-            LocalAgentClient().completeLoomDraft(prompt, isAuthorized: isAuthorized)
-                .mapError { StudioError($0.text, kind: "model") }
-        }
-    }
-
-    private static func localAgentModelLabel() -> String {
-        if let status = AIAssistantService.shared.currentConnection.status {
-            let model = status.model.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !model.isEmpty { return model }
-            let provider = status.providerTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !provider.isEmpty { return provider }
-        }
-        return "AI Assistant"
+        window.contentView as? LoomEditorView
     }
 
     static func resetOverrides() {
@@ -361,11 +208,9 @@ enum LoomDebugEditor {
                 LoomEditorWindow.present(config)
             } else {
                 let page = LoomGalleryPage(id: id ?? title, section: "", title: title, summary: "", source: source)
-                if page.isMessageFinder {
-                    LoomEditorWindow.present(LoomGallery.configuration(page, context: telegramLoomUI.refresh(), prelude: telegramLoomUI.resolver.effectivePrelude, completion: LoomEditorTools.completion, themes: LoomEditorTools.themes))
-                } else {
-                    LoomEditorWindow.present(LoomEditorConfiguration(title: title, source: source, context: telegramLoomUI.refresh(), prelude: telegramLoomUI.resolver.effectivePrelude, completion: LoomEditorTools.completion, themes: LoomEditorTools.themes))
-                }
+                let context = telegramLoomUI.refresh(), prelude = telegramLoomUI.resolver.effectivePrelude, completion = LoomEditorTools.completion, themes = LoomEditorTools.themes
+                LoomEditorWindow.present(page.isMessageFinder ? LoomGallery.configuration(page, context: context, prelude: prelude, completion: completion, themes: themes)
+                    : LoomEditorConfiguration(title: title, source: source, context: context, prelude: prelude, completion: completion, themes: themes))
             }
         }
         return LoomAgentTools(host: host)

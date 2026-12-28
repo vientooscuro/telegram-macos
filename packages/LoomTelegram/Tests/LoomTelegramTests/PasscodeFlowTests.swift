@@ -34,7 +34,7 @@ final class PasscodeFlowTests: XCTestCase {
             let log = Log()
             self.log = log
             let libraries = LoomTelegramLibraries.registry()
-            for name in ["passcode.measure", "passcode.checkNew"] {
+            for name in ["passcodeSettings.measure", "passcodeSettings.checkNew"] {
                 libraries.implementAction(name) { args, _ in
                     log.calls.append(Call(name, args: args))
                     log.pending.append(Call(name, args: args))
@@ -44,16 +44,16 @@ final class PasscodeFlowTests: XCTestCase {
                 update(.bool(false))
                 return {}
             }
-            libraries.implementSource("passcode.walletProtectionEnabled") { args, _, update in
-                if args.first?.isTruthy == true { update(.bool(walletProtection)) }
+            libraries.implementSource("passcodeSettings.state") { _, _, update in
+                update(.record(["walletProtection": .record(["enabled": .bool(walletProtection)])]))
                 return {}
             }
-            for name in ["passcode.verifyCurrent", "passcode.apply", "ui.focus", "ui.shake", "ui.confirmOption", "ui.info", "ui.done"] {
+            for name in ["passcodeSettings.verifyCurrent", "passcodeSettings.apply", "ui.focus", "ui.shake", "ui.confirmOption", "ui.info", "ui.done"] {
                 libraries.implementAction(name) { args, _ in log.calls.append(Call(name, args: args)) }
             }
             var root = URL(fileURLWithPath: #filePath)
             for _ in 0..<4 { root.deleteLastPathComponent() }
-            let source = try String(contentsOf: root.appendingPathComponent("PasscodeUI/Sources/PasscodeUI/Loom/settings.passcode.loom"), encoding: .utf8)
+            let source = try String(contentsOf: root.appendingPathComponent("FeatureScreensUI/Sources/FeatureScreensUI/Loom/settings.passcode.loom"), encoding: .utf8)
             let document = try Document(data: LoomCompiler.compile(source, prelude: LoomPrelude.telegram, libraries: libraries, trust: .app).encoded())
             XCTAssertEqual(document.meta["done"], .string("Navigation.Done"))
             runtime = LoomRuntime(document: document, environment: DefaultEnvironment(strings: ["PasscodeController.Cooldown_other": "Try in %1$d seconds"]), initialState: ["mode": .string(mode), "interactive": .bool(interactive)], libraries: libraries, trust: .app)
@@ -94,7 +94,7 @@ final class PasscodeFlowTests: XCTestCase {
                 let call = log.pending.removeFirst()
                 let code = log.secrets["new"] ?? ""
                 let again = log.secrets["again"] ?? ""
-                if call.name == "passcode.measure" {
+                if call.name == "passcodeSettings.measure" {
                     event("measured", .int(code.isEmpty ? 0 : 1))
                 } else {
                     event(call.args[0].text, .bool(code.isEmpty), .bool(again.isEmpty), .bool(code != again), .bool(code == "reserved"), call.args[1])
@@ -135,9 +135,9 @@ final class PasscodeFlowTests: XCTestCase {
     func testInstallValidatesBothInputsAndClosesOnce() throws {
         let fixture = try Fixture("install")
         XCTAssertNil(fixture.field("current"))
-        XCTAssertEqual(fixture.runtime.value(of: "bar"), .record(["hidden": .bool(false)]))
+        XCTAssertEqual(fixture.runtime.value(of: "bar"), .record(["hidden": .bool(false), "enabled": .bool(true), "loading": .bool(false)]))
         fixture.event("done")
-        XCTAssertEqual(fixture.recorded, [Call("passcode.checkNew", .string("checked"), .bool(false)), Call("ui.focus", .string("new")), Call("ui.shake", .string("new")), Call("ui.shake", .string("again"))])
+        XCTAssertEqual(fixture.recorded, [Call("passcodeSettings.checkNew", .string("checked"), .bool(false)), Call("ui.focus", .string("new")), Call("ui.shake", .string("new")), Call("ui.shake", .string("again"))])
 
         try fixture.edit("new", "code")
         try fixture.edit("again", "other")
@@ -146,14 +146,14 @@ final class PasscodeFlowTests: XCTestCase {
         try fixture.submit("again")
         XCTAssertTrue(fixture.recorded.isEmpty)
         fixture.event("done")
-        XCTAssertEqual(fixture.recorded, [Call("passcode.checkNew", .string("checked"), .bool(false)), Call("ui.shake", .string("new")), Call("ui.shake", .string("again"))])
+        XCTAssertEqual(fixture.recorded, [Call("passcodeSettings.checkNew", .string("checked"), .bool(false)), Call("ui.shake", .string("new")), Call("ui.shake", .string("again"))])
         XCTAssertEqual(fixture.runtime.value(of: "repeatError"), .string("PasscodeController.Error.Different"))
 
         try fixture.edit("new", "reserved")
         try fixture.edit("again", "reserved")
         fixture.clearCalls()
         fixture.event("done")
-        XCTAssertEqual(fixture.recorded, [Call("passcode.checkNew", .string("checked"), .bool(false)), Call("ui.shake", .string("new"))])
+        XCTAssertEqual(fixture.recorded, [Call("passcodeSettings.checkNew", .string("checked"), .bool(false)), Call("ui.shake", .string("new"))])
         XCTAssertEqual(fixture.runtime.value(of: "newError"), .string("PasscodeController.Error.Current"))
 
         try fixture.edit("new", "replacement")
@@ -161,10 +161,10 @@ final class PasscodeFlowTests: XCTestCase {
         fixture.clearCalls()
         fixture.event("done")
         fixture.event("done")
-        XCTAssertEqual(fixture.recorded, [Call("passcode.checkNew", .string("checked"), .bool(false)), Call("passcode.apply", .string("applied"), .bool(false))])
+        XCTAssertEqual(fixture.recorded, [Call("passcodeSettings.checkNew", .string("checked"), .bool(false)), Call("passcodeSettings.apply", .string("applied"), .bool(false))])
         fixture.event("applied", .string("saved"), .int(0))
         XCTAssertEqual(fixture.recorded.last?.name, "ui.done")
-        XCTAssertEqual(fixture.runtime.value(of: "busy"), .bool(false))
+        XCTAssertEqual(fixture.runtime.value(of: "bar"), .record(["hidden": .bool(false), "enabled": .bool(false), "loading": .bool(true)]))
         XCTAssertEqual(fixture.runtime.value(of: "newError"), .string(""))
     }
 
@@ -174,10 +174,10 @@ final class PasscodeFlowTests: XCTestCase {
         try fixture.edit("again", "a")
         fixture.clearCalls()
         XCTAssertTrue(fixture.runtime.handle("done", []))
-        XCTAssertEqual(fixture.runtime.value(of: "busy"), .bool(true))
+        XCTAssertEqual(fixture.runtime.value(of: "bar"), .record(["hidden": .bool(false), "enabled": .bool(false), "loading": .bool(true)]))
         try fixture.edit("new", "b")
-        XCTAssertEqual(fixture.runtime.value(of: "busy"), .bool(false))
-        XCTAssertFalse(fixture.recorded.contains { $0.name == "passcode.apply" })
+        XCTAssertEqual(fixture.runtime.value(of: "bar"), .record(["hidden": .bool(false), "enabled": .bool(true), "loading": .bool(false)]))
+        XCTAssertFalse(fixture.recorded.contains { $0.name == "passcodeSettings.apply" })
     }
 
     func testChangeChecksCurrentFirstAndIgnoresAStaleVerification() throws {
@@ -187,7 +187,7 @@ final class PasscodeFlowTests: XCTestCase {
         try fixture.edit("again", "different")
         fixture.clearCalls()
         fixture.event("done")
-        XCTAssertEqual(fixture.recorded, [Call("passcode.verifyCurrent", .string("verified"))])
+        XCTAssertEqual(fixture.recorded, [Call("passcodeSettings.verifyCurrent", .string("verified"))])
         fixture.event("verified", .bool(false))
         XCTAssertEqual(fixture.runtime.value(of: "currentError"), .string("PasscodeController.Error.Current"))
         XCTAssertEqual(fixture.runtime.value(of: "repeatError"), .string(""))
@@ -199,10 +199,10 @@ final class PasscodeFlowTests: XCTestCase {
         fixture.clearCalls()
         fixture.event("verified", .bool(true))
         XCTAssertTrue(fixture.recorded.isEmpty)
-        XCTAssertEqual(fixture.runtime.value(of: "busy"), .bool(false))
+        XCTAssertEqual(fixture.runtime.value(of: "bar"), .record(["hidden": .bool(false), "enabled": .bool(true), "loading": .bool(false)]))
         fixture.event("done")
         fixture.event("verified", .bool(true))
-        XCTAssertEqual(fixture.recorded.last, Call("passcode.apply", .string("applied"), .bool(false)))
+        XCTAssertEqual(fixture.recorded.last, Call("passcodeSettings.apply", .string("applied"), .bool(false)))
         fixture.event("applied", .string("saved"), .int(0))
         XCTAssertEqual(fixture.recorded.last?.name, "ui.done")
     }
@@ -245,7 +245,7 @@ final class PasscodeFlowTests: XCTestCase {
             fixture.clearCalls()
             fixture.event("resetAcknowledged", .bool(false))
             XCTAssertTrue(fixture.recorded.isEmpty)
-            XCTAssertEqual(fixture.runtime.value(of: "busy"), .bool(false))
+            XCTAssertEqual(fixture.runtime.value(of: "bar"), .record(["hidden": .bool(false), "enabled": .bool(true), "loading": .bool(false)]))
 
             reportMismatch()
             try fixture.edit("current", "corrected")
@@ -255,7 +255,7 @@ final class PasscodeFlowTests: XCTestCase {
 
             reportMismatch()
             fixture.event("resetAcknowledged", .bool(true))
-            XCTAssertEqual(fixture.recorded.last, Call("passcode.apply", .string("applied"), .bool(true)))
+            XCTAssertEqual(fixture.recorded.last, Call("passcodeSettings.apply", .string("applied"), .bool(true)))
             fixture.event("applied", .string("saved"), .int(0))
             XCTAssertEqual(fixture.recorded.last?.name, "ui.done")
             XCTAssertEqual(fixture.runtime.value(of: "resetReason"), .string(""))
@@ -283,7 +283,7 @@ final class PasscodeFlowTests: XCTestCase {
                 parent = element.layoutParent
             }
             XCTAssertEqual(left, 154.5)
-            XCTAssertEqual(field.frame.width, 600 - 14 * 2 - 20)
+            XCTAssertEqual(field.frame.width, 600 - 14 * 2)
         }
     }
 
@@ -292,7 +292,7 @@ final class PasscodeFlowTests: XCTestCase {
         try fixture.edit("new", "code")
         fixture.clearCalls()
         fixture.event("done")
-        XCTAssertEqual(fixture.runtime.value(of: "bar"), .record(["hidden": .bool(true)]))
+        XCTAssertEqual(fixture.runtime.value(of: "bar"), .record(["hidden": .bool(true), "enabled": .bool(true), "loading": .bool(false)]))
         XCTAssertTrue(fixture.recorded.isEmpty)
     }
 }

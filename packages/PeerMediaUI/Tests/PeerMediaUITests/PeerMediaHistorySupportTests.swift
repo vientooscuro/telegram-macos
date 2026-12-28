@@ -1,6 +1,12 @@
+import Foundation
+import LoomUI
 import XCTest
+import ColorPalette
+import LoomCore
 import Postbox
 import TelegramCore
+import TelegramMediaImages
+import TelegramTheme
 import ChatHistoryModel
 @testable import PeerMediaUI
 
@@ -9,6 +15,35 @@ final class PeerMediaHistorySupportTests: XCTestCase {
 
     private func index(_ id: Int32, timestamp: Int32 = 1_700_000_000) -> MessageIndex {
         MessageIndex(id: MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: id), timestamp: timestamp + id)
+    }
+
+    private func mediaElement(_ screen: String, id: String, data: Value) throws -> Element {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "peermedia." + screen, withExtension: "loomb", subdirectory: "Loom"))
+        let document = try Document(data: Data(contentsOf: url))
+        let environment = DefaultEnvironment(strings: ["VoiceOver.Common.Video": "Video", "VoiceOver.Common.Photo": "Photo"])
+        let runtime = LoomRuntime(document: document, environment: environment, initialState: ["data": data, "width": 368], lazy: false, trust: .app)
+        _ = runtime.flush()
+        var match: Element?
+        runtime.root.forEachDescendant { if $0.style.id == id { match = $0 } }
+        return try XCTUnwrap(match, id)
+    }
+
+    func testPhotoAndFileAccessibilityUsesTheMessageIdentity() throws {
+        let video: Value = ["id": "clip", "month": 1, "timestamp": 100, "seconds": 12, "video": true]
+        let tile = try mediaElement("photos", id: "clip", data: ["ready": true, "items": [video]])
+        XCTAssertEqual(tile.style.accessibilityRole, "button")
+        XCTAssertEqual(tile.style.accessibilityLabel, "Video")
+        XCTAssertNotNil(tile.style.onTap)
+        let photo: Value = ["id": "picture", "month": 1, "timestamp": 100, "image": true]
+        let selected = try mediaElement("photos", id: "picture", data: ["ready": true, "items": [photo], "selected": ["picture": true]])
+        XCTAssertEqual(selected.style.accessibilityRole, "checkBox")
+        XCTAssertEqual(selected.style.accessibilityLabel, "Photo")
+        XCTAssertEqual(selected.style.accessibilityValue, true)
+        let file: Value = ["id": "report", "kind": "file", "title": "Report.pdf", "status": "remote", "postedAt": 100]
+        let row = try mediaElement("list", id: "report", data: ["ready": true, "rows": [file]])
+        XCTAssertEqual(row.style.accessibilityRole, "button")
+        XCTAssertEqual(row.style.accessibilityLabel, "Report.pdf")
+        XCTAssertNotNil(row.style.onAccessibilityPress)
     }
 
     func testNewerAtTopSnapsToUpperBoundUnlessHoleOrAlreadyAtTop() {
@@ -108,14 +143,6 @@ final class PeerMediaHistorySupportTests: XCTestCase {
         ))
     }
 
-    func testDecodeBase64OptionsRejectsMalformedElements() {
-        let a = Data([0x01, 0x02])
-        let b = Data([0x03, 0x04])
-        XCTAssertEqual(PeerMediaHistorySupport.decodeBase64Options([a.base64EncodedString(), b.base64EncodedString()]), [a, b])
-        XCTAssertEqual(PeerMediaHistorySupport.decodeBase64Options([]), [])
-        XCTAssertNil(PeerMediaHistorySupport.decodeBase64Options([a.base64EncodedString(), "!!!not-base64!!!"]))
-    }
-
     func testSelectedPollOptionsReturnsOnlySelectedIdentifiers() {
         let optA = Data([1])
         let optB = Data([2])
@@ -166,5 +193,96 @@ final class PeerMediaHistorySupportTests: XCTestCase {
             pollHash: 0
         )
         XCTAssertEqual(PeerMediaHistorySupport.selectedPollOptions(in: emptyPoll), Set())
+    }
+
+    func testPhotosLibraryNewerAtTopSnapsToUpperBoundLocation() {
+        let anchor = index(10)
+        let current = ChatHistoryLocation.Navigation(index: .message(anchor), anchorIndex: .message(anchor), count: 80, side: .lower)
+
+        let jumped = PeerMediaHistorySupport.nextLocation(
+            direction: .newer,
+            laterId: nil,
+            earlierId: index(1),
+            holeLater: false,
+            anchorIndex: .message(anchor),
+            currentLocation: current,
+            count: 80,
+            side: .lower,
+            anchorMessageIndex: { anchor }
+        )
+        XCTAssertEqual(jumped, .Navigation(index: .upperBound, anchorIndex: .upperBound, count: 80, side: .lower))
+        if let jumped {
+            XCTAssertTrue(PeerMediaHistorySupport.isLocationAtUpperBound(jumped))
+            let repeated = PeerMediaHistorySupport.nextLocation(
+                direction: .newer,
+                laterId: nil,
+                earlierId: index(1),
+                holeLater: false,
+                anchorIndex: .message(anchor),
+                currentLocation: jumped,
+                count: 80,
+                side: .lower,
+                anchorMessageIndex: { anchor }
+            )
+            XCTAssertNil(repeated)
+        }
+    }
+
+    func testRowResourceStateDeduplicatesUnchangedEmissions() {
+        var state = PeerMediaRowResourceState()
+        XCTAssertTrue(state.apply(status: .Fetching(isActive: true, progress: 0.25), complete: false, videoPath: nil))
+        XCTAssertFalse(state.apply(status: .Fetching(isActive: true, progress: 0.25), complete: false, videoPath: nil))
+        XCTAssertTrue(state.apply(status: .Fetching(isActive: true, progress: 0.5), complete: false, videoPath: nil))
+        XCTAssertTrue(state.apply(status: .Local, complete: true, videoPath: "/tmp/video.mp4"))
+        XCTAssertFalse(state.apply(status: .Local, complete: true, videoPath: "/tmp/video.mp4"))
+        XCTAssertTrue(state.apply(status: .Local, complete: true, videoPath: nil))
+    }
+
+    func testChromeCacheRetainsIconsAcrossSteadyPublishesAndRebuildsOnThemeOrScaleChange() throws {
+        let testTheme = generateTheme(palette: dayClassicPalette, cloudTheme: nil, bubbled: false, fontSize: 13, wallpaper: .init())
+
+        var cache = PeerMediaListChromeCache()
+        var artwork = PeerMediaListPresentation.ArtworkChanges<LoomMediaImages.Item>()
+
+        artwork.begin()
+        let first = cache.prepare(theme: testTheme, profile: nil, tags: .file, scale: 2.0, artwork: &artwork)
+        let firstRemoved = artwork.finish()
+        XCTAssertTrue(first.changed)
+        XCTAssertEqual(first.revision, 1)
+        let icons = ["empty", "search", "selected", "unselected"]
+        XCTAssertEqual(artwork.updates.keys.sorted(), icons.map { "peerMedia_1_\($0)" })
+        XCTAssertTrue(firstRemoved.isEmpty)
+        XCTAssertEqual(first.baseRecord["kind"], Value.string("file"))
+        XCTAssertEqual(first.baseRecord["emptyIcon"], Value.string(LoomMediaImages.name("peerMedia_1_empty")))
+
+        artwork.begin()
+        let second = cache.prepare(theme: testTheme, profile: nil, tags: .file, scale: 2.0, artwork: &artwork)
+        let secondRemoved = artwork.finish()
+        XCTAssertFalse(second.changed)
+        XCTAssertEqual(second.revision, 1)
+        XCTAssertTrue(artwork.updates.isEmpty)
+        XCTAssertTrue(secondRemoved.isEmpty)
+        XCTAssertEqual(second.baseRecord, first.baseRecord)
+
+        artwork.begin()
+        let scaled = cache.prepare(theme: testTheme, profile: nil, tags: .file, scale: 1.0, artwork: &artwork)
+        let scaledRemoved = artwork.finish()
+        XCTAssertTrue(scaled.changed)
+        XCTAssertEqual(scaled.revision, 2)
+        XCTAssertEqual(artwork.updates.keys.sorted(), icons.map { "peerMedia_2_\($0)" })
+        XCTAssertEqual(scaledRemoved.sorted(), icons.map { "peerMedia_1_\($0)" })
+        XCTAssertEqual(scaled.baseRecord["emptyIcon"], Value.string(LoomMediaImages.name("peerMedia_2_empty")))
+
+        let messageId = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: 101)
+        let timestamp: Int32 = 1_700_000_000
+        let dateRow1 = cache.dateRow(id: messageId, timestamp: timestamp)
+        let dateRow2 = cache.dateRow(id: messageId, timestamp: timestamp)
+        XCTAssertEqual(dateRow1, dateRow2)
+        XCTAssertEqual(dateRow1, .record([
+            "id": .string("date_" + LoomMediaImages.key(messageId)),
+            "kind": .string("date"),
+            "timestamp": .int(Int(timestamp)),
+        ]))
+        XCTAssertNotEqual(cache.dateRow(id: messageId, timestamp: timestamp + 86400), dateRow1)
     }
 }

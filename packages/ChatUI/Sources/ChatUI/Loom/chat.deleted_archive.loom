@@ -1,4 +1,5 @@
 title "Chat.DeletedArchive.Title"
+requires account, peerId
 meta presentation = "modal"
 meta closeButton = true
 meta width = 460
@@ -7,6 +8,7 @@ meta analytics = "chat.deleted_archive"
 
 import deletedArchive
 
+state peerId = ""
 state data = ["status": "blocked", "localFailed": false, "metadataIncomplete": false, "unsupportedMedia": false, "rows": [], "more": false, "remote": false, "localMore": false, "localLoading": false, "scanned": "0", "found": "0"] from deletedArchive.state()
 
 func statusText() = data.status == "blocked" ? l10n("Chat.DeletedArchive.Unavailable") :

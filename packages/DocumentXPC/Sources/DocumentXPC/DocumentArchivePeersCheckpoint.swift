@@ -1,3 +1,4 @@
+import DocumentMessages
 import Foundation
 
 public struct DocumentArchivePeersScope: Codable, Equatable {
@@ -54,8 +55,8 @@ public enum DocumentArchivePeersCheckpointWire {
     }
     public static func decode(_ data: Data) -> DocumentArchivePeersCheckpoint? {
         guard data.count <= maximumInputBytes, data.starts(with: magic) else { return nil }
-        return try? data.withUnsafeBytes { bytes in
-            var reader = DocumentWireReader(data: data, bytes: bytes)
+        do {
+            var reader = DocumentWireReader(data: data)
             func read64() throws -> UInt64 { let low = UInt64(try reader.integer()); return (UInt64(try reader.integer()) << 32) | low }
             let profile = try reader.string(limit: 256); let record = Int64(bitPattern: try read64()); let user = Int64(bitPattern: try read64())
             let identity = try reader.content(limit: 32); let cursor = try reader.string(limit: 256); let generation = try read64(); let scan = try reader.integer()
@@ -69,13 +70,13 @@ public enum DocumentArchivePeersCheckpointWire {
             let scope = DocumentArchivePeersScope(profile: profile, accountRecord: record, user: user, sourceIdentity: identity)
             let value = DocumentArchivePeersCheckpoint(scope: scope, cursor: cursor.isEmpty ? nil : cursor, generation: generation, scanning: scan == 1, pending: pending, retained: retained, confirmed: confirmed)
             guard reader.offset == data.count, value.isValid else { throw DocumentWireError.invalid }; return value
-        }
+        } catch { return nil }
     }
 }
 
 public extension DocumentClient {
     @discardableResult
     func parseArchivePeersCheckpoint(data: Data, completion: @escaping (DocumentArchivePeersCheckpoint?) -> Void) -> DocumentCancellation {
-        parseNativeValue(data: data, kind: .archivePeersCheckpoint, decode: DocumentArchivePeersCheckpointWire.decode, completion: completion)
+        parseNative(data: data, kind: .archivePeersCheckpoint, decode: DocumentArchivePeersCheckpointWire.decode, completion: completion)
     }
 }

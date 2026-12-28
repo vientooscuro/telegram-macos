@@ -1,21 +1,21 @@
-#if canImport(AppKit)
-import AppKit
+import Foundation
+import LoomNavigation
 import XCTest
 @testable import RichTextEditorViews
 import RichTextEditorCore
 
 @available(macOS 12, *)
-private final class SelectedSliderView: NSView, MediaGroupSliderSelectionProviding {
+private final class SelectedSliderView: TestHostView, MediaGroupSliderSelectionProviding {
     var currentMediaIndex: Int?
 }
 
 @available(macOS 12, *)
 final class CanvasSliderSelectionTests: AppKitTestCase {
-    private func slider() -> (DocumentCanvasView, SelectedSliderView) {
-        let canvas = DocumentCanvasView()
+    private func slider() -> (DocumentCanvasSession, SelectedSliderView) {
+        let canvas = DocumentCanvasSession()
         let view = SelectedSliderView(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
         view.currentMediaIndex = 0
-        canvas.mediaGroupSliderProvider = { _, _ in view }
+        canvas.mediaGroupSliderUpdateProvider = hostedSlider { _, _, _, _ in view }
         canvas.setModelBlocks([.mediaGroup(MediaGroupBlock(id: BlockID("slider"), kind: .slideshow, mediaIDs: ["a", "b", "c"]))], width: 320)
         canvas.frame = CGRect(x: 0, y: 0, width: 320, height: 600)
         canvas.layoutSubtreeIfNeeded()
@@ -51,11 +51,11 @@ final class CanvasSliderSelectionTests: AppKitTestCase {
     }
 
     func testCurrentSlideSurvivesUpstreamSpoilerAndWidthUpdates() {
-        let canvas = DocumentCanvasView()
+        let canvas = DocumentCanvasSession()
         let view = SelectedSliderView(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
         view.currentMediaIndex = 2
         var updates: [([String], [Bool], CGFloat)] = []
-        canvas.mediaGroupSliderUpdateProvider = { ids, spoilers, width, existing in
+        canvas.mediaGroupSliderUpdateProvider = hostedSlider { ids, spoilers, width, existing in
             if let existing { XCTAssertTrue(existing === view) }
             updates.append((ids, spoilers, width))
             view.setFrameSize(CGSize(width: width, height: 180))
@@ -84,7 +84,7 @@ final class CanvasSliderSelectionTests: AppKitTestCase {
     }
 
     func test_collageAndSingleMediaKeepTheirControlIndex() {
-        let canvas = DocumentCanvasView()
+        let canvas = DocumentCanvasSession()
         canvas.setModelBlocks([
             .mediaGroup(MediaGroupBlock(id: BlockID("collage"), mediaIDs: ["a", "b", "c"])),
             .media(MediaBlock(id: BlockID("single"), kind: .image, mediaID: "image"))
@@ -115,4 +115,3 @@ final class CanvasSliderSelectionTests: AppKitTestCase {
         XCTAssertEqual((canvas.boxes.first as? MediaGroupBlockBox)?.mediaIDs, ["a", "edited-c"])
     }
 }
-#endif

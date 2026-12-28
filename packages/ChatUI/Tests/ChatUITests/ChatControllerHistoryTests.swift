@@ -1,0 +1,1463 @@
+@testable import ChatHistoryModel
+import ChatModeTypes
+import ColorPalette
+import HostedRows
+import InAppSettings
+@testable import InputDataUI
+import InputView
+import LoomCompiler
+import LoomCore
+import LoomSignalBridge
+import PlatformServices
+import LoomTelegram
+import LoomTelegramAPI
+@_spi(LoomBench) import LoomUI
+import NetworkPrimitives
+import Postbox
+import SwiftSignalKit
+import TelegramContext
+@testable import TelegramCore
+import TelegramMedia
+import TelegramMediaResources
+import TelegramTheme
+import TelegramUtils
+import XCTest
+@testable import ChatUI
+
+private let cloud = Namespaces.Message.Cloud
+private let anna = makeChatTestUser(id: PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(20)), accessHash: .personal(5), firstName: "Anna")
+private let boris = makeChatTestUser(id: PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(21)), firstName: "Boris")
+
+private let effect = AvailableMessageEffects.MessageEffect(id: 7, isPremium: false, emoticon: "", staticIcon: nil, effectSticker: .init(localTestFile(9, mime: "image/webp", attributes: [])), effectAnimation: nil)
+private let offer = ChatInterfaceState.ChannelSuggestPost(amount: .init(amount: .init(value: 10, nanos: 0), currency: .stars), date: 1_900_000_000, mode: .new)
+
+private func channel(_ id: Int64, _ info: TelegramChannelInfo, flags: TelegramChannelFlags = [], rights: TelegramChatAdminRightsFlags? = nil, linked: Int64? = nil, username: String? = nil, banned: TelegramChatBannedRightsFlags? = nil) -> TelegramChannel {
+    func peerId(_ id: Int64) -> PeerId { PeerId(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(id)) }
+    return makeChatTestChannel(id: peerId(id), accessHash: .personal(5), title: "Channel \(id)", username: username, info: info, flags: flags, adminRights: rights.map(TelegramChatAdminRights.init(rights:)), defaultBannedRights: banned.map { .init(flags: $0, untilDate: .max) }, linkedMonoforumId: linked.map(peerId))
+}
+
+private func message(_ id: Int32, in peer: Peer, from author: Peer? = nil, thread: Int64? = nil, namespace: Int32 = cloud, flags: StoreMessageFlags = .Incoming, tags: MessageTags = [], text: String? = nil, attributes: [MessageAttribute] = [], media: [Media] = []) -> StoreMessage {
+    StoreMessage(id: MessageId(peerId: peer.id, namespace: namespace, id: id), customStableId: nil, globallyUniqueId: nil, groupingKey: nil, threadId: thread, timestamp: 1_790_000_000 + id * 60, flags: flags, tags: tags,
+                 globalTags: [], localTags: [], forwardInfo: nil, authorId: (author ?? peer).id, text: text ?? "\(id)" + String(repeating: " words that wrap", count: id % 11 == 0 ? 20 : Int(id % 5)), attributes: attributes, media: media)
+}
+
+private let cats: (ChatContextResultCollection, ChatContextResult) = {
+    let result = ChatContextResult.externalReference(.init(queryId: 1, id: "cat", type: "article", title: "Cat", description: nil, url: nil, content: nil, thumbnail: nil,
+                                                           message: .text(text: "a cat", entities: nil, richText: nil, disableUrlPreview: true, previewParameters: nil, replyMarkup: nil)))
+    return (ChatContextResultCollection(botId: boris.id, peerId: anna.id, query: "cat", geoPoint: nil, queryId: 1, nextOffset: nil, presentation: .list, switchPeer: nil, webView: nil, results: [result], cacheTimeout: 0), result)
+}()
+
+final class OpenChat {
+    let context: LoomMediaTestContext
+    let window = UITestBootstrap.keyWindow(size: CGSize(width: 600, height: 800))
+    let navigation: LoomNavigationHost
+    private var page: LoomScreenController?
+
+    init(_ base: MediaModeTestContext, isMain: Bool = false) {
+        context = LoomMediaTestContext(account: base.account, accountManager: base.accountManager)
+        let root = LoomScreenHost()
+        navigation = LoomNavigationHost(root, window, isPrimary: isMain ? { _ in true } : nil)
+        navigation.loadViewIfNeeded(NSRect(x: 0, y: 0, width: 600, height: 800))
+        context.playbackWindow = window
+        context.navigation = navigation
+        window.mount(navigation.view)
+        navigation.viewDidAppear(false)
+        root.readyOnce()
+    }
+
+    @discardableResult func write<T>(_ body: @escaping (Transaction) -> T) -> T {
+        var result: T?
+        let disposable = (context.account.postbox.transaction(body) |> deliverOnMainQueue).start(next: { result = $0 })
+        reach(within: 60) { result != nil }
+        disposable.dispose()
+        return result!
+    }
+
+    func add(_ messages: [StoreMessage], _ location: AddMessagesLocation = .InOrder) { write { _ = $0.addMessages(messages, location: location) } }
+
+    func everyMessage(in peer: Peer, _ namespace: Int32) -> [Message] {
+        write { transaction in
+            var messages: [Message] = []
+            transaction.withAllMessages(peerId: peer.id, namespace: namespace) { messages.append($0); return true }
+            return messages
+        }
+    }
+
+    func delete(_ peer: Peer, _ ids: [Int32], namespace: Int32 = cloud) {
+        write { $0.deleteMessages(ids.map { MessageId(peerId: peer.id, namespace: namespace, id: $0) }, forEachMedia: nil) }
+    }
+
+    func setTopic(_ id: Int64, _ title: String, in forum: Peer, closed: Bool = false) {
+        let data = MessageHistoryThreadData(creationDate: 1, isOwnedByMe: false, author: boris.id, info: .init(title: title, icon: nil, iconColor: 0), incomingUnreadCount: 0, isMarkedUnread: false, maxIncomingReadId: 60,
+                                            maxKnownMessageId: 60, maxOutgoingReadId: 60, isClosed: closed, isHidden: false, notificationSettings: .defaultSettings, isMessageFeeRemoved: false)
+        write { $0.setMessageHistoryThreadInfo(peerId: forum.id, threadId: id, info: StoredMessageHistoryThreadInfo(data)!) }
+    }
+
+    func update(_ peers: [Peer]) { write { $0.updatePeersInternal(peers, update: { $1 }) } }
+
+    func seed(_ peers: [Peer], _ messages: [StoreMessage], unread: Int32 = 0, hole: ClosedRange<Int32>? = nil) {
+        update(peers + [makeChatTestUser(id: context.peerId, firstName: "Me")])
+        add(messages, .Random)
+        write { transaction in
+            for (peerId, messages) in Dictionary(grouping: messages.filter { $0.id.namespace == cloud }, by: { $0.id.peerId }) {
+                let last = messages.map { message -> Int32 in if case let .Id(id) = message.id { return id.id }; return 0 }.max() ?? 0
+                transaction.updatePeerChatListInclusion(peerId, inclusion: .ifHasMessagesOrOneOf(groupId: .root, pinningIndex: nil, minTimestamp: nil))
+                for thread in Set(messages.map(\.threadId)).union([nil]) {
+                    transaction.closeHistoryRange(peerId: peerId, threadId: thread, namespace: cloud, space: .everywhere, range: 1 ... (Int32.max - 1))
+                }
+                transaction.resetIncomingReadStates([peerId: [cloud: .idBased(maxIncomingReadId: last - unread, maxOutgoingReadId: last, maxKnownId: last, count: unread, markedUnread: false)]])
+                if let hole { transaction.addHole(peerId: peerId, threadId: nil, namespace: cloud, space: .everywhere, range: hole) }
+                transaction.setMessageHistoryAnchor(peerId: peerId, namespace: cloud, anchor: .id(hole.map { $0.lowerBound - 1 } ?? last))
+            }
+        }
+    }
+
+    func open(_ peer: Peer, topic: Int64? = nil, mode: ChatMode = .history, hiddenFloor: Int32? = nil) {
+        push(peer, topic: topic, mode: mode)
+        chat.chatInteraction.hiddenChatsFloor = hiddenFloor
+        XCTAssertTrue(reach { page?.didSetReady == true && !history.isEmpty })
+        settle()
+    }
+
+    func push(_ peer: Peer, topic: Int64? = nil, mode: ChatMode = .history, animated: Bool = false, opening: ChatHistoryLoader.OpeningView? = nil) {
+        let location = topic.map { id in
+            ChatLocation.thread(ChatReplyThreadMessage(peerId: peer.id, threadId: id, channelMessageId: nil, isChannelPost: false, isForumPost: true, isMonoforumPost: false, maxMessage: nil, maxReadIncomingMessageId: nil,
+                                                       maxReadOutgoingMessageId: nil, unreadCount: 0, initialFilledHoles: .init(), initialAnchor: .automatic, isNotAvailable: false))
+        } ?? .peer(peer.id)
+        let page = LoomScreens.controller("chat.screen", environment: context.chatEnvironment, account: context, native: ["location": location, "mode": mode]) as! LoomScreenController
+        self.page = page
+        chat.commentsOpeningView = opening
+        navigation.push(page, animated)
+    }
+
+    func close() {
+        navigation.back(animated: false, checkHandler: false)
+        page = nil
+    }
+
+    var chat: ChatController<LoomMediaTestContext> { ChatController<LoomMediaTestContext>.binding(page)! }
+    var presented: ChatController<LoomMediaTestContext>? { ChatController<LoomMediaTestContext>.binding(navigation.controller) }
+    var history: ChatLoomHistoryModel { chat.chatHistory }
+    var lookingUpDate: Bool { (Mirror(reflecting: chat.tasks).descendant("disposables") as? [ChatTask: Disposable])?[.date] != nil }
+    var state: ChatPresentationInterfaceState { chat.chatInteraction.presentation }
+
+    @discardableResult func reach(within seconds: TimeInterval = 10, _ done: () -> Bool) -> Bool {
+        let limit = ProcessInfo.processInfo.systemUptime + seconds
+        while !done() {
+            guard ProcessInfo.processInfo.systemUptime < limit else { return false }
+            autoreleasepool { _ = RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.001)) }
+            window.showChanges()
+        }
+        return true
+    }
+
+    var scroll: Element { history.surface!.surfaceView.firstScroll()! }
+    var distanceToNewest: CGFloat { scroll.maxScrollOffset - scroll.scrollOffset.y }
+    var isPinned: Bool { history.positionBridge.isPinned }
+
+    func assertRestsAtTheNewest(_ label: String = "") {
+        settle()
+        XCTAssertEqual(distanceToNewest, 0, accuracy: 0.5, label)
+        XCTAssertTrue(isPinned, label)
+    }
+
+    func settle() {
+        var last = (ids, shown, history.documentOffset.y, scroll.scrollOffset.y), since = ProcessInfo.processInfo.systemUptime
+        reach {
+            let now = (ids, shown, history.documentOffset.y, scroll.scrollOffset.y)
+            if now != last { (last, since) = (now, ProcessInfo.processInfo.systemUptime) }
+            return ProcessInfo.processInfo.systemUptime - since > 0.25
+        }
+    }
+
+    private func messages(_ rows: Range<Int>) -> [Int32] { rows.reversed().flatMap { ((history.item(at: $0) as? ChatHistoryMessageRow)?.messages ?? []).map(\.id.id) } }
+    var ids: [Int32] { messages(0 ..< history.count) }
+    var shown: [Int32] { Range(history.visibleRows()).map { messages($0.clamped(to: 0 ..< history.count)) } ?? [] }
+
+    func top(_ id: Int32) -> CGFloat {
+        (0 ..< history.count).first { messages($0 ..< $0 + 1).contains(id) }.map { history.viewportRect(ofRow: $0).minY } ?? -.infinity
+    }
+
+    func scroll(by delta: CGFloat) {
+        history.setClipOrigin(NSPoint(x: 0, y: history.constrain(history.documentOffset.y + delta)), cancel: true)
+        history.surfaceDidScroll()
+    }
+
+    func scrollAndSettle(by delta: CGFloat) {
+        scroll(by: delta)
+        settle()
+    }
+
+    func resize(width: CGFloat, height: CGFloat) {
+        window.resize(to: CGSize(width: width, height: height))
+        navigation.view.setFrameSize(NSSize(width: width, height: height))
+        reach(within: 0.6) { false }
+    }
+
+    func jump(to id: Int32, in peer: Peer) {
+        chat.chatInteraction.focusMessageId(nil, ChatFocusTarget(messageId: MessageId(peerId: peer.id, namespace: cloud, id: id))!, .center(id: 0, innerId: nil, animated: true, focus: .init(focus: true), inset: 0))
+    }
+
+    func type(_ text: String, forwarding forwards: [MessageId] = [], replyingTo reply: MessageId? = nil, in peer: Peer) {
+        chat.chatInteraction.update {
+            $0.updatedInterfaceState {
+                $0.withUpdatedInputState(ChatTextInputState(inputText: text)).withUpdatedForwardMessageIds(forwards)
+                    .withUpdatedReplyMessageId(reply.map { EngineMessageReplySubject(messageId: $0, quote: nil, innerSubject: nil) })
+            }
+        }
+        chat.chatInteraction.saveState()
+        XCTAssertTrue(reach { self.savedText(in: peer) == text })
+    }
+
+    func shownMessage(_ id: Int32) throws -> Message {
+        try XCTUnwrap(history.list.lazy.compactMap { ($0 as? ChatHistoryMessageRow)?.message }.first { $0.id.id == id })
+    }
+
+    func savedText(in peer: Peer) -> String {
+        write { transaction in
+            transaction.getPeerChatInterfaceState(peer.id)?.data.flatMap { try? AdaptedPostboxDecoder().decode(InternalChatInterfaceState.self, from: $0) }?.synchronizeableInputState?.text ?? ""
+        }
+    }
+
+    var text: String { state.interfaceState.inputState.inputText }
+    var forwards: [MessageId] { state.interfaceState.forwardMessageIds }
+    var sent: [Message] { history.list.compactMap { ($0 as? ChatHistoryMessageRow)?.message }.filter { $0.id.namespace == Namespaces.Message.Local } }
+}
+
+extension ChatHistoryMediaModeTests {
+    #if !os(macOS)
+    func testAnAddressIsCopiedAndLookedUpWithoutAWallet() throws {
+        let chat = try openAnna(1), input = ChatPreviewParagraphActionTests.PointerHost(), board = MemoryPasteboard()
+        let address = "EQ" + String(repeating: "a/", count: 23)
+        let platform = Platform.current, open = LinkHooks.openExternalLink, wallet = ChatHistoryUIHooks.wallet
+        var menu: (items: [LoomMenuItem], pick: (Value) -> Void)?
+        defer {
+            menu = nil
+            ChatHistoryUIHooks.wallet = wallet
+            LinkHooks.openExternalLink = open
+            Platform.install(platform)
+        }
+        var context = chat.context.loomUI.context
+        context.libraries = LoomLibraries([LoomTelegramLibraries.ui])
+        context.libraries.implementAction("ui.menu") { args, call in
+            menu = (LoomMenuItem.parse(args[1]), { call.send(args[0].text, [$0]) })
+        }
+        chat.context.loomUI = LoomUIEnvironment { context }
+        chat.window.mouseLocationOutsideOfEventStream = chat.window.root.bounds.origin
+        input.currentEvent = chat.window.mouseEvent(.mouseUp, at: chat.window.pointerLocation) as? DesktopInputEvent
+        Platform.install(Platform.headless(pasteboard: board, input: DesktopInput(host: input)))
+        var links: [String] = [], sent = 0, hooks = ChatHistoryWalletHooks()
+        LinkHooks.openExternalLink = { link, _ in links.append(link) }
+        func pick(_ row: Int, delivered: () -> Bool) throws {
+            menu = nil
+            chat.chat.chatInteraction.openTonAddressContextMenu(address)
+            let shown = try XCTUnwrap(menu)
+            shown.pick(try XCTUnwrap(shown.items.dropFirst(row).first).reply)
+            XCTAssertTrue(chat.reach(delivered))
+        }
+        ChatHistoryUIHooks.wallet = nil
+        chat.context.appConfiguration.data = .dictionary(["wallet_available": .bool(true)])
+        try pick(0) { board.string(forType: .string) == address }
+        try pick(1) { links.count == 1 }
+        hooks.resolveTonAddress = { _, _ in .single((nil, { sent += 1 })) }
+        ChatHistoryUIHooks.wallet = hooks
+        try pick(0) { sent == 1 }
+        chat.context.appConfiguration.data = .dictionary(["ton_blockchain_explorer_url": .string("https://tonviewer.com/")])
+        try pick(1) { links.count == 2 }
+        XCTAssertEqual(links, ["https://tonscan.org/", "https://tonviewer.com/"].map { $0 + address.replacingOccurrences(of: "/", with: "%2F") })
+        XCTAssertEqual(sent, 1)
+    }
+    #endif
+
+    func makeChat(isMain: Bool = false) throws -> OpenChat {
+        installPreviewHooks()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let chat = OpenChat(try openAccount(at: root.path), isMain: isMain)
+        addTeardownBlock {
+            chat.close()
+            chat.window.close()
+            try? FileManager.default.removeItem(at: root)
+        }
+        return chat
+    }
+
+    func openAnna(_ count: Int32 = 400, unread: Int32 = 0, isMain: Bool = false) throws -> OpenChat {
+        try openAnna((1 ... count).map { message($0, in: anna, flags: $0 % 3 == 0 ? [] : .Incoming) }, unread: unread, isMain: isMain)
+    }
+
+    private func openAnna(_ messages: [StoreMessage], unread: Int32 = 0, hole: ClosedRange<Int32>? = nil, isMain: Bool = false) throws -> OpenChat {
+        let chat = try makeChat(isMain: isMain)
+        chat.seed([anna], messages, unread: unread, hole: hole)
+        chat.open(anna)
+        return chat
+    }
+
+    func testABoxStillSendsToItsChatAfterTheChatWasLeft() throws {
+        let chat = try openAnna([message(1, in: anna)])
+        let show = ChatUIHooks.showPreviewSender
+        defer { ChatUIHooks.showPreviewSender = show }
+        var current: (() -> Bool)?
+        ChatUIHooks.showPreviewSender = { _, _, _, _, _, _, validate, _ in current = validate }
+        weak var left = chat.chat
+        let interaction = chat.chat.chatInteraction
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data([0]).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        interaction.presentPreviewSenderWithJourney?([file], true, nil, interaction.captureAnalyticsContext(), nil)
+        for _ in 1 ... 2 {
+            let box = try LoomScreenController(.binary(Document(nodes: [Node(kind: .text)]).encoded()), environment: chat.context.chatEnvironment)
+            XCTAssertTrue(LoomScreens.present(LoomScreenModal(box), for: chat.window, style: .overlay.animated(false), replacesSameClass: false))
+        }
+
+        chat.close()
+        _ = chat.reach(within: 1) { false }
+        XCTAssertNotNil(left)
+        XCTAssertEqual(current?(), true)
+        interaction.sendMedias([TelegramMediaDice(emoji: "\u{1F3B2}")], ChatTextInputState(), false, nil, false, nil, false, nil, false)
+        XCTAssertTrue(chat.reach { chat.write { $0.getTopPeerMessageIndex(peerId: anna.id, namespace: Namespaces.Message.Local) } != nil })
+
+        chat.add([message(2, in: anna)])
+        _ = chat.reach(within: 1) { false }
+        XCTAssertEqual(chat.write { $0.getPeerReadStates(anna.id)?.first?.1.count }, 1)
+
+        current = nil
+        LoomDocumentModal.presented.last?.close()
+        _ = chat.reach(within: 1) { false }
+        XCTAssertNotNil(left)
+        LoomDocumentModal.presented.last?.close()
+        XCTAssertTrue(chat.reach { left == nil })
+    }
+
+    private func holdKeys(_ type: @escaping (String) -> Void) {
+        for (key, isReturn) in [("x", false), ("enter", true)] { XCTAssertTrue(LoomTypingHold.keeps(isReturn: isReturn) { type(key) }) }
+    }
+
+    private func keysHeld(until end: (LoomTypingHold) -> Void) -> [String] {
+        let hold = LoomTypingHold()
+        var typed: [String] = []
+        holdKeys { typed.append($0) }
+        end(hold)
+        return typed
+    }
+
+    func testKeysTypedForOneChatNeverReachTheChatClickedNext() throws {
+        for pushes in [false, true] {
+            let chat = try makeChat()
+            var typed: [String] = []
+            func click(_ peer: Peer) { pushes ? chat.context.pushChat(peer.id) : chat.context.openChat(.peer(peer.id)) }
+            chat.seed([anna, boris], [message(1, in: anna), message(1, in: boris)])
+            click(anna)
+            holdKeys { typed.append($0) }
+            click(boris)
+            XCTAssertEqual(typed, ["x"])
+            XCTAssertTrue(chat.reach { chat.presented?.chatInteraction.peerId == boris.id && chat.presented?.page?.didSetReady == true && chat.presented?.typingHold == nil })
+            XCTAssertEqual(typed, ["x"])
+        }
+    }
+
+    func testAChatOpenedWithAnActionTakesTheHeldLettersButNoReturn() throws {
+        let chat = try openAnna([message(1, in: anna)])
+        for (acts, keys) in [(false, ["x", "enter"]), (true, ["x"])] {
+            XCTAssertEqual(keysHeld { chat.chat.endOpening($0, acts: acts) }, keys)
+            XCTAssertEqual(keysHeld {
+                (chat.chat.typingHold, chat.chat.opensWithAction) = ($0, acts)
+                chat.chat.page?.onEvent?("prepare", [])
+                XCTAssertTrue(chat.reach { chat.chat.typingHold == nil })
+            }, keys)
+        }
+    }
+
+    func testAnOpenChatUnderABoxTakesNoFocusAndNoHeldReturn() throws {
+        let chat = try openAnna([message(1, in: anna)])
+        let box = try LoomScreenController(.binary(Document(nodes: [Node(kind: .text)]).encoded()), environment: chat.context.chatEnvironment)
+        XCTAssertTrue(LoomScreens.present(LoomScreenModal(box), for: chat.window, style: .overlay.animated(false)))
+        let focus = chat.window.focusTarget
+        XCTAssertEqual(keysHeld { chat.chat.endOpening($0, acts: false) }, ["x"])
+        XCTAssertTrue(chat.window.focusTarget === focus)
+        chat.seed([boris], [message(1, in: boris)])
+        chat.context.openChat(.peer(boris.id))
+        XCTAssertTrue(chat.reach { chat.presented?.chatInteraction.peerId == boris.id && chat.presented?.page?.didSetReady == true && chat.presented?.typingHold == nil })
+        XCTAssertFalse(chat.reach(within: 1) { chat.window.focusTarget === chat.presented?.genericView.inputView.textView.responder })
+        LoomDocumentModal.presented.forEach { $0.close() }
+        XCTAssertTrue(chat.reach { chat.window.focusTarget === chat.presented?.genericView.inputView.textView.responder })
+    }
+
+    func testAHiddenChatEndsAtOnceWhenItIsLeftWithABoxOpen() throws {
+        let chat = try openAnna([message(1, in: anna)])
+        weak var left = chat.chat
+        chat.chat.chatInteraction.hiddenChatsFloor = 1
+        let box = try LoomScreenController(.binary(Document(nodes: [Node(kind: .text)]).encoded()), environment: chat.context.chatEnvironment)
+        XCTAssertTrue(LoomScreens.present(LoomScreenModal(box), for: chat.window, style: .overlay.animated(false)))
+        chat.close()
+        XCTAssertTrue(chat.reach { left == nil })
+        LoomDocumentModal.presented.forEach { $0.close() }
+    }
+
+    func testTheFieldForALongTextFollowsTheWindow() throws {
+        let chat = try openAnna(3)
+        chat.type((1 ... 60).map(String.init).joined(separator: "\n"), in: anna)
+        let heights = [800, 1400, 800].map { height in
+            chat.resize(width: 600, height: height)
+            return chat.chat.genericView.inputView.textFieldContainer.frame.height
+        }
+        XCTAssertEqual(heights[2], heights[0])
+        XCTAssertGreaterThan(heights[1], heights[0] + 200)
+    }
+
+    func testAChatTakesADropAndRecordsDuringANoticeButNotBesideADialog() throws {
+        final class Microphone: PlatformCapturePermissions {
+            var requests: [String] = []
+            func status(of device: PlatformCaptureDevice) -> PlatformPermissionStatus { .undetermined }
+            func request(_ device: PlatformCaptureDevice, completion: @escaping (Bool) -> Void) { requests.append("\(device)") }
+        }
+        let chat = try openAnna(3, isMain: true)
+        let mainWindow = InputDataUIHooks.mainWindow
+        InputDataUIHooks.install(mainWindow: mainWindow, loomEnvironment: { _ in LoomUIEnvironment { LoomUIContext(theme: .light, localize: { $0 }) } })
+        defer { InputDataUIHooks.install(mainWindow: mainWindow) }
+        func taken() -> [String] {
+            let platform = Platform.current, microphone = Microphone()
+            Platform.install(Platform.headless(capturePermissions: microphone)); defer { Platform.install(platform) }
+            _ = chat.chat.startRecordingShortcut()
+            return chat.chat.chatDropActions(files: [], image: true).keys.sorted() + microphone.requests
+        }
+        let closeNotice = try XCTUnwrap(LoomAppUI.toast("Copied", for: chat.window))
+        XCTAssertTrue(LoomModals.has(in: chat.window))
+        XCTAssertEqual(taken(), ["file", "media", "audio"])
+        closeNotice()
+        for isRecorder in [false, true] {
+            let dialog = LoomScreenModal(UITestBootstrap.page())
+            dialog.handleAllEvents = !isRecorder
+            LoomScreens.present(dialog, for: chat.window)
+            XCTAssertEqual(taken(), [])
+            dialog.close()
+        }
+    }
+
+    func testChatPagesToTheStartInPlaceAndReturnsToTheNewest() throws {
+        let chat = try openAnna()
+        XCTAssertEqual(chat.ids, Array(351 ... 400))
+        XCTAssertEqual(chat.shown.last, 400)
+        while let oldest = chat.ids.first, oldest > 1 {
+            chat.scroll(by: 100_000)
+            let anchor = try XCTUnwrap(chat.shown.last), top = chat.top(anchor)
+            guard chat.reach({ chat.ids[0] < oldest }) else { return XCTFail("nothing older than \(oldest)") }
+            chat.settle()
+            XCTAssertEqual(chat.top(anchor), top, accuracy: 0.5)
+            XCTAssertEqual(chat.ids, Array(chat.ids[0] ... chat.ids.last!))
+        }
+        chat.chat.scrollup()
+        XCTAssertTrue(chat.reach { chat.shown.last == 400 })
+    }
+
+    func testAClickOnAHiddenWordShowsItInTextsQuotesAndCaptions() throws {
+        let chat = try makeChat(), file = localTestFile(9, mime: "application/pdf", attributes: [.FileName(fileName: "a.pdf")])
+        let hidden = MessageTextEntity(range: 0 ..< 6, type: .Spoiler), quote = MessageTextEntity(range: 0 ..< 11, type: .BlockQuote(isCollapsed: false))
+        chat.seed([anna], [(1, [hidden], []), (2, [quote, hidden], []), (3, [hidden], [file])].map { id, entities, media in
+            message(id, in: anna, text: "secret word", attributes: [TextEntitiesMessageAttribute(entities: entities)], media: media)
+        })
+        chat.open(anna)
+        let list = try XCTUnwrap(chat.history.surface as? ChatLoomHistoryListHost).list
+        func row(_ id: Int32) -> ChatHistoryMessageRow? { chat.history.list.lazy.compactMap { $0 as? ChatHistoryMessageRow }.first { $0.message?.id.id == id } }
+        func spoiler(_ id: Int32) -> ChatLoomDrawnTextRun? {
+            row(id).flatMap { list.drawnRows.registration(for: list.key(for: $0)) }?.textRuns.first { $0.kind == .spoiler }
+        }
+        for id in [Int32(1), 2, 3] {
+            XCTAssertTrue(chat.reach { spoiler(id) != nil }, "\(id)")
+            XCTAssertTrue(try XCTUnwrap(spoiler(id)).perform(item: try XCTUnwrap(row(id)), window: nil))
+            XCTAssertTrue(chat.reach { spoiler(id) == nil }, "\(id)")
+            XCTAssertEqual([1, 2, 3].filter { spoiler($0) != nil }, Array([1, 2, 3].dropFirst(Int(id))))
+        }
+        XCTAssertEqual(chat.ids, [1, 2, 3])
+        let player = APSingleResourceController(context: chat.context, wrapper: APSingleWrapper(resource: LocalFileMediaResource(fileId: 1), name: nil, performer: nil, duration: nil, id: 1), streamable: false), page = try XCTUnwrap(InstantVideoPIP(player, context: chat.context).loadPage()), film = page.view, content = try XCTUnwrap(chat.window.contentHost)
+        film.frame = content.bounds; content.attachSlot(film, below: nil); page.handle("show", [.bool(false)]); page.loomView?.updateNow()
+        XCTAssertEqual([CGPoint(x: 480, y: 230), CGPoint(x: 100, y: 500)].map { chat.window.host(at: film.convert($0, to: nil))?.isWithin(film) }, [true, false])
+    }
+
+    func testChatJumpsAcrossUnloadedHistoryAndIgnoresADeletedTarget() throws {
+        let chat = try openAnna(900)
+        for target in [Int32(100), 500, 480, 899, 100] {
+            chat.jump(to: target, in: anna)
+            XCTAssertTrue(chat.reach { chat.shown.contains(target) }, "\(target)")
+            chat.settle()
+            XCTAssertTrue(chat.shown.contains(target), "\(target)")
+            XCTAssertEqual(chat.ids, Array(chat.ids[0] ... chat.ids.last!))
+        }
+        chat.chat.scrollup()
+        XCTAssertTrue(chat.reach { chat.shown.last == 900 })
+        chat.delete(anna, [50])
+        chat.settle()
+        let ids = chat.ids
+        chat.jump(to: 50, in: anna)
+        chat.reach(within: 0.6) { false }
+        XCTAssertEqual(chat.ids, ids)
+        XCTAssertEqual(chat.shown.last, 900)
+    }
+
+    func testChatJumpsToTheSamePlaceAgain() throws {
+        let chat = try openAnna(45)
+        for _ in 0 ..< 3 {
+            chat.jump(to: 5, in: anna)
+            XCTAssertTrue(chat.reach(within: 2) { chat.shown.contains(5) })
+            chat.settle()
+            chat.scroll(by: -100_000)
+            XCTAssertFalse(chat.shown.contains(5))
+        }
+        for _ in 0 ..< 3 {
+            chat.scroll(by: 100_000)
+            XCTAssertFalse(chat.shown.contains(45))
+            chat.chat.scrollup()
+            XCTAssertTrue(chat.reach(within: 2) { chat.shown.last == 45 })
+            chat.settle()
+        }
+    }
+
+    func testChatCentersEveryJumpAboveTheComposer() throws {
+        let chat = try openAnna()
+        chat.add([message(401, in: anna, namespace: Namespaces.Message.Local, flags: .Failed)])
+        chat.settle()
+        chat.window.sendEvent(UITestBootstrap.key(126, .command, characters: "", in: chat.window))
+        chat.settle()
+        XCTAssertEqual(chat.state.interfaceState.replyMessageId?.messageId.id, 400)
+        XCTAssertGreaterThan(chat.top(401), chat.chat.genericView.inputView.frame.height)
+        let tops = [380, 200 as Int32].map { id in
+            chat.jump(to: id, in: anna)
+            chat.settle()
+            return chat.top(id)
+        }
+        XCTAssertEqual(tops[0], tops[1], accuracy: 0.5)
+    }
+
+    func testChatKeepsTheOldestRowsInPlaceWhenMessagesArrive() throws {
+        let chat = try openAnna(50)
+        chat.scrollAndSettle(by: 100_000)
+        let shown = chat.shown, top = chat.top(1)
+        for id in 51 ... 53 as ClosedRange<Int32> {
+            chat.add([message(id, in: anna)])
+            chat.settle()
+        }
+        XCTAssertEqual(chat.shown, shown)
+        XCTAssertEqual(chat.top(1), top, accuracy: 0.5)
+    }
+
+    func testChatJumpsRightAfterReturningToTheNewest() throws {
+        let chat = try openAnna(120)
+        for _ in 0 ..< 3 { chat.scrollAndSettle(by: 100_000) }
+        chat.chat.scrollup()
+        XCTAssertTrue(chat.reach { !chat.history.isAnimateScrolling && chat.shown.last == 120 }, "\(chat.shown) \(chat.history.isAnimateScrolling)")
+        chat.jump(to: 21, in: anna)
+        chat.settle()
+        XCTAssertTrue(chat.shown.contains(21), "\(chat.shown)")
+    }
+
+    func testASearchOpenedDuringTheSlideKeepsTheCaret() throws {
+        let chat = try openAnna(45), profile = LoomScreenHost()
+        let beside = LoomView(document: try LoomCompiler.compile("state text = \"\"\nTextField(\"\", text: $text).id(\"field\")"), frame: CGRect(x: 0, y: 0, width: 200, height: 40), trust: .app)
+        profile.readyOnce()
+        chat.navigation.view.addSubview(beside)
+        for (returning, searching, outside) in [(true, false, false), (true, true, false), (true, true, true), (false, false, false), (false, true, false), (false, true, true)] {
+            if outside { chat.window.makeFirstResponder(nil) } else { XCTAssertTrue(beside.focusField(id: "field")) }
+            if returning {
+                chat.navigation.push(profile, false)
+                chat.navigation.back(animated: true)
+            } else {
+                chat.close()
+                chat.push(anna, animated: true)
+            }
+            if outside { XCTAssertTrue(chat.reach { chat.navigation.isLocked } && beside.focusField(id: "field")) } else { chat.chat.chatInteraction.update { $0.updatedSearchMode(.init(inSearch: searching)) } }
+            for sliding in [true, false] {
+                XCTAssertTrue(chat.reach(within: 3) { chat.navigation.isLocked == sliding && chat.window.hasEditableTextResponder })
+                chat.reach(within: 0.1) { false }
+                XCTAssertEqual(chat.chat.isTextFocusOutsideInput, searching, "returning \(returning), outside \(outside), sliding \(sliding)")
+            }
+        }
+    }
+
+    func testThePreviewOfAChatHasTheCaretUntilItCloses() throws {
+        let chat = try openAnna(3), field = chat.chat.genericView.inputView.textView.responder
+        let page = LoomScreens.controller("chat.screen", environment: chat.context.chatEnvironment, account: chat.context, native: ["location": ChatLocation.peer(anna.id), "mode": ChatMode.preview])
+        let preview = LoomNavigationHost(try XCTUnwrap(page as? LoomScreenController), chat.window)
+        LoomScreens.present(preview, for: chat.window, style: .sheet.animated(false))
+        XCTAssertTrue(chat.reach { preview.modal != nil && chat.window.focusTarget !== field })
+        XCTAssertNil(chat.window.router.responderTargets(for: UITestBootstrap.key(116, [], characters: "", in: chat.window).loomEvent).first?(), "Page Up")
+        preview.modal?.close()
+        XCTAssertTrue(chat.reach { chat.window.focusTarget === field })
+    }
+
+    func testChatFillsATallWindow() throws {
+        let chat = try openAnna((1 ... 200).map { message($0, in: anna, text: "\($0)") })
+        chat.resize(width: 700, height: 2400)
+        XCTAssertLessThan(NSMaxRange(chat.history.visibleRows()), chat.history.count)
+        chat.close()
+        chat.open(anna)
+        XCTAssertLessThan(NSMaxRange(chat.history.visibleRows()), chat.history.count)
+    }
+
+    func testAMessageThatChangesWhileTheChatMovesToItIsShownWhole() throws {
+        let chat = try openAnna(45)
+        let texts = (1 ... 5).map { Array(repeating: "line", count: $0).joined(separator: "\n") }
+        for (index, text) in (texts + [""]).enumerated() {
+            let id = Int32(46 + index), media: [Media] = text.isEmpty ? [localTestPhoto(9_400_001)] : []
+            chat.add([message(id, in: anna, flags: [], text: text, media: media)])
+            XCTAssertTrue(chat.reach { chat.ids.last == id }, "\(index)")
+            chat.write { $0.updateMessage(MessageId(peerId: anna.id, namespace: cloud, id: id), update: { _ in .update(message(id, in: anna, flags: [.Failed], text: text, media: media)) }) }
+            chat.assertRestsAtTheNewest("\(index)")
+        }
+    }
+
+    func testTheLastOfSeveralMessagesIsShownWhole() throws {
+        let chat = try openAnna(45)
+        for id in 46 ... 50 as ClosedRange<Int32> {
+            chat.add([message(id, in: anna)])
+            XCTAssertTrue(chat.reach { chat.ids.last == id }, "\(id)")
+        }
+        chat.assertRestsAtTheNewest()
+        for (index, count) in (1 ... 5).enumerated() {
+            chat.type(Array(repeating: "line", count: count).joined(separator: "\n"), in: anna)
+            chat.chat.chatInteraction.sendMessage(false, nil, nil)
+            XCTAssertTrue(chat.reach { chat.sent.count == index + 1 }, "\(count)")
+            chat.assertRestsAtTheNewest("\(count)")
+        }
+    }
+
+    func testAJumpArrivesAndLightsItsMessageUp() throws {
+        let chat = try openAnna(45)
+        for (index, target) in ([30, 20, 40, 15] as [Int32]).enumerated() {
+            let lit = ChatHistoryPositionBridge.highlightStarts
+            chat.jump(to: target, in: anna)
+            if index == 3 { chat.add([message(46, in: anna)]) }
+            chat.settle()
+            XCTAssertTrue(chat.shown.contains(target), "\(target)")
+            XCTAssertEqual(ChatHistoryPositionBridge.highlightStarts, lit + 1, "\(target)")
+        }
+    }
+
+    func testAJumpToADateArrivesWhenAMessageComesOnTheWay() throws {
+        let chat = try openAnna(45), date = ChatFocusTarget(messageId: MessageId(peerId: anna.id, namespace: cloud, id: 20), string: nil)
+        let places = [false, true].map { arrives in
+            chat.scrollAndSettle(by: -100_000)
+            chat.chat.chatInteraction.focusMessageId(nil, date, .top(id: 0, innerId: nil, animated: true, focus: .init(focus: false), inset: chat.history.contentInsets.top + 40))
+            if arrives { chat.add([message(46, in: anna)]) }
+            chat.settle()
+            XCTAssertTrue(chat.shown.contains(20), "\(arrives)")
+            return chat.top(20)
+        }
+        XCTAssertEqual(places[1], places[0], accuracy: 0.5)
+    }
+
+    func testTheButtonDownReachesTheNewestMessage() throws {
+        let chat = try openAnna(45)
+        for (index, distance) in ([300, 700, 1200] as [CGFloat]).enumerated() {
+            let id = Int32(46 + index)
+            chat.scrollAndSettle(by: distance)
+            let anchor = try XCTUnwrap(chat.shown.first), top = chat.top(anchor)
+            chat.add([message(id, in: anna)])
+            XCTAssertTrue(chat.reach { chat.ids.last == id }, "\(index)")
+            chat.settle()
+            XCTAssertEqual(chat.top(anchor), top, accuracy: 0.5, "\(index)")
+            chat.chat.scrollup()
+            XCTAssertTrue(chat.reach { chat.isPinned }, "\(index)")
+            chat.assertRestsAtTheNewest("\(index)")
+        }
+    }
+
+    func testAPageMoveArrivesWhenARowChanges() throws {
+        let chat = try openAnna(45)
+        func page(changing: Bool) -> CGFloat {
+            chat.scrollAndSettle(by: -100_000)
+            chat.history.scrollPage(up: true)
+            if changing {
+                XCTAssertTrue(chat.reach { chat.distanceToNewest > 20 })
+                chat.write { $0.updateMessage(MessageId(peerId: anna.id, namespace: cloud, id: 45), update: { _ in .update(message(45, in: anna, flags: [.Failed])) }) }
+            }
+            chat.settle()
+            return chat.distanceToNewest
+        }
+        let whole = page(changing: false)
+        XCTAssertGreaterThan(whole, 200)
+        XCTAssertEqual(page(changing: true), whole, accuracy: 0.5)
+        XCTAssertFalse(chat.isPinned)
+    }
+
+    func testTheReaderScrollsAwayFromAMovingChat() throws {
+        let chat = try openAnna(45)
+        let turns: [(OpenChat) -> Void] = [
+            { chat in chat.history.surface?.surfaceView.scrollByUser(chat.scroll, by: -300) },
+            { $0.scroll(by: 300) },
+            { $0.history.scrollPage(up: true) },
+        ]
+        for (index, turn) in turns.enumerated() {
+            let id = Int32(46 + index * 2)
+            chat.add([message(id, in: anna)])
+            XCTAssertTrue(chat.reach { chat.ids.last == id }, "\(index)")
+            turn(chat)
+            chat.add([message(id + 1, in: anna)])
+            chat.settle()
+            XCTAssertGreaterThan(chat.distanceToNewest, 200, "\(index)")
+            XCTAssertFalse(chat.isPinned, "\(index)")
+            chat.scrollAndSettle(by: -100_000)
+        }
+    }
+
+    func testDayNightSwitchRedrawsEachRowOnce() throws {
+        let chat = try openAnna(45), previous = theme
+        defer { telegramUpdateTheme(previous, animated: false) }
+        var drawn: [AnyHashable: [HostedRowItem]] = [:]
+        func note() {
+            for row in chat.history.list where drawn[row.stableId]?.last !== row { drawn[row.stableId, default: []].append(row) }
+        }
+        note()
+        telegramUpdateTheme(generateTheme(palette: theme.colors.isDark ? dayClassicPalette : nightAccentPalette, cloudTheme: nil, bubbled: theme.bubbled, fontSize: 13, wallpaper: theme.wallpaper, liquidGlass: false), animated: false)
+        chat.reach(within: 1) { note(); return false }
+        XCTAssertEqual(Set(drawn.values.map(\.count)), [2])
+    }
+
+    func testJumpToDateScrollsToTheFirstLoadedDay() throws {
+        let chat = try openAnna(35)
+        XCTAssertFalse(chat.shown.contains(1))
+        chat.chat.chatInteraction.jumpToDate(Calendar.current.startOfDay(for: Date(timeIntervalSince1970: 1_790_000_060)))
+        XCTAssertTrue(chat.reach { chat.shown.first == 1 })
+    }
+
+    func testJumpToDateLooksUpAPartiallyLoadedDay() throws {
+        let chat = try openAnna()
+        let view = try XCTUnwrap(chat.chat.historyView?.originalView)
+        XCTAssertNotNil(view.earlierId)
+        let first = try XCTUnwrap(view.entries.first?.message.timestamp)
+        chat.chat.chatInteraction.jumpToDate(Calendar.current.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(first))))
+        XCTAssertTrue(chat.lookingUpDate)
+    }
+
+    func testJumpToDateSearchesInsideATopic() throws {
+        let chat = try makeChat(), forum = channel(54, .group(.init(flags: [])), flags: .isForum, rights: .all)
+        chat.seed([forum, boris], (1 ... 60).map { message($0, in: forum, from: boris, thread: 2) })
+        chat.open(forum, topic: 2, mode: .thread(mode: .topic(origin: MessageId(peerId: forum.id, namespace: cloud, id: 2))))
+        XCTAssertFalse(chat.lookingUpDate)
+        chat.chat.chatInteraction.jumpToDate(Date(timeIntervalSince1970: 1_790_000_600))
+        XCTAssertTrue(chat.lookingUpDate)
+    }
+
+    func testChatKeepsTheUnreadDividerWhileReading() throws {
+        let chat = try openAnna(unread: 60)
+        XCTAssertTrue(chat.shown.contains(341) && !chat.shown.contains(400), "\(chat.shown)")
+        chat.write { $0.resetIncomingReadStates([anna.id: [cloud: .idBased(maxIncomingReadId: 400, maxOutgoingReadId: 400, maxKnownId: 400, count: 0, markedUnread: false)]]) }
+        chat.add([message(401, in: anna)])
+        chat.settle()
+        XCTAssertTrue(chat.history.list.contains { $0 is ChatLoomUnreadRowItem })
+        chat.chat.scrollup()
+        XCTAssertTrue(chat.reach { chat.shown.last == 401 })
+    }
+
+    func testChatKeepsAScrolledPlaceThroughEditsDeletesAndArrivals() throws {
+        let chat = try openAnna()
+        chat.scrollAndSettle(by: 900)
+        let anchor = chat.shown[chat.shown.count / 2], top = chat.top(anchor), above = chat.shown[0] - 1
+        let changes: [(OpenChat) -> Void] = [
+            { chat in chat.write { $0.updateMessage(MessageId(peerId: anna.id, namespace: cloud, id: above), update: { _ in .update(message(above, in: anna, text: String(repeating: "Many more lines. ", count: 40))) }) } },
+            { $0.delete(anna, [398, 399]) },
+            { $0.add([message(401, in: anna), message(402, in: anna)]) }
+        ]
+        for change in changes {
+            change(chat)
+            chat.settle()
+            XCTAssertEqual(chat.top(anchor), top, accuracy: 0.5)
+        }
+        XCTAssertEqual(Array(chat.ids.suffix(4)), [397, 400, 401, 402])
+        chat.chat.scrollup()
+        XCTAssertTrue(chat.reach { chat.shown.last == 402 })
+        chat.settle()
+        chat.add([message(403, in: anna)])
+        XCTAssertTrue(chat.reach { chat.shown.last == 403 })
+    }
+
+    func testChatFillsAHoleAroundTheVisibleRow() throws {
+        let chat = try openAnna((Array(1 ... 340) + Array(361 ... 400)).map { message($0, in: anna) }, hole: 341 ... 360)
+        XCTAssertEqual(chat.ids, Array(361 ... 400))
+        chat.scrollAndSettle(by: 100_000)
+        let anchor = try XCTUnwrap(chat.shown.last), top = chat.top(anchor)
+        chat.write { transaction in
+            _ = transaction.addMessages((341 ... 360).map { message($0, in: anna) }, location: .Random)
+            transaction.closeHistoryRange(peerId: anna.id, threadId: nil, namespace: cloud, space: .everywhere, range: 341 ... 360)
+        }
+        XCTAssertTrue(chat.reach { chat.ids.contains(360) })
+        chat.settle()
+        XCTAssertTrue(chat.ids[0] < 361 && chat.ids == Array(chat.ids[0] ... chat.ids.last!), "\(chat.ids)")
+        XCTAssertEqual(chat.top(anchor), top, accuracy: 0.5)
+    }
+
+    func testSearchLandsOnATopicMessageMissingFromTheStoredHistory() throws {
+        let chat = try makeChat(), forum = channel(54, .group(.init(flags: [])), flags: .isForum, rights: .all)
+        func id(_ id: Int32) -> MessageId { MessageId(peerId: forum.id, namespace: cloud, id: id) }
+        chat.seed([forum, boris], (1 ... 300).map { message($0, in: forum, from: boris, thread: 2) })
+        let missing = try XCTUnwrap(chat.write { $0.getMessage(id(40)) }), deleted = try XCTUnwrap(chat.write { $0.getMessage(id(60)) })
+        chat.delete(forum, [40])
+        chat.open(forum, topic: 2, mode: .thread(mode: .topic(origin: id(2))))
+        chat.chat.genericView.searchInteractions.jump(missing, nil)
+        XCTAssertTrue(chat.reach(within: 5) { chat.shown.contains(40) }, "\(chat.shown)")
+        chat.settle()
+        XCTAssertTrue(chat.shown.contains(40))
+        var isDeleted = false
+        let deletion = chat.context.engine.messages.deleteMessagesInteractively(messageIds: [deleted.id], type: .forLocalPeer).start(completed: { isDeleted = true })
+        XCTAssertTrue(chat.reach { isDeleted })
+        deletion.dispose()
+        chat.chat.genericView.searchInteractions.jump(deleted, nil)
+        chat.reach(within: 0.6) { false }
+        XCTAssertNil(chat.write { $0.getMessage(deleted.id) })
+    }
+
+    func testForumWithoutAPickedTopicWritesToGeneralUntilItCloses() throws {
+        let chat = try makeChat(), forum = channel(54, .group(.init(flags: [])), flags: [.isForum, .displayForumAsTabs])
+        chat.seed([forum, boris], (1 ... 60).map { message($0, in: forum, from: boris, thread: Int64($0 % 2 + 1)) })
+        chat.setTopic(1, "General", in: forum)
+        chat.open(forum)
+        XCTAssertEqual(chat.state.state, .normal)
+        chat.setTopic(1, "General", in: forum, closed: true)
+        XCTAssertTrue(chat.reach(within: 2) { chat.state.state != .normal })
+        chat.setTopic(1, "General", in: forum)
+        XCTAssertTrue(chat.reach(within: 2) { chat.state.state == .normal })
+        chat.chat.chatInteraction.update { $0.withUpdatedEffectiveInputState(ChatTextInputState(inputText: "To General")) }
+        chat.chat.chatInteraction.sendMessage(false, nil, nil)
+        XCTAssertTrue(chat.reach { chat.sent.first?.threadId == 1 })
+    }
+
+    func testDirectMessageTopicsNeverMixOrReadEachOther() throws {
+        let chat = try makeChat(), users = [anna, boris]
+        let news = channel(40, .broadcast(.init(flags: [])), flags: .isCreator, rights: .all, linked: 41), direct = channel(41, .group(.init(flags: [])), flags: .isMonoforum, rights: .all, linked: 40)
+        chat.seed(users + [news, direct], (1 ... 300).map { message($0, in: direct, from: users[Int($0 % 2)], thread: users[Int($0 % 2)].id.toInt64()) }, unread: 300)
+        chat.open(direct)
+        for step in 0 ..< 6 {
+            let user = step % 2, last = chat.history.list.compactMap { ($0 as? ChatHistoryMessageRow)?.message?.index }.max()
+            chat.chat.chatInteraction.updateChatLocationThread(users[user].id.toInt64())
+            chat.chat.advanceReadMark(to: last)
+            XCTAssertTrue(chat.reach { !chat.ids.isEmpty && chat.ids.allSatisfy { Int($0 % 2) == user } }, "\(chat.ids)")
+            chat.settle()
+            let oldest = chat.ids[0]
+            chat.scroll(by: 100_000)
+            XCTAssertTrue(oldest < 3 || chat.reach { chat.ids[0] < oldest })
+            XCTAssertTrue(chat.ids.allSatisfy { Int($0 % 2) == user })
+        }
+        XCTAssertFalse(chat.context.reads.isEmpty)
+        XCTAssertTrue(chat.context.reads.allSatisfy { read in read.location.threadId.map { $0 == users[Int(read.index.id.id % 2)].id.toInt64() } ?? true })
+        chat.chat.chatInteraction.updateChatLocationThread(nil)
+        XCTAssertTrue(chat.reach { Set(chat.ids.map { $0 % 2 }) == [0, 1] }, "\(chat.ids)")
+    }
+
+    func testForumTopicsLeaveWithTheirTabs() throws {
+        let chat = try makeChat()
+        func forum(_ flags: TelegramChannelFlags) -> TelegramChannel { channel(54, .group(.init(flags: [])), flags: flags.union(.isForum), rights: .all) }
+        let tabbed = forum(.displayForumAsTabs)
+        chat.seed([tabbed, boris], (1 ... 60).map { message($0, in: tabbed, from: boris, thread: Int64($0 % 2 + 1)) })
+        chat.write { $0.setPeerThreadCombinedState(peerId: tabbed.id, state: StoredPeerThreadCombinedState(PeerThreadCombinedState(validIndexBoundary: .init(timestamp: 0, threadId: 0, messageId: 1)))) }
+        for topic in [Int64(1), 2] { chat.setTopic(topic, "Topic \(topic)", in: tabbed) }
+        chat.open(tabbed)
+        XCTAssertTrue(chat.reach { chat.state.monoforumTopics.count == 2 })
+        chat.update([forum([])])
+        XCTAssertTrue(chat.reach(within: 2) { chat.state.monoforumTopics.isEmpty })
+        chat.context.layout = .minimisize
+        XCTAssertTrue(chat.reach(within: 2) { chat.state.monoforumTopics.count == 2 })
+    }
+
+    func testSendAsListFollowsTheRights() throws {
+        let chat = try makeChat(), news = channel(64, .broadcast(.init(flags: [])))
+        func group(_ rights: TelegramChatAdminRightsFlags) -> TelegramChannel { channel(63, .group(.init(flags: [])), flags: .isCreator, rights: rights, username: "builders") }
+        func answer(_ ids: [PeerId]) {
+            chat.write { transaction in
+                let key = ValueBoxKey(length: 8)
+                key.setInt64(0, value: group([]).id.toInt64())
+                let entry = CodableEntry(CachedSendAsPeers(peerIds: ids, premiumRequiredPeerIds: [], timestamp: 1))!
+                transaction.putItemCacheEntry(id: ItemCacheEntryId(collectionId: Namespaces.CachedItemCollection.cachedSendAsPeers, key: key), entry: entry)
+            }
+        }
+        chat.seed([group([]), news], (1 ... 30).map { message($0, in: group([])) })
+        chat.write { $0.updatePeerCachedData(peerIds: [group([]).id], update: { _, _ in CachedChannelData() }) }
+        answer([news.id])
+        chat.open(group([]))
+        XCTAssertTrue(chat.reach(within: 2) { chat.state.sendAsPeers?.map(\.peer.id) == [chat.context.peerId, news.id] })
+        answer([group([]).id, news.id])
+        chat.update([group(.canBeAnonymous)])
+        XCTAssertTrue(chat.reach(within: 2) { chat.state.sendAsPeers?.map(\.peer.id) == [group([]).id, news.id] })
+    }
+
+    func testPinnedAndScheduledModesShowTheirOwnMessages() throws {
+        let chat = try openAnna((1 ... 300).map { message($0, in: anna, tags: $0 % 15 == 0 ? .pinned : []) } + (1 ... 5).map { message($0, in: anna, namespace: Namespaces.Message.ScheduledCloud, flags: []) })
+        XCTAssertTrue(chat.reach { chat.state.pinnedMessageId?.totalCount == 20 })
+        chat.type("typed", in: anna)
+        chat.chat.chatInteraction.beginEditingMessage(chat.write { $0.getMessage(MessageId(peerId: anna.id, namespace: Namespaces.Message.Cloud, id: 300)) })
+        chat.open(anna, mode: .pinned)
+        XCTAssertEqual(chat.text, "")
+        chat.close()
+        XCTAssertEqual(chat.savedText(in: anna), "typed")
+        XCTAssertNotNil(ChatUnfinishedEdits.state(in: .init(account: chat.context.peerId, peer: anna.id, thread: nil), of: chat.context.account.postbox))
+        for (mode, ids) in [(ChatMode.pinned, (1 ... 20).map { Int32($0) * 15 }), (.scheduled, Array(1 ... 5))] {
+            chat.close()
+            chat.open(anna, mode: mode)
+            XCTAssertEqual(chat.ids, ids)
+        }
+    }
+
+    func testSavedMessagesOpenBeforeUnknownTagImagesLoad() throws {
+        let chat = try makeChat(), me = makeChatTestUser(id: chat.context.peerId, firstName: "Me")
+        let tag = ReactionsMessageAttribute(canViewList: false, isTags: true, reactions: [MessageReaction(value: .custom(77), count: 1, chosenOrder: 0)], recentPeers: [], topPeers: [])
+        chat.seed([me], (1 ... 30).map { message($0, in: me, flags: [], attributes: $0 == 7 ? [tag] : []) })
+        chat.open(me)
+        XCTAssertEqual(chat.ids, Array(1 ... 30))
+        XCTAssertEqual(chat.state.savedMessageTags?.tags.map(\.reaction), [.custom(77)])
+    }
+
+    func testAccountSwitchFreesTheChatAndShowsOnlyTheNewAccount() throws {
+        let first = try openAnna(), second = try makeChat()
+        weak var closed = first.chat
+        first.add([message(401, in: anna)])
+        first.close()
+        second.seed([anna], (1 ... 20).map { message($0, in: anna, text: "Second \($0)") })
+        second.open(anna)
+        XCTAssertEqual(second.ids, Array(1 ... 20))
+        XCTAssertTrue(second.history.list.allSatisfy { ($0 as? ChatHistoryMessageRow)?.message?.text.hasPrefix("Second") ?? true })
+        XCTAssertTrue(second.reach { closed == nil })
+    }
+
+    func testScheduledButtonFollowsTheRightToPost() throws {
+        let chat = try makeChat(), reader = channel(61, .broadcast(.init(flags: [])))
+        chat.seed([reader], (1 ... 30).map { message($0, in: reader) } + [message(1, in: reader, namespace: Namespaces.Message.ScheduledCloud, flags: [])])
+        chat.open(reader)
+        XCTAssertFalse(chat.state.hasScheduled)
+        chat.update([channel(61, .broadcast(.init(flags: [])), rights: .canPostMessages)])
+        XCTAssertTrue(chat.reach(within: 2) { chat.state.hasScheduled })
+        chat.delete(reader, [1], namespace: Namespaces.Message.ScheduledCloud)
+        XCTAssertTrue(chat.reach(within: 2) { !chat.state.hasScheduled })
+    }
+
+    func testSlowModeListsTheMessagesWaitingToBeSent() throws {
+        let chat = try makeChat(), group = channel(62, .group(.init(flags: .slowModeEnabled)))
+        chat.seed([group], (1 ... 30).map { message($0, in: group) } + [message(31, in: group, namespace: Namespaces.Message.Local, flags: .Unsent)])
+        chat.write { $0.updatePeerCachedData(peerIds: [group.id], update: { _, _ in CachedChannelData().withUpdatedSlowModeTimeout(30).withUpdatedSlowModeValidUntilTimestamp(.max) }) }
+        chat.open(group)
+        XCTAssertEqual(chat.state.slowMode?.sendingIds.map(\.id), [31])
+        chat.delete(group, [31], namespace: Namespaces.Message.Local)
+        XCTAssertTrue(chat.reach(within: 2) { chat.state.slowMode?.sendingIds == [] && chat.state.slowMode?.timeout != nil })
+    }
+
+    func testInsertedAdsSurviveAResize() throws {
+        let chat = try makeChat(), reader = channel(61, .broadcast(.init(flags: [])))
+        let ads = (1 ... 3).map { id -> Message in
+            let attribute = AdMessageAttribute(opaqueId: Data([UInt8(id)]), messageType: .sponsored, url: "https://t.me/telegram", buttonText: "Open", sponsorInfo: nil, additionalInfo: nil, canReport: true, hasContentMedia: false, minDisplayDuration: nil, maxDisplayDuration: nil)
+            return makeChatTestMessage(stableId: 0, id: MessageId(peerId: reader.id, namespace: Namespaces.Message.Local, id: 0), timestamp: .max - 1, flags: .Incoming, author: reader, text: "Ad \(id)", attributes: [attribute], peers: SimpleDictionary([reader.id: reader as Peer]))
+        }
+        let usual = ChatUIHooks.sponsoredHistory
+        ChatUIHooks.sponsoredHistory = { _, _ in (.single((Int32(12), ads)), LoomSponsoredActions(viewed: { _ in }, opened: { _, _ in }, removed: { _ in })) }
+        defer { ChatUIHooks.sponsoredHistory = usual }
+        chat.seed([reader], (1 ... 200).map { message($0, in: reader) })
+        chat.open(reader)
+        func inserted() -> [UInt8] { chat.history.list.compactMap { ($0 as? ChatHistoryMessageRow)?.message?.adAttribute?.opaqueId.first } }
+        for _ in 0 ..< 12 where inserted().count < 2 { chat.scrollAndSettle(by: 700) }
+        let before = inserted()
+        XCTAssertGreaterThan(before.count, 1)
+        chat.resize(width: 640, height: 700)
+        XCTAssertEqual(inserted(), before)
+    }
+
+    private func contactAndFileSends(_ schedule: ChatInteraction.Schedule? = nil) throws -> [(keepsReply: Bool, send: (ChatInteraction) -> Void)] {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data([0]).write(to: file)
+        addTeardownBlock { try? FileManager.default.removeItem(at: file) }
+        return [(true, { $0.shareSelfContact(nil) }), (false, { $0.sendRecordingMediaObserved([MediaSenderContainer(path: file.path, isFile: true)], analyticsContext: $0.captureAnalyticsContext(), request: nil, schedule: schedule) })]
+    }
+
+    private func sendsWithoutTheText() throws -> [(ChatInteraction) -> Void] {
+        let sticker = localTestFile(9, mime: "image/webp", attributes: [.Sticker(displayText: "", packReference: nil, maskData: nil)])
+        let command = ChatInputCommand(peer: EnginePeer(anna), command: .init(text: "settings", description: ""))
+        return try contactAndFileSends().map(\.send) + [{ $0.sendAppFile(sticker, false, nil, false, nil, nil, nil) }, { $0.sendCommand(command) }]
+    }
+
+    func testAnOfferStaysWithTheTextUntilTheTextIsSent() throws {
+        let place = try XCTUnwrap(PlatformCoordinate(latitude: 1, longitude: 2))
+        let location: (ChatInteraction) -> Void = { $0.sendLocation(place, nil) }
+        for (index, send) in try (sendsWithoutTheText() + [location]).enumerated() {
+            for text in ["abc", ""] {
+                let chat = try openAnna(30), interaction = chat.chat.chatInteraction, carries = index == 4, label = "\(index) \(text)"
+                chat.context.myPeer = makeChatTestUser(id: chat.context.peerId, firstName: "Me")
+                chat.type(text, in: anna)
+                interaction.update { $0.updatedInterfaceState { $0.withUpdatedSuggestPost(offer) } }
+                let sent = { Set(chat.sent.map(\.id)).count }
+                send(interaction)
+                XCTAssertTrue(chat.reach { sent() == 1 }, label)
+                chat.settle()
+                XCTAssertEqual(chat.sent.first?.suggestPostAttribute?.amount, carries ? offer.amount : nil, label)
+                XCTAssertEqual(chat.text, text, label)
+                XCTAssertEqual(chat.state.interfaceState.suggestPost, (text == "abc" && !carries) || index == 0 ? offer : nil, label)
+                guard text == "abc" else { continue }
+                interaction.sendMessage(false, nil, nil)
+                XCTAssertTrue(chat.reach { sent() == 2 && chat.text.isEmpty }, label)
+                XCTAssertEqual(chat.sent.first { $0.text == "abc" }?.suggestPostAttribute?.amount, carries ? nil : offer.amount, label)
+                XCTAssertNil(chat.state.interfaceState.suggestPost, label)
+            }
+        }
+    }
+
+    func testContactsAndFilesLeaveTheTypedTextAndTheForward() throws {
+        let forwarded = MessageId(peerId: anna.id, namespace: cloud, id: 5), replied = MessageId(peerId: anna.id, namespace: cloud, id: 6)
+        for (keepsReply, send) in try contactAndFileSends() {
+            for text in ["abc", ""] {
+                let chat = try openAnna(30), interaction = chat.chat.chatInteraction
+                chat.context.myPeer = makeChatTestUser(id: chat.context.peerId, firstName: "Me")
+                chat.type(text, forwarding: [forwarded], replyingTo: replied, in: anna)
+                interaction.update { $0.updatingHeader { $0.botMenu = .init(commands: [], revealed: true, menuButton: .commands) } }
+                send(interaction)
+                XCTAssertTrue(chat.reach { chat.sent.count == 1 })
+                chat.settle()
+                XCTAssertEqual(chat.text, text)
+                XCTAssertEqual(chat.savedText(in: anna), text)
+                XCTAssertEqual(chat.forwards, [forwarded])
+                XCTAssertEqual(chat.state.botMenu?.revealed, false)
+                XCTAssertEqual(chat.state.interfaceState.replyMessageId?.messageId, keepsReply ? replied : nil)
+                XCTAssertEqual(chat.sent.count, 1)
+                interaction.sendMessage(false, nil, nil)
+                XCTAssertTrue(chat.reach { chat.sent.count == (text.isEmpty ? 2 : 3) && chat.forwards.isEmpty })
+                XCTAssertEqual(chat.sent.filter { $0.text == "abc" }.count, text.isEmpty ? 0 : 1)
+                XCTAssertEqual(chat.text, "")
+            }
+        }
+    }
+
+    func testAForwardAndAnArticleKeepEverythingThatWasChosenForThem() throws {
+        let price = StarsAmount(value: 10, nanos: 0), daily = ChatInteraction.Schedule(date: Date(timeIntervalSinceNow: 3600), repeatPeriod: 86_400)
+        let article = InstantPage(blocks: [.heading(text: .plain("News"), level: 1), .paragraph(.plain("an article"))], media: [:], isComplete: true, rtl: false, url: "", views: nil)
+        FastSettings.toggleChannelMessagesMuted(anna.id)
+        addTeardownBlock { FastSettings.toggleChannelMessagesMuted(anna.id) }
+        for (kind, count, stars, schedule) in [("paid forward", 2, price, nil), ("paid article", 1, price, nil), ("daily forward", 2, nil, daily), ("daily article", 1, nil, daily)] as [(String, Int, StarsAmount?, ChatInteraction.Schedule?)] {
+            let chat = try openAnna(30), interaction = chat.chat.chatInteraction
+            chat.write { $0.updatePeerCachedData(peerIds: [anna.id], update: { _, _ -> CachedPeerData? in stars == nil ? CachedChannelData().withUpdatedSendAsPeerId(boris.id) : CachedUserData().withUpdatedSendPaidMessageStars(stars) }) }
+            XCTAssertTrue(chat.reach { chat.state.sendPaidMessageStars == stars }, kind)
+            interaction.update { state in
+                state.withUpdatedAlwaysPaidMessage(true).updatingHeader {
+                    $0.starsState = .init(flags: [], balance: .init(value: 100, nanos: 0), subscriptions: [], canLoadMoreSubscriptions: false, transactions: [], canLoadMoreTransactions: false, isLoading: false)
+                }
+            }
+            if count == 1 { interaction.update { $0.updatedInterfaceState { $0.withUpdatedMessageEffect(.init(effect: effect, fromRect: nil)).withUpdatedSuggestPost(offer) } } }
+            if count == 1 { interaction.setRichTextDraft(article, persist: false) } else { chat.type("abc", forwarding: [MessageId(peerId: anna.id, namespace: cloud, id: 5)], in: anna) }
+            interaction.sendMessage(false, schedule, nil)
+            let stored = { chat.everyMessage(in: anna, schedule == nil ? Namespaces.Message.Local : Namespaces.Message.ScheduledLocal) }
+            XCTAssertTrue(chat.reach { stored().count == count }, kind)
+            let sent = stored()
+            XCTAssertEqual(sent.map(\.paidStarsAttribute?.stars), Array(repeating: stars, count: count), kind)
+            XCTAssertEqual(sent.map(\.scheduleRepeatPeriod), Array(repeating: schedule?.repeatPeriod, count: count), kind)
+            XCTAssertEqual(sent.map(\.muted), Array(repeating: true, count: count), kind)
+            XCTAssertEqual(sent.map { $0.attributes.contains { ($0 as? SendAsMessageAttribute)?.peerId == boris.id } }, Array(repeating: stars == nil, count: count), kind)
+            XCTAssertEqual(sent.contains { $0.suggestPostAttribute?.amount == offer.amount && $0.attributes.contains { $0 is EffectMessageAttribute } }, count == 1, kind)
+            XCTAssertTrue(chat.state.messageEffect == nil && chat.state.interfaceState.suggestPost == nil, kind)
+            guard schedule != nil else { continue }
+            XCTAssertTrue(chat.reach { !chat.navigation.isLocked && chat.presented?.mode == .scheduled }, kind)
+            chat.navigation.back(animated: false, checkHandler: false)
+        }
+    }
+
+    func testABotCommandLeavesTheTypedTextAndTheForward() throws {
+        let forwarded = MessageId(peerId: anna.id, namespace: cloud, id: 5)
+        for (typed, kept) in [("abc", "abc"), ("/st", ""), ("", "")] {
+            let chat = try openAnna(30), interaction = chat.chat.chatInteraction
+            chat.type(typed, forwarding: [forwarded], in: anna)
+            interaction.update { $0.updatingHeader { $0.botMenu = .init(commands: [], revealed: true, menuButton: .commands) } }
+            interaction.sendCommand(ChatInputCommand(peer: EnginePeer(anna), command: .init(text: "settings", description: "")))
+            XCTAssertTrue(chat.reach { chat.sent.map(\.text) == ["/settings"] })
+            chat.settle()
+            XCTAssertEqual(chat.text, kept)
+            XCTAssertEqual(chat.savedText(in: anna), kept)
+            XCTAssertEqual(chat.forwards, [forwarded])
+            XCTAssertEqual(chat.state.botMenu?.revealed, false)
+            interaction.sendMessage(false, nil, nil)
+            XCTAssertTrue(chat.reach { chat.sent.count == (kept.isEmpty ? 2 : 3) && chat.forwards.isEmpty })
+            XCTAssertEqual(chat.sent.filter { $0.text == "abc" }.count, kept.isEmpty ? 0 : 1)
+            XCTAssertEqual(chat.text, "")
+        }
+    }
+
+    func testScheduledMessagesKeepTheRepeatAndThePreviewThatWereChosen() throws {
+        applyMacEnglishStrings()
+        LoomScreenIndex.added["app.date_picker"] = LoomScreenEntry(source: .binary(try LoomCompiler.compile("meta host = \"ChatUITests.OpenedGiftPage\"\nRect()").encoded()), header: LoomScreenHeader(id: "app.date_picker"))
+        addTeardownBlock { (LoomScreenIndex.added["app.date_picker"], OpenedGiftPage.opened, OfflineRequests.received) = (nil, [], nil) }
+        let chat = try openAnna(30), id = MessageId(peerId: anna.id, namespace: Namespaces.Message.ScheduledCloud, id: 1), edits = Atomic<[Data]>(value: [])
+        OfflineRequests.received = { request in if String(describing: request.metadata).contains("editMessage") { _ = edits.modify { $0 + [request.payload] } } }
+        chat.add([message(1, in: anna, namespace: id.namespace, flags: [], attributes: [WebpagePreviewMessageAttribute(leadingPreview: true, forceLargeMedia: nil, isManuallyAdded: true, isSafe: true)])])
+        chat.open(anna, mode: .scheduled)
+        let interaction = chat.chat.chatInteraction, scheduled = try XCTUnwrap(chat.write { $0.getMessage(id) }), local = Namespaces.Message.ScheduledLocal
+        func pick() throws { try XCTUnwrap(OpenedGiftPage.opened.last?.native("selected", as: ((Date, Int32?) -> Void).self))(Date(timeIntervalSince1970: 1_900_000_000), 86_400) }
+        var reschedule: ContextMenuItem?
+        _ = chatMenuItems(for: scheduled, entry: nil, textLayout: nil, chatInteraction: interaction).start(next: { reschedule = $0.first { $0.title == "Re-schedule" } })
+        XCTAssertTrue(chat.reach { reschedule != nil })
+        reschedule?.handler?()
+        try pick()
+        XCTAssertTrue(chat.reach { edits.with { $0.map { $0[$0.startIndex + 6] & 1 } } == [1] })
+        interaction.sendInlineResult(cats.0, cats.1)
+        try pick()
+        XCTAssertTrue(chat.reach { chat.everyMessage(in: anna, local).map(\.scheduleRepeatPeriod) == [86_400] })
+    }
+
+    func testAnInlineResultClearsItsQueryAndLeavesTheForwardUntilItsMessageIsGone() throws {
+        let forwarded = MessageId(peerId: anna.id, namespace: cloud, id: 5)
+        let chat = try openAnna(30), interaction = chat.chat.chatInteraction
+        FastSettings.toggleChannelMessagesMuted(anna.id)
+        addTeardownBlock { FastSettings.toggleChannelMessagesMuted(anna.id) }
+        chat.type("@gif cat", forwarding: [forwarded], in: anna)
+        interaction.sendInlineResult(cats.0, cats.1)
+        XCTAssertTrue(chat.reach { chat.sent.map(\.text) == ["a cat"] })
+        XCTAssertEqual(chat.sent.map(\.muted), [true])
+        chat.settle()
+        XCTAssertEqual(chat.text, "")
+        XCTAssertEqual(chat.savedText(in: anna), "")
+        XCTAssertEqual(chat.forwards, [forwarded])
+        func id(_ id: Int32) -> MessageId { MessageId(peerId: anna.id, namespace: cloud, id: id) }
+        chat.context.myPeer = makeChatTestUser(id: chat.context.peerId, firstName: "Me")
+        chat.type("abc", forwarding: [forwarded, id(6)], replyingTo: id(40), in: anna)
+        chat.add([message(40, in: anna)])
+        for (gone, left) in [(5, [40, 6]), (40, [nil, 6]), (6, [nil])] as [(Int32, [Int32?])] {
+            chat.delete(anna, [gone])
+            XCTAssertTrue(chat.reach { chat.text == "abc" && chat.state.interfaceState.composerMessageIds.map { $0?.id } == left && chat.state.interfaceState.replyMessage?.id.id == left[0] }, "\(gone)")
+        }
+        addTeardownBlock { OfflineRequests.received = nil }
+        for (text, reply) in [("not answered", id(41)), ("not on the server", nil)] {
+            chat.type(text, replyingTo: id(41), in: anna)
+            XCTAssertEqual(chat.reach(within: 1) { chat.state.interfaceState.replyMessageId == nil }, reply == nil)
+            interaction.sendMessage(false, nil, nil)
+            XCTAssertTrue(chat.reach { chat.sent.first?.text == text && chat.sent.first?.replyAttribute?.messageId == reply }, text)
+            OfflineRequests.received = { $0.completed(.failure(.init(error: MTRpcError(errorCode: 400, errorDescription: ""), info: .init(timestamp: 0, networkType: 0, duration: 0)))) }
+        }
+    }
+
+    func testASendLeavesAnEditAndTheTextUnderIt() throws {
+        let forwarded = MessageId(peerId: anna.id, namespace: cloud, id: 5)
+        for (index, send) in try sendsWithoutTheText().enumerated() {
+            let suggested = ChatInterfaceState.ChannelSuggestPost(amount: nil, date: nil, mode: .suggest(MessageId(peerId: anna.id, namespace: cloud, id: 30)))
+            for (edit, post, stays) in [("new words", nil, true), ("/new", nil, true), ("", nil, index == 0), ("new words", suggested, index == 0), ("new words", offer, true), ("", offer, index == 0)] as [(String, ChatInterfaceState.ChannelSuggestPost?, Bool)] {
+                let chat = try openAnna(30), interaction = chat.chat.chatInteraction, label = "\(index) \(edit) \(String(describing: post?.mode))"
+                chat.context.myPeer = makeChatTestUser(id: chat.context.peerId, firstName: "Me")
+                chat.type("abc", forwarding: [forwarded], in: anna)
+                var deleted: [MessageId] = []
+                interaction.deleteMessages = { ids, _ in deleted += ids }
+                let edited = try chat.shownMessage(30)
+                interaction.update {
+                    $0.updatedInterfaceState {
+                        $0.withEditMessage(edited).withUpdatedInputState(ChatTextInputState(inputText: edit))
+                            .withUpdatedSuggestPost(post)
+                    }
+                }
+                send(interaction)
+                XCTAssertTrue(chat.reach { chat.sent.count == 1 }, label)
+                chat.settle()
+                XCTAssertEqual(chat.state.interfaceState.editState?.message.id, stays ? edited.id : nil, label)
+                XCTAssertEqual(chat.state.interfaceState.editState?.inputState.inputText, stays ? edit : nil, label)
+                XCTAssertEqual(chat.forwards, [forwarded], label)
+                XCTAssertEqual(deleted, [], label)
+                XCTAssertEqual(chat.state.interfaceState.suggestPost, stays || post == offer ? post : nil, label)
+                XCTAssertEqual(chat.text, "abc", label)
+                XCTAssertEqual(chat.sent.count, 1, label)
+            }
+        }
+    }
+
+    func testATextFromOutsideBecomesTheDraftAndLeavesAnEdit() throws {
+        let forwarded = MessageId(peerId: anna.id, namespace: cloud, id: 5), text = ChatTextInputState(inputText: "from outside")
+        for (action, draft, forwards) in [
+            (.forward(messageIds: [forwarded], text: nil, behavior: .automatic), "abc", [forwarded]),
+            (.forward(messageIds: [forwarded], text: text, behavior: .automatic), "from outside", [forwarded]),
+            (.inputText(text: text, behavior: .automatic), "from outside", [])
+        ] as [(ChatInitialAction, String, [MessageId])] {
+            let chat = try openAnna(30), interaction = chat.chat.chatInteraction, edited = try chat.shownMessage(30)
+            chat.type("abc", in: anna)
+            interaction.update { $0.updatedInterfaceState { $0.withEditMessage(edited).withUpdatedInputState(ChatTextInputState(inputText: "changed")) } }
+            interaction.invokeInitialAction(action: action)
+            XCTAssertEqual(chat.state.interfaceState.editState?.inputState.inputText, "changed")
+            XCTAssertEqual(chat.text, draft)
+            XCTAssertEqual(chat.forwards, forwards)
+        }
+    }
+
+    func testAnythingSentRightAfterATextStillClearsTheText() throws {
+        let place = try XCTUnwrap(PlatformCoordinate(latitude: 1, longitude: 2)), forwarded = MessageId(peerId: anna.id, namespace: cloud, id: 5)
+        let sends = try sendsWithoutTheText() + [{ $0.sendLocation(place, nil) }, { $0.sendInlineResult(cats.0, cats.1) }]
+        for (index, send) in sends.enumerated() {
+            let chat = try openAnna(30), interaction = chat.chat.chatInteraction
+            chat.context.myPeer = makeChatTestUser(id: chat.context.peerId, firstName: "Me")
+            chat.type("abc", forwarding: [forwarded], in: anna)
+            interaction.sendMessage(false, nil, nil)
+            XCTAssertTrue(chat.reach { chat.sent.contains { $0.text == "abc" } || chat.chat.nextTransaction.with { $0 != nil } }, "\(index)")
+            send(interaction)
+            XCTAssertTrue(chat.reach { chat.sent.count == 3 }, "\(index)")
+            chat.settle()
+            XCTAssertEqual(chat.text, "", "\(index)")
+            XCTAssertEqual(chat.forwards, [], "\(index)")
+            XCTAssertEqual(chat.sent.filter { $0.text == "abc" }.count, 1, "\(index)")
+        }
+    }
+
+    func testAnInlineResultForAWelcomeMessageStaysOutOfTheGroup() throws {
+        let chat = try openAnna(1), welcome = AssistantContents(.welcomeMessages)
+        chat.push(anna, mode: .customChatContents(contents: welcome))
+        chat.chat.chatInteraction.sendInlineResult(cats.0, cats.1)
+        XCTAssertEqual([welcome.enqueued.count, chat.everyMessage(in: anna, Namespaces.Message.Local).count], [1, 0])
+    }
+
+    func testTextForASavedMessageGoesOnlyAfterAQuestion() throws {
+        let chat = try openAnna(1), message = try chat.shownMessage(1), typed = ChatTextInputState(inputText: "abc"), present = LoomAsk.presentProvider
+        defer { LoomAsk.presentProvider = present }
+        var answers: [(Value) -> Void] = []
+        LoomAsk.presentProvider = { _, _, _, _, _, _, _, answer in answers.append(answer) }
+        let steps: [(ChatInterfaceState) -> ChatInterfaceState] = [{ $0 }, { $0.updatedEditState { _ in .init(message: message) } }, { $0.withUpdatedInputState(typed) }, { $0.updatedEditState { _ in .init(message: message, state: typed) } }]
+        for kind in [.welcomeMessages, .greetingMessageInput, .awayMessageInput, .quickReplyMessageInput(shortcut: "a")] as [ChatCustomContentsKind] {
+            for (index, step) in steps.enumerated() {
+                chat.push(anna, mode: .customChatContents(contents: AssistantContents(kind)))
+                let editor = chat.chat, isShown = { ChatController<LoomMediaTestContext>.binding(chat.navigation.controller) === editor }
+                XCTAssertTrue(chat.reach(isShown))
+                editor.chatInteraction.update { $0.updatedInterfaceState(step) }
+                for button in index < 2 ? [] : ["cancel", "ok"] {
+                    chat.navigation.back(animated: false)
+                    XCTAssertTrue(isShown() && answers.count == 1 && editor.chatInteraction.presentation.effectiveInput == typed, "\(kind) \(index)")
+                    answers.popLast()?(["button": .string(button)])
+                    XCTAssertEqual(isShown(), button == "cancel", "\(kind) \(index)")
+                }
+                if index < 2 { chat.navigation.back(animated: false) }
+                XCTAssertTrue(!isShown() && answers.isEmpty, "\(kind) \(index)")
+            }
+        }
+    }
+
+    func testAReplyWrittenAfterSomethingScheduledKeepsItsMessage() throws {
+        let ids = [5, 6].map { MessageId(peerId: anna.id, namespace: cloud, id: $0) }, file = localTestFile(9, mime: "audio/ogg", attributes: []), schedule = ChatInteraction.Schedule(date: Date(timeIntervalSinceNow: 3600))
+        for send in try [{ $0.sendMedias([file], ChatTextInputState(), false, nil, false, schedule, false, nil, false) }, contactAndFileSends(schedule)[1].send] {
+            let chat = try openAnna(30), interaction = chat.chat.chatInteraction
+            chat.type("", replyingTo: ids[0], in: anna)
+            send(interaction)
+            send(interaction)
+            XCTAssertTrue(chat.reach { chat.state.interfaceState.replyMessageId == nil && chat.write { transaction in
+                (1 ... 2).map { transaction.getMessage(MessageId(peerId: anna.id, namespace: Namespaces.Message.ScheduledLocal, id: $0))?.replyAttribute?.messageId }
+            } == [ids[0], ids[0]] })
+            if chat.navigation.controller !== chat.chat { chat.navigation.back(animated: false, checkHandler: false) }
+            chat.type("abc", replyingTo: ids[1], in: anna)
+            interaction.sendMessage(false, nil, nil)
+            XCTAssertTrue(chat.reach { chat.sent.count == 1 })
+            XCTAssertEqual(chat.sent.first?.replyAttribute?.messageId, ids[1])
+        }
+    }
+
+    func testWhatIsTypedRightAfterASendStaysInTheField() throws {
+        let chat = try openAnna(30), interaction = chat.chat.chatInteraction
+        chat.type("abc", in: anna)
+        interaction.sendMessage(false, nil, nil)
+        XCTAssertTrue(chat.reach { chat.chat.nextTransaction.with { $0 != nil } })
+        interaction.update { $0.updatedInterfaceState { $0.withUpdatedInputState(ChatTextInputState(inputText: "abc next ")) } }
+        XCTAssertTrue(chat.reach { chat.sent.count == 1 })
+        chat.settle()
+        XCTAssertEqual(chat.text, " next ")
+        XCTAssertEqual(chat.sent.map(\.text), ["abc"])
+    }
+
+    func testTheAIEditorSendsWithSoundAndTheChosenEffect() throws {
+        let chat = try openAnna(30), interaction = chat.chat.chatInteraction
+        interaction.update { $0.updatedInterfaceState { $0.withUpdatedMessageEffect(.init(effect: effect, fromRect: nil)) } }
+        chat.chat.alwaysUseAISettings = ChatAIEditorSettings(kind: .fix)
+        interaction.applyAIEditorDraft(ChatTextInputState(inputText: "abc").excludingAnalytics.excludingAnalytics, send: true)
+        XCTAssertTrue(chat.reach { chat.sent.map { message in !message.muted && message.attributes.contains { $0 is EffectMessageAttribute } } == [true] })
+    }
+
+    func testAMessageSentRightAfterAnotherOneGoesOutToo() throws {
+        for isPressedTwice in [false, true] {
+            let chat = try openAnna(30), interaction = chat.chat.chatInteraction
+            chat.type("abc", replyingTo: MessageId(peerId: anna.id, namespace: cloud, id: 5), in: anna)
+            interaction.update { $0.updatedInterfaceState { $0.withUpdatedMessageEffect(.init(effect: effect, fromRect: nil)) } }
+            let send = { interaction.sendMessage(false, nil, chat.state.messageEffect) }
+            send()
+            if isPressedTwice { send() }
+            let field = ChatTextInputState(inputText: chat.text + "next")
+            interaction.update { $0.updatedInterfaceState { $0.withUpdatedInputState(field) } }
+            send()
+            XCTAssertTrue(chat.reach { chat.sent.count == 2 })
+            chat.settle()
+            let sent = chat.sent.sorted { $0.id.id < $1.id.id }
+            XCTAssertEqual(sent.map(\.text), ["abc", "next"])
+            XCTAssertEqual(sent.map { $0.attributes.contains { $0 is ReplyMessageAttribute } }, [true, false])
+            XCTAssertEqual(sent.map { $0.attributes.contains { $0 is EffectMessageAttribute } }, [true, false])
+            XCTAssertEqual(chat.text, "")
+        }
+    }
+
+    func testANewTextInTheClearedFieldAndItsReplyOutliveTheMessageBeforeThem() throws {
+        for (next, goesOut) in [("next", false), ("next", true), ("ab", false), ("ab", true)] {
+            let chat = try openAnna(30), interaction = chat.chat.chatInteraction, replies = [5, 6].map { MessageId(peerId: anna.id, namespace: cloud, id: $0) }
+            chat.type("abc", replyingTo: replies[0], in: anna)
+            interaction.sendMessage(false, nil, nil)
+            XCTAssertTrue(chat.chat.nextTransaction.with { $0 != nil })
+            interaction.update { $0.updatedInterfaceState { $0.withUpdatedInputState(ChatTextInputState(inputText: "")) } }
+            interaction.update { $0.updatedInterfaceState { $0.withUpdatedInputState(ChatTextInputState(inputText: next)).withUpdatedReplyMessageId(.init(messageId: replies[1], quote: nil, innerSubject: nil)) } }
+            if goesOut { interaction.sendMessage(false, nil, nil) }
+            XCTAssertTrue(chat.reach { chat.sent.count == (goesOut ? 2 : 1) })
+            chat.settle()
+            let sent = chat.sent.sorted { $0.id.id < $1.id.id }
+            XCTAssertEqual(sent.map(\.text), goesOut ? ["abc", next] : ["abc"])
+            XCTAssertEqual(sent.map { $0.attributes.lazy.compactMap { ($0 as? ReplyMessageAttribute)?.messageId }.first }, goesOut ? replies : [replies[0]])
+            XCTAssertEqual(chat.text, goesOut ? "" : next)
+            XCTAssertEqual(chat.state.interfaceState.replyMessageId?.messageId, goesOut ? nil : replies[1])
+        }
+    }
+
+    func testATextRightAfterAContactOrAFileGoesOutToo() throws {
+        for (_, send) in try contactAndFileSends() {
+            let chat = try openAnna(30), interaction = chat.chat.chatInteraction
+            chat.context.myPeer = makeChatTestUser(id: chat.context.peerId, firstName: "Me")
+            send(interaction)
+            XCTAssertTrue(chat.reach { chat.sent.count == 1 || chat.chat.nextTransaction.with { $0 != nil } })
+            interaction.update { $0.updatedInterfaceState { $0.withUpdatedInputState(ChatTextInputState(inputText: "abc")) } }
+            interaction.sendMessage(false, nil, nil)
+            XCTAssertTrue(chat.reach { chat.sent.count == 2 })
+            chat.settle()
+            XCTAssertEqual(chat.sent.max { $0.id.id < $1.id.id }?.text, "abc")
+            XCTAssertEqual(chat.text, "")
+        }
+    }
+
+    func testASecondMessageWaitsInSlowMode() throws {
+        let chat = try makeChat(), group = channel(62, .group(.init(flags: .slowModeEnabled)))
+        chat.seed([group], (1 ... 30).map { message($0, in: group) })
+        chat.write { $0.updatePeerCachedData(peerIds: [group.id], update: { _, _ in CachedChannelData().withUpdatedSlowModeTimeout(30) }) }
+        chat.open(group)
+        let interaction = chat.chat.chatInteraction
+        XCTAssertNotNil(chat.state.slowMode)
+        chat.type("abc", in: group)
+        for text in ["abc", "abcnext"] {
+            interaction.update { $0.updatedInterfaceState { $0.withUpdatedInputState(ChatTextInputState(inputText: text)) } }
+            interaction.sendMessage(false, nil, nil)
+        }
+        XCTAssertTrue(chat.reach { chat.sent.count == 1 })
+        chat.settle()
+        XCTAssertEqual(chat.sent.map(\.text), ["abc"])
+        XCTAssertEqual(chat.text, "next")
+    }
+
+    func testAnEditOpenedRightAfterATextIsClosedByIt() throws {
+        let chat = try openAnna(30), interaction = chat.chat.chatInteraction
+        let edited = try chat.shownMessage(30)
+        chat.type("abc", in: anna)
+        interaction.sendMessage(false, nil, nil)
+        XCTAssertTrue(chat.reach { chat.chat.nextTransaction.with { $0 != nil } })
+        interaction.update { $0.updatedInterfaceState { $0.withEditMessage(edited) } }
+        XCTAssertTrue(chat.reach { chat.sent.count == 1 })
+        chat.settle()
+        XCTAssertNil(chat.state.interfaceState.editState)
+    }
+
+    func testALinkIsSentAsTheFileItPointsTo() throws {
+        let manager = FileManager.default, folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString), account = try sharedCardAccount().account
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: folder) }
+        for (name, isFile) in [("notes.txt", true), ("clip.mp4", false), ("cat.webp", false)] {
+            let link = folder.appendingPathComponent(name)
+            try Data("1234".utf8).write(to: folder.appendingPathComponent("real-" + name))
+            try manager.createSymbolicLink(atPath: link.path, withDestinationPath: "real-" + name)
+            var sent: Media?
+            Sender.generateMedia(for: MediaSenderContainer(path: link.path, isFile: isFile), account: account, isSecretRelated: false, runQueue: nil).start(next: { sent = $0.0 }).dispose()
+            let file = try XCTUnwrap(sent as? TelegramMediaFile, name)
+            let copied = file.resource as? LocalFileReferenceMediaResource, video = file.resource as? LocalFileVideoMediaResource
+            XCTAssertEqual((copied?.localFilePath ?? video?.path).flatMap { fileSize($0) }, 4, name)
+            XCTAssertEqual(copied?.size, video == nil ? 4 : nil, name)
+            XCTAssertEqual(file.fileName, name)
+        }
+    }
+
+    func testTheAutoDeleteTimerLeavesTheTypedText() throws {
+        let chat = try makeChat()
+        let secret = TelegramSecretChat(id: PeerId(namespace: Namespaces.Peer.SecretChat, id: ._internalFromInt64Value(70)), creationDate: 0, regularPeerId: anna.id, accessHash: 0, role: .creator, embeddedState: .active, messageAutoremoveTimeout: 60)
+        func incoming(_ ids: ClosedRange<Int32>) -> [StoreMessage] { ids.map { message($0, in: secret, from: anna, namespace: Namespaces.Message.SecretIncoming) } }
+        chat.seed([secret, anna], incoming(1 ... 30))
+        chat.write { $0.setPeerChatState(secret.id, state: SecretChatState(role: .creator, embeddedState: .basicLayer, keychain: SecretChatKeychain(keys: []), keyFingerprint: nil, messageAutoremoveTimeout: 60)) }
+        chat.open(secret)
+        let interaction = chat.chat.chatInteraction
+        chat.type("abc", in: secret)
+        interaction.setChatMessageAutoremoveTimeout(60)
+        interaction.sendMessage(false, nil, nil)
+        XCTAssertTrue(chat.reach { chat.sent.map(\.text) == ["abc"] && chat.text.isEmpty })
+        chat.type("def", in: secret)
+        interaction.setChatMessageAutoremoveTimeout(60)
+        chat.add(incoming(31 ... 31))
+        XCTAssertTrue(chat.reach { chat.ids.contains(31) })
+        chat.settle()
+        XCTAssertEqual(chat.text, "def")
+        interaction.setChatMessageAutoremoveTimeout(3600)
+        XCTAssertTrue(chat.reach { chat.sent.count == 2 })
+        chat.settle()
+        XCTAssertEqual(chat.text, "def")
+        XCTAssertEqual(chat.savedText(in: secret), "def")
+    }
+
+    func testALetterInTheSameLineDoesNotLayOutTheChatAgain() throws {
+        let chat = try openAnna(30), view = chat.chat.genericView
+        var layouts = 0
+        view.screenHost.onEvent = { name, _ in layouts += name == "anchor" ? 1 : 0 }
+        for letter in "letters" {
+            view.inputView.textView.inputView.insertText(String(letter), replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        XCTAssertEqual(chat.text, "letters")
+        XCTAssertLessThan(layouts, 14)
+    }
+
+    func testAnUpdateOfTheScreenThatChangesNothingDoesNotLayOutTheChatAgain() throws {
+        let chat = try openAnna(30), view = chat.chat.genericView
+        chat.settle()
+        var layouts = 0
+        view.screenHost.onEvent = { name, _ in layouts += name == "anchor" ? 1 : 0 }
+        view.view.needsLayout = true
+        view.view.updateNow()
+        XCTAssertEqual(layouts, 0)
+        view.movePanels(animated: false)
+        XCTAssertEqual(layouts, 1)
+        view.view.setFrameSize(NSSize(width: view.frame.width - 40, height: view.frame.height))
+        view.view.updateNow()
+        XCTAssertGreaterThan(layouts, 1)
+    }
+
+    func testTheNewestMessageStaysAboveAFieldThatANarrowWindowMakesTaller() throws {
+        let chat = try openAnna(30), view = chat.chat.genericView
+        func inset(width: CGFloat) -> CGFloat {
+            chat.resize(width: width, height: 700)
+            chat.assertRestsAtTheNewest()
+            return chat.chat.chatInteraction.bottomInset.with { $0 }
+        }
+        chat.type("We meet at the old boat house by the lake on Friday evening, bring the map with you", in: anna)
+        let line = inset(width: 900), lines = inset(width: 420)
+        XCTAssertGreaterThan(lines, line)
+        view.inputView.inputDidUpdateLayout(animated: false)
+        XCTAssertEqual(chat.chat.chatInteraction.bottomInset.with { $0 }, lines)
+        XCTAssertEqual(inset(width: 900), line)
+    }
+
+    func testTheChatSendsTheNextTextAfterAForwardThatCouldNotGo() throws {
+        let file = localTestFile(9, mime: "application/pdf", attributes: [.FileName(fileName: "a.pdf")]), files = [5, 6].map { MessageId(peerId: anna.id, namespace: cloud, id: $0) }
+        for (text, gone, banned, sent) in [("", [5, 6], nil, []), ("abc", [5, 6], nil, ["abc"]), ("", [5], nil, ["6"]), ("", [], .banSendFiles, []), ("abc", [], .banSendFiles, ["abc"])] as [(String, [Int32], TelegramChatBannedRightsFlags?, [String])] {
+            let chat = try makeChat(), interaction = { chat.chat.chatInteraction }, group = channel(71, .group(.init(flags: [])), banned: banned), label = "\(text) \(gone) \(banned != nil)"
+            chat.seed([group, anna], (1 ... 30).map { message($0, in: group, from: anna) } + [5, 6].map { message($0, in: anna, text: "\($0)", media: [file]) })
+            chat.open(group)
+            chat.type(text, forwarding: files, in: group)
+            chat.delete(anna, gone)
+            interaction().sendMessage(false, nil, nil)
+            XCTAssertTrue(chat.reach { !interaction().isPreparingForwardSend && chat.sent.map(\.text) == sent }, label)
+            chat.type("note", in: group)
+            interaction().sendMessage(false, nil, nil)
+            XCTAssertTrue(chat.reach { chat.sent.map(\.text) == ["note"] + sent }, label)
+        }
+    }
+
+    func testAStickerSendsTheTextAndTheForwardOnlyWhenItGoesNow() throws {
+        let forwarded = MessageId(peerId: anna.id, namespace: cloud, id: 5)
+        let sticker = localTestFile(9, mime: "image/webp", attributes: [.Sticker(displayText: "", packReference: nil, maskData: nil)])
+        let chat = try openAnna(30), interaction = chat.chat.chatInteraction
+        chat.type("abc", forwarding: [forwarded], in: anna)
+        interaction.sendAppFile(sticker, false, nil, false, nil, nil, .init(date: Date(timeIntervalSinceNow: 3600)))
+        XCTAssertTrue(chat.reach { chat.write { $0.getTopPeerMessageId(peerId: anna.id, namespace: Namespaces.Message.ScheduledLocal) } != nil })
+        chat.settle()
+        XCTAssertEqual(chat.sent.count, 0)
+        XCTAssertEqual(chat.text, "abc")
+        XCTAssertEqual(chat.forwards, [forwarded])
+        interaction.sendAppFileObserved(sticker, true, nil, false, nil, nil, nil, effect: effect, analyticsContext: interaction.captureAnalyticsContext())
+        XCTAssertTrue(chat.reach { chat.sent.count == 3 && chat.forwards.isEmpty })
+        XCTAssertEqual(chat.sent.filter(\.muted).map(\.text).sorted(), ["", message(5, in: anna).text, "abc"])
+        XCTAssertEqual(chat.sent.filter { $0.attributes.contains { $0 is EffectMessageAttribute } }.map(\.text), [""])
+        XCTAssertEqual(chat.text, "")
+    }
+}

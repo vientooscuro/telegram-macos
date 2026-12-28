@@ -1,0 +1,112 @@
+test "the window that only sets the timer is not named after clearing the history" {
+    scenario("onlydelete")
+    handle("appear")
+    expect(barTitle == "AutoremoveMessages.Title.DeleteOnly")
+}
+
+test "arrow keys adjust the timer without touching the window underneath or saving" {
+    handle("key", args: ["left"])
+    expect(selectedTimeout() == 0)
+    handle("key", args: ["right"])
+    handle("key", args: ["right"])
+    expect(selectedTimeout() == 604800)
+    expectCall("ui.pass", count: 0)
+    expectCall("chats.setAutoremove", count: 0)
+    handle("primary")
+    expectCall("chats.setAutoremove", args: ["1001", 604800], count: 1)
+}
+
+test "keys cannot set a hidden timer" {
+    scenario("notimer")
+    handle("key", args: ["right"])
+    expect(pickedTimeout == nil)
+}
+
+test "Done keeps the spinner in the button and closes once when the timer is saved" {
+    handle("select", args: ["timeout", 2])
+    handle("primary")
+    handle("primary")
+    expectCall("chats.setAutoremove", args: ["1001", 604800], count: 1)
+    expect(state("button").loading == true)
+    expectCall("ui.done", count: 1)
+}
+
+test "a failed save gives Done back with the error" {
+    scenario("saveFails")
+    handle("select", args: ["timeout", 2])
+    handle("primary")
+    expect(state("button").loading == false)
+    expect(pendingTimeout == nil)
+    expectCall("ui.info", args: ["An error occurred, please try again later."], count: 1)
+    expectCall("ui.done", count: 0)
+}
+
+test "Done with the same timer closes without saving" {
+    handle("primary")
+    expectCall("chats.setAutoremove", count: 0)
+    expectCall("ui.done", count: 1)
+}
+
+test "clearing for both sides waits for the write and then closes" {
+    scenario("tall")
+    expect(element("clear").exists)
+    tap("clear")
+    expectCall("ui.ask", args: [["title": "Clear Chat History", "text": confirmText(), "ok": "Clear", "option": "Delete for Me and Anna Petrova", "destructive": true]])
+    expectCall("chats.clearHistory", args: ["1001", true], count: 1)
+    expectCall("ui.done", count: 1)
+}
+
+test "a history that can't be cleared says so" {
+    scenario("clearFails")
+    tap("clear")
+    expect(!clearing)
+    expectCall("ui.info", args: ["An error occurred, please try again later."], count: 1)
+    expectCall("ui.done", count: 0)
+}
+
+test "a clearing declined in the Lockdown question stays silent" {
+    scenario("clearDeclined")
+    tap("clear")
+    expect(!clearing)
+    expectCall("ui.info", count: 0)
+    expectCall("ui.done", count: 0)
+}
+
+test "a group without the both-sides option asks plainly" {
+    scenario("notimer")
+    expect(!element("timeout").exists)
+    tap("clear")
+    expectCall("ui.ask", args: [["title": "Clear Chat History", "text": confirmText(), "ok": "Clear", "option": nil, "destructive": true]])
+    expectCall("chats.clearHistory", count: 0)
+}
+
+test "a public channel cannot be cleared" {
+    scenario("noclear")
+    expect(!element("clear").exists)
+}
+
+test "a one-year timer is named in years" {
+    expect(timeoutTitle(31536000) == "1 year")
+    expect(timeoutTitle(2678400) == "1 month")
+    expect(timeoutTitle(15552000) == "6 months")
+}
+
+test "a chat with thirty days has one month on the slider and it is chosen" {
+    set(chat: ["autoremoveTimeout": 2592000, "canSetAutoremove": true, "canClearHistory": true, "canClearForEveryone": true])
+    expect(durations() == [0, 86400, 604800, 2592000])
+    expect(selectedTimeout() == 2592000 && timeoutTitle(selectedTimeout()) == "1 month")
+}
+
+test "ten days stand between one week and one month under their own name" {
+    set(chat: ["autoremoveTimeout": 864000, "canSetAutoremove": true, "canClearHistory": true, "canClearForEveryone": true])
+    expect(durations() == [0, 86400, 604800, 864000, 2678400])
+    expect(timeoutTitle(864000) == "10 days")
+}
+
+test "A person known only by a number is not a deleted account" {
+    expect(userTitle(["deleted": true, "title": "", "phone": "+1555"]) == "+1555")
+}
+
+test "the row that clears the history keeps its distance from the header" {
+    expect(element("clear").frame.y > 0)
+}

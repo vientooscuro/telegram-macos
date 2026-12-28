@@ -1,0 +1,212 @@
+title "PasscodeController.Install.Title"
+meta host = "FeatureScreensUI.PasscodeFormHost"
+meta title = l10n(modeTitle(mode))
+meta analytics = isWalletMode() ? "wallet.protection" : "settings.privacy.passcode.setup"
+meta backAnimation = "push"
+meta done = "Navigation.Done"
+meta doneState = "bar"
+meta backKeyPassThrough = true
+meta swipeBackUsesDistanceThreshold = true
+
+import app
+import "./feature.shared.loom"
+import passcodeSettings
+import motion
+import ui
+
+let usesLockIcon = accountInfoLayout == 1
+state shortcuts = ["overrides": []] from app.shortcuts()
+state mode = "install"
+state enabled = false
+state installsForWallet = false
+state interactive = true
+state bar = ["hidden": true, "enabled": true, "loading": false]
+state currentLength = 0
+state codeLength = 0
+state againLength = 0
+state level = 0
+state previous = 0
+state reduce = false from motion.reduced()
+state settings = nil from passcodeSettings.state()
+state currentError = ""
+state newError = ""
+state repeatError = ""
+state editedDuringRequest = false
+state resetReason = ""
+
+func modeTitle(mode) = mode == "change" ? "PasscodeController.Change.Title"
+    : mode == "disable" ? "PasscodeController.Disable.Title"
+    : mode == "walletProtection" ? "PasscodeController.WalletProtection.Title"
+    : mode == "walletBiometrics" ? "PasscodeController.WalletBiometrics.Title" : "PasscodeController.Install.Title"
+func hasNewCode() = mode == "install" || mode == "change"
+func isWalletMode() = mode == "walletProtection" || mode == "walletBiometrics"
+func invalidCode() = l10n("PasscodeController.Error.Current")
+func resetExplanation(reason) = l10n(reason == "earlierWalletPasscode" ? "Passcode.Controllers.WalletEarlierPasscode" : "Passcode.Controllers.WalletDifferentPasscode") + l10n("Passcode.Controllers.WalletResetConsequence")
+func strengthTitle(l) = l == 1 ? l10n("Passcode.StrengthEstimate.Weak") : (l == 2 ? l10n("Passcode.StrengthEstimate.Normal") : (l == 3 ? l10n("Passcode.StrengthEstimate.Strong") : ""))
+
+func setSaving(saving) { bar = [...bar, "enabled": !saving, "loading": saving] }
+
+on appear() { bar["hidden"] = !interactive }
+
+on input(id, length) {
+    if id == "current" { currentLength = length }
+    if id == "again" { againLength = length }
+    currentError = ""
+    newError = ""
+    repeatError = ""
+    resetReason = ""
+    if bar.loading { editedDuringRequest = true }
+    if id == "new" {
+        codeLength = length
+        passcodeSettings.measure()
+    }
+}
+
+on measured(next) {
+    if next != level {
+        previous = level
+        level = next
+    }
+}
+
+on done() {
+    if interactive && !bar.loading {
+        resetReason = ""
+        editedDuringRequest = false
+        if mode == "install" {
+            emit("apply", false)
+        } else {
+            setSaving(true)
+            passcodeSettings.verifyCurrent("verified")
+        }
+    }
+}
+
+on verified(valid) {
+    setSaving(false)
+    if !editedDuringRequest {
+        if valid {
+            emit("apply", false)
+        } else {
+            currentError = invalidCode()
+            if mode == "change" { ui.focus("current") }
+            ui.shake("current")
+        }
+    }
+}
+
+on apply(walletResetConfirmed) {
+    editedDuringRequest = false
+    setSaving(true)
+    if hasNewCode() {
+        passcodeSettings.checkNew("checked", walletResetConfirmed)
+    } else {
+        passcodeSettings.apply("applied", walletResetConfirmed)
+    }
+}
+
+on checked(newEmpty, againEmpty, different, matchesDefaultKey, walletResetConfirmed) {
+    setSaving(false)
+    if !editedDuringRequest {
+        let mismatch = !newEmpty && !againEmpty && different
+        let reserved = !newEmpty && matchesDefaultKey
+        if newEmpty || againEmpty || mismatch || reserved {
+            newError = reserved ? invalidCode() : ""
+            repeatError = mismatch ? l10n("PasscodeController.Error.Different") : ""
+            if newEmpty { ui.focus("new") } else { if againEmpty { ui.focus("again") } }
+            if newEmpty || mismatch || reserved { ui.shake("new") }
+            if againEmpty || mismatch { ui.shake("again") }
+        } else {
+            setSaving(true)
+            passcodeSettings.apply("applied", walletResetConfirmed)
+        }
+    }
+}
+
+on applied(status, seconds) {
+    let saved = status == "saved" || status == "installedWithoutWalletProtection"
+    setSaving(saved)
+    if saved {
+        if status == "installedWithoutWalletProtection" { ui.info(l10n("PasscodeController.WalletProtectionFailed")) }
+        ui.done()
+    } else if status == "earlierWalletPasscode" || status == "differentWalletPasscode" {
+        if !editedDuringRequest {
+            resetReason = status
+            ui.confirmOption("resetAcknowledged", resetExplanation(status), l10n("Passcode.Controllers.WalletResetConfirm"), l10n("Passcode.Controllers.WalletResetAcknowledgement"), l10n("Passcode.Controllers.WalletResetHeader"))
+        }
+    } else if status == "recoveryRequired" {
+        ui.info(l10n("Passcode.Controllers.RecoveryRequired"))
+    } else if status == "cooldown" && mode != "install" {
+        if !editedDuringRequest {
+            currentError = l10n("PasscodeController.Cooldown_other", seconds)
+            ui.shake("current")
+        }
+    } else if status == "invalidCode" && isWalletMode() {
+        if !editedDuringRequest {
+            currentError = invalidCode()
+            ui.shake("current")
+        }
+    } else {
+        ui.info(l10n(isWalletMode() ? "PasscodeController.WalletProtectionFailed" : "PasscodeController.SyncFailed"))
+    }
+}
+
+on resetAcknowledged(checked) {
+    if resetReason != "" {
+        resetReason = ""
+        if checked && !bar.loading { emit("apply", true) }
+    }
+}
+
+component NewPasscodeInput() {
+    SecretInputRow(secret: "passcode.new", id: "new", length: codeLength, placeholder: l10n("PasscodeController.EnterPasscode.Placeholder"), limit: 255, counter: true)
+}
+
+component RepeatPasscodeInput() {
+    SecretInputRow(secret: "passcode.again", id: "again", length: againLength, placeholder: l10n("PasscodeController.ReEnterPasscode.Placeholder"), limit: 255, counter: true)
+}
+
+component PasscodeForm() {
+    SectionGap()
+    if mode != "install" {
+        Header(text: l10n("PasscodeController.Header.Current"))
+        Card {
+            SecretInputRow(secret: "passcode.current", id: "current", length: currentLength, placeholder: l10n("PasscodeController.Current.Placeholder"), limit: 255, counter: true)
+        }
+        if currentError != "" { InputError(text: currentError) }
+    }
+    if mode == "change" { SectionGap() }
+    if hasNewCode() {
+        Header(text: l10n("PasscodeController.Header.New"))
+        Surface(role: .card, shape: .cardTop) {
+        VStack(spacing: 0) {
+            NewPasscodeInput()
+            RowSeparator()
+        }.fillWidth()
+        }.clip().fillWidth().margin(leading: pageInset, trailing: pageInset)
+        if newError != "" { InputError(text: newError) }
+        Surface(role: .card, shape: .cardBottom) {
+        VStack(spacing: 0) {
+            RepeatPasscodeInput()
+            Spacer().frame(height: 1)
+        }.fillWidth()
+        }.clip().fillWidth().margin(leading: pageInset, trailing: pageInset)
+        if repeatError != "" { InputError(text: repeatError) }
+        PasswordStrengthMeter(level: level, previous: previous, reduce: reduce, titles: [strengthTitle(0), strengthTitle(1), strengthTitle(2), strengthTitle(3)])
+    }
+    if isWalletMode() {
+        Footer(text: l10n("PasscodeController.WalletProtectionInfo"), bold: false)
+    } else {
+        if mode == "disable" && settings.walletProtection.enabled == true {
+            Footer(text: l10n("PasscodeController.WalletDisableWarning"), bold: false)
+        }
+        Footer(text: passcodeInfo(shortcuts.overrides, usesLockIcon), bold: false).id("lockHint")
+    }
+    SectionGap()
+}
+
+SettingsScreen {
+    VStack(spacing: 0, alignment: .center) {
+        VStack(spacing: 0, alignment: .leading) { PasscodeForm() }.frame(maxWidth: 640)
+    }.pixelCenter().fillWidth()
+}

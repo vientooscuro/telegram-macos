@@ -15,19 +15,19 @@ def index_source(path):
 
 source = index_source(source_path)
 for name in ('apiHash', 'bundleId', 'teamId'):
-    pattern = r'(public static var ' + name + r'\s*:\s*String\s*\{\s*return\s*")[^"\n]*("\s*\})'
-    original = re.search(r'public static var ' + name + r'\s*:\s*String\s*\{\s*return\s*"([^"\n]*)"', source)
+    pattern = r'(public static var ' + name + r'\s*:\s*String\s*\{\s*return\s*)(?:ProcessInfo\.processInfo\.environment\["TELEGRAM_API_HASH"\] \?\? )?"([^"\n]*)"(\s*\})'
+    original = re.search(pattern, source)
     if original is None:
         raise SystemExit('Could not sanitize synthetic build input')
-    value = original.group(1)
-    source, count = re.subn(pattern, r'\1synthetic\2', source)
+    value = original.group(2)
+    source, count = re.subn(pattern, r'\1"synthetic"\3', source)
     if count != 1 or (value and value != 'synthetic' and value in source):
         raise SystemExit('Could not sanitize synthetic build input')
-source, count = re.subn(r'(public static var apiId\s*:\s*Int32\s*\{\s*return\s*)\d+', r'\g<1>1', source)
+source, count = re.subn(r'(public static var apiId\s*:\s*Int32\s*\{\s*return\s*)[^\n}]+', r'\g<1>1', source)
 if count != 1:
     raise SystemExit('Could not sanitize synthetic build input')
-needle = 'FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)'
-if source.count(needle) != 2:
+needle = 'FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)'
+if source.count(needle) != 1:
     raise SystemExit('App Group adapter has changed; review test fixture')
 source = source.replace(needle, 'SyntheticGroup.url')
 configuration = index_source(configuration_path)

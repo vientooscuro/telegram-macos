@@ -60,8 +60,38 @@ prune_ci_caches() {
     done
 }
 
+drop_finished_build_outputs() {
+    local build_root dir entry
+    build_root="${TELEGRAM_BUILD_ROOT:-$HOME}"
+    for dir in "$build_root"/build-Alpha "$build_root"/build-AppStore "$build_root"/build-Beta "$build_root"/build-Release "$build_root"/build-Stable; do
+        [ -d "$dir" ] && [ ! -L "$dir" ] || continue
+        for entry in "$dir"/* "$dir"/.[!.]*; do
+            [ -e "$entry" ] || continue
+            [ "${entry##*/}" = telegrammacos ] && continue
+            echo "disk: removing finished build output $entry"
+            rm -rf "$entry"
+        done
+    done
+}
+
+drop_uploaded_symbols() {
+    [ -d "$symbols_root" ] || return 0
+    find "$symbols_root" -mindepth 4 -maxdepth 4 -type d -mtime +1 | while read -r bundle; do
+        if [ -e "$bundle/.telegram-uploaded" ]; then
+            echo "disk: removing uploaded symbols older than a day: $bundle"
+            rm -rf "$bundle"
+        fi
+    done
+}
+
 free=$(free_gb)
 echo "disk: $free GB free before cleanup"
+if [ "$best_effort" = --best-effort ] && [ "${CI:-}" = true ]; then
+    drop_finished_build_outputs
+    drop_uploaded_symbols
+    free=$(free_gb)
+    echo "disk: $free GB free after dropping finished build outputs"
+fi
 if [ "$best_effort" = --best-effort ] && [ "$free" -ge "$minimum_gb" ]; then
     exit 0
 fi

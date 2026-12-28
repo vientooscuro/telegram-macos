@@ -1,4 +1,5 @@
-import Cocoa
+import Foundation
+import PlatformServices
 
 enum AIAssistantFinishSound {
     private static let key = "ai_assistant_finish_sound"
@@ -7,10 +8,10 @@ enum AIAssistantFinishSound {
 
     static var isEnabled: Bool {
         get {
-            return UserDefaults.standard.object(forKey: key) as? Bool ?? true
+            return UserDefaults.settings.object(forKey: key) as? Bool ?? true
         }
         set {
-            UserDefaults.standard.set(newValue, forKey: key)
+            UserDefaults.settings.set(newValue, forKey: key)
         }
     }
 
@@ -23,7 +24,7 @@ enum AIAssistantFinishSound {
             return
         }
         lastPlayed = now
-        guard let sound = NSSound(named: "Glass")?.copy() as? NSSound else {
+        guard let sound = Platform.current.sounds.sound(named: "Glass") else {
             return
         }
         sound.volume = 0.35

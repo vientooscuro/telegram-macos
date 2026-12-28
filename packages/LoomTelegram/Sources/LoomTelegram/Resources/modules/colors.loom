@@ -1,0 +1,76 @@
+func rgbComponents(value) {
+    let unsigned = value < 0 ? value + 4294967296 : value
+    let rgb = unsigned % 16777216
+    return [floor(rgb / 65536) / 255, floor(rgb / 256) % 256 / 255, rgb % 256 / 255]
+}
+
+func filterRow(output, saturation, scale) {
+    let luma = [0.299, 0.587, 0.114]
+    return map([0, 1, 2], input => ((output == input ? saturation : 0) + (1 - saturation) * luma[input]) * scale)
+}
+
+func filtered(components, filter) {
+    let saturation = filter == nil ? 1 : max(0, min(1, filter.saturation ?? 1))
+    let tint = filter == nil ? nil : filter.tint
+    let scale = tint == nil ? [1, 1, 1] : rgbComponents(tint)
+    return saturation >= 1 && tint == nil ? components
+        : map([0, 1, 2], output => min(1, max(0, reduce(zip(filterRow(output, saturation, scale[output]), components), 0, (sum, pair) => sum + pair[0] * pair[1]))))
+}
+
+func hexByte(component) = padStart(hex(max(0, min(255, round(component * 255)))), 2, "0")
+func hexColor(components) = "#" + join(map(components, c => hexByte(c)), "")
+
+func filteredHex(value, filter) = hexColor(filtered(rgbComponents(value), filter))
+
+func rgbFromHSB(hue, saturation, brightness) {
+    let i = floor(hue * 6)
+    let f = hue * 6 - i
+    let v = brightness
+    let p = v * (1 - saturation)
+    let q = v * (1 - saturation * f)
+    let t = v * (1 - saturation * (1 - f))
+    let k = i - floor(i / 6) * 6
+    return k == 0 ? [v, t, p] : k == 1 ? [q, v, p] : k == 2 ? [p, v, t] : k == 3 ? [p, q, v] : k == 4 ? [t, p, v] : [v, p, q]
+}
+
+func hsb(components) {
+    let red = components[0]
+    let green = components[1]
+    let blue = components[2]
+    let top = max(red, max(green, blue))
+    let low = min(red, min(green, blue))
+    let chroma = top - low
+    let sector = chroma == 0 ? 0
+        : top == red ? (blue == low ? 1 - (top - green) / chroma : 5 + (top - blue) / chroma)
+        : top == green ? (blue == low ? 1 + (top - red) / chroma : 3 - (top - blue) / chroma)
+        : red == low ? 3 + (top - green) / chroma : 5 - (top - red) / chroma
+    return ["hue": sector / 6 * 360, "saturation": top == 0 ? 0 : chroma / top, "brightness": top]
+}
+
+func hsbSector(rgb) {
+    let high = max(rgb[0], max(rgb[1], rgb[2]))
+    let delta = high - min(rgb[0], min(rgb[1], rgb[2]))
+    let sector = delta == 0 ? 0
+        : high == rgb[0] ? (rgb[1] - rgb[2]) / delta
+        : high == rgb[1] ? 2 + (rgb[2] - rgb[0]) / delta
+        : 4 + (rgb[0] - rgb[1]) / delta
+    return [sector, high == 0 ? 0 : delta / high, high]
+}
+
+func hsbList(rgb) {
+    let list = hsbSector(rgb)
+    return [(list[0] < 0 ? list[0] + 6 : list[0]) / 6, list[1], list[2]]
+}
+
+func hsbRedLast(rgb) {
+    let list = hsbList(rgb)
+    return [list[0] == 0 && list[1] > 0 ? 1 : list[0], list[1], list[2]]
+}
+
+func nameKey(components) {
+    let color = hsb(components)
+    let hue = color.hue
+    return "VoiceOver.Color." + (color.saturation < 0.15 ? (color.brightness < 0.25 ? "Black" : color.brightness > 0.85 ? "White" : "Gray")
+        : hue < 15 ? "Red" : hue < 42 ? "Orange" : hue < 70 ? "Yellow" : hue < 165 ? "Green" : hue < 195 ? "Cyan"
+        : hue < 250 ? "Blue" : hue < 290 ? "Violet" : hue < 345 ? "Pink" : "Red")
+}

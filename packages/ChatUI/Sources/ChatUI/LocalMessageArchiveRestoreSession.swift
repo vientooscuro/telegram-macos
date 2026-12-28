@@ -1,5 +1,4 @@
-import Cocoa
-import CoreGraphics
+import PlatformServices
 import Darwin
 import DocumentXPC
 import Foundation
@@ -43,16 +42,13 @@ final class LocalMessageArchiveRestoreSession {
         guard !busy, allowed(nil) else { return }
         discard()
         missing = 0
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = true
-        panel.allowsMultipleSelection = false
+        let panel = PlatformOpenPanelRequest(canChooseDirectories: true)
         busy = true
         publish("")
         let panelEpoch = epoch
-        panel.beginSheetModal(for: context.window) { [weak self] response in
+        Platform.current.filePanels.open(panel, host: .sheet(window: context.window)) { [weak self] response in
             guard let self, self.epoch == panelEpoch else { return }
-            guard response == .OK, let directory = panel.url, self.allowed(nil) else { self.finish(""); return }
+            guard let directory = response.value?.first, self.allowed(nil) else { self.finish(""); return }
             guard let gate = LocalMessageRestoreAccessGate.acquire(ifAllowed: { self.allowed(nil) }, validate: Self.sessionIsUnlocked) else { self.finish("changed"); return }
             self.gate = gate
             self.epoch &+= 1
@@ -152,14 +148,10 @@ final class LocalMessageArchiveRestoreSession {
     func chooseAttachments() {
         guard preview, !busy, !sourceIsDirectory, let sourceDirectory, gate?.isValid == true else { return }
         let parent = sourceDirectory.deletingLastPathComponent().standardizedFileURL
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.directoryURL = parent
+        let panel = PlatformOpenPanelRequest(canChooseFiles: false, canChooseDirectories: true, directoryURL: parent)
         let request = epoch
-        panel.beginSheetModal(for: context.window) { [weak self] response in
-            guard let self, self.epoch == request, response == .OK, let folder = panel.url, LocalMessageArchivePaths.siblingAttachments(file: sourceDirectory, authorizedFolder: folder) != nil,
+        Platform.current.filePanels.open(panel, host: .sheet(window: context.window)) { [weak self] response in
+            guard let self, self.epoch == request, let folder = response.value?.first, LocalMessageArchivePaths.siblingAttachments(file: sourceDirectory, authorizedFolder: folder) != nil,
                   self.gate?.isValid == true, self.allowed(nil) else { return }
             if self.attachmentsScope { self.attachmentsFolder?.stopAccessingSecurityScopedResource() }
             self.attachmentsFolder = folder
@@ -279,8 +271,7 @@ final class LocalMessageArchiveRestoreSession {
     }
 
     private static func sessionIsUnlocked() -> Bool {
-        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
-        return (session["CGSSessionScreenIsLocked"] as? NSNumber)?.boolValue != true
+        Platform.current.workspace.isScreenLocked == false
     }
 
     deinit {

@@ -10,6 +10,24 @@ public struct inAppSecureIdRequest {
     public let nonce: Data
     public let isModern: Bool
 
+    public var cancellationURL: String? {
+        guard !nonce.isEmpty, let callback, var url = URLComponents(string: callback) else { return nil }
+        switch url.scheme?.lowercased() {
+        case "http", "https":
+            guard url.host != nil else { return nil }
+            var query = url.percentEncodedQuery?.split(separator: "&").filter {
+                $0.prefix(while: { $0 != "=" }).removingPercentEncoding != "tg_passport"
+            } ?? []
+            query.append("tg_passport=cancel")
+            url.percentEncodedQuery = query.joined(separator: "&")
+            return url.string
+        case "tgbot\(peerId.id._internalGetInt64Value())":
+            return callback == "\(url.scheme ?? "")://passport" ? callback + "/cancel" : nil
+        default:
+            return nil
+        }
+    }
+
     public init(peerId: PeerId, scope: String, callback: String?, publicKey: String, nonce: Data, isModern: Bool) {
         self.peerId = peerId
         self.scope = scope
@@ -57,6 +75,7 @@ public enum ParsedInAppLink {
     case businessLink(link: String, slug: String)
     case starsTopup(link: String, amount: Int64, purpose: String)
     case multigift(link: String)
+    case giftMarket(link: String, parameters: [String: String])
     case nft(link: String, slug: String)
     case joinCall(link: String, slug: String)
     case starsInfo(link: String, isTon: Bool)
@@ -67,6 +86,21 @@ public enum ParsedInAppLink {
     case noPaidMessagesToken(link: String, username: String, token: String)
     case contactToken(link: String, token: String, freeToken: String?)
     case peer(link: String, peerId: PeerId, messageId: Int32?, openChat: Bool)
+
+    public var link: String {
+        switch self {
+        case let .external(link, _), let .tonsite(link), let .followResolvedName(link, _, _, _, _), let .comments(link, _, _, _), let .topic(link, _, _, _),
+             let .botInvite(link, _), let .inviteBotToGroup(link, _, _, _, _), let .botCommand(link), let .hashtag(link), let .shareUrl(link, _, _),
+             let .joinchat(link, _), let .stickerPack(link, _, _), let .confirmPhone(link, _, _), let .socks(link, _), let .requestSecureId(link, _),
+             let .unsupportedScheme(link, _), let .applyLocalization(link, _), let .wallpaper(link, _), let .theme(link, _), let .tonTransfer(link, _),
+             let .sendGrams(link, _), let .settings(link, _), let .invoice(link, _), let .premiumOffer(link, _), let .restorePurchase(link), let .dictator(link),
+             let .urlAuth(link), let .loginCode(link, _), let .folder(link, _), let .story(link, _, _, _), let .boost(link, _), let .gift(link, _),
+             let .businessLink(link, _), let .starsTopup(link, _, _), let .multigift(link), let .giftMarket(link, _), let .nft(link, _), let .joinCall(link, _),
+             let .starsInfo(link, _), let .auction(link, _), let .oauth(link, _), let .createBot(link, _, _, _), let .addStyle(link, _),
+             let .noPaidMessagesToken(link, _, _), let .contactToken(link, _, _), let .peer(link, _, _, _): return link
+        case .nothing: return ""
+        }
+    }
 }
 
 public enum ParsedStickerPack: Equatable {

@@ -11,7 +11,7 @@ with tempfile.TemporaryDirectory() as directory:
     temporary = Path(directory)
     settings = (source / "BaseApplicationSettings.swift").read_text()
     lite = temporary / "LiteMode.swift"
-    lite.write_text("import Foundation\n" + settings[settings.index("public enum LiteModeKey"):settings.index("public class BaseApplicationSettings")])
+    lite.write_text("import Foundation\n" + settings[settings.index("public enum LiteModeKey"):settings.index("public struct BaseApplicationSettings")])
     for inputs, name in [
         ([source / "ForkPowerSavingState.swift", tests / "main.swift"], "account"),
         ([lite, tests / "lite/main.swift"], "lite"),

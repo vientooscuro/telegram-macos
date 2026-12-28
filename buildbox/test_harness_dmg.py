@@ -60,8 +60,8 @@ class HarnessDmgUploadTests(unittest.TestCase):
         path.write_text("#!/bin/bash\nset -uo pipefail\n" + body)
         path.chmod(0o755)
 
-    def publish(self, mode):
-        env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ["PATH"], STUB_DIR=str(self.root), REMOTE_MODE=mode,
+    def publish(self, mode, **extra):
+        env = dict(os.environ, **extra, PATH=str(self.bin) + os.pathsep + os.environ["PATH"], STUB_DIR=str(self.root), REMOTE_MODE=mode,
                    HARNESS_NOTARIZE=str(self.notary), HARNESS_REMOTE_RETRY_DELAY="0", ssh_address="lab@updates:", ssh_host="lab@updates", beta_env="beta")
         started = time.monotonic()
         result = subprocess.run(["bash", str(BUILDBOX / "harness-dmg.sh"), str(self.app), "1.2.3", str(self.out), "Developer ID"], env=env, capture_output=True, text=True, timeout=60)
@@ -94,6 +94,15 @@ class HarnessDmgUploadTests(unittest.TestCase):
         self.assertEqual(len(self.calls("ssh")), 2)
         self.assertEqual(os.readlink(self.server / "Dictator.dmg"), "Dictator-1.2.3.dmg")
         self.assertEqual(sorted(path.name for path in self.server.iterdir()), ["Dictator-1.2.3.dmg", "Dictator.dmg"])
+
+
+    def test_a_signature_that_waits_for_a_locked_keychain_fails_instead_of_hanging(self):
+        self.write_script(self.bin / "codesign", 'if [ "$1" = --force ]; then sleep 30; fi\n')
+        result, elapsed = self.publish("", HARNESS_DMG_SIGN_TIMEOUT="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("error: signing Dictator-1.2.3.dmg failed or took over 1 s", result.stderr)
+        self.assertEqual(self.calls("scp"), [])
+        self.assertLess(elapsed, 15)
 
 
 if __name__ == "__main__":

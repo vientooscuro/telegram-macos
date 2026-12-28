@@ -1,0 +1,376 @@
+import dates from "./calendar.month.loom"
+import messages
+import ui
+import app
+import time
+
+requires account
+meta host = "FeatureScreensUI.CalendarPage"
+title "MessageCalendar.Title"
+meta presentation = "modal"
+meta width = 380
+meta modalWidthState = "dialogWidth"
+meta headerState = "showHeader"
+meta closeButtonState = "showHeader"
+meta closeButton = true
+meta titleState = "heading"
+meta rightButton = "selectButton"
+
+state peerId = ""
+state appLocale = ["language": "en"] from app.locale()
+state dialogWidth = 380
+state showHeader = chatDateCalendar != 1
+state earliest = nil
+state latest = nil
+state offsetWeeks = 0
+state scrollDelta = 0
+state initialDate = nil
+state month = nil
+state now = nil
+state displayYear = nil
+state displayMonth = nil
+state selectedDay = nil
+state selectedDayNumber = 1
+state backingScale = 2
+state canSelectInitially = false
+state calendar = ["canSelect": false, "previews": [:]] from messages.calendar(peerId, month)
+state leadingCalendar = [:] from messages.calendar(adjacentMonth(0) == nil ? "" : peerId, adjacentMonth(0))
+state trailingCalendar = [:] from messages.calendar(adjacentMonth(41) == nil ? "" : peerId, adjacentMonth(41))
+state selecting = false
+state rangeAnchor = nil
+state awaitingEndpoint = false
+state start = nil
+state end = nil
+state heading = "MessageCalendar.Title"
+state selectButton = ["image": "icon.generalCheck", "label": "MessageCalendar.Select", "hidden": true]
+state transitionDirection = ""
+state busy = ""
+
+let historyCellWidth = 48
+let historyCellHeight = 40
+let modalOptions = ["lowYear": 2013, "canBeNoYear": false, "onlyFuture": false]
+func daysSelected() = dates.dayCount(start, end)
+func clearTitle(days) = l10n(days == 1 ? "MessageCalendar.ClearHistoryForThisDay" : "MessageCalendar.ClearHistoryForTheseDays")
+func inRange(day) = selecting && start != nil && day != nil && day.date >= start && day.date <= end
+func canSelectDays() = canSelectInitially || (showHeader && calendar.canSelect == true)
+func canClear() = selecting && start != nil && busy == "" && (showHeader || canSelectInitially)
+
+component CalendarCell(day) {
+    let selected = !selecting && day.date == selectedDay
+    let image = (calendar.previews ?? [:])[str(day.date)] ?? ""
+    CalendarDayCell(number: str(day.number), label: day.title, value: dates.dayValue(day.today, selected || inRange(day)), enabled: day.enabled, selected: selected, inRange: inRange(day), today: day.today, preview: image)
+        .disabled(!day.enabled || busy != "")
+        .id("day." + str(day.number))
+        .onTap { if day.enabled && busy == "" { emit("pickDay", day.date, false) } }
+}
+
+on prepareRange() {
+    if canClear() {
+        busy = "preparing"
+        try {
+            let plan = await messages.prepareCalendarClear(peerId, start, end)
+            emit("clearPrepared", plan)
+        } catch e {
+            emit("clearPrepared", nil)
+        }
+    }
+}
+
+func firstAllowed() = dates.dayParts(earliest ?? time.dayStart(2013, 8, 1)).date
+func lastAllowed() = dates.dayParts(min(now, latest ?? now)).date
+func allowed(timestamp) = timestamp != nil && timestamp >= firstAllowed() && timestamp <= lastAllowed()
+func shifted(day, delta) = dates.dayParts(day + dates.noon + 86400 * delta)
+func weekOf(day) = shifted(day, -((time.dateParts(day).weekday + 5) % 7)).date
+func firstWeekStart() = weekOf(dates.dayParts(firstAllowed()).monthStart)
+func lastWeekStart() {
+    let last = dates.dayParts(lastAllowed())
+    let end = time.dayStart(last.year, last.month, dates.daysInMonth(last.year, last.month))
+    return max(firstWeekStart(), shifted(weekOf(end), -35).date)
+}
+func weekStart() = min(lastWeekStart(), shifted(weekOf(month), offsetWeeks * 7).date)
+func adjacentMonth(index) {
+    let edge = showHeader || month == nil || now == nil ? nil : shifted(weekStart(), index).monthStart
+    return edge != nil && edge != month && edge <= lastAllowed() && edge >= dates.dayParts(firstAllowed()).monthStart ? edge : nil
+}
+func historyPreview(day) {
+    let source = day.monthStart == month ? calendar : day.monthStart < month ? leadingCalendar : trailingCalendar
+    return (source.previews ?? [:])[str(day.date)] ?? ""
+}
+func historyDays() {
+    let first = weekStart()
+    return map(range(42), i => shifted(first, i))
+}
+
+component HistoryCalendar() {
+    let active = dates.dayParts(month)
+    let title = dates.monthLabel(month, "LLLL yyyy", appLocale.language)
+    let first = firstAllowed()
+    let last = lastAllowed()
+    let firstMonth = dates.dayParts(first).monthStart
+    let lastMonth = dates.dayParts(last).monthStart
+    VStack(spacing: 0) {
+        CalendarMonthBar(title: selecting ? (start == nil ? l10n("MessageCalendar.SelectDays") : l10n("StarsSubscriptionsActions.Days_other", daysSelected())) : title, weekdays: dates.mondayFirst(dates.weekdaySymbols(appLocale.language)), previous: month > firstMonth, next: month < lastMonth, selecting: selecting)
+        VStack(spacing: 0) {
+            for week, i in slice(chunk(historyDays(), 7), 0, 6) key i {
+                let index = findIndex(week, day => inRange(day))
+                ZStack(alignment: .leading) {
+                    if index >= 0 {
+                        CalendarHistoryRangeBand(first: index, days: count(week, day => inRange(day)), width: historyCellWidth, scale: backingScale)
+                    }
+                    HStack(spacing: 0) {
+                        for day in slice(week, 0, 7) key day.date {
+                            let enabled = day.date >= first && day.date <= last
+                            let muted = day.month != active.month
+                            let selected = !selecting && day.date == selectedDay
+                            ZStack {
+                                CalendarHistoryDayCell(number: str(day.day), label: formatDate(day.date + dates.noon, "full"), value: selected || inRange(day) ? l10n("VoiceOver.Common.Selected") : "", enabled: enabled, selected: selected, inRange: inRange(day), preview: enabled ? historyPreview(day) : "", grayedOut: muted)
+                                    .disabled(!enabled || busy != "").id(muted ? "adjacent." + str(day.date) : "day." + str(day.day))
+                                    .onTap { emit("pickDay", day.date, contains(modifiers, "shift")) }
+                            }.pixelCenter().frame(width: historyCellWidth, height: historyCellHeight)
+                                .onTap { emit("pickDay", day.date, contains(modifiers, "shift")) }.disabled(!enabled || busy != "").focusable(false).accessibility(role: "none")
+                        }
+                    }
+                }.frame(height: historyCellHeight)
+            }
+        }.frame(width: 7 * historyCellWidth, height: 6 * historyCellHeight).id("month." + str(month))
+            .onDrag { if selecting { emit("rangeDrag", x, y, dx, dy, began, contains(modifiers, "shift")) } }
+            .onScroll { emit("wheel", dy, precise) }
+        CalendarDialogFooter(select: canSelectDays(), selecting: selecting, clear: canClear(), action: l10n(selecting ? "ChatList.Context.ClearHistory" : "MessageCalendar.SelectDays"), cancel: l10n(selecting ? "Modal.Cancel" : "Navigation.Close"))
+    }.fillWidth()
+}
+
+on calendarAction() {
+    if selecting { emit("prepareRange") }
+    else { emit("rightButton") }
+}
+on calendarCancel() {
+    if selecting { emit("rightButton") }
+    else { ui.done() }
+}
+on chooseMonth() {
+    if !selecting {
+        ui.modal("calendar.monthYear", ["year": displayYear, "month": displayMonth, "first": dates.dayParts(firstAllowed()), "last": dates.dayParts(lastAllowed())], "monthChosen")
+    }
+}
+on monthChosen(value) {
+    if value != nil { emit("navigateDate", value) }
+}
+on navigateDate(date) {
+    let target = dates.dayParts(min(lastAllowed(), max(firstAllowed(), date)))
+    month = target.monthStart
+    displayMonth = target.month
+    displayYear = target.year
+    offsetWeeks = 0
+    scrollDelta = 0
+}
+on edge(forward) { emit("navigateDate", forward ? lastAllowed() : firstAllowed()) }
+on wheel(dy, precise) {
+    let step = dates.wheelStep(scrollDelta, dy, precise)
+    scrollDelta = step.delta
+    if step.steps != 0 {
+        let shift = min(6, max(-6, step.steps))
+        let top = min(lastWeekStart(), max(firstWeekStart(), shifted(weekStart(), shift * 7).date))
+        let mid = shifted(top, 20)
+        month = mid.monthStart
+        displayMonth = mid.month
+        displayYear = mid.year
+        offsetWeeks = round((top - weekOf(month)) / 604800)
+    }
+}
+
+if !showHeader && month != nil {
+    Surface(role: "card") { ScrollView { HistoryCalendar() }.fillHeight() }
+} else {
+Surface(role: "page") {
+    ScrollView {
+        VStack(spacing: 0, alignment: .leading) {
+            dates.MonthView(year: displayYear, monthNumber: displayMonth, monthStart: month, now: now, language: appLocale.language, options: modalOptions, gridWidth: 356, backingScale: backingScale, transitionDirection: transitionDirection, bottomPadding: 10) {
+                slot header(grid, title) {
+                    TextButton(title: title, size: 15, weight: "medium", color: "text", scale: 1.03, image: "theme:Icon_GeneralNext:accent", imageRight: true, mirrorImage: true)
+                        .id("year").onTap { ui.menu("yearPicked", dates.years(grid?.today, modalOptions)) }.onMenu { ui.menu("yearPicked", dates.years(grid?.today, modalOptions)) }
+                }
+                slot week(week, index, width) {
+                    let firstDay = findIndex(week, day => inRange(day))
+                    ZStack(alignment: .leading) {
+                        if firstDay >= 0 {
+                            CalendarRangeBand(first: firstDay, days: count(week, day => inRange(day)), width: width, scale: backingScale)
+                        }
+                        dates.WeekDays(week: week, width: width, height: 42) { slot day(day) { CalendarCell(day: day) } }
+                    }.frame(height: 42).id("week." + str(index))
+                }
+            }.fillWidth()
+            if selecting {
+                ActionButton(title: clearTitle(daysSelected()), ink: "accentText", enabled: canClear() || busy != "", loading: busy != "", variant: .action)
+                    .id("clear").onTap {
+                        if canClear() {
+                            emit("prepareRange")
+                        }
+                    }.margin(leading: 20, top: 4, bottom: 20, trailing: 20)
+            }
+        }.fillWidth()
+    }.fillHeight()
+}
+
+}
+
+on appear() {
+    dialogWidth = showHeader ? 380 : 364
+    if initialDate != nil {
+        let selected = dates.dayParts(showHeader ? initialDate : min(lastAllowed(), max(firstAllowed(), initialDate)))
+        month = selected.monthStart
+        displayYear = selected.year
+        displayMonth = selected.month
+        selectedDay = selected.date
+        selectedDayNumber = selected.day
+        initialDate = nil
+    }
+    selectButton["hidden"] = !canSelectDays()
+    selectButton["image"] = selecting ? "icon.glassClose" : "icon.generalCheck"
+    selectButton["label"] = selecting ? "Modal.Cancel" : "MessageCalendar.Select"
+    heading = selecting && start != nil ? l10n("MessageCalendar.DaysSelectedTitle_other", daysSelected()) : "MessageCalendar.Title"
+}
+
+on change(name) {
+    if name == "calendar" { selectButton["hidden"] = !canSelectDays() }
+}
+
+on rightButton() {
+    if (canSelectDays() || (!showHeader && selecting)) && busy == "" {
+        selecting.toggle()
+        rangeAnchor = nil
+        awaitingEndpoint = false
+        start = nil
+        end = nil
+        heading = "MessageCalendar.Title"
+        selectButton["image"] = selecting ? "icon.glassClose" : "icon.generalCheck"
+        selectButton["label"] = selecting ? "Modal.Cancel" : "MessageCalendar.Select"
+    }
+}
+
+on step(forward) {
+    if !showHeader {
+        let target = dates.stepMonth(displayYear, displayMonth, forward ? 1 : -1)
+        emit("navigateDate", time.dayStart(target.year, target.month, 1))
+        return
+    }
+    let target = dates.stepTarget(displayYear, displayMonth, now, appLocale.language, modalOptions, forward)
+    if target != nil {
+        transitionDirection = target.direction
+        displayYear = target.year
+        displayMonth = target.month
+        month = target.monthStart
+    }
+}
+
+on key(name) {
+    if !showHeader && name == "escape" { emit("calendarCancel") }
+    else if !showHeader && (name == "home" || name == "end") { emit("edge", name == "end") }
+    else if !showHeader && (name == "up" || name == "pageUp") { emit("step", false) }
+    else if !showHeader && (name == "down" || name == "pageDown") { emit("step", true) }
+    else if name == "left" { emit("step", false) }
+    else if name == "right" { emit("step", true) }
+    else { ui.pass() }
+}
+
+on yearPicked(year) {
+    let target = dates.yearTarget(year, displayYear, displayMonth, month, selectedDayNumber, now, appLocale.language, modalOptions, nil)
+    if target != nil {
+        transitionDirection = target.direction
+        displayYear = target.year
+        displayMonth = target.month
+        month = target.monthStart
+        selectedDay = target.day
+        selectedDayNumber = target.dayNumber
+    }
+}
+
+func gridDay(x, y) = shifted(weekStart(), min(5, max(0, floor(y / historyCellHeight))) * 7 + min(6, max(0, floor(x / historyCellWidth)))).date
+
+on historyRange(origin, target, extend) {
+    if showHeader || !selecting || busy != "" || !allowed(origin) { return }
+    if rangeAnchor == nil || (!extend && !(awaitingEndpoint && start == end)) {
+        rangeAnchor = origin
+        awaitingEndpoint = true
+    } else {
+        awaitingEndpoint = false
+    }
+    emit("moveEndpoint", target)
+}
+
+on moveEndpoint(target) {
+    let date = min(lastAllowed(), max(firstAllowed(), target))
+    start = min(rangeAnchor, date)
+    end = max(rangeAnchor, date)
+}
+
+on rangeDrag(x, y, dx, dy, began, extend) {
+    if showHeader || !selecting || busy != "" { return }
+    let origin = gridDay(x, y)
+    if !allowed(origin) { return }
+    let target = gridDay(x + dx, y + dy)
+    if began { emit("historyRange", origin, target, extend) }
+    else if rangeAnchor != nil { emit("moveEndpoint", target) }
+}
+
+on pickDay(date, extend) {
+    if busy != "" || (!showHeader && !allowed(date)) { return }
+    if selecting && !showHeader {
+        emit("historyRange", date, date, extend)
+    } else if selecting {
+        if date == start || date == end {
+            start = nil
+            end = nil
+        } else if start != nil && start == end {
+            end = max(start, date)
+            start = min(start, date)
+        } else {
+            start = date
+            end = date
+        }
+        heading = start == nil ? "MessageCalendar.Title" : l10n("MessageCalendar.DaysSelectedTitle_other", daysSelected())
+    } else {
+        ui.done(date)
+    }
+}
+
+on clearPrepared(plan) {
+    busy = ""
+    if selecting && plan != nil {
+        let label = clearTitle(plan.days)
+        let textKey = plan.scope == "all" ? "MessageCalendar.DeleteForAllAlertText_other" : plan.scope == "own" ? "MessageCalendar.DeleteOwnAlertText_other" : "MessageCalendar.DeleteAlertText_other"
+        let text = l10n(textKey, plan.days)
+        let option = plan.peerName != nil ? l10n("Chat.Message.DeleteForMeAndPerson", plan.peerName)
+            : plan.canDeleteForAllMembers ? l10n("DeleteChat.DeleteGroupForAll") : ""
+        if option != "" {
+            ui.confirmOption("clearConfirmed", text, l10n("Modal.Delete"), option, label, false)
+        } else {
+            ui.confirm("clearConfirmed", label, text, l10n("Modal.Delete"))
+        }
+    }
+}
+
+on clearConfirmed(everyone) {
+    if canClear() {
+        busy = "clearing"
+        try {
+            let reply = await messages.clearCalendarRange(peerId, start, end, everyone ?? false)
+            let result = reply ?? ["outcome": "cancelled", "count": 0]
+            emit("clearFinished", result.outcome, result.count)
+        } catch e {
+            emit("clearFinished", "cancelled", 0)
+        }
+    }
+}
+
+on clearFinished(outcome, count) {
+    busy = ""
+    if outcome == "empty" {
+        ui.toast(l10n("MessageCalendar.NothingToDelete"))
+    } else if outcome != "cancelled" {
+        let key = outcome == "both" ? "Chat.MessageRangeDeleted.ForBothSides_other" : outcome == "local" ? "Chat.MessageRangeDeleted.ForMe_other" : "Chat.MessageRangeDeleted.Messages_other"
+        ui.done()
+        ui.toast(l10n(key, count))
+    }
+}
+
+on closeButton() { ui.done() }

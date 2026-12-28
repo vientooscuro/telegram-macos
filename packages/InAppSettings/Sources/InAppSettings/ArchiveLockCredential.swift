@@ -1,6 +1,8 @@
-import CommonCrypto
 import Foundation
+#if canImport(CommonCrypto) && canImport(Security)
+import CommonCrypto
 import Security
+#endif
 
 public struct ArchiveLockCredential: Codable, Equatable {
     public static let minimumLength = 4
@@ -35,12 +37,17 @@ public struct ArchiveLockCredential: Codable, Equatable {
     }
 
     private static func randomBytes() -> Data? {
+        #if canImport(CommonCrypto) && canImport(Security)
         var bytes = [UInt8](repeating: 0, count: 32)
         guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else { return nil }
         return Data(bytes)
+        #else
+        return nil
+        #endif
     }
 
     private static func derive(password: String, salt: Data) -> Data? {
+        #if canImport(CommonCrypto) && canImport(Security)
         var result = [UInt8](repeating: 0, count: 32)
         let count = result.count
         let status = password.withCString { passwordBytes in
@@ -51,5 +58,8 @@ public struct ArchiveLockCredential: Codable, Equatable {
             }
         }
         return status == kCCSuccess ? Data(result) : nil
+        #else
+        return nil
+        #endif
     }
 }

@@ -1,80 +1,121 @@
-import Cocoa
 import XCTest
-import TGUIKit
-import ColorPalette
+import Foundation
+import PlatformServices
 import InAppSettings
 import LoomCore
 import Postbox
 import TelegramCore
-import TelegramTheme
 @testable import LockdownMode
+import InstantPageDocument
 import InstantPageRendering
 @testable import InstantPageUI
 
 final class InstantPageWebEmbedLockdownTests: XCTestCase {
-    private func build() -> InstantPageBuiltDocument {
+    private let suite = "InstantPageWebEmbedLockdownTests-\(UUID().uuidString)"
+
+    override func setUp() {
+        super.setUp()
+        LockdownMode.defaults = UserDefaults(suiteName: suite)!
+        LockdownMode.isEnabled = true
+    }
+
+    override func tearDown() {
+        LockdownMode.defaults.removePersistentDomain(forName: suite)
+        LockdownMode.defaults = .standard
+        super.tearDown()
+    }
+
+    func testNavigationFollowsTheLockdownRulesOfTheMoment() {
+        final class Configuration: PlatformWebViewConfiguration {
+            var ephemeral: [Bool] = []
+            func enableLockdown(ephemeral: Bool) { self.ephemeral.append(ephemeral) }
+        }
+        let request = InstantPageHostedEmbed(url: "https://example.com", html: nil, site: "", enableScrolling: false).request { _ in }
+        func answers(isLink: Bool) -> [Bool] {
+            var answers: [Bool] = []
+            request.decide(PlatformWebNavigation(url: URL(string: "https://example.com/next"), isLink: isLink, window: nil)) { answers.append($0) }
+            return answers
+        }
+        for (embeds, links, page, link) in [(LockdownMode.Rule.allow, LockdownMode.Rule.allow, true, true), (.allow, .ask, true, true), (.allow, .never, true, false),
+                                            (.never, .allow, false, false), (.never, .never, false, false)] {
+            LockdownMode.setRule(embeds, for: .webEmbeds)
+            LockdownMode.setRule(links, for: .links)
+            XCTAssertEqual(answers(isLink: false), [page])
+            XCTAssertEqual(answers(isLink: true), [link])
+        }
+        let configuration = Configuration()
+        request.restrict(configuration)
+        XCTAssertEqual(configuration.ephemeral, [true])
+        LockdownMode.isEnabled = false
+        request.restrict(configuration)
+        XCTAssertEqual(configuration.ephemeral, [true])
+        XCTAssertEqual(answers(isLink: true), [true])
+    }
+
+    func testOnlyAWholeHeightResizesTheEmbed() {
+        var heights: [Value] = []
+        let request = InstantPageHostedEmbed(url: nil, html: "", site: "", enableScrolling: false).request { heights.append($0) }
+        for (event, data) in [("resize_frame", "{\"height\": 120}"), ("resize_frame", "{\"height\": \"120\"}"), ("resize_frame", "{\"height\": 1.5}"),
+                              ("resize_frame", "[120]"), ("resize_frame", "{"), ("other", "{\"height\": 90}")] { request.receive(event, data) }
+        XCTAssertEqual(heights, [120.0])
+    }
+
+    private func build() -> InstantPageSource {
         let page = InstantPage(blocks: [
             .webEmbed(url: "https://example.com", html: nil, dimensions: nil, caption: InstantPageCaption(text: .empty, credit: .empty), stretchToWidth: false, allowScrolling: true, coverId: nil)
         ], media: [:], isComplete: true, rtl: false, url: "", views: nil)
-        let content = TelegramMediaWebpageLoadedContent(url: "", displayUrl: "", hash: 0, type: nil, websiteName: nil, title: nil, text: nil, embedUrl: nil, embedType: nil, embedSize: nil, duration: nil, author: nil, isMediaLargeByDefault: nil, imageIsVideoCover: false, image: nil, file: nil, story: nil, attributes: [], instantPage: page)
-        let webpage = TelegramMediaWebpage(webpageId: MediaId(namespace: 0, id: 0), content: .Loaded(content))
-        let pageTheme = instantPageThemeForType(.light, settings: InstantViewAppearance.defaultSettings)
-        return InstantPageDocumentBuilder(
-            webPage: webpage,
-            pageTheme: pageTheme,
-            appTheme: theme,
-            boundingWidth: 320,
-            webEmbedHeights: [:],
-            storedDetails: [:],
-            initialAnchor: "",
-            savedScrollBlockId: "",
-            savedScrollOffset: 0,
-            highlightVersion: 0,
-            audioIconRevision: 0
-        ).build()
+        return InstantPageSource(page: page, webPage: TelegramMediaWebpage(webpageId: MediaId(namespace: 0, id: 0), content: .Pending(0, nil)))
     }
 
-    private func mediaBlock(in document: InstantPageBuiltDocument) -> LoomRecord? {
-        guard case let .record(fields) = document.record, case let .list(blocks)? = fields["blocks"] else { return nil }
-        for block in blocks {
-            if case let .record(dict) = block, dict["kind"]?.asString == "media" {
-                return dict
+    func testWebEmbedKeepsItsElementOnlyWhileTheKeyMatches() throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "instantPage.article", withExtension: "loomb", subdirectory: "Loom"))
+        let document = try Document(data: Data(contentsOf: url), limits: .bundled)
+        let runtime = LoomRuntime(document: document, environment: DefaultEnvironment(), lazy: false, trust: .app)
+        func media(_ key: String, height: Int) throws -> Element {
+            runtime.set("doc", .record(["blocks": .list([.record([
+                "id": "b0", "kind": "media", "block": "media", "upper": "", "index": 0, "count": 1, "path": .list([]), "caption": .list([]), "credit": .list([]),
+                "size": .list([240, .int(height)]), "tile": .record(["key": .string(key), "kind": "web"]),
+            ])])]))
+            _ = runtime.flush()
+            var result: Element?
+            runtime.root.forEachDescendant { element in
+                if element.kind == .media, element.style.image == "instant-page-item:\(key)" {
+                    result = element
+                }
             }
+            return try XCTUnwrap(result)
         }
-        return nil
+
+        let first = try media("first", height: 90)
+        XCTAssertTrue(try media("first", height: 121) === first)
+        XCTAssertFalse(try media("second", height: 121) === first)
     }
 
     func testNeverExplainsTheBlockInTheDocumentWithoutCreatingAWebEmbed() throws {
-        _ = NSApplication.shared
-        let image = NSImage(size: NSMakeSize(16, 16), flipped: false, drawingHandler: { _ in true })
-        TelegramThemeHooks.install(TelegramThemeHooks(image: { _ in image }, icons: { generateIcons(from: $0, bubbled: $1) }, chatGroupToggleSelected: { generateChatGroupToggleSelected(foregroundColor: $0, backgroundColor: $1) }, chatGroupToggleUnselected: { generateChatGroupToggleUnselected(foregroundColor: $0, backgroundColor: $1) }, setDefaultTheme: { _ in }, liteMode: { .standart }, darkAppearance: { theme }, liveStreamBadgeColor: { .systemRed }))
-        let presentation = generateTheme(palette: dayClassicPalette, cloudTheme: nil, bubbled: false, fontSize: 13, wallpaper: .init(), liquidGlass: false)
-        telegramUpdateTheme(presentation, window: nil, animated: false)
-        let suite = "InstantPageWebEmbedLockdownTests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        LockdownMode.defaults = defaults
-        defer {
-            defaults.removePersistentDomain(forName: suite)
-            LockdownMode.defaults = .standard
-        }
-        LockdownMode.isEnabled = true
-
+        installReaderTheme()
         LockdownMode.setRule(.never, for: .webEmbeds)
         let blocked = build()
-        XCTAssertTrue(blocked.hostedEmbeds.isEmpty)
-        XCTAssertEqual(mediaBlock(in: blocked)?["blocked"]?.isTruthy, true)
+        XCTAssertTrue(blocked.embeds.isEmpty)
+        XCTAssertEqual(blocked.blocks.first?.asRecord?["blocked"]?.isTruthy, true)
 
         LockdownMode.setRule(.allow, for: .webEmbeds)
         let allowed = build()
-        XCTAssertEqual(allowed.hostedEmbeds.count, 1)
-        XCTAssertEqual(mediaBlock(in: allowed)?["blocked"]?.isTruthy, false)
+        XCTAssertEqual(allowed.embeds.count, 1)
+        XCTAssertNil(allowed.blocks.first?.asRecord?["blocked"])
+
+        let previous = Platform.current, webViews = HeadlessWebViews()
+        defer { Platform.install(previous) }
+        Platform.install(Platform.headless(webViews: webViews))
+        webViews.opensLockedDownPages = false
+        XCTAssertEqual(build().blocks.first?.asRecord?["blocked"]?.isTruthy, true)
 
         let url = try XCTUnwrap(Bundle.module.url(forResource: "instantPage.article", withExtension: "loomb", subdirectory: "Loom"))
         let document = try Document(data: Data(contentsOf: url), limits: .bundled)
         let message = "Web embeds are blocked by your Lockdown Mode settings."
         let environment = DefaultEnvironment(strings: ["Lockdown.Blocked.WebEmbeds": message])
+        let pageTheme = instantPageThemeForType(.light, settings: InstantViewAppearance.defaultSettings)
         for (page, expected) in [(blocked, [message]), (allowed, [])] {
-            let runtime = LoomRuntime(document: document, environment: environment, initialState: ["doc": page.record], lazy: false, trust: .app)
+            let runtime = LoomRuntime(document: document, environment: environment, initialState: ["doc": .record(LoomRecord(page.document(theme: pageTheme, ring: .black)))], lazy: false, trust: .app)
             _ = runtime.flush()
             var texts: [String] = []
             runtime.root.forEachDescendant { element in

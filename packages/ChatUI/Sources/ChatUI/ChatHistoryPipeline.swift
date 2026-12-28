@@ -1,15 +1,12 @@
-import Cocoa
-import HostedRows
-import TGUIKit
-import Postbox
-import TelegramCore
-import SwiftSignalKit
-import LoomCore
-import LoomUI
+import ChatCore
+import ChatHeaderPanels
 import ChatHistoryModel
 import ChatModeTypes
-import FoundationUtils
-import MessageUtils
+import Foundation
+import HostedRows
+import LoomUI
+import Postbox
+import TelegramCore
 import TelegramTheme
 import TelegramUtils
 
@@ -20,681 +17,294 @@ enum ChatHistoryOpeningPosition {
     case remainder
 }
 
-func canPrepareOpeningTextOffMain(_ entries: [ChatWrappedEntry], size: NSSize, entryLimit: Int) -> Bool {
-    guard size.width >= 360, size.height > 0, size.height <= 1200,
-          !entries.isEmpty, entries.count <= entryLimit else { return false }
-    var textBytes = 0
-    for entry in entries {
-        for message in entry.entry.messages {
-            let bytes = message.text.utf8.count
-            guard bytes <= 512 else { return false }
-            textBytes += bytes
-            guard textBytes <= 12_288 else { return false }
+private func transcriptChanged(_ old: ChatWrappedEntry, _ new: ChatWrappedEntry) -> Bool {
+    let before = old.entry.additionalData, after = new.entry.additionalData
+    return before.transribeState != after.transribeState || before.localVoiceTranscription != after.localVoiceTranscription
+}
+
+func findSummarizeScrollAnchor(from fromEntries: [ChatWrappedEntry], to toEntries: [ChatWrappedEntry], updatedRows: [Int], includeTranscript: Bool = true) -> ChatHistoryEntryId? {
+    let count = toEntries.count
+    var fromByStableId: [ChatHistoryEntryId: ChatWrappedEntry]?
+    for row in updatedRows.reversed() {
+        let position = count - 1 - row
+        guard toEntries.indices.contains(position) else { continue }
+        let toEntry = toEntries[position]
+        let fromEntry: ChatWrappedEntry?
+        if fromEntries.indices.contains(position), fromEntries[position].stableId == toEntry.stableId {
+            fromEntry = fromEntries[position]
+        } else {
+            if fromByStableId == nil {
+                fromByStableId = Dictionary(fromEntries.lazy.map { ($0.stableId, $0) }, uniquingKeysWith: { _, latest in latest })
+            }
+            fromEntry = fromByStableId?[toEntry.stableId]
+        }
+        if let fromEntry, fromEntry.entry.additionalData.summarize != toEntry.entry.additionalData.summarize || (includeTranscript && transcriptChanged(fromEntry, toEntry)) {
+            return toEntry.stableId
         }
     }
-    return true
+    return nil
 }
 
-func opensAtUnreadOrRestoredPosition(_ position: ChatHistoryViewScrollPosition?) -> Bool {
-    switch position {
-    case .unread, .positionRestoration:
-        return true
-    default:
-        return false
-    }
+private func clampedHistoryScrollTimestamp(_ timestamp: Int32, timeDifference: TimeInterval) -> Int32 {
+    let adjusted = TimeInterval(timestamp) - timeDifference
+    return Int32(max(TimeInterval(Int32.min), min(adjusted, TimeInterval(Int32.max))))
 }
 
-func chatUnreadOpeningAnchorIndex(divider: Int, previous: Int, available: CGFloat, height: (Int) -> CGFloat) -> Int {
-    guard previous > divider else { return divider }
-    var unreadHeight: CGFloat = 0
-    for i in stride(from: divider, through: 0, by: -1) {
-        unreadHeight += height(i)
-        if unreadHeight >= available {
-            return divider
-        }
-    }
-    return previous
-}
-
-func coalescedOnMainTurn<T>(_ signal: Signal<T, NoError>) -> Signal<T, NoError> {
-    return Signal { subscriber in
-        let pending = Atomic<T?>(value: nil)
-        let disposed = Atomic<Bool>(value: false)
-        let disposable = (signal |> deliverOnMainQueue).start(next: { value in
-            if pending.swap(value) == nil {
-                DispatchQueue.main.async {
-                    if !disposed.with({ $0 }), let value = pending.swap(nil) {
-                        subscriber.putNext(value)
-                    }
+func resolveHistoryScrollPosition(from fromView: ChatHistoryView?, to toView: ChatHistoryView, timeDifference: TimeInterval, scrollPosition: ChatHistoryViewScrollPosition?) -> (scrollToItem: TableScrollState?, unreadOpeningAnchor: AnyHashable?) {
+    var scrollToItem: TableScrollState? = nil
+    var unreadOpeningAnchor: AnyHashable?
+    let offset: CGFloat = 0
+    if let scrollPosition = scrollPosition {
+        switch scrollPosition {
+        case let .keepInPlace(messageId):
+            if let entry = fromView?.filteredEntries.first(where: { $0.entry.messages.contains(where: { $0.id == messageId }) }) {
+                scrollToItem = .saveVisible(.aroundIndex(entry.stableId), false)
+            } else {
+                scrollToItem = .saveVisible(.upper, false)
+            }
+        case .unread(_):
+            for entry in toView.filteredEntries {
+                if case .UnreadEntry = entry.appearance.entry {
+                    scrollToItem = .top(id: entry.stableId, innerId: nil, animated: false, focus: .init(focus: false), inset: offset)
+                    break
+                }
+                if entry.entry.firstMessage != nil {
+                    unreadOpeningAnchor = entry.stableId
                 }
             }
-        })
-        return ActionDisposable {
-            _ = disposed.swap(true)
-            disposable.dispose()
-        }
-    }
-}
 
-func prepareEntries(from fromView:ChatHistoryView?, to toView:ChatHistoryView, timeDifference: TimeInterval, initialSize:NSSize, interaction:ChatInteraction, animated:Bool, scrollPosition:ChatHistoryViewScrollPosition?, reason:ChatHistoryViewUpdateType, animationInterface:TableAnimationInterface?, side: TableSavingSide?, messagesViewQueue: Queue, preparesOpeningText: Bool = false, visibleRows: (() -> NSRange?)? = nil) -> Signal<(ChatHistoryTransition, ChatHistoryOpeningPosition?), NoError> {
-    func transitions(unreadText: LoomHostTextLayout?, headers: [ChatHistoryEntryId: ChatLoomHistoryHeaderItem.Prepared] = [:], userInfo: ChatLoomHistoryUserInfoItem? = nil, separators: [ChatHistoryEntryId: ChatLoomHistorySeparatorItem] = [:], services: [ChatHistoryEntryId: ChatLoomHistoryServiceItem] = [:], attachments: [ChatHistoryEntryId: ChatCompactAttachmentItem]? = nil, media: [ChatHistoryEntryId: ChatCompactMediaItem]? = nil) -> Signal<(ChatHistoryTransition, ChatHistoryOpeningPosition?), NoError> {
-        makeHistoryEntries(from: fromView, to: toView, timeDifference: timeDifference, initialSize: initialSize,
-                           interaction: interaction, animated: animated, scrollPosition: scrollPosition, reason: reason,
-                           animationInterface: animationInterface, side: side, messagesViewQueue: messagesViewQueue,
-                           preparesOpeningText: preparesOpeningText, unreadText: unreadText, headers: headers, userInfo: userInfo, separators: separators, services: services, attachments: attachments, media: media, visibleRows: visibleRows)
-    }
-    let unread = toView.filteredEntries.first(where: { $0.stableId == .unread })
-    let unreadText = unread.map { ChatLoomUnreadRowItem.text(presentation: $0.entry.additionalData.chatTheme ?? theme) }
-    var headers: [ChatHistoryEntryId: ChatLoomHistoryHeaderItem.Content] = [:]
-    let headerEntries = interaction.mode.isThreadMode || interaction.mode.isTopicMode || interaction.peerId == repliesPeerId
-        ? toView.filteredEntries[...]
-        : toView.filteredEntries.suffix(2)
-    for entry in headerEntries {
-        if let content = ChatLoomHistoryHeaderItem.Content(entry: entry.entry, topic: interaction.mode.isTopicMode,
-                                                          presentation: entry.entry.additionalData.chatTheme ?? theme) {
-            headers[entry.stableId] = content
-        }
-    }
-
-    let userInfo = toView.filteredEntries.prefix(2).first { $0.stableId == .userInfo }?.entry
-    let cached = unreadText.flatMap(ChatLoomUnreadRowItem.cachedLayout)
-    typealias PreparedLabels = (LoomHostTextLayout?, [ChatHistoryEntryId: ChatLoomHistoryHeaderItem.Prepared], ChatLoomHistoryUserInfoItem?, [ChatHistoryEntryId: ChatLoomHistorySeparatorItem], [ChatHistoryEntryId: ChatLoomHistoryServiceItem], [ChatHistoryEntryId: ChatCompactAttachmentItem]?, [ChatHistoryEntryId: ChatCompactMediaItem]?)
-    return Signal { subscriber in
-        let mainQueue = Queue.mainQueue()
-        let shapesOpeningRowsOffMain = preparesOpeningText && messagesViewQueue !== mainQueue
-        let measuresOnMain = mainQueue.isCurrent() && !shapesOpeningRowsOffMain && visibleRows == nil
-        let separatorEntries = measuresOnMain ? toView.filteredEntries.filter { ChatLoomHistorySeparatorItem.Kind(entry: $0.entry) != nil } : []
-        let preparesCompactForMain = mainQueue.isCurrent() && !shapesOpeningRowsOffMain
-        let serviceEntries = preparesCompactForMain ? toView.filteredEntries.filter {
-            (measuresOnMain || $0.entry.isFakeMessage) && ChatLoomHistoryServiceItem.handles($0.entry)
-        } : []
-        let attachmentEntries = preparesCompactForMain ? toView.filteredEntries.filter { ChatCompactAttachmentItem.isAttachmentEntry($0.entry) } : []
-        let mediaEntries = preparesCompactForMain ? toView.filteredEntries.filter { ChatCompactMediaItem.isMediaEntry($0.entry) } : []
-        if separatorEntries.isEmpty && serviceEntries.isEmpty && attachmentEntries.isEmpty && mediaEntries.isEmpty && headers.isEmpty && userInfo == nil && (unreadText == nil || cached != nil) {
-            let rows = transitions(unreadText: cached)
-            let measured = shapesOpeningRowsOffMain ? (rows |> runOn(messagesViewQueue)) : rows
-            return measured.start(next: subscriber.putNext, completed: subscriber.putCompletion)
-        }
-
-        let preparation = Signal<PreparedLabels, NoError> { subscriber in
-            let unread = cached ?? unreadText.flatMap(ChatLoomUnreadRowItem.prepare)
-            let prepared = headers.mapValues { ChatLoomHistoryHeaderItem.Prepared(content: $0, rowWidth: initialSize.width) }
-            let card = userInfo.flatMap { entry -> ChatLoomHistoryUserInfoItem? in
-                guard let content = ChatLoomHistoryUserInfoItem.Content(entry: entry, interaction: interaction) else { return nil }
-                let width = ChatHistoryMetrics.current.userInfoCardWidth
-                let layout = ChatLoomHistoryUserInfoItem.Layout(content: content.card, width: width)
-                return ChatLoomHistoryUserInfoItem(initialSize, entry: entry, content: content, layout: layout, preparedWidth: width, interaction: interaction)
+            if scrollToItem == nil {
+                scrollToItem = .saveVisible(.upper, true)
             }
-            var separators: [ChatHistoryEntryId: ChatLoomHistorySeparatorItem] = [:]
-            for entry in separatorEntries {
-                separators[entry.stableId] = ChatLoomHistorySeparatorItem.make(initialSize, entry: entry.entry, interaction: interaction,
-                                                                             presentation: entry.entry.additionalData.chatTheme ?? theme)
-            }
-            var services: [ChatHistoryEntryId: ChatLoomHistoryServiceItem] = [:]
-            for entry in serviceEntries {
-                services[entry.stableId] = ChatLoomHistoryServiceItem.make(initialSize, entry: entry.entry, interaction: interaction,
-                    presentation: entry.entry.additionalData.chatTheme ?? theme, channelCommentButton: entry.channelCommentButton)
-            }
-            var attachments: [ChatHistoryEntryId: ChatCompactAttachmentItem] = [:]
-            for entry in attachmentEntries {
-                attachments[entry.stableId] = ChatCompactAttachmentItem.make(initialSize, entry: entry.entry, interaction: interaction,
-                                                                              presentation: entry.entry.additionalData.chatTheme ?? theme)
-            }
-            var media: [ChatHistoryEntryId: ChatCompactMediaItem] = [:]
-            for entry in mediaEntries {
-                media[entry.stableId] = ChatCompactMediaItem.make(initialSize, entry: entry.entry, interaction: interaction,
-                                                                  presentation: entry.entry.additionalData.chatTheme ?? theme)
-            }
-            subscriber.putNext((unread, prepared, card, separators, services, preparesCompactForMain ? attachments : nil, preparesCompactForMain ? media : nil))
-            subscriber.putCompletion()
-            return EmptyDisposable
-        }
-        if visibleRows != nil, mainQueue.isCurrent(), serviceEntries.isEmpty, attachmentEntries.isEmpty, mediaEntries.isEmpty {
-            var labels: PreparedLabels?
-            _ = preparation.start(next: { labels = $0 })
-            if let labels {
-                return transitions(unreadText: labels.0, headers: labels.1, userInfo: labels.2, separators: labels.3, services: labels.4, attachments: labels.5, media: labels.6).start(next: subscriber.putNext, completed: subscriber.putCompletion)
-            }
-        }
-        let queue = preparesCompactForMain ? mainQueue : messagesViewQueue
-        let measured = preparation
-            |> runOn(ChatLoomUnreadRowItem.preparationQueue)
-            |> deliverOn(queue)
-            |> mapToSignal { transitions(unreadText: $0.0, headers: $0.1, userInfo: $0.2, separators: $0.3, services: $0.4, attachments: $0.5, media: $0.6) }
-        return measured.start(next: subscriber.putNext, completed: subscriber.putCompletion)
-    }
-}
-
-private func makeHistoryEntries(from fromView: ChatHistoryView?, to toView: ChatHistoryView, timeDifference: TimeInterval, initialSize: NSSize, interaction: ChatInteraction, animated: Bool, scrollPosition: ChatHistoryViewScrollPosition?, reason: ChatHistoryViewUpdateType, animationInterface: TableAnimationInterface?, side: TableSavingSide?, messagesViewQueue: Queue, preparesOpeningText: Bool, unreadText: LoomHostTextLayout?, headers: [ChatHistoryEntryId: ChatLoomHistoryHeaderItem.Prepared], userInfo: ChatLoomHistoryUserInfoItem?, separators: [ChatHistoryEntryId: ChatLoomHistorySeparatorItem], services: [ChatHistoryEntryId: ChatLoomHistoryServiceItem], attachments: [ChatHistoryEntryId: ChatCompactAttachmentItem]?, media preparedMedia: [ChatHistoryEntryId: ChatCompactMediaItem]?, visibleRows: (() -> NSRange?)?) -> Signal<(ChatHistoryTransition, ChatHistoryOpeningPosition?), NoError> {
-    return Signal { subscriber in
-    
-        
-//        subscriber.putNext(ChatHistoryTransition(deleted: [], inserted: [], updated: [], animated: animated, state: .none(nil), grouping: true))
-//        subscriber.putCompletion()
-        
-        let initialSize = initialSize
-        
-        var scrollToItem:TableScrollState? = nil
-        var unreadOpeningAnchor: AnyHashable?
-        let offset:CGFloat = 0
-        if let scrollPosition = scrollPosition {
-            switch scrollPosition {
-            case let .keepInPlace(messageId):
-                if let entry = fromView?.filteredEntries.first(where: { $0.entry.messages.contains(where: { $0.id == messageId }) }) {
-                    scrollToItem = .saveVisible(.aroundIndex(entry.stableId), false)
-                } else {
-                    scrollToItem = .saveVisible(.upper, false)
+        case let .positionRestoration(scrollIndex, relativeOffset):
+            let timestamp = clampedHistoryScrollTimestamp(scrollIndex.timestamp, timeDifference: timeDifference)
+            let scrollIndex = scrollIndex.withUpdatedTimestamp(timestamp)
+            for entry in toView.filteredEntries {
+                if entry.appearance.entry.index >= scrollIndex {
+                    scrollToItem = .top(id: entry.stableId, innerId: nil, animated: false, focus: .init(focus: false), inset: relativeOffset)
+                    break
                 }
-            case .unread(_):
-                for entry in toView.filteredEntries {
-                    if case .UnreadEntry = entry.appearance.entry {
-                        scrollToItem = .top(id: entry.stableId, innerId: nil, animated: false, focus: .init(focus: false), inset: offset)
-                        break
-                    }
-                    if entry.entry.firstMessage != nil {
-                        unreadOpeningAnchor = entry.stableId
-                    }
-                }
-                
-                if scrollToItem == nil {
-                    scrollToItem = .saveVisible(.upper, true)
-                }
-            case let .positionRestoration(scrollIndex, relativeOffset):
-                
-                let timestamp = Int32(min(TimeInterval(scrollIndex.timestamp) - timeDifference, TimeInterval(Int32.max)))
+            }
 
-                
-                let scrollIndex = scrollIndex.withUpdatedTimestamp(timestamp)
-                var index = toView.filteredEntries.count - 1
-                for entry in toView.filteredEntries {
-                    if entry.appearance.entry.index >= scrollIndex {
+            if scrollToItem == nil {
+                for entry in toView.filteredEntries.reversed() {
+                    if entry.appearance.entry.index < scrollIndex {
                         scrollToItem = .top(id: entry.stableId, innerId: nil, animated: false, focus: .init(focus: false), inset: relativeOffset)
                         break
                     }
-                    index -= 1
                 }
-                
-                if scrollToItem == nil {
-                    var index = 0
-                    for entry in toView.filteredEntries.reversed() {
-                        if entry.appearance.entry.index < scrollIndex {
-                            scrollToItem = .top(id: entry.stableId, innerId: nil, animated: false, focus: .init(focus: false), inset: relativeOffset)
-                            break
-                        }
-                        index += 1
-                    }
-                }
-            case let .index(scrollIndex, position, _, _):
-                let scrollIndex = scrollIndex.withSubstractedTimestamp(Int32(timeDifference))
+            }
+        case let .index(rawScrollIndex, position, _, _):
+            let scrollIndex: MessageHistoryAnchorIndex
+            switch rawScrollIndex {
+            case let .message(index):
+                scrollIndex = .message(index.withUpdatedTimestamp(clampedHistoryScrollTimestamp(index.timestamp, timeDifference: timeDifference)))
+            default:
+                scrollIndex = rawScrollIndex
+            }
 
-                for entry in toView.filteredEntries {
-                    if scrollIndex.isLessOrEqual(to: entry.appearance.entry.index) {
-                        if case let .groupedPhotos(entries, _) = entry.appearance.entry {
-                            for inner in entries {
-                                if case let .MessageEntry(message, _, _, _, _, _, _) = inner {
-                                    let timestamp = Int32(min(TimeInterval(message.timestamp) - timeDifference, TimeInterval(Int32.max)))
+            for entry in toView.filteredEntries {
+                if scrollIndex.isLessOrEqual(to: entry.appearance.entry.index) {
+                    if case let .groupedPhotos(entries, _) = entry.appearance.entry {
+                        for inner in entries {
+                            if case let .MessageEntry(message, _, _, _, _, _, _) = inner {
+                                let timestamp = clampedHistoryScrollTimestamp(message.timestamp, timeDifference: timeDifference)
+                                let messageIndex = MessageIndex(message.withUpdatedTimestamp(timestamp))
 
-                                    let messageIndex = MessageIndex(message.withUpdatedTimestamp(timestamp))
-                                    
-                                    if !scrollIndex.isLess(than: messageIndex) && scrollIndex.isLessOrEqual(to: messageIndex) {
-                                        scrollToItem = position.swap(to: entry.appearance.entry.stableId, innerId: inner.stableId)
-                                    }
+                                if !scrollIndex.isLess(than: messageIndex) && scrollIndex.isLessOrEqual(to: messageIndex) {
+                                    scrollToItem = position.swap(to: entry.appearance.entry.stableId, innerId: inner.stableId)
+                                    break
                                 }
                             }
-                        } else {
+                        }
+                        if scrollToItem == nil {
                             scrollToItem = position.swap(to: entry.appearance.entry.stableId)
                         }
-                        break
+                    } else {
+                        scrollToItem = position.swap(to: entry.appearance.entry.stableId)
                     }
-                }
-                
-                if scrollToItem == nil {
-                    var index = 0
-                    for entry in toView.filteredEntries.reversed() {
-                        if MessageHistoryAnchorIndex.message(entry.appearance.entry.index) < scrollIndex {
-                            scrollToItem = position.swap(to: entry.appearance.entry.stableId)
-                            break
-                        }
-                        index += 1
-                    }
-                }
-            case let .scroll(state):
-                scrollToItem = state
-            }
-        }
-        
-        if scrollToItem == nil {
-            scrollToItem = .saveVisible(side ?? .upper, false)
-            
-            switch reason {
-            case let .Generic(type):
-                switch type {
-                case .Generic:
-                    scrollToItem = .none(animationInterface)
-                case .UpdateVisible where interaction.mode.customChatContents != nil:
-                    scrollToItem = .saveVisible(.lower, false)
-                default:
                     break
                 }
-            case let .Initial(fadeIn):
-                if !fadeIn {
-                    scrollToItem = .saveVisible(side ?? .upper, true)
+            }
+
+            if scrollToItem == nil {
+                for entry in toView.filteredEntries.reversed() {
+                    if MessageHistoryAnchorIndex.message(entry.appearance.entry.index) < scrollIndex {
+                        scrollToItem = position.swap(to: entry.appearance.entry.stableId)
+                        break
+                    }
                 }
             }
+        case let .scroll(state):
+            scrollToItem = state
         }
+    }
+    return (scrollToItem, unreadOpeningAnchor)
+}
 
-        var opening: ChatHistoryOpeningPosition?
-        if case .Initial = reason, case let .top(id, _, _, _, offset)? = scrollToItem {
-            switch scrollPosition {
-            case .unread:
-                opening = .initial(id: id, restoredOffset: nil)
-            case .positionRestoration:
-                opening = .initial(id: id, restoredOffset: offset)
-            default:
-                opening = nil
-            }
+struct ChatHistoryRowBuilder {
+    typealias Emit = (_ transition: ChatHistoryTransition, _ opening: ChatHistoryOpeningPosition?, _ isLast: Bool) -> Void
+
+    let from: ChatHistoryView?
+    let to: ChatHistoryView
+    var change = ChatHistoryChange()
+    var opens = false
+    var visible: NSRange?
+    let size: CGSize
+    var timeDifference: Double = 0
+    let interaction: ChatInteraction
+    var isCancelled: () -> Bool = { false }
+
+    func build(_ emit: Emit) {
+        let resolved = resolveHistoryScrollPosition(from: from, to: to, timeDifference: timeDifference, scrollPosition: change.scroll)
+        let state = resolved.scrollToItem ?? restingState
+        let opening = openingPosition(state)
+        let wasLoading = from?.originalView?.isLoading != false
+        if opens, wasLoading, from?.filteredEntries.isEmpty != false {
+            buildOpening(state, opening, unreadAnchor: resolved.unreadOpeningAnchor, emit)
+        } else if let visible, let from, from.filteredEntries.elementsEqual(to.filteredEntries, by: { $0.stableId == $1.stableId }) {
+            buildRestyled(from, near: visible, state, opening, keepsScroll: resolved.scrollToItem != nil, emit)
         } else {
-            opening = nil
+            buildChanges(state, opening, keepsScroll: resolved.scrollToItem != nil, emit)
         }
-        
-        
-        func makeItem(_ entry: ChatWrappedEntry) -> HostedRowItem {
-            #if DEBUG
-            if Thread.isMainThread {
-                ChatMergeProbe.mainThreadItems += 1
-            }
-            #endif
-            #if DEBUG || LOOM_BENCH
-            ChatHistoryUpdateProbe.add(.rowsPrepared)
-            if Thread.isMainThread {
-                ChatHistoryUpdateProbe.add(.rowsPreparedOnMain)
-            }
-            #endif
-            let presentation: TelegramPresentationTheme = entry.entry.additionalData.chatTheme ?? theme
-            
-            let item: HostedRowItem
-            if let unreadText, let unread = ChatLoomUnreadRowItem(initialSize, entry: entry.entry, presentation: presentation, text: unreadText) {
-                item = unread
-            } else if let card = ChatCompactEmbeddedCardItem.make(initialSize, entry: entry.entry, interaction: interaction) {
-                item = card
-            } else if let widget = ChatCompactAssistantWidgetItem.make(initialSize, entry: entry.entry, interaction: interaction, presentation: presentation) {
-                item = widget
-            } else if let widget = ChatCompactLoomWidgetItem.make(initialSize, entry: entry.entry, interaction: interaction, presentation: presentation) {
-                item = widget
-            } else if let activity = ChatCompactActivityItem.make(initialSize, entry: entry.entry, interaction: interaction, presentation: presentation) {
-                item = activity
-            } else if let widget = ChatCompactWidgetMediaItem.makeWidget(initialSize, entry: entry.entry, interaction: interaction, presentation: presentation) {
-                item = widget
-            } else if let audio = ChatCompactGroupedAudioItem.make(initialSize, entry: entry.entry, interaction: interaction, presentation: presentation) {
-                item = audio
-            } else if let audio = ChatCompactMediaAudioItem.make(initialSize, entry: entry.entry, interaction: interaction, presentation: presentation) {
-                item = audio
-            } else if let sticker = ChatCompactStickerItem.make(initialSize, entry: entry.entry, interaction: interaction, presentation: presentation) {
-                item = sticker
-            } else if let location = ChatCompactLocationItem.make(initialSize, entry: entry.entry, interaction: interaction, presentation: presentation) {
-                item = location
-            } else if let media = (Thread.isMainThread ? preparedMedia : nil).map({ $0[entry.stableId] }) ?? ChatCompactMediaItem.make(initialSize, entry: entry.entry, interaction: interaction, presentation: presentation) {
-                item = media
-            } else if let separator = separators[entry.stableId] ?? ChatLoomHistorySeparatorItem.make(initialSize, entry: entry.entry, interaction: interaction, presentation: presentation) {
-                item = separator
-            } else if let header = headers[entry.stableId] {
-                item = ChatLoomHistoryHeaderItem(initialSize, entry: entry.entry, prepared: header, interaction: interaction)
-            } else if let userInfo, entry.stableId == .userInfo {
-                item = userInfo
-            } else if let spacer = ChatLoomHistorySpacerItem(initialSize, entry: entry.entry, interaction: interaction) {
-                item = spacer
-            } else if let attachment = attachments?[entry.stableId] {
-                item = attachment
-            } else if attachments == nil,
-                      let attachment = ChatCompactAttachmentItem.make(initialSize, entry: entry.entry, interaction: interaction, presentation: presentation) {
-                item = attachment
-            } else if let story = ChatCompactStoryMentionItem.makeMention(initialSize, entry: entry.entry, interaction: interaction, presentation: presentation,
-                                                                    channelCommentButton: entry.channelCommentButton) {
-                item = story
-            } else if let gift = ChatCompactGiftCardItem.makeGift(initialSize, entry: entry.entry, interaction: interaction, presentation: presentation,
-                                                                  channelCommentButton: entry.channelCommentButton) {
-                item = gift
-            } else if let action = ChatCompactActionCardItem.makeAction(initialSize, entry: entry.entry, interaction: interaction, presentation: presentation,
-                                                                        channelCommentButton: entry.channelCommentButton) {
-                item = action
-            } else if let update = ChatCompactPhotoUpdateItem.makePhotoUpdate(initialSize, entry: entry.entry, interaction: interaction, presentation: presentation,
-                                                                              channelCommentButton: entry.channelCommentButton) {
-                item = update
-            } else if ChatLoomHistoryServiceItem.handles(entry.entry),
-                      let service = (services.isEmpty ? nil : services[entry.stableId]) ?? ChatLoomHistoryServiceItem.make(initialSize, entry: entry.entry, interaction: interaction,
-                presentation: presentation, channelCommentButton: entry.channelCommentButton) {
-                item = service
-            } else if let card = ChatCompactServiceCardItem.make(initialSize, entry: entry.entry, interaction: interaction, presentation: presentation,
-                                                                                 channelCommentButton: entry.channelCommentButton) {
-                item = card
-            } else if let compact = ChatCompactTextItem(initialSize, entry: entry.entry, interaction: interaction, presentation: presentation, channelCommentButton: entry.channelCommentButton) {
-                item = compact
-            } else if let card = ChatCompactCardItem.make(initialSize, entry: entry.entry, interaction: interaction, presentation: presentation,
-                                                                          channelCommentButton: entry.channelCommentButton) {
-                item = card
-            } else {
-                item = ChatLoomHistoryItems.fallback(initialSize, entry: entry.entry, interaction: interaction, presentation: presentation, channelCommentButton: entry.channelCommentButton)
-            }
-            _ = item.makeSize(initialSize.width)
-            item.premeasuredWidth = initialSize.width
-            return item;
-        }
-        
-        let firstTransition = preparesOpeningText || Queue.mainQueue().isCurrent()
-        let cancelled = Atomic(value: false)
-        
-        let prevIsLoading = fromView?.originalView == nil || fromView?.originalView?.isLoading == true 
-        
-        if firstTransition, let state = scrollToItem, prevIsLoading, fromView?.filteredEntries.isEmpty != false {
-                        
-            var initialIndex:Int = 0
-            var height:CGFloat = 0
-            var firstInsertion:[(Int, HostedRowItem)] = []
-            let entries = Array(toView.filteredEntries.reversed())
-            
-            switch state {
-            case .top where opening != nil:
-                guard case let .initial(id, restoredOffset)? = opening else { break }
-                if var index = entries.firstIndex(where: { AnyHashable($0.stableId) == id }) {
-                    let headerHeight = ChatHeaderBubblesView.totalHeight
-                    let leadingEdge = restoredOffset ?? headerHeight
-                    let heightBelowAnchor = initialSize.height - leadingEdge
-                    let heightAboveAnchor = max(0, leadingEdge - headerHeight)
-                    var measuredContext: [Int: HostedRowItem] = [:]
-                    if let unreadOpeningAnchor,
-                       let previous = entries.firstIndex(where: { AnyHashable($0.stableId) == unreadOpeningAnchor }) {
-                        let anchor = chatUnreadOpeningAnchorIndex(divider: index, previous: previous, available: heightBelowAnchor) { i in
-                            let item = measuredContext[i] ?? makeItem(entries[i])
-                            measuredContext[i] = item
-                            return item.ignoreAtInitialization ? 0 : item.height
-                        }
-                        if anchor == previous {
-                            index = previous
-                            opening = .initial(id: unreadOpeningAnchor, restoredOffset: nil)
-                        }
-                    }
-                    initialIndex = index
-                    for i in stride(from: index, through: 0, by: -1) {
-                        let item = measuredContext.removeValue(forKey: i) ?? makeItem(entries[i])
-                        firstInsertion.append((0, item))
-                        initialIndex = i
-                        if !item.ignoreAtInitialization {
-                            height += item.height
-                        }
-                        if height > heightBelowAnchor {
-                            break
-                        }
-                    }
-                    firstInsertion.reverse()
-                    var olderHeight: CGFloat = 0
-                    for i in (index + 1) ..< entries.count {
-                        if olderHeight >= heightAboveAnchor && height + olderHeight >= heightBelowAnchor {
-                            break
-                        }
-                        let item = measuredContext.removeValue(forKey: i) ?? makeItem(entries[i])
-                        firstInsertion.append((0, item))
-                        if !item.ignoreAtInitialization {
-                            olderHeight += item.height
-                        }
-                    }
-                    for i in firstInsertion.indices {
-                        firstInsertion[i].0 = i
-                    }
-                }
-            case let .top(stableId, _, _, _, relativeOffset):
-                var index:Int? = nil
-                height = relativeOffset
-                for k in 0 ..< entries.count {
-                    if AnyHashable(entries[k].stableId) == stableId {
-                        let x:Int = Int(ceil(abs(offset) / 28))
-                        index = min(entries.count - 1, k + x)
-                        break
-                    }
-                }
-                
-                if let index = index {
-                    var success:Bool = false
-                    var j:Int = index
-                    for i in stride(from: index, to: -1, by: -1) {
-                        let item = makeItem(entries[i])
-                        if !item.ignoreAtInitialization {
-                            height += item.height
-                        }
-                        firstInsertion.append((index - j, item))
-                        j -= 1
-                        if initialSize.height + offset < height {
-                            success = true
-                            break
-                        }
-                    }
-                    
-                    if !success {
-                        for i in (index + 1) ..< entries.count {
-                            let item = makeItem(entries[i])
-                            if !item.ignoreAtInitialization {
-                                height += item.height
-                            }
-                            firstInsertion.insert((0, item), at: 0)
-                            if initialSize.height + offset < height {
-                                success = true
-                                break
-                            }
-                        }
-                    }
-                    
-                    var reversed:[(Int, HostedRowItem)] = []
-                    var k:Int = 0
-                    
-                    for f in firstInsertion.reversed() {
-                        reversed.append((k, f.1))
-                        k += 1
-                    }
-                
-                    firstInsertion = reversed
-                    
+    }
 
-                    
-                    if success {
-                        initialIndex = (j + 1)
-                    } else {
-                        let alreadyInserted = firstInsertion.count
-                        for i in alreadyInserted ..< entries.count {
-                            let item = makeItem(entries[i])
-                            height += item.height
-                            firstInsertion.append((i, item))
-                            if initialSize.height + offset < height {
-                                break
-                            }
-                        }
-                    }
-                    
-                    
-                }
-            case let .center(stableId, innerId, _, focus, relativeOffset):
-                if let index = entries.firstIndex(where: { AnyHashable($0.stableId) == stableId }) {
-                    let selection = chatInitialCenteredRows(count: entries.count, anchor: index, viewportHeight: initialSize.height, accountForAnchorHeight: innerId == nil && focus.isWholeRow && relativeOffset == 0, makeItem: { index in
-                        makeItem(entries[index])
-                    }, height: { item in
-                        item.ignoreAtInitialization ? 0 : item.height
-                    })
-                    initialIndex = selection.range.lowerBound
-                    firstInsertion = selection.items.enumerated().map { ($0.offset, $0.element) }
-                }
-            default:
-                for i in 0 ..< entries.count {
-                    let item = makeItem(entries[i])
-                    firstInsertion.append((i, item))
-                    if !item.ignoreAtInitialization {
-                        height += item.height
-                    }
-                    if initialSize.height < height {
-                        break
-                    }
-                }
-            }
-            var scrollState = state
-            var ignoreHeight: CGFloat = 0
-            for (_, item) in firstInsertion.reversed() {
-                if item.ignoreAtInitialization {
-                    ignoreHeight += item.height
-                } else {
-                    if ignoreHeight > 0 {
-                        scrollState = .bottom(id: item.stableId, innerId: nil, animated: false, focus: .init(focus: false), inset: ignoreHeight)
-                    }
-                }
-            }
-            if opening != nil {
-                scrollState = .saveVisible(.upper, false)
-            }
-            subscriber.putNext((ChatHistoryTransition(deleted: [], inserted: firstInsertion, updated: [], state: scrollState, isPartOfTransition: true), opening))
-             
-            
-            let remainderOpening: ChatHistoryOpeningPosition? = opening == nil ? nil : .remainder
-            messagesViewQueue.async {
-                if !cancelled.with({ $0 }) {
-                    
-                    var firstInsertedRange:NSRange = NSMakeRange(0, 0)
-                    
-                    if !firstInsertion.isEmpty {
-                        firstInsertedRange = NSMakeRange(initialIndex, firstInsertion.count)
-                    }
-                    
-                    var insertions:[(Int, HostedRowItem)] = []
-                    let updates:[(Int, HostedRowItem)] = []
-                    
-                    let finish:()->Void = {
-                        subscriber.putNext((ChatHistoryTransition(deleted: [], inserted: insertions, updated: updates, state: .saveVisible(.upper, false), isPartOfTransition: true), remainderOpening))
-                        subscriber.putCompletion()
-                    }
-                    
-                    var mustBreak = false
-                    for i in 0 ..< entries.count {
-                        let item:HostedRowItem
-                        if cancelled.with({ $0 }) || mustBreak {
-                            mustBreak = true
-                            subscriber.putCompletion()
-                            return
-                        }
-                        if firstInsertedRange.indexIn(i) {
-                            //item = firstInsertion[i - initialIndex].1
-                            //updates.append((i, item))
-                        } else {
-                            item = makeItem(entries[i])
-                            insertions.append((i, item))
-                        }
-                    }
-                    finish()
-                }
-            }
-            
-        } else if let state = scrollToItem {
-            let convert: (ChatWrappedEntry) -> HostedRowItem = { entry in
-                if !cancelled.with({ $0 }) {
-                    return makeItem(entry)
-                } else {
-                    return HostedRowItem(initialSize)
-                }
-            }
-            if let visibleRows, Queue.mainQueue().isCurrent(), let fromEntries = fromView?.filteredEntries,
-               fromEntries.count == toView.filteredEntries.count, let visible = visibleRows(), visible.location != NSNotFound {
-                let (deletedEntries, insertedEntries, updatedEntries) = mergeListsStableWithUpdates(leftList: fromEntries, rightList: toView.filteredEntries)
-                if deletedEntries.isEmpty, insertedEntries.isEmpty {
-                    let count = toView.filteredEntries.count
-                    let margin = 8
-                    let lower = max(0, visible.location - margin)
-                    let upper = min(count, visible.location + visible.length + margin)
-                    var now: [(Int, HostedRowItem)] = []
-                    var later: [(Int, ChatWrappedEntry)] = []
-                    for (index, entry, _) in updatedEntries.reversed() {
-                        let row = count - 1 - index
-                        if row >= lower && row < upper {
-                            now.append((row, makeItem(entry)))
-                        } else {
-                            later.append((row, entry))
-                        }
-                    }
-                    subscriber.putNext((ChatHistoryTransition(deleted: [], inserted: [], updated: now, animated: false, state: state, grouping: true, animateVisibleOnly: true), opening))
-                    if later.isEmpty {
-                        subscriber.putCompletion()
-                    } else {
-                        messagesViewQueue.async {
-                            guard !cancelled.with({ $0 }) else {
-                                subscriber.putCompletion()
-                                return
-                            }
-                            let items = later.map { ($0.0, makeItem($0.1)) }
-                            Queue.mainQueue().async {
-                                subscriber.putNext((ChatHistoryTransition(deleted: [], inserted: [], updated: items, animated: false, state: .none(nil), grouping: true, animateVisibleOnly: true), nil))
-                                subscriber.putCompletion()
-                            }
-                        }
-                    }
-                    return ActionDisposable {
-                        _ = cancelled.swap(true)
-                    }
-                }
-            }
-            let patchedPositions = toView.patchedPositions(from: fromView)
-            let (removed,inserted,updated): ([Int], [(Int, HostedRowItem)], [(Int, HostedRowItem)])
-            if let patchedPositions, let fromEntries = fromView?.filteredEntries {
-                let count = toView.filteredEntries.count
-                let changed = patchedPositions.filter { fromEntries[$0] != toView.filteredEntries[$0] }
-                (removed, inserted, updated) = ([], [], changed.reversed().map { (count - 1 - $0, convert(toView.filteredEntries[$0])) })
-            } else if let cut = toView.patchedTail(from: fromView), let fromEntries = fromView?.filteredEntries {
-                (removed, inserted, updated) = proccessEntries(Array(fromEntries[cut...]), right: Array(toView.filteredEntries[cut...]), convert)
-            } else {
-                (removed, inserted, updated) = proccessEntries(fromView?.filteredEntries, right: toView.filteredEntries, convert)
-            }
-            var grouping: Bool = true
-            
-            var scrollState = state
-            if removed.isEmpty, !inserted.isEmpty {
-                var addAdded: Bool = true
-                for inserted in inserted {
-                    if !inserted.1.ignoreAtInitialization {
-                        addAdded = false
-                        break
-                    }
-                }
-                if addAdded {
-                    scrollState = .saveVisible(.lower, false)
-                }
-            } else if !updated.isEmpty, removed.isEmpty, inserted.isEmpty {
-                if let patchedPositions, let fromEntries = fromView?.filteredEntries {
-                    for position in patchedPositions {
-                        let toEntry = toView.filteredEntries[position]
-                        if fromEntries[position].entry.additionalData.summarize != toEntry.entry.additionalData.summarize {
-                            scrollState = .saveVisible(.aroundIndex(toEntry.stableId), true)
-                            grouping = false
-                            break
-                        }
-                    }
-                } else if let fromEntries = fromView?.filteredEntries {
-                    var fromByStableId: [ChatHistoryEntryId: ChatWrappedEntry] = [:]
-                    fromByStableId.reserveCapacity(fromEntries.count)
-                    for entry in fromEntries {
-                        fromByStableId[entry.stableId] = entry
-                    }
-                    for toEntry in toView.filteredEntries {
-                        if let fromEntry = fromByStableId[toEntry.stableId] {
-                            if fromEntry.entry.additionalData.summarize != toEntry.entry.additionalData.summarize {
-                                scrollState = .saveVisible(.aroundIndex(toEntry.stableId), true)
-                                grouping = false
-                                break
-                            }
-                        }
-                    }
-                }
-            }
-           
-            if opening != nil {
-                scrollState = .saveVisible(.upper, false)
-            }
-            subscriber.putNext((ChatHistoryTransition(deleted: removed, inserted: inserted, updated: updated, animated: scrollState.animated, state: scrollState, grouping: grouping, animateVisibleOnly: true), opening))
-            subscriber.putCompletion()
+    private var restingState: TableScrollState {
+        switch change.type {
+        case .Generic(.Generic): return .none(liveUpdate: true)
+        case .Generic(.UpdateVisible) where interaction.mode.customChatContents != nil: return .saveVisible(.lower, false)
+        case .Initial(fadeIn: false): return .saveVisible(change.side ?? .upper, true)
+        default: return .saveVisible(change.side ?? .upper, false)
         }
-        return ActionDisposable {
-            _ = cancelled.swap(true)
+    }
+
+    private func openingPosition(_ state: TableScrollState) -> ChatHistoryOpeningPosition? {
+        guard case .Initial = change.type, case let .top(id, _, _, _, offset) = state else { return nil }
+        switch change.scroll {
+        case .unread: return .initial(id: id, restoredOffset: nil)
+        case .positionRestoration: return .initial(id: id, restoredOffset: offset)
+        default: return nil
         }
+    }
+
+    private func row(_ entry: ChatWrappedEntry) -> HostedRowItem {
+        let surface = ChatLoomHistoryItems.Surface.history(assistant: interaction.mode.customChatContents?.kind.isAIAssistant == true)
+        let row = ChatLoomHistoryItems.item(size, entry: entry.entry, interaction: interaction, presentation: entry.entry.additionalData.chatTheme ?? theme,
+                                            channelCommentButton: entry.channelCommentButton, surface: surface)
+        _ = row.makeSize(size.width)
+        row.premeasuredWidth = size.width
+        return row
+    }
+
+    private func buildOpening(_ state: TableScrollState, _ position: ChatHistoryOpeningPosition?, unreadAnchor: AnyHashable?, _ emit: Emit) {
+        let entries = Array(to.filteredEntries.reversed())
+        var opening = position
+        var rows: [Int: HostedRowItem] = [:]
+        func built(_ index: Int) -> HostedRowItem {
+            if let row = rows[index] { return row }
+            let row = self.row(entries[index])
+            rows[index] = row
+            return row
+        }
+        func height(_ row: HostedRowItem) -> CGFloat { row.ignoreAtInitialization ? 0 : row.height }
+        func index(of id: AnyHashable) -> Int? { entries.firstIndex { AnyHashable($0.stableId) == id } }
+
+        var shown = 0 ..< 0
+        switch state {
+        case let .top(id, _, _, _, inset):
+            guard var anchor = index(of: id) else { break }
+            var newer = inset, older = CGFloat.zero, below = size.height, above = CGFloat.zero
+            if case let .initial(_, offset)? = opening {
+                let header = ChatHeaderBubblesView.totalHeight
+                newer = 0
+                below = size.height - (offset ?? header)
+                above = max(0, (offset ?? header) - header)
+                if let unreadAnchor, let previous = index(of: unreadAnchor),
+                   chatUnreadOpeningAnchorIndex(divider: anchor, previous: previous, available: below, height: { height(built($0)) }) == previous {
+                    anchor = previous
+                    opening = .initial(id: unreadAnchor, restoredOffset: nil)
+                }
+            }
+            shown = anchor ..< anchor + 1
+            newer += height(built(anchor))
+            while newer <= below, shown.lowerBound > 0 {
+                shown = shown.lowerBound - 1 ..< shown.upperBound
+                newer += height(built(shown.lowerBound))
+            }
+            while older < above || newer + older < below, shown.upperBound < entries.count {
+                older += height(built(shown.upperBound))
+                shown = shown.lowerBound ..< shown.upperBound + 1
+            }
+        case let .center(id, innerId, _, focus, inset):
+            guard let anchor = index(of: id) else { break }
+            shown = chatInitialCenteredRows(count: entries.count, anchor: anchor, viewportHeight: size.height, hasInnerId: innerId != nil,
+                                            focusesWholeRow: focus.isWholeRow, relativeOffset: inset, makeItem: built, height: height).range
+        default:
+            var filled = CGFloat.zero
+            while filled <= size.height, shown.upperBound < entries.count {
+                filled += height(built(shown.upperBound))
+                shown = 0 ..< shown.upperBound + 1
+            }
+        }
+
+        var placement = state
+        var ignored = CGFloat.zero
+        for index in shown.reversed() {
+            let row = built(index)
+            if row.ignoreAtInitialization {
+                ignored += row.height
+            } else if ignored > 0 {
+                placement = .bottom(id: row.stableId, innerId: nil, animated: false, focus: .init(focus: false), inset: ignored)
+            }
+        }
+        if opening != nil { placement = .saveVisible(.upper, false) }
+        emit(ChatHistoryTransition(deleted: [], inserted: shown.enumerated().map { ($0.offset, built($0.element)) }, updated: [],
+                                   state: placement, isPartOfTransition: true), opening, false)
+
+        var remainder: [(Int, HostedRowItem)] = []
+        for index in entries.indices where !shown.contains(index) {
+            if isCancelled() { return }
+            remainder.append((index, built(index)))
+        }
+        emit(ChatHistoryTransition(deleted: [], inserted: remainder, updated: [], state: .saveVisible(.upper, false), isPartOfTransition: true),
+             opening == nil ? nil : .remainder, true)
+    }
+
+    private func buildRestyled(_ from: ChatHistoryView, near visible: NSRange, _ state: TableScrollState, _ opening: ChatHistoryOpeningPosition?,
+                               keepsScroll: Bool, _ emit: Emit) {
+        let entries = to.filteredEntries
+        let near = visible.location - 8 ..< visible.location + visible.length + 8
+        let changed = entries.indices.reversed().filter { from.filteredEntries[$0] != entries[$0] }.map { (row: entries.count - 1 - $0, index: $0) }
+        let now = changed.filter { near.contains($0.row) }, later = changed.filter { !near.contains($0.row) }
+        let transcript = now.last { transcriptChanged(from.filteredEntries[$0.index], entries[$0.index]) }.map { entries[$0.index].stableId }
+        let anchor = opening == nil && !keepsScroll ? transcript : nil
+        emit(ChatHistoryTransition(deleted: [], inserted: [], updated: now.map { ($0.row, row(entries[$0.index])) }, animated: anchor != nil,
+                                   state: anchor.map { .saveVisible(.aroundIndex($0), true) } ?? state, animateVisibleOnly: true), opening, later.isEmpty)
+        guard !later.isEmpty, !isCancelled() else { return }
+        emit(ChatHistoryTransition(deleted: [], inserted: [], updated: later.map { ($0.row, row(entries[$0.index])) }, animateVisibleOnly: true), nil, true)
+    }
+
+    private func buildChanges(_ state: TableScrollState, _ opening: ChatHistoryOpeningPosition?, keepsScroll: Bool, _ emit: Emit) {
+        let entries = to.filteredEntries
+        let old = from?.filteredEntries
+        let convert: (ChatWrappedEntry) -> HostedRowItem = { isCancelled() ? HostedRowItem(size) : row($0) }
+        let (removed, inserted, updated): ([Int], [(Int, HostedRowItem)], [(Int, HostedRowItem)])
+        if let old, let positions = to.patchedPositions(from: from) {
+            (removed, inserted) = ([], [])
+            updated = positions.reversed().filter { old[$0] != entries[$0] }.map { (entries.count - 1 - $0, convert(entries[$0])) }
+        } else {
+            let cut = to.patchedTail(from: from) ?? 0
+            (removed, inserted, updated) = entryChanges(old.map { Array($0[cut...]) }, right: Array(entries[cut...]), id: \.stableId, reversed: true, convert)
+        }
+        var placement = state
+        if removed.isEmpty, !inserted.isEmpty, inserted.allSatisfy(\.1.ignoreAtInitialization) {
+            placement = .saveVisible(.lower, false)
+        } else if let old, !updated.isEmpty, removed.isEmpty, inserted.isEmpty,
+                  let id = findSummarizeScrollAnchor(from: old, to: entries, updatedRows: updated.map(\.0), includeTranscript: !keepsScroll) {
+            placement = .saveVisible(.aroundIndex(id), true)
+        }
+        if opening != nil { placement = .saveVisible(.upper, false) }
+        emit(ChatHistoryTransition(deleted: removed, inserted: inserted, updated: updated, animated: placement.animated, state: placement,
+                                   animateVisibleOnly: true), opening, true)
     }
 }

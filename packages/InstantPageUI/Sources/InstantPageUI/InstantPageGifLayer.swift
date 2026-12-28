@@ -1,31 +1,34 @@
-import Cocoa
+import Foundation
 import FoundationUtils
 import LoomCore
 import LoomUI
-import Postbox
+import PlatformServices
 import SwiftSignalKit
 import TelegramCore
-import GIFPlayer
+import TelegramMedia
 import TelegramTheme
-
-final class InstantPageGifLayer: LoomHostedLayer {
-    let layer = CALayer()
+final class InstantPageGifLayer: LoomLayerProvider {
+    let nativeContent: LoomHostLayer = SimpleLayer()
     let playsMedia = true
     private let surface = GIFPlayerSurface()
     private let dataDisposable = MetaDisposable()
     private var data: AVGifData?
     private var playable = false
-    private weak var host: NSView?
-    private weak var observedWindow: NSWindow?
-    private var observers: [NSObjectProtocol] = []
+    private weak var host: PlatformHost?
+    private lazy var windowWatch = PlatformWindowWatch([.focus]) { [weak self] _ in self?.refresh() }
 
-    init(postbox: Postbox, file: TelegramMediaFile) {
-        layer.addSublayer(surface.layer)
-        let signal: Signal<AVGifData?, NoError> = postbox.mediaBox.resourceData(file.resource)
+    private(set) var playing: AVGifData? { didSet { surface.set(data: playing) } }
+
+    convenience init(engine: TelegramEngine, file: TelegramMediaFile) {
+        self.init(data: engine.resources.data(resource: EngineMediaResource(file.resource))
             |> deliverOnResourceQueue
-            |> map { data in data.complete ? AVGifData.dataFrom(data.storagePath) : nil }
-            |> deliverOnMainQueue
-        dataDisposable.set(signal.start(next: { [weak self] data in
+            |> map { data in data.isComplete ? AVGifData.dataFrom(data.storagePath) : nil }
+            |> deliverOnMainQueue)
+    }
+
+    init(data: Signal<AVGifData?, NoError>) {
+        layer.addSublayer(surface.layer)
+        dataDisposable.set(data.start(next: { [weak self] data in
             self?.data = data
             self?.refresh()
         }))
@@ -33,52 +36,32 @@ final class InstantPageGifLayer: LoomHostedLayer {
 
     deinit {
         dataDisposable.dispose()
-        removeObservers()
     }
 
-    func hosted(in view: NSView?) {
-        host = view
-        observeWindow()
+    func attached(to view: LoomHost?) {
+        host = view as? PlatformHost
         refresh()
     }
 
-    func update(_ element: Element, size: CGSize, scale: CGFloat, space: CGColorSpace, theme: LoomTheme) {
+    func update(_ element: Element, size: CGSize, scale: CGFloat, space: LoomColorSpace, theme: LoomTheme) {
         let bounds = CGRect(origin: .zero, size: size)
-        if surface.layer.frame != bounds {
-            surface.layer.frame = bounds
-        }
+        if surface.layer.frame != bounds { surface.layer.frame = bounds }
         observeWindow()
     }
 
     func setPlayable(_ playable: Bool) {
         self.playable = playable
-        observeWindow()
         refresh()
     }
 
     private func observeWindow() {
-        let window = host?.window
-        guard window !== observedWindow else { return }
-        removeObservers()
-        observedWindow = window
-        guard let window else { return }
-        surface.allowImmediateRetry()
-        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
-            observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
-                self?.refresh()
-            })
-        }
-    }
-
-    private func removeObservers() {
-        for observer in observers {
-            NotificationCenter.default.removeObserver(observer)
-        }
-        observers.removeAll()
+        let window = host?.hostWindow
+        if let window, window !== windowWatch.window { surface.allowImmediateRetry() }
+        windowWatch.watch(window)
     }
 
     private func refresh() {
-        let accepts = playable && host?.window?.isKeyWindow == true
-        surface.set(data: accepts ? data : nil)
+        observeWindow()
+        playing = playable && windowWatch.state.isKey ? data : nil
     }
 }

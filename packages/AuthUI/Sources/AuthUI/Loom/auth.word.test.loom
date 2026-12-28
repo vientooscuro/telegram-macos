@@ -1,0 +1,37 @@
+test "a pending step is silent and each error shakes once" {
+    set(data: ["ready": false])
+    handle("change", args: ["data"])
+    expectCall("ui.shakeWhole", count: 0)
+    set(data: ["ready": true, "locked": false, "error": "invalidCode", "errorRevision": 1, "kind": "word", "startsWith": nil, "number": ""])
+    handle("change", args: ["data"])
+    expectCall("ui.shakeWhole", args: ["wordBox"], count: 1)
+    handle("change", args: ["data"])
+    expectCall("ui.shakeWhole", count: 1)
+}
+
+test "a refused word can be typed again without a click" {
+    set(data: ["ready": true, "locked": false, "error": "", "errorRevision": 0, "kind": "word", "startsWith": nil, "number": ""])
+    handle("change", args: ["data"])
+    expectCall("ui.focus", count: 0)
+    set(data: ["ready": true, "locked": true, "error": "", "errorRevision": 0, "kind": "word", "startsWith": nil, "number": ""])
+    handle("change", args: ["data"])
+    expectCall("ui.focus", count: 0)
+    set(data: ["ready": true, "locked": false, "error": "invalidCode", "errorRevision": 1, "kind": "word", "startsWith": nil, "number": ""])
+    handle("change", args: ["data"])
+    expectCall("ui.focus", args: ["word"], count: 1)
+}
+
+test "only a wrong word is called incorrect" {
+    set(data: ["ready": true, "locked": false, "error": "invalidCode", "errorRevision": 1, "kind": "word", "startsWith": nil, "number": ""])
+    handle("change", args: ["data"])
+    expect(element("error").text == "Incorrect, please try again.")
+    set(data: ["ready": true, "locked": false, "error": "codeExpired", "errorRevision": 2, "kind": "word", "startsWith": nil, "number": ""])
+    handle("change", args: ["data"])
+    expect(element("error").text == "Code expired, please start over.")
+    set(data: ["ready": true, "locked": false, "error": "limitExceeded", "errorRevision": 3, "kind": "word", "startsWith": nil, "number": ""])
+    handle("change", args: ["data"])
+    expect(element("error").text == "Attempts exceeded, please try again later.")
+    set(data: ["ready": true, "locked": false, "error": "generic", "errorRevision": 4, "kind": "word", "startsWith": nil, "number": ""])
+    handle("change", args: ["data"])
+    expect(element("error").text == "An error occurred, please try again later.")
+}

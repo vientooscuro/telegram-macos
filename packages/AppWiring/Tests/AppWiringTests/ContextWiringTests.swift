@@ -1,0 +1,125 @@
+import AppWiring
+import ChatListUI
+@testable import ChatExportUI
+import Foundation
+import HiddenChats
+import InputDataUI
+import Localization
+import LoomNavigation
+import LoomUI
+import Postbox
+import SwiftSignalKit
+import TelegramContext
+import TelegramCore
+import TelegramUtils
+import XCTest
+
+final class ContextWiringTests: WiringTestCase {
+    private let first = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(5)), second = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(6))
+
+    private func updateHidden(_ context: WiredAccount, _ change: @escaping (HiddenChatsSettings) -> HiddenChatsSettings) {
+        _ = HiddenChatsStorage.update(postbox: context.account.postbox, userId: context.peerId, change).start()
+    }
+
+    func testTheBannerOfARunningExportFollowsTheNextWindow() throws {
+        let first = try account(), other = PortableWindow(size: CGSize(width: 900, height: 640)), next = LoomNavigationHost(LoomScreenHost(frame: CGRect(x: 0, y: 0, width: 520, height: 640)), other)
+        next.loadViewIfNeeded(CGRect(x: 0, y: 0, width: 520, height: 640))
+        startChatExport(context: first, peerId: first.peerId, peerTitle: "", settings: ChatExportSettings(mediaTypes: [], sizeLimit: 0, path: try folder().path, encrypted: false))
+        LoomModals.closeAll(in: window)
+        let second = WiredAccount(first.account, shared: first.sharedContext, window: other, environment: environment)
+        second.bindings = AccountContextBindings(rootNavigation: { next })
+        addTeardownBlock { second.cleanup() }
+        second.sharedContext.showRunning(in: second)
+        weak var session = runningExport.session as? ExportSession, banner = next.headerOwners[.additional] as? LoomEmbeddedScreen
+        session.map(runningExport.release)
+        banner?.onEvent?("showProgress", [])
+        XCTAssertTrue(LoomModals.controllers(in: other).last is LoomScreenModal)
+        XCTAssertTrue(navigation.hasHeader(.additional) && next.hasHeader(.additional))
+        session?.end()
+        XCTAssertFalse(navigation.hasHeader(.additional) || next.hasHeader(.additional))
+        waitUntil("The banner is freed") { banner == nil }
+    }
+
+    func testAHiddenChatLeavesTheRecentOnesUntilItIsShownAgain() throws {
+        let context = try account()
+        var listed: [PeerId] = []
+        let disposable = (context.recentlyUserPeerIds |> deliverOnMainQueue).start(next: { listed = $0 })
+        defer { disposable.dispose() }
+        context.addRecentlyUsedPeer(peerId: first)
+        context.addRecentlyUsedPeer(peerId: second)
+        waitUntil("Both chats are recent") { listed == [second, first] }
+
+        updateHidden(context) { $0.adding([self.first]) }
+        waitUntil("The hidden chat leaves the list") { listed == [second] }
+        XCTAssertEqual(context.visibleRecentlyPeerUsed, [second])
+        XCTAssertEqual(context.recentlyPeerUsed, [second, first])
+
+        updateHidden(context) { $0.removing([self.first]) }
+        waitUntil("The chat comes back") { listed == [second, first] }
+        XCTAssertEqual(context.visibleRecentlyPeerUsed, [second, first])
+    }
+
+    func testAClickedNotificationOpensItsChatOrItsStoryAndNoPageOfTheSettings() throws {
+        watch("chat.screen")
+        let context = try account(), friend = PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(777_003))
+        XCTAssertTrue(NotificationNavigation.perform(.chat(friend, necessary: true), in: context))
+        XCTAssertEqual(OpenedScreen.opened.map { $0.state["peerId"] }, [.int(Int(friend.toInt64()))])
+        XCTAssertFalse(NotificationNavigation.perform(.settings, in: context))
+        XCTAssertEqual(OpenedScreen.opened.count, 1)
+    }
+
+    func testALinkStoresTheChoiceOfLogsAfterTheAnswerAndItHoldsAtTheNextStart() throws {
+        let context = try account(), manager = context.sharedContext.accountManager
+        for stored in [false, true] {
+            LoomAsk.presentProvider = { $7(["button": stored ? "ok" : "cancel"]) }
+            execute(inapp: .route(.settings(link: "", section: .enable_log), context), window: window)
+            settle()
+            waitUntil("The choice is stored") { Logger.shared.logToFile == stored }
+        }
+        Logger.shared.logToFile = false
+        _ = WiredShared(accountManager: manager)
+        waitUntil("The log is written to a file") { Logger.shared.logToFile }
+        Logger.shared.logToFile = false
+    }
+
+    func testAClosedAccountProtectsNoPartOfTheWindow() throws {
+        let context = try account(), system = CaptureSystem(), view = LoomHostView(frame: CGRect(x: 10, y: 20, width: 30, height: 40))
+        window.system = system
+        window.contentView?.addSubview(view)
+        _ = context.captureExclusionManager.addExclusion(for: window, view: view)
+        waitUntil("The region is protected") { system.regions.last??.size == view.frame.size }
+        context.cleanup()
+        waitUntil("The region is released") { system.regions.last == .some(nil) }
+    }
+
+    func testATestAccountUsesTheRepliesOfTheTestServer() throws {
+        _ = try account()
+        XCTAssertEqual(repliesPeerId, test_repliesPeerId)
+    }
+
+    func testARefusedChangeOfATopicIsSaid() throws {
+        let context = try account(), provider = LoomAsk.presentProvider
+        defer { LoomAsk.presentProvider = provider }
+        let said = expectation(description: "the person is told")
+        LoomAsk.presentProvider = { _, spec, _, _, _, _, _, _ in
+            XCTAssertTrue("\(spec)".contains(translate(key: "UnknownError", [])))
+            said.fulfill()
+        }
+        let unknown = PeerId(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(404_404))
+        ChatListRowItem.toggleTopic(context: context, peerId: unknown, threadId: 5, isClosed: false)
+        wait(for: [said], timeout: 5)
+    }
+}
+
+private final class CaptureSystem: LoomWindowSystem {
+    private(set) var regions: [CGRect?] = []
+    func isOccluded(_ window: LoomViewWindow) -> Bool? { nil }
+    func visibleScreenFrame(of window: LoomViewWindow) -> CGRect? { nil }
+    func isFullScreen(_ window: LoomViewWindow) -> Bool? { nil }
+    func titleChanged(of window: LoomViewWindow) {}
+    func hasSheetOrMenu(_ window: LoomViewWindow) -> Bool { false }
+    func setCaptureExclusion(_ rect: CGRect?, of window: LoomViewWindow) -> Bool {
+        regions.append(rect)
+        return true
+    }
+}

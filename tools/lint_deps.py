@@ -5,19 +5,27 @@ import os
 import re
 import sys
 import time
+from collections import deque
+from types import SimpleNamespace
 
+from checkout_links import checkout_links
+from lint_common import load_json
 from lint_deps_manifest import Call, ManifestError, SList, evaluate
+from xcode_project import OpenStepPlistError, loads
 
-HUBS = ("TGUIKit", "TelegramTheme", "TelegramContext", "Localization", "TelegramUtils", "InAppSettings", "InputDataUI", "SharedCore")
-FOUNDATION = ("ApiCredentials", "CalendarUtils", "FoundationUtils", "Strings", "DateUtils", "ObjcUtils", "SelectorValues")
+HUBS = ("TelegramTheme", "TelegramContext", "Localization", "TelegramUtils", "InAppSettings", "InputDataUI", "SharedCore")
+FOUNDATION = ("ApiCredentials", "FoundationUtils", "PlatformMac", "PlatformServices", "Strings", "TelegramRust")
 UMBRELLAS = ("SharedCore",)
-SHARED_COMPONENTS = ("AlertsUI", "AvatarUI", "ShortPeerRow", "SelectPeersUI", "InputView", "InlineStickerLayer")
+STANDALONE = ("LoomTelegram",)
+SHARED_COMPONENTS = ("InputView", "InlineStickerLayer")
 ENGINE = ("Loom", "LoomTelegram")
 SHARE_EXTENSION_TARGETS = ("TelegramShare",)
-UI_MODULES = ("TGUIKit", "LoomUI", "InputDataUI", "TelegramTheme", "SharedCore")
+UI_MODULES = ("LoomAppKit", "LoomUI", "InputDataUI", "TelegramTheme", "SharedCore")
 NOT_LINTED = ("Loom",)
 DICTATOR_PACKAGES = "tools/agent-harness/Packages"
 FANOUT_LIMIT = 30
+SMALL_PACKAGE_LINES = 3000
+SMALL_PACKAGE = "small package"
 BASELINE = "tools/lint-deps.baseline.json"
 ALLOW = "tools/lint-deps.allow.json"
 
@@ -29,21 +37,32 @@ RULES = {
     "hub_feature": "hub depends on a feature package",
     "foundation_ui": "foundation package depends on UI",
     "xpc_ui": "XPC client package depends on UI",
+    "lottie_isolation": "Lottie renderer linked into the app or share extension",
     "share_product": "*Share product used outside the share extension",
+    "missing_source": "source in Telegram.xcodeproj that doesn't exist",
+    "share_import": "package of the app imported into the share extension",
     "core_member": "SharedCore member declared directly",
     "duplicate": "duplicate declaration (a merge kept both sides)",
     "cycle": "package dependency cycle",
     "new_edge": "new dependency without a reason",
+    "small_package": "package under %d lines of Swift and Loom" % SMALL_PACKAGE_LINES,
 }
 BASELINED = ("unused", "undeclared", "screen_to_screen", "ui_to_ui", "hub_feature", "foundation_ui", "xpc_ui", "share_product", "core_member",
-             "duplicate", "cycle")
+             "duplicate", "cycle", "small_package")
 
-IMPORT_PREFIX = re.compile(r"[ \t]*((?:@[A-Za-z_]+(?:\([^)\n]*\))?[ \t]+)*)(?:(?:public|internal|private|fileprivate|package|open)[ \t]+)?")
+IMPORT_PREFIX = re.compile(r"(?:[^\n;\"/]*;)*[ \t]*((?:@[A-Za-z_]+(?:\([^)\n]*\))?[ \t]+)*)(?:(?:public|internal|private|fileprivate|package|open)[ \t]+)?")
 IMPORT_MODULE = re.compile(r"[ \t]+(?:(?:typealias|struct|class|enum|protocol|let|var|func)[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)")
 MANIFEST = re.compile(r"Package(?:@swift-[0-9.]+)?\.swift$")
 DIRECTIVE = re.compile(r"#(if|elseif|else|endif)\b([^\n]*)")
 MODULEMAP = re.compile(r"^\s*(?:explicit\s+|framework\s+)*module\s+([A-Za-z_][A-Za-z0-9_]*)", re.M)
 CONDITION_TOKEN = re.compile(r"\s*(&&|\|\||!|\(|\)|[A-Za-z_][A-Za-z0-9_]*\s*\([^)]*\)|[A-Za-z_][A-Za-z0-9_]*)")
+SWIFT_MARKER = re.compile(r"//|/\*|\"|#+\"")
+COMMENT_MARKER = re.compile(r"/\*|\*/")
+
+
+SUPPORTED_PLATFORMS = ("macOS", "Linux", "Windows")
+SPM_PLATFORM_MAP = {"macOS": "macOS", "linux": "Linux", "windows": "Windows"}
+PLATFORM_OS_NAMES = {"macOS": ("macOS", "OSX"), "Linux": ("Linux",), "Windows": ("Windows",)}
 
 
 class Dependency:
@@ -56,6 +75,31 @@ class Dependency:
         self.elem = elem
         self.package = None
         self.modules = set()
+
+    @property
+    def platforms(self):
+        condition = self.elem.value.arg("condition") if isinstance(self.elem.value, Call) else None
+        if condition is None:
+            return frozenset(SUPPORTED_PLATFORMS)
+        if not isinstance(condition, Call):
+            return None
+        platforms = _elems_values(condition.arg("platforms"))
+        if not platforms:
+            return frozenset(SUPPORTED_PLATFORMS)
+        mapped = set()
+        for platform in platforms:
+            if not isinstance(platform, Call):
+                return None
+            mapped.add(SPM_PLATFORM_MAP.get(platform.name, platform.name))
+        return frozenset(mapped)
+
+    def is_on(self, platform):
+        platforms = self.platforms
+        return platforms is None or platform in platforms
+
+    @property
+    def is_on_mac(self):
+        return self.is_on("macOS")
 
 
 class Target:
@@ -80,15 +124,19 @@ class Target:
         return self.kind == "test"
 
 
+def report_path(path, root):
+    return os.path.relpath(path, root).replace(os.sep, "/")
+
+
 class Package:
-    def __init__(self, root, directory):
+    def __init__(self, root, directory, platform="macOS", portable=False, architecture="arm64"):
         self.root = root
         self.directory = directory
-        self.rel = os.path.relpath(directory, root)
+        self.rel = report_path(directory, root)
         self.manifest = os.path.join(directory, "Package.swift")
         with open(self.manifest, encoding="utf-8") as fh:
             self.text = fh.read()
-        self.env = evaluate(self.text)
+        self.env = evaluate(self.text, platform=platform, portable=portable, architecture=architecture)
         call = self.env.get("package")
         if not isinstance(call, Call) or call.name != "Package":
             raise ManifestError(f"{self.rel}/Package.swift: no `let package = Package(...)`")
@@ -131,12 +179,10 @@ class Package:
                 raise ManifestError(f"{self.rel}/Package.swift: a target isn't a literal .target(name: ...)")
             target = Target(self, elem.value)
             self._require_literal(elem.value, ("dependencies", "plugins", "sources", "exclude"), target.name)
-            for dep in _elems_values(elem.value.arg("dependencies")):
-                if not isinstance(dep, (str, Call)):
-                    raise ManifestError(f"{self.rel}/Package.swift: a dependency of {target.name} isn't a literal entry")
-            for plugin in _elems_values(elem.value.arg("plugins")):
-                if not isinstance(plugin, Call):
-                    raise ManifestError(f"{self.rel}/Package.swift: a plugin of {target.name} isn't a literal .plugin(...)")
+            for label, kind in (("dependencies", "dependency"), ("plugins", "plugin")):
+                for entry in _elems_values(elem.value.arg(label)):
+                    if not isinstance(entry, (str, Call)):
+                        raise ManifestError(f"{self.rel}/Package.swift: a {kind} of {target.name} isn't a literal entry")
             self.targets[target.name] = target
 
     def _require_literal(self, call, labels, owner):
@@ -160,8 +206,11 @@ def _elems_values(value):
 
 
 class Graph:
-    def __init__(self, root):
+    def __init__(self, root, platform="macOS", portable=False, architecture="arm64"):
         self.root = os.path.abspath(root)
+        self.platform = platform
+        self.architecture = architecture
+        self.portable = portable
         self.packages = {}
         self.by_dir = {}
         self.errors = []
@@ -179,7 +228,7 @@ class Graph:
                     self.errors.append(f"{rel} is not checked out: git submodule update --init -- {rel}")
                 continue
             try:
-                package = Package(self.root, directory)
+                package = Package(self.root, directory, platform=platform, portable=portable, architecture=architecture)
             except (ManifestError, OSError, UnicodeDecodeError) as error:
                 self.errors.append(f"{rel}/Package.swift: {error}")
                 continue
@@ -193,6 +242,11 @@ class Graph:
                 self._defines(target)
                 self.flags |= target.defines
         self.packages_root = os.path.realpath(packages_dir)
+        try:
+            self.checkout_links = checkout_links(self.root, recognize_materialized=True)
+        except ValueError as error:
+            self.errors.append(str(error))
+            self.checkout_links = {}
         core = self.packages.get("SharedCore")
         self.core_external_paths = {ref["path"] for ref in core.ref_elems if ref["path"]} if core else set()
         for package in self.packages.values():
@@ -252,16 +306,17 @@ class Graph:
         swift_files = []
         for top in roots:
             for path in _walk(top, excluded):
-                if os.path.islink(path) and not os.path.realpath(path).startswith(self.packages_root + os.sep):
+                source = self.checkout_links.get(path, path)
+                if source is None or (os.path.islink(path) and not os.path.realpath(path).startswith(self.packages_root + os.sep)):
                     target.partial = True
                 elif path.endswith(".swift") and not MANIFEST.match(os.path.basename(path)):
-                    swift_files.append(path)
+                    swift_files.append((path, source))
                 elif path.endswith("module.modulemap"):
-                    target.extra_modules |= self._modulemap_names(path)
+                    target.extra_modules |= self._modulemap_names(source)
         target.swift = bool(swift_files)
         flags = self.flags - target.maybe_defines
-        for path in swift_files:
-            text = _read(path)
+        for path, source in swift_files:
+            text = _read(source)
             if text is not None and "import" in text:
                 self._scan_swift(target, path, text, flags)
 
@@ -281,18 +336,18 @@ class Graph:
             if directive:
                 condition = condition.split("//", 1)[0].strip()
                 if directive == "#if":
-                    value = _condition(condition, target.defines, flags)
+                    value = _condition(condition, target.defines, flags, self.platform)
                     stack.append([value, value is True, value is None, "canImport" in condition])
                 elif not stack:
                     continue
                 elif directive == "#elseif":
                     top = stack[-1]
-                    value = _condition(condition, target.defines, flags)
+                    value = _condition(condition, target.defines, flags, self.platform)
                     if top[1] or value is False:
                         top[0] = False
                     else:
                         top[0] = None if top[2] and value is True else value
-                    top[1] = top[1] or top[0] is True
+                    top[1] = top[1] or value is True
                     top[2] = top[2] or value is None
                     top[3] = top[3] or "canImport" in condition
                 elif directive == "#else":
@@ -306,7 +361,7 @@ class Graph:
             optional = any(level[3] for level in stack)
             info = target.imports.get(module)
             if info is None or (info["optional"] and not optional):
-                target.imports[module] = {"file": os.path.relpath(path, self.root), "optional": optional}
+                target.imports[module] = {"file": report_path(path, self.root), "optional": optional}
             if "@_exported" in attributes:
                 target.exports.add(module)
 
@@ -378,7 +433,7 @@ class Graph:
         target = self.targets.get(module)
         if target is not None:
             for dep in target.dependencies:
-                for m in dep.modules:
+                for m in dep.modules if dep.is_on(self.platform) else ():
                     result |= self.provided(m)
                     result |= self.closure(m)
         return result
@@ -394,36 +449,108 @@ class Graph:
         return result
 
 
-def _hidden_ranges(text):
-    ranges = []
+def _line_comment_end(text: str, start: int) -> int:
+    end = text.find("\n", start + 2)
+    return len(text) if end < 0 else end + 1
+
+
+def _block_comment_end(text: str, start: int) -> int:
+    depth = 1
+    for marker in COMMENT_MARKER.finditer(text, start + 2):
+        depth += 1 if marker[0] == "/*" else -1
+        if depth == 0:
+            return marker.end()
+    return len(text)
+
+
+def _multiline_string_end(text: str, start: int, closing: str) -> int:
+    position = text.find(closing, start)
+    while position >= 0:
+        line = text.rfind("\n", 0, position) + 1
+        if not text[line:position].strip():
+            return position + len(closing)
+        position = text.find(closing, position + 1)
+    return len(text)
+
+
+def _single_line_string_end(text: str, start: int, closing: str, hashes: int) -> int:
+    escape = "\\" + "#" * hashes
+    position = start
+    length = len(text)
+    while position < length:
+        if text[position] == "\n":
+            return position
+        if text.startswith(escape, position):
+            after = position + len(escape)
+            if text.startswith("(", after):
+                position = _interpolation_end(text, after + 1)
+            else:
+                position = after + 1
+            continue
+        if text.startswith(closing, position):
+            return position + len(closing)
+        position += 1
+    return length
+
+
+def _interpolation_end(text: str, start: int) -> int:
+    depth = 0
+    position = start
+    length = len(text)
+    while position < length:
+        char = text[position]
+        if char == "\n":
+            return position
+        if char == '"' or (char == "#" and text[position:].lstrip("#").startswith('"')):
+            position, _ = _string_end(text, position)
+            continue
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            if depth == 0:
+                return position + 1
+            depth -= 1
+        position += 1
+    return length
+
+
+def _string_end(text: str, start: int) -> tuple[int, bool]:
+    hashes = 0
+    position = start
+    while position < len(text) and text[position] == "#":
+        hashes += 1
+        position += 1
+    delimiter = '"""' if text.startswith('"""', position) else '"'
+    if delimiter == '"""':
+        after = position + 3
+        while after < len(text) and text[after] in " \t":
+            after += 1
+        if after >= len(text) or text[after] != "\n":
+            delimiter = '"'
+    closing = delimiter + "#" * hashes
+    if delimiter == '"""':
+        return _multiline_string_end(text, position + 3, closing), True
+    return _single_line_string_end(text, position + 1, closing, hashes), False
+
+
+def _hidden_ranges(text: str) -> list[tuple[int, int]]:
+    ranges: list[tuple[int, int]] = []
     position = 0
-    n = len(text)
-    while position < n:
-        string = text.find('"""', position)
-        comment = text.find("/*", position)
-        if string < 0 and comment < 0:
-            break
-        if comment < 0 or 0 <= string < comment:
-            after = string + 3
-            while after < n and text[after] in " \t":
-                after += 1
-            if after >= n or text[after] != "\n":
-                position = string + 3
-                continue
-            close = text.find('"""', after)
-            while close >= 0 and text[text.rfind("\n", 0, close) + 1:close].strip():
-                close = text.find('"""', close + 3)
-            end = n if close < 0 else close + 3
-            ranges.append((string, end))
+    while True:
+        marker = SWIFT_MARKER.search(text, position)
+        if marker is None:
+            return ranges
+        start = marker.start()
+        token = marker[0]
+        if token == "//":
+            position = _line_comment_end(text, start)
+        elif token == "/*":
+            position = _block_comment_end(text, start)
+            ranges.append((start, position))
         else:
-            if text[text.rfind("\n", 0, comment) + 1:comment].strip():
-                position = comment + 2
-                continue
-            close = text.find("*/", comment + 2)
-            end = n if close < 0 else close + 2
-            ranges.append((comment, end))
-        position = end
-    return ranges
+            position, multiline = _string_end(text, start)
+            if multiline:
+                ranges.append((start, position))
 
 
 def swift_imports(text):
@@ -432,7 +559,9 @@ def swift_imports(text):
     i = text.find("import")
     while i >= 0:
         line = text.rfind("\n", 0, i) + 1
-        prefix = IMPORT_PREFIX.fullmatch(text, line, i)
+        prefix = IMPORT_PREFIX.fullmatch(text, text.rfind(";", line, i) + 1 or line, i)
+        if prefix and prefix.start() != line and not text.startswith("import", IMPORT_PREFIX.match(text, line).end()):
+            prefix = None
         if prefix:
             m = IMPORT_MODULE.match(text, i + 6)
             if m:
@@ -481,7 +610,7 @@ def _read(path):
         return None
 
 
-def _condition(text, defines, flags):
+def _condition(text, defines, flags, platform="macOS"):
     tokens = []
     position = 0
     while position < len(text):
@@ -511,7 +640,7 @@ def _condition(text, defines, flags):
             name, argument = token.split("(", 1)
             argument = argument.rstrip(")")
             if name == "os":
-                return argument in ("macOS", "OSX")
+                return argument in PLATFORM_OS_NAMES.get(platform, ())
             if name in ("swift", "compiler"):
                 return True
             if name == "targetEnvironment":
@@ -582,6 +711,17 @@ def shared_core_members(graph):
     return cached
 
 
+def packages_below(graph, name):
+    below, pending = set(), [graph.packages[name]] if name in graph.packages else []
+    while pending:
+        for ref in pending.pop().ref_elems:
+            other = graph.by_dir.get(ref["path"]) if ref["path"] else None
+            if other is not None and other.dir_name not in below:
+                below.add(other.dir_name)
+                pending.append(other)
+    return below
+
+
 def has_screens(package):
     cached = getattr(package, "_has_screens", None)
     if cached is None:
@@ -629,6 +769,80 @@ def xcode_product_links(root):
         if block:
             links[target] = sorted({products[i] for i in re.findall(r"([0-9A-F]{24})", block.group(1)) if i in products})
     return links
+
+
+def xcode_sources(root):
+    text = _read(os.path.join(root, "Telegram.xcodeproj", "project.pbxproj"))
+    if text is None or not re.search(r"^\s*objects = \{", text, re.M):
+        return [], {}
+    objects = loads(text)["objects"]
+    parents = {child: key for key, value in objects.items() for child in value.get("children", [])}
+
+    def place(key):
+        value = objects[key]
+        tree, path = value.get("sourceTree"), value.get("path", "")
+        if tree == "SOURCE_ROOT" or (tree == "<group>" and key not in parents):
+            return path
+        above = place(parents[key]) if tree == "<group>" else None
+        return None if above is None else os.path.normpath(os.path.join(above, path))
+
+    files = {key: place(key) for key, value in objects.items()
+             if value.get("isa") == "PBXFileReference" and value.get("path", "").endswith(".swift") and (key in parents or value.get("sourceTree") == "SOURCE_ROOT")}
+    targets = {}
+    for value in objects.values():
+        if value.get("isa") == "PBXNativeTarget":
+            builds = [build for phase in value.get("buildPhases", []) if objects[phase].get("isa") == "PBXSourcesBuildPhase" for build in objects[phase].get("files", [])]
+            targets[value["name"]] = sorted({path for build in builds for path in [files.get(objects.get(build, {}).get("fileRef"))] if path})
+    return sorted(filter(None, files.values())), targets
+
+
+def check_xcode_sources(graph, links, add):
+    try:
+        files, targets = xcode_sources(graph.root)
+    except (OpenStepPlistError, KeyError) as error:
+        graph.errors.append(f"Telegram.xcodeproj/project.pbxproj: {error}")
+        return
+    for path in files:
+        if not os.path.isfile(os.path.join(graph.root, path)):
+            add("missing_source", "Telegram.xcodeproj", path)
+    for target in SHARE_EXTENSION_TARGETS:
+        products = links.get(target, [])
+        linked = {name for package in graph.packages.values() for product in products for name in package.products.get(product, ())}
+        reached = set().union(*(graph.provided(name) | graph.closure(name) for name in linked))
+        for path in targets.get(target, []):
+            source = os.path.join(graph.root, path)
+            scanned = SimpleNamespace(defines={"SHARE"}, imports={}, exports=set())
+            graph._scan_swift(scanned, source, _read(source) or "", graph.flags - {"SHARE"})
+            for module, info in scanned.imports.items():
+                if module in graph.known_modules and module not in reached and not info["optional"]:
+                    add("share_import", target, f"{path} -> {module}", {"module": module, "file": path})
+
+
+def lottie_engine_path(graph, products):
+    pending = deque()
+    for product in products:
+        modules = {name for package in graph.packages.values() for name in package.products.get(product, ())}
+        for module in sorted(modules or {product}):
+            pending.append([product] if module == product else [product, module])
+    seen = set()
+    while pending:
+        path = pending.popleft()
+        module = path[-1]
+        if module == "TLottie":
+            return path
+        if module in seen:
+            continue
+        seen.add(module)
+        target = graph.targets.get(module)
+        if target is None:
+            continue
+        for setting in _elems_values(target.call.arg("linkerSettings")):
+            if isinstance(setting, Call) and setting.name == "linkedLibrary" and setting.arg(None) == "tlottie":
+                return path + ["libtlottie"]
+        for dep in target.dependencies:
+            for child in sorted(dep.modules):
+                pending.append(path + [child])
+    return None
 
 
 def analyze(root, fanout_limit=FANOUT_LIMIT):
@@ -698,12 +912,24 @@ def analyze(root, fanout_limit=FANOUT_LIMIT):
                     add("share_product", target.name, dep.name, {"package": package.rel})
                 if edge_exempt(graph, package, kind, target, dep, other_kind):
                     exempt.setdefault(target.name, set()).add(dep.name)
-    for target, products in xcode_product_links(graph.root).items():
+    links = xcode_product_links(graph.root)
+    check_xcode_sources(graph, links, add)
+    for target, products in links.items():
+        if target == "Telegram" or target in SHARE_EXTENSION_TARGETS:
+            path = lottie_engine_path(graph, products)
+            if path:
+                add("lottie_isolation", target, path[-1], {"path": [target] + path})
         if target in SHARE_EXTENSION_TARGETS:
             continue
         for product in products:
             if product.endswith("Share"):
                 add("share_product", f"Telegram.xcodeproj:{target}", product, {"package": "Telegram.xcodeproj"})
+    for package in graph.packages.values():
+        if not graph.linted(package) or not package.rel.startswith("packages/"):
+            continue
+        size = package_lines(package, graph.checkout_links)
+        if 0 < size < SMALL_PACKAGE_LINES:
+            add("small_package", package.dir_name, SMALL_PACKAGE, {"package": package.rel, "lines": size})
     for cycle in package_cycles(graph):
         add("cycle", cycle[0], " -> ".join(cycle + [cycle[0]]), {"package": "packages"})
     hub_dependents = {}
@@ -722,6 +948,24 @@ def analyze(root, fanout_limit=FANOUT_LIMIT):
             "details": details, "hub_dependents": hub_dependents, "seconds": time.time() - started}
 
 
+def package_lines(package, checkout_links):
+    total = 0
+    for target in package.targets.values():
+        if target.is_test or not target.directory or not os.path.isdir(target.directory):
+            continue
+        for directory, dirs, files in os.walk(target.directory):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            for name in files:
+                if not (name.endswith(".swift") and not name.startswith("Strings+") or name.endswith(".loom")):
+                    continue
+                path = os.path.join(directory, name)
+                source = checkout_links.get(path, path)
+                if source and os.path.isfile(source):
+                    with open(source, encoding="utf-8", errors="replace") as fh:
+                        total += sum(1 for _ in fh)
+    return total
+
+
 def check_package_declarations(graph, package, members, add):
     used = set()
     for target in package.targets.values():
@@ -737,7 +981,7 @@ def check_package_declarations(graph, package, members, add):
             add("unused", f"{package.dir_name} (package)", ref["name"], {"package": package.rel})
     for path in sorted(set(paths)):
         if paths.count(path) > 1:
-            add("duplicate", package.dir_name, os.path.relpath(path, package.directory), {"package": package.rel})
+            add("duplicate", package.dir_name, report_path(path, package.directory), {"package": package.rel})
     for target in package.targets.values():
         seen = {}
         for dep in target.dependencies:
@@ -746,7 +990,7 @@ def check_package_declarations(graph, package, members, add):
         for (kind, name, ref), count in sorted(seen.items(), key=lambda item: str(item[0])):
             if count > 1:
                 add("duplicate", target.name, name, {"package": package.rel})
-    if package.dir_name == "SharedCore" or package.dir_name in members:
+    if package.dir_name == "SharedCore" or package.dir_name in members or package.dir_name in STANDALONE or package.dir_name in packages_below(graph, "SharedCore"):
         return
     member_refs = {ref["name"] for ref in package.ref_elems if ref["path"] and graph.by_dir.get(ref["path"]) is not None
                    and graph.by_dir[ref["path"]].dir_name in members}
@@ -841,14 +1085,6 @@ def package_cycles(graph):
     return cycles
 
 
-def load_json(path, default):
-    try:
-        with open(path, encoding="utf-8") as fh:
-            return json.load(fh)
-    except FileNotFoundError:
-        return default
-
-
 def write_grouped_json(path, data):
     lines = ["{"]
     keys = list(data)
@@ -890,13 +1126,16 @@ def evaluate_state(result, baseline, allow):
     for rule in BASELINED:
         current = flatten(found[rule])
         known = flatten(baseline.get(rule, {}))
-        new[rule] = sorted(current - known - (allowed if rule == "unused" else set()))
+        exempt_pairs = allowed if rule == "unused" else ({pair for pair in allowed if pair[1] == SMALL_PACKAGE} if rule == "small_package" else set())
+        new[rule] = sorted(current - known - exempt_pairs) if rule != "small_package" or rule in baseline else []
         stale[rule] = sorted(known - current)
+    for rule in ("lottie_isolation", "missing_source", "share_import"):
+        new[rule] = sorted(flatten(found[rule]))
     current_edges = flatten(result["edges"])
     known_edges = flatten(baseline.get("edges", {}))
     exempt = flatten(result["exempt"])
     new["new_edge"] = sorted(current_edges - known_edges - exempt - allowed)
-    stale["allow"] = sorted(" -> ".join(pair) for pair in allowed - current_edges - flatten(found["unused"]))
+    stale["allow"] = sorted(" -> ".join(pair) for pair in allowed - current_edges - flatten(found["unused"]) - flatten(found["small_package"]))
     return new, stale
 
 
@@ -938,8 +1177,14 @@ def describe(rule, source, item, result):
         return f"{where}: foundation target {source} depends on {item}, which pulls in UI"
     if rule == "xpc_ui":
         return f"{where}: XPC target {source} depends on {item}, which pulls in UI"
+    if rule == "lottie_isolation":
+        return f"{' -> '.join(detail['path'])}: link LottieRenderXPC here and keep the engine in LottieRenderService"
     if rule == "share_product":
         return f"{where}: {source} uses {item}; *Share products are for the share extension only"
+    if rule == "missing_source":
+        return f"{source} names {item}, which doesn't exist; remove the file from the project too"
+    if rule == "share_import":
+        return f"{detail['file']}: {source} compiles this file and doesn't link {detail['module']}; put the import and the code that needs it under #if !SHARE"
     if rule == "core_member":
         if detail.get("redundant"):
             return f"{where}: {source} declares {item} next to SharedCore, which already provides it; remove it (tools/lint-deps --fix-unused)"
@@ -948,6 +1193,9 @@ def describe(rule, source, item, result):
         return f"{where}: {source} declares {item} more than once"
     if rule == "cycle":
         return f"package cycle {item}"
+    if rule == "small_package":
+        return (f"{where}: {source} has {detail.get('lines')} lines of Swift and Loom, under {SMALL_PACKAGE_LINES}; every package adds time to every build, "
+                f"even a no-op one, so put the code in the package that uses it, or add \"{source} -> {SMALL_PACKAGE}\": \"<one-line reason>\" to {ALLOW}")
     if rule == "new_edge":
         return f"new dependency {source} -> {item}: remove it, or add \"{source} -> {item}\": \"<one-line reason>\" to {ALLOW}"
     return f"{source}: {item}"
@@ -1041,10 +1289,12 @@ def update_baseline(root, result, baseline, allow, accept_new):
     allowed = allowed_pairs(allow)
     data = {}
     for rule in BASELINED:
+        if rule == "small_package" and rule not in baseline:
+            continue
         current = flatten(found[rule])
         if not accept_new:
             current &= flatten(baseline.get(rule, {}))
-        elif rule == "unused":
+        elif rule in ("unused", "small_package"):
             current -= allowed
         data[rule] = _group(current)
     current_edges = flatten(result["edges"])
@@ -1056,7 +1306,9 @@ def update_baseline(root, result, baseline, allow, accept_new):
     data["hub_dependents"] = {hub: count for hub, count in sorted(result["hub_dependents"].items())}
     data["fanout"] = {target: n for n, target, _ in sorted(result["fanout"], key=lambda entry: entry[1])}
     write_grouped_json(os.path.join(root, BASELINE), data)
-    needed = (current_edges - kept) | (flatten(found["unused"]) - flatten(data["unused"]))
+    needed = current_edges - kept
+    for rule in ("unused", "small_package"):
+        needed.update(flatten(found[rule]) - flatten(data.get(rule, {})))
     remaining = {key: reason for key, reason in allow.items() if tuple(key.split(" -> ", 1)) in needed}
     if remaining != allow:
         write_grouped_json(os.path.join(root, ALLOW), remaining)
@@ -1126,8 +1378,8 @@ def removable_pairs(result):
     return pairs
 
 
-def declared_dependencies(text):
-    env = evaluate(text)
+def declared_dependencies(text, platform="macOS", portable=False, architecture="arm64"):
+    env = evaluate(text, platform=platform, portable=portable, architecture=architecture)
     call = env.get("package")
     out = {}
     if not isinstance(call, Call):
@@ -1150,6 +1402,13 @@ def fix_unused(root, result, include_tests, only_packages):
     wanted = removable_pairs(result)
     diffs = []
     skipped = []
+    platform_views = [
+        (f"{platform} ({architecture})", platform, True,
+         Graph(root, platform=platform, portable=True, architecture=architecture))
+        for platform in ("Linux", "Windows") for architecture in ("x86_64", "arm64")
+    ] + [
+        ("macOS (portable)", "macOS", True, Graph(root, platform="macOS", portable=True)),
+    ]
 
     def editable(target):
         return target.kind == "regular" or include_tests
@@ -1161,6 +1420,73 @@ def fix_unused(root, result, include_tests, only_packages):
         if owners and all(owner is not None and not owner.swift for owner in owners):
             return "a C/ObjC library, maybe needed only for linking"
         return None
+
+    def used_on_other_platform(package, target, dep):
+        if dep.platforms is None or not dep.platforms <= set(SUPPORTED_PLATFORMS):
+            return "has an unsupported platform condition"
+        for label, platform, _, pgraph in platform_views:
+            ppkg = pgraph.packages.get(package.dir_name)
+            if ppkg is None:
+                if any(err.startswith(f"{package.rel}/Package.swift:") for err in pgraph.errors):
+                    return f"manifest could not be evaluated for {label}"
+                continue
+            ptarget = ppkg.targets.get(target.name)
+            if ptarget is None:
+                continue
+            if ptarget.partial:
+                return f"target has partial imports on {label}"
+            imported = set(ptarget.imports)
+            for pdep in ptarget.dependencies:
+                if pdep.name != dep.name or not pdep.is_on(platform):
+                    continue
+                if dep.elem.origin is not None and pdep.elem.origin is not None and pdep.elem.origin != dep.elem.origin:
+                    continue
+                if not ptarget.swift:
+                    return f"still used on {label}"
+                needed = pgraph.dependency_provides(pdep) & imported
+                if not needed:
+                    continue
+                if result["details"].get(("core_member", target.name, dep.name), {}).get("redundant"):
+                    covered = set()
+                    for other in ptarget.dependencies:
+                        if other is pdep or not other.is_on(platform):
+                            continue
+                        covered |= pgraph.dependency_provides(other)
+                    if needed <= covered:
+                        continue
+                return f"still used on {label}"
+        return None
+
+    def origin_needed_on_other_platform(package, origin, mac_users):
+        mac_pairs = {(t.name, d.name) for t, d in mac_users}
+        for label, platform, _, pgraph in platform_views:
+            ppkg = pgraph.packages.get(package.dir_name)
+            if ppkg is None:
+                if any(err.startswith(f"{package.rel}/Package.swift:") for err in pgraph.errors):
+                    return f"manifest could not be evaluated for {label}"
+                continue
+            for ptarget in ppkg.targets.values():
+                for pdep in ptarget.dependencies:
+                    if pdep.elem.origin != origin or not pdep.is_on(platform):
+                        continue
+                    if (ptarget.name, pdep.name) not in mac_pairs:
+                        return f"the same entry is still used on {label} by {ptarget.name}"
+        return None
+
+    def ref_needed_on_other_platform(package, name, spans):
+        for _, _, _, pgraph in platform_views:
+            ppkg = pgraph.packages.get(package.dir_name)
+            if ppkg is None:
+                if any(err.startswith(f"{package.rel}/Package.swift:") for err in pgraph.errors):
+                    return True
+                continue
+            if _plugin_uses(ppkg, {name}):
+                return True
+            for ptarget in ppkg.targets.values():
+                for pdep in ptarget.dependencies:
+                    if pdep.elem.origin not in spans and pdep.kind == "product" and _ref_name(ppkg, pdep.package_ref) == name:
+                        return True
+        return False
 
     for package in sorted(graph.packages.values(), key=lambda p: p.dir_name):
         if not graph.linted(package) or (only_packages and package.dir_name not in only_packages):
@@ -1177,6 +1503,10 @@ def fix_unused(root, result, include_tests, only_packages):
             if reason:
                 skipped.append(f"{package.rel}: {target.name} -> {dep.name} ({reason}; remove it by hand)")
                 continue
+            platform_reason = used_on_other_platform(package, target, dep)
+            if platform_reason:
+                skipped.append(f"{package.rel}: {target.name} -> {dep.name} ({platform_reason})")
+                continue
             removable.setdefault(dep.elem.origin, []).append((target, dep))
         spans = []
         expected = {}
@@ -1187,11 +1517,16 @@ def fix_unused(root, result, include_tests, only_packages):
                 for target, dep in users:
                     skipped.append(f"{package.rel}: {target.name} -> {dep.name} (the same entry is still used by another target)")
                 continue
+            other_origin_reason = origin_needed_on_other_platform(package, origin, users)
+            if other_origin_reason:
+                for target, dep in users:
+                    skipped.append(f"{package.rel}: {target.name} -> {dep.name} ({other_origin_reason})")
+                continue
             ref_origins = [r for r in package.ref_elems if r["elem"].origin == origin]
             names = {r["name"] for r in ref_origins}
             if names:
                 remaining = [d for t, d in all_elems if d.elem.origin != origin and d.kind == "product" and _ref_name(package, d.package_ref) in names]
-                if remaining or _plugin_uses(package, names):
+                if remaining or _plugin_uses(package, names) or any(ref_needed_on_other_platform(package, n, {origin}) for n in names):
                     for target, dep in users:
                         skipped.append(f"{package.rel}: {target.name} -> {dep.name} (its deps entry also declares a package still in use)")
                     continue
@@ -1204,7 +1539,7 @@ def fix_unused(root, result, include_tests, only_packages):
         unused_refs = {item for source, item in flatten(result["found"]["unused"]) if source == f"{package.dir_name} (package)"}
         for name in sorted(n for n in removed_refs | unused_refs if n):
             still = [d for t, d in all_elems if d.elem.origin not in spans and d.kind == "product" and _ref_name(package, d.package_ref) == name]
-            if still or _plugin_uses(package, {name}):
+            if still or _plugin_uses(package, {name}) or ref_needed_on_other_platform(package, name, set(spans)):
                 continue
             for ref in package.ref_elems:
                 if ref["name"] != name or ref["elem"].origin is None or ref["elem"].origin in spans:
@@ -1221,6 +1556,8 @@ def fix_unused(root, result, include_tests, only_packages):
         try:
             before = declared_dependencies(text)
             after = declared_dependencies(new_text)
+            for _, platform, portable, pgraph in platform_views:
+                declared_dependencies(new_text, platform=platform, portable=portable, architecture=pgraph.architecture)
         except ManifestError as error:
             skipped.append(f"{package.rel}: the edit would not parse ({error})")
             continue
@@ -1235,7 +1572,7 @@ def fix_unused(root, result, include_tests, only_packages):
                 skipped.append(f"{package.rel}: the edit changed more than intended in {name.strip() or 'package dependencies'}; fix it by hand")
                 break
         else:
-            rel = os.path.relpath(package.manifest, root)
+            rel = report_path(package.manifest, root)
             diffs.append("".join(difflib.unified_diff(text.splitlines(True), new_text.splitlines(True), f"a/{rel}", f"b/{rel}")))
             with open(package.manifest, "w", encoding="utf-8") as fh:
                 fh.write(new_text)

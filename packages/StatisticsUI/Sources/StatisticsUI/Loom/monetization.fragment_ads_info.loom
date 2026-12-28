@@ -1,0 +1,55 @@
+meta presentation = "modal"
+meta button = "Fragment.AdsInfo.OK"
+meta width = 370
+meta background = "card"
+meta modalBackground = "card"
+meta analytics = searchAd ? "search.ad_info" : "chat.sponsored_info"
+meta chromeBackground = "card"
+requires account
+
+import navigate
+import ui
+import markdown from "telegram:markdown"
+
+state searchAd = false
+state hasAdMenu = false
+
+on primary() { ui.done() }
+
+func adInfoSpans() = markdown.spans(l10n("Fragment.AdsInfo.Block.Text"), ["bold": [:], "link": ["size": 14, "weight": "medium"]])
+
+func privacyOption() = ["image": "icon.fragmentAdsLock", "title": l10n("Fragment.AdsInfo.Option1.Title"), "text": l10n("Fragment.AdsInfo.Option1.Info")]
+func revenueOption() = ["image": "icon.fragmentAdsRevenue", "title": l10n("Fragment.AdsInfo.Option2.Title"), "text": l10n("Fragment.AdsInfo.Option2.Info", "%")]
+func removalOption() = ["image": "theme:Icon_Fragment_NoAds:accent", "title": l10n("Fragment.AdsInfo.Option3.Title"), "text": l10n(searchAd ? "Search.Ad.About.Remove" : "Fragment.AdsInfo.Option3.Info")]
+
+InfoSheet(card: true, bottom: 10, blocks: [
+    ["kind": "badge", "gap": sectionGap],
+    ["kind": "heading", "id": "intro", "title": l10n("Fragment.AdsInfo.Title"), "text": l10n("Fragment.AdsInfo.Text"), "font": "title2", "bottom": 1, "gap": 25],
+    ["kind": "options", "id": "options", "gap": sectionGap, "options": searchAd ? [privacyOption(), removalOption()] : [privacyOption(), revenueOption(), removalOption()]],
+    ["kind": "block", "gap": sectionGap],
+    ["kind": "gap", "gap": 5]
+]) {
+    slot custom(b) {
+        if b.kind == "badge" {
+            ZStack(alignment: .top) {
+                Surface(role: .accent, shape: .smoothCapsule) { ZStack(alignment: .topLeading) {
+                    Picture(name: "theme:Icon_Fragment_AdsLogo:accentText").frame(width: 90, height: 90).offset(x: -5, y: -5)
+                }.frame(width: 80, height: 80) }.clip().accessibility(role: "none").id("badge")
+                if !searchAd && hasAdMenu {
+                    HStack(spacing: 0, alignment: .top) {
+                        Spacer()
+                        ImageButton(image: "theme:Icon_ChatActionsActive:grayIcon", width: 30, height: 30, scale: 1.03)
+                            .id("more").accessibility(l10n("VoiceOver.Common.More"), role: "button")
+                            .onTap { ui.showAdMenu() }
+                    }.padding(trailing: 20).fillWidth()
+                }
+            }.frame(height: 80).fillWidth().pixelCenter("round")
+        } else {
+            Surface(role: .page, shape: .button) { VStack(spacing: 10, alignment: .center) {
+                TintedLabel(text: l10n("Fragment.AdsInfo.Block.Title"), font: "title2", weight: "medium").textAlign(.center).padding(bottom: 1)
+                TintedRichLabel(spans: adInfoSpans(), font: "body").textAlign(.center).padding(bottom: 1).id("learn-more")
+                    .onLink { navigate.link(url) }
+            }.padding(h: infoInset, v: 10).fillWidth() }.fillWidth().margin(h: infoInset).pixelCenter("round").id("info-block")
+        }
+    }
+}

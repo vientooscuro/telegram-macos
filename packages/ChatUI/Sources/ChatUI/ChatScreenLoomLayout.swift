@@ -1,124 +1,99 @@
-import Cocoa
+import Foundation
 import LoomCore
+import LoomUI
+import LoomTelegram
+import InputDataUI
 
-final class ChatScreenLoomLayout {
-    struct Nav: Equatable {
-        var on: Bool
-        var badge: Bool
+struct ChatScreenFacts: LoomEncodableRecord {
+    var w, h, windowHeight, shadowX, shadowWidth: CGFloat
+    var overflow, barHeight, inset, border: CGFloat
+    var panels: Value
+    var animated: Bool
+    var inputHeight: CGFloat
+    var hasHistory: Bool
+    var selecting, assistant, recording, blur, serviceBlur: Bool
+}
+
+extension LoomRecord {
+    func rect(_ key: String) -> NSRect? { ChatScreenLoomLayout.rect(self[key]) }
+    func record(_ key: String) -> LoomRecord { if case let .record(value)? = self[key] { value } else { [:] } }
+    func number(_ key: String) -> CGFloat { CGFloat(self[key]?.asFiniteDouble ?? 0) }
+}
+
+final class ChatScreenLoomLayout: LoomRuntimeDelegate {
+    static func point(_ value: Value?) -> NSPoint? {
+        guard let v = value?.asList, v.count == 2, let x = v[0].asFiniteDouble, let y = v[1].asFiniteDouble else { return nil }
+        return NSPoint(x: x, y: y)
     }
 
-    struct Input: Equatable {
-        private static let shape = LoomShape.of(sorted: [
-            "barHeight", "h", "headerHeight", "inputHeight", "inset", "mentions", "mentionsBadge",
-            "navInputHeight", "overflow", "pollVotes", "pollVotesBadge", "progress", "progressDx",
-            "reactions", "reactionsBadge", "scrollerBadge", "scrollerHidden", "selection",
-            "shadowWidth", "shadowX", "themeSelector", "tolerance", "w", "windowHeight",
-        ])
+    static func rectValue(_ rect: NSRect) -> Value {
+        .list([.double(Double(rect.minX)), .double(Double(rect.minY)), .double(Double(rect.width)), .double(Double(rect.height))])
+    }
 
-        var width: CGFloat
-        var height: CGFloat
-        var tolerance: CGFloat
-        var inputHeight: CGFloat
-        var themeSelector: Bool
-        var overflow: CGFloat
-        var barHeight: CGFloat
-        var headerHeight: CGFloat
-        var inset: CGFloat
-        var windowHeight: CGFloat
-        var shadowX: CGFloat
-        var shadowWidth: CGFloat
-        var selection: CGFloat
-        var navInputHeight: CGFloat
-        var scrollerHidden: Bool
-        var scrollerBadge: Bool
-        var mentions: Nav
-        var reactions: Nav
-        var pollVotes: Nav
-        var progress: Bool
-        var progressDx: CGFloat
+    static func rect(_ value: Value?) -> NSRect? {
+        guard let v = value?.asList, v.count == 4, let x = v[0].asDouble, let y = v[1].asDouble,
+              let w = v[2].asDouble, let h = v[3].asDouble, x.isFinite, y.isFinite, w.isFinite, h.isFinite else { return nil }
+        return NSRect(x: x, y: y, width: w, height: h)
+    }
 
-        var value: Value {
-            .record(LoomRecord(shape: Self.shape, values: [
-                .double(Double(barHeight)),
-                .double(Double(height)),
-                .double(Double(headerHeight)),
-                .double(Double(inputHeight)),
-                .double(Double(inset)),
-                .bool(mentions.on),
-                .bool(mentions.badge),
-                .double(Double(navInputHeight)),
-                .double(Double(overflow)),
-                .bool(pollVotes.on),
-                .bool(pollVotes.badge),
-                .bool(progress),
-                .double(Double(progressDx)),
-                .bool(reactions.on),
-                .bool(reactions.badge),
-                .bool(scrollerBadge),
-                .bool(scrollerHidden),
-                .double(Double(selection)),
-                .double(Double(shadowWidth)),
-                .double(Double(shadowX)),
-                .bool(themeSelector),
-                .double(Double(tolerance)),
-                .double(Double(width)),
-                .double(Double(windowHeight)),
-            ]))
+    private weak var view: LoomView?
+    private let standalone: LoomRuntime?
+    private var result: LoomRecord?
+
+    private static let presentationDocument: Document? = {
+        let bundle = Bundle.module
+        let bundled = bundle.resourceURL.flatMap { try? Data(contentsOf: $0.appendingPathComponent("Loom/chat.screen.loomb")) }
+        let data = bundled ?? bundle.url(forResource: "chat.screen", withExtension: "loomb", subdirectory: "Loom").flatMap { try? Data(contentsOf: $0) }
+        if let data, let document = try? Document(data: data, limits: .bundled) { return document }
+        guard let source = LoomScreenSource.bundled(id: "chat.screen", bundle: bundle).bundledSource else { return nil }
+        return try? LoomScreenSource.source(source).document()
+    }()
+
+    static func presentation(_ name: String, _ facts: [String: Value]) -> LoomRecord? {
+        let storage = Thread.current.threadDictionary
+        let key = "ChatUI.ScreenPresentation"
+        let planner: ChatScreenLoomLayout
+        if let existing = storage[key] as? ChatScreenLoomLayout {
+            planner = existing
+        } else {
+            guard let document = presentationDocument, let layout = ChatScreenLoomLayout(standaloneDocument: document) else { return nil }
+            planner = layout
+            storage[key] = planner
+        }
+        return planner.request(name, [.record(LoomRecord(facts))])
+    }
+
+    init?(view: LoomView? = nil, standaloneDocument: Document? = nil) {
+        self.view = view
+        if let view {
+            standalone = nil
+            let forward = view.onEmit
+            view.onEmit = { [weak self] name, args in
+                if name == "screenResult" { self?.receive(name, args) } else { forward?(name, args) }
+            }
+        } else {
+            guard let document = standaloneDocument ?? (try? LoomScreenSource.bundled(id: "chat.screen", bundle: .module).bundledDocument()) else { return nil }
+            standalone = LoomRuntime(document: document, trust: .app)
+            standalone?.delegate = self
         }
     }
 
-    struct Frames: Equatable {
-        let history: NSRect
-        let input: NSRect
-        let wallpaper: NSRect
-        let edgeTop: NSRect
-        let edgeTopBlur: NSRect
-        let edgeBottom: NSRect
-        let edgeBottomBlur: NSRect
-        let scroller: NSRect
-        let mentions: NSRect?
-        let reactions: NSRect?
-        let pollVotes: NSRect?
-        let progress: NSRect?
-    }
-
-    private let slotLayout: ChatLoomSlotLayout
-    private var last: (input: Input, frames: Frames)?
-
-    init?() {
-        guard let slotLayout = ChatLoomSlotLayout(screenID: "chat.screen.layout") else { return nil }
-        self.slotLayout = slotLayout
-    }
-
-    func frames(_ input: Input) -> Frames? {
-        if let last, last.input == input {
-            return last.frames
+    private func receive(_ name: String, _ args: [Value]) {
+        if name == "screenResult", case let .record(record)? = args.first {
+            result = record
         }
-        guard let frames: Frames = slotLayout.resolve(input: input.value, size: CGSize(width: max(0, input.width), height: 16384), extract: { slots in
-            guard let history = slots["history"],
-                  let inputFrame = slots["input"],
-                  let wallpaper = slots["wallpaper"],
-                  let edgeTop = slots["edge.top"],
-                  let edgeTopBlur = slots["edge.top.blur"],
-                  let edgeBottom = slots["edge.bottom"],
-                  let edgeBottomBlur = slots["edge.bottom.blur"],
-                  let scroller = slots["nav.scroller"] else { return nil }
-            return Frames(
-                history: history,
-                input: inputFrame,
-                wallpaper: wallpaper,
-                edgeTop: edgeTop,
-                edgeTopBlur: edgeTopBlur,
-                edgeBottom: edgeBottom,
-                edgeBottomBlur: edgeBottomBlur,
-                scroller: scroller,
-                mentions: slots["nav.mentions"],
-                reactions: slots["nav.reactions"],
-                pollVotes: slots["nav.pollVotes"],
-                progress: slots["progress"]
-            )
-        }) else { return nil }
-        last = (input, frames)
-        return frames
+    }
+
+    func loomRuntime(_ runtime: LoomRuntime, emitted name: String, args: [Value]) {
+        receive(name, args)
+    }
+
+    func loomRuntimeNeedsFlush(_ runtime: LoomRuntime) {}
+    func loomRuntimeWillScheduleActions(_ _: LoomRuntime) {}
+
+    func request(_ name: String, _ arguments: [Value]) -> LoomRecord? {
+        defer { result = nil }
+        guard let runtime = view?.runtime ?? standalone, runtime.handle(name, arguments) else { return nil }
+        return result
     }
 }

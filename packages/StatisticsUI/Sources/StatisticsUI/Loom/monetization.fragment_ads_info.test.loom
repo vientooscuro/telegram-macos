@@ -1,0 +1,4 @@
+test "the ad platform's link follows the text of the block" {
+    expect(count(adInfoSpans()) == 2 && adInfoSpans()[0].link == nil && !contains(adInfoSpans()[0].text, "["))
+    expect(adInfoSpans()[1] == ["text": "Learn More >", "link": "https://ads.telegram.org", "size": 14, "weight": "medium"])
+}

@@ -111,7 +111,7 @@ public extension DocumentClient {
             completion(nil)
             return nil
         }
-        return parseNativeValue(data: request, kind: .stickerIndex, decode: { data in
+        return parseNative(data: request, kind: .stickerIndex, decode: { data in
             guard let index = DocumentWire.decode(DocumentStickerIndex.self, data: data), index.isValid else { return nil }
             return index
         }, completion: completion)

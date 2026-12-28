@@ -1,0 +1,124 @@
+test "initial and replaced results select and jump to the first match" {
+    expect(chatSearchPage(0, 1, true, -1) == ["index": 0, "jump": true])
+    expect(chatSearchPage(2, 2, false, 1) == ["index": 0, "jump": true])
+    expect(chatSearchPage(1, 1, false, 0) == ["index": 0, "jump": true])
+    expect(chatSearchPage(2, 0, true, 1) == ["index": -1, "jump": false])
+}
+
+test "appended and repeated pages preserve the selected result and scroll location" {
+    expect(chatSearchPage(2, 3, true, 1) == ["index": 1, "jump": false])
+    expect(chatSearchPage(2, 2, true, 1) == ["index": 1, "jump": false])
+    expect(chatSearchPage(2, 1, true, 1) == ["index": 0, "jump": true])
+    expect(chatSearchPage(2, 3, true, -1) == ["index": 0, "jump": true])
+    expect(chatSearchPage(1_000_000, 1_000_001, true, 10) == ["index": 10, "jump": false])
+}
+
+test "result stepping clamps to the same earlier and later bounds" {
+    expect(chatSearchStep(true, -1, 0) == -1)
+    expect(chatSearchStep(false, -1, 0) == 0)
+    expect(chatSearchStep(true, -1, 7) == 0)
+    expect(chatSearchStep(true, 3, 7) == 4)
+    expect(chatSearchStep(false, 3, 7) == 2)
+    expect(chatSearchStep(true, 6, 7) == 6)
+    expect(chatSearchStep(false, 0, 7) == 0)
+}
+
+test "stepping back to the last loaded result asks for older ones" {
+    expect(chatSearchWantsOlder(true, 99, 100))
+    expect(!chatSearchWantsOlder(true, 98, 100))
+    expect(!chatSearchWantsOlder(false, 99, 100))
+    expect(!chatSearchWantsOlder(true, -1, 0))
+}
+
+test "navigation and display count distinguish selected and loaded results" {
+    set(output: ["loaded": 4, "total": 10, "index": 0, "token": false])
+    expect(chatSearchControls(output).previous && !chatSearchControls(output).next)
+    expect(chatSearchControls(output).current == 1 && chatSearchControls(output).total == 10)
+    set(output: ["loaded": 4, "total": 1, "index": 3, "token": false])
+    expect(!chatSearchControls(output).previous && chatSearchControls(output).next)
+    expect(chatSearchControls(output).current == 4 && chatSearchControls(output).total == 4 && chatSearchControls(output).suggestionIndex == 3)
+    set(output: ["loaded": 0, "total": 0, "index": -1, "token": false])
+    expect(!chatSearchControls(output).previous && !chatSearchControls(output).next)
+    expect(chatSearchControls(output).current == 0 && chatSearchControls(output).total == 0 && chatSearchControls(output).suggestionIndex == nil)
+}
+
+test "accessory buttons respect chat modes peer kinds and active tokens" {
+    set(output: ["token": false, "group": true, "supergroup": false, "monoforum": false,
+        "history": true, "thread": false, "topic": false, "scheduled": false, "pinned": false])
+    expect(chatSearchControls(output).from && chatSearchControls(output).calendar && !chatSearchControls(output).closeCalendar)
+    expect(chatSearchControls([...output, "history": false, "thread": true]).from)
+    expect(chatSearchControls([...output, "history": false, "topic": true]).from)
+    expect(!chatSearchControls([...output, "history": false]).from)
+    expect(chatSearchControls([...output, "group": false, "supergroup": true]).from)
+    expect(!chatSearchControls([...output, "group": false]).from)
+    expect(!chatSearchControls([...output, "monoforum": true]).from)
+    expect(!chatSearchControls([...output, "scheduled": true]).calendar)
+    expect(!chatSearchControls([...output, "pinned": true]).calendar)
+    expect(!chatSearchControls([...output, "token": true]).from && !chatSearchControls([...output, "token": true]).calendar && chatSearchControls([...output, "token": true]).closeCalendar)
+}
+
+test "typing the member keyword opens selection only in group chats" {
+    set(output: ["request": "from:", "senderKeyword": "from:", "token": false,
+        "incompleteSender": false, "group": true, "supergroup": false])
+    expect(chatSearchDraft(output) == ["chooseSender": true, "words": ""])
+    expect(chatSearchDraft([...output, "group": false, "supergroup": true]).chooseSender)
+    expect(chatSearchDraft([...output, "group": false]) == ["chooseSender": false, "query": "from:", "loading": true, "clearTag": true])
+    expect(!chatSearchDraft([...output, "request": "From:"]).chooseSender)
+}
+
+test "adding a sender keeps the message words only for a trailing keyword" {
+    set(output: ["request": "lab report from:", "senderKeyword": "from:", "token": false,
+        "incompleteSender": false, "group": true, "supergroup": false])
+    expect(chatSearchDraft(output).chooseSender)
+    expect(chatSearchDraft(output).words == "lab report")
+    expect(!chatSearchDraft([...output, "request": "from:Bob"]).chooseSender)
+    expect(!chatSearchDraft([...output, "request": "letter from: Anna"]).chooseSender)
+    expect(!chatSearchDraft([...output, "request": "awayfrom:"]).chooseSender)
+    expect(!chatSearchDraft([...output, "token": true]).chooseSender)
+    expect(!chatSearchDraft([...output, "group": false]).chooseSender)
+}
+
+test "suggestions pause an incomplete member search and tags survive token edits" {
+    set(output: ["request": "Alex", "senderKeyword": "from:", "token": true,
+        "incompleteSender": true, "group": true, "supergroup": false])
+    expect(chatSearchDraft(output) == ["chooseSender": false, "query": nil, "loading": false, "clearTag": false])
+    expect(chatSearchDraft([...output, "incompleteSender": false]) == ["chooseSender": false, "query": "Alex", "loading": true, "clearTag": false])
+}
+
+test "clearing removes the sender and preserves tag editing stages" {
+    expect(searchFieldCancel("from", "") == "remove")
+    expect(searchFieldCancel("from", "report") == "remove")
+    expect(searchFieldCancel("tag", "report") == "clear")
+    expect(searchFieldCancel("tag", "") == "remove")
+    expect(searchFieldCancel("none", "") == "base")
+    handle("fieldCommand", args: [true, "", "from"])
+    expect(output == "cancel")
+    handle("fieldCommand", args: [true, "", "none"])
+    expect(output == "swallow")
+    handle("fieldCommand", args: [true, "report", "tag"])
+    expect(output == "pass")
+    handle("fieldCommand", args: [false, "", "tag"])
+    expect(output == "pass")
+    handle("fieldTracksSender", args: ["from", false])
+    expect(output)
+    handle("fieldTracksSender", args: ["from", true])
+    expect(!output)
+    handle("fieldClear", args: [true, false])
+    expect(output)
+    handle("fieldClear", args: [false, false])
+    expect(!output)
+    handle("fieldClear", args: [true, true])
+    expect(!output)
+}
+
+test "token layout preserves the pixel-aligned field insets" {
+    handle("fieldTokens", args: [["mode": "from", "complete": true, "from": "From: ", "member": "Alice",
+                                   "fromSize": [31, 13], "peerSize": [28, 14], "start": 35, "height": 30, "scale": 2]])
+    expect(output.tokens[0].frame == [35, 8.5, 31, 13])
+    expect(output.tokens[1].frame == [69, 8, 28, 14])
+    expect(output.inset == 65)
+    handle("fieldTokens", args: [["mode": "tag", "start": 35, "height": 30, "scale": 2]])
+    expect(output.tokens[0].frame == [35, 5, 36, 20] && output.inset == 39)
+    handle("fieldTokens", args: [["mode": "none", "start": 35, "height": 30, "scale": 2]])
+    expect(output.inset == 0 && count(output.tokens) == 0)
+}

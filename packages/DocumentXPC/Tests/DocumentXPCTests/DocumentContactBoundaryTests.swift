@@ -1,35 +1,9 @@
+import DocumentContactCore
+import DocumentImportCore
 import XCTest
 @testable import DocumentXPC
-@testable import DocumentServer
 
 final class DocumentContactBoundaryTests: XCTestCase {
-    #if VCARD_LAB && DEBUG
-    func testLabParserEntryIsAfterIngressCapAndInsideCrashGuard() {
-        var entries = 0
-        DocumentContactLab.parserEntered = { _ in entries += 1 }
-        defer { DocumentContactLab.parserEntered = nil }
-        XCTAssertNil(DocumentContactParser.parse(Data(repeating: 65, count: DocumentLimits.maximumContactBytes + 1)) { _ in nil })
-        XCTAssertNil(DocumentContactParser.parse(Data()) { _ in nil })
-        XCTAssertEqual(entries, 0)
-        let marker = UnsafeMutablePointer<UInt32>.allocate(capacity: 1)
-        marker.initialize(to: DocumentLimits.boardSlotIdle)
-        defer { marker.deinitialize(count: 1); marker.deallocate() }
-        let session = DocumentSession(sandboxed: true)
-        session.testMarker = marker
-        DocumentContactLab.parserEntered = { _ in
-            entries += 1
-            XCTAssertEqual(marker.pointee, DocumentLimits.boardSlotBusy)
-            DocumentCrashMarker.markCurrentAsCulprit()
-            XCTAssertEqual(marker.pointee, DocumentLimits.boardSlotCulprit)
-        }
-        let done = expectation(description: "guarded parser entry")
-        session.parseNative(Data("invalid vcard".utf8), request: 1, kind: DocumentNativeKind.contact.rawValue, surface: nil) { _ in done.fulfill() }
-        wait(for: [done], timeout: 2)
-        XCTAssertEqual(entries, 1)
-        XCTAssertEqual(marker.pointee, DocumentLimits.boardSlotCulprit)
-    }
-    #endif
-
     func testContactRejectsExcessiveFieldCountsAndLengths() {
         let fields = (0..<65).map { DocumentContact.Field(kind: .email, label: "work", value: "a@example.org", identifier: "email\($0)") }
         XCTAssertFalse(DocumentContact(fields: fields, organizationName: "", jobTitle: "", birthday: nil).isValid)
@@ -52,12 +26,12 @@ final class DocumentContactBoundaryTests: XCTestCase {
     func testNativeContactRejectsTooManyFields() {
         let emails = (0..<65).map { "EMAIL;TYPE=HOME:a\($0)@example.org\r\n" }.joined()
         let data = Data(("BEGIN:VCARD\r\nVERSION:3.0\r\nN:Example;Alice;;;\r\nFN:Alice Example\r\n" + emails + "END:VCARD\r\n").utf8)
-        XCTAssertNil(DocumentNativeParser.parseContact(data))
+        XCTAssertNil(DocumentImporter.contact(data))
     }
 
     func testNativeNamesAndTypedReplyRoundTrip() throws {
         let data = Data("BEGIN:VCARD\r\nVERSION:3.0\r\nN:Example;Alice;Jane;Dr.;Jr.\r\nFN:Dr. Alice Jane Example Jr.\r\nTEL;TYPE=CELL:+14155552671\r\nEMAIL;TYPE=HOME:alice@example.org\r\nURL;TYPE=HOME:https://example.org\r\nORG:Example\r\nEND:VCARD\r\n".utf8)
-        let contact = try XCTUnwrap(DocumentNativeParser.parseContact(data))
+        let contact = try XCTUnwrap(DocumentImporter.contact(data))
         let reply = try XCTUnwrap(DocumentWire.encode(contact))
         let decoded = try XCTUnwrap(DocumentWire.decode(DocumentContact.self, data: reply))
         XCTAssertEqual(decoded.givenName, "Alice")
@@ -108,11 +82,12 @@ final class DocumentContactBoundaryTests: XCTestCase {
 
     func testContactCapsDataAndCardCountsBeforeFieldConversion() {
         var formats = 0
-        let data = Data(repeating: 65, count: DocumentLimits.maximumContactBytes + 1)
-        XCTAssertNil(DocumentContactParser.parse(data) { _ in formats += 1; return nil })
         let card = "BEGIN:VCARD\r\nVERSION:3.0\r\nN:Example;Alice;;;\r\nFN:Alice Example\r\nTEL;TYPE=CELL:+14155552671\r\nEND:VCARD\r\n"
-        XCTAssertNil(DocumentContactParser.parse(Data(String(repeating: card, count: 17).utf8)) { _ in formats += 1; return nil })
+        let padded = { (count: Int) in Data(card.utf8) + Data(repeating: 10, count: count - card.utf8.count) }
+        XCTAssertNotNil(DocumentVCardParser.contact(padded(DocumentLimits.maximumContactBytes)) { $0 })
+        XCTAssertNil(DocumentVCardParser.contact(padded(DocumentLimits.maximumContactBytes + 1)) { _ in formats += 1; return nil })
+        XCTAssertNil(DocumentVCardParser.contact(Data(String(repeating: card, count: 17).utf8)) { _ in formats += 1; return nil })
         XCTAssertEqual(formats, 0)
-        XCTAssertNil(DocumentNativeParser.parseContact(Data()))
+        XCTAssertNil(DocumentImporter.contact(Data()))
     }
 }

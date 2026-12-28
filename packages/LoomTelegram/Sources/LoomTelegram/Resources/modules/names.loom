@@ -1,0 +1,87 @@
+let russianKeys = "йцукенгшщзфывапролдячсмить"
+let latinKeys = "qwertyuiopasdfghjklzxcvbnm"
+
+let accentedLetters = "àáâãäåāăąǎǟǡǻȁȃȧḁạảấầẩẫậắằẳẵặḃḅḇçćĉċčḉďḋḍḏḑḓèéêëēĕėęěȅȇȩḕḗḙḛḝẹẻẽếềểễệḟĝğġģǧǵḡĥȟḣḥḧḩḫẖìíîïĩīĭįǐȉȋḭḯỉịĵǰķǩḱḳḵĺļľḷḹḻḽḿṁṃñńņňǹṅṇṉṋòóôõöōŏőơǒǫǭȍȏȫȭȯȱṍṏṑṓọỏốồổỗộớờởỡợṕṗŕŗřȑȓṙṛṝṟśŝşšșṡṣṥṧṩţťțṫṭṯṱẗùúûüũūŭůűųưǔǖǘǚǜȕȗṳṵṷṹṻụủứừửữựṽṿŵẁẃẅẇẉẘẋẍýÿŷȳẏẙỳỵỷỹźżžẑẓẕё"
+let plainLetters = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaabbbccccccddddddeeeeeeeeeeeeeeeeeeeeeeeeefggggggghhhhhhhhiiiiiiiiiiiiiiijjkkkkklllllllmmmnnnnnnnnnoooooooooooooooooooooooooooooooooopprrrrrrrrrssssssssssttttttttuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuvvwwwwwwwxxyyyyyyyyyyzzzzzzе"
+
+func plainLetter(letter) {
+    let at = indexOf(accentedLetters, letter)
+    return at < 0 ? letter : substring(plainLetters, at, at + 1)
+}
+
+func accents(text) = regexFindAll(text, "[à-ɏḁ-ỹё̀-ͯ]", 4096) ?? []
+
+func combiningMark(letter) {
+    let point = codepoints(letter)[0]
+    return point >= 768 && point <= 879
+}
+
+func plainBase(base, letter) {
+    let plain = plainLetter(base)
+    return plain != base || contains(plainLetters, base) ? plain : letter
+}
+
+func plainAccent(letter) {
+    let points = codepoints(letter)
+    return letter == "й" ? "й" : letter == "i̇" ? letter :
+        count(points) == 1 ? plainLetter(letter) : plainBase(fromCodepoints([points[0]]), letter)
+}
+
+func plainClusters(text) {
+    let letters = regexFindAll(text, "[à-ɏḁ-ỹё][̀-ͯ]*|[a-zе][̀-ͯ]+|й", 4096) ?? []
+    let longestFirst = sortBy(unique(letters), letter => -count(codepoints(letter)))
+    return reduce(longestFirst, text, (plain, letter) => replace(plain, letter, plainAccent(letter)))
+}
+
+func plain(text, accents) {
+    let letters = unique(accents)
+    return any(letters, letter => combiningMark(letter)) ? plainClusters(text) :
+        reduce(letters, text, (plain, letter) => replace(plain, letter, plainLetter(letter)))
+}
+
+func latinKey(key) {
+    let at = indexOf(russianKeys, key)
+    return at < 0 ? key : substring(latinKeys, at, at + 1)
+}
+
+func onLatinKeys(text) = join(map(range(count(text)), i => latinKey(substring(text, i, i + 1))), "")
+
+export func typed(query) {
+    let text = lower(query ?? "")
+    let texts = [text, onLatinKeys(text)]
+    return unique(map(texts + map(texts, text => plain(text, accents(text))), text => splitWhitespace(text)))
+}
+
+func holds(text, typed) = any(typed, words => all(words, word => contains(text, word)))
+
+func fitsPlain(text, accents, typed) = !isEmpty(accents) && holds(plain(text, accents), typed)
+
+export func fits(name, typed) {
+    let text = lower(name ?? "")
+    return holds(text, typed) || fitsPlain(text, accents(text), typed)
+}
+
+export func matching(items, field, query) {
+    let words = typed(query)
+    let rows = items ?? []
+    return count(rows) > 1000 ? filter(rows, item => holds(lower(item[field] ?? ""), words)) : filter(rows, item => fits(item[field], words))
+}
+
+let modifierSymbols = ["ctrl": "⌃", "opt": "⌥", "shift": "⇧", "cmd": "⌘"]
+
+let keySymbols = [
+    "UpArrow": "↑", "DownArrow": "↓", "LeftArrow": "←", "RightArrow": "→",
+    "Return": "↩", "KeypadEnter": "⌅", "Tab": "⇥", "Space": "Space", "Delete": "⌫", "ForwardDelete": "⌦", "Escape": "⎋",
+    "Home": "↖", "End": "↘", "PageUp": "⇞", "PageDown": "⇟",
+    "Zero": "0", "One": "1", "Two": "2", "Three": "3", "Four": "4", "Five": "5", "Six": "6", "Seven": "7", "Eight": "8", "Nine": "9",
+    "Minus": "-", "Equal": "=", "LeftBracket": "[", "RightBracket": "]", "Semicolon": ";", "Quote": "'", "Comma": ",", "Period": ".",
+    "Slash": "/", "Backslash": "\\", "Grave": "`", "SectionSign": "§",
+    "Keypad0": "Num0", "Keypad1": "Num1", "Keypad2": "Num2", "Keypad3": "Num3", "Keypad4": "Num4", "Keypad5": "Num5", "Keypad6": "Num6",
+    "Keypad7": "Num7", "Keypad8": "Num8", "Keypad9": "Num9", "KeypadDecimal": "Num.", "KeypadMultiply": "Num*", "KeypadPlus": "Num+",
+    "KeypadDivide": "Num/", "KeypadMinus": "Num-", "KeypadEquals": "Num=", "KeypadClear": "⌧"
+]
+
+export func shortcutLabel(text) {
+    let symbols = map(split(text, "+"), part => modifierSymbols[part] ?? keySymbols[part] ?? part)
+    return keyLabel(join(symbols, ""))
+}

@@ -1,0 +1,66 @@
+import Foundation
+import SwiftSignalKit
+import TelegramCore
+import TelegramMedia; import OnDeviceSpeech
+import MediaRecorder
+
+public func prepareAudioFileTranscription(_ data: Data, trimRange: Range<Double>?) -> Signal<(Data, Double), AudioFileTranscriptionError> {
+    return Signal { subscriber in
+        let source = URL(fileURLWithPath: temporaryMediaPath("transcription_source", "ogg"))
+        let trimmed = URL(fileURLWithPath: temporaryMediaPath("transcription_trimmed", "ogg"))
+        defer {
+            try? FileManager.default.removeItem(at: source)
+            try? FileManager.default.removeItem(at: trimmed)
+        }
+        do {
+            try data.write(to: source)
+            let path: String
+            let audio: Data
+            if let trimRange {
+                guard trimOpusFile(source.path, to: trimmed.path, start: trimRange.lowerBound, end: trimRange.upperBound) else {
+                    subscriber.putError(.invalidAudio)
+                    return EmptyDisposable
+                }
+                path = trimmed.path
+                audio = try Data(contentsOf: trimmed)
+            } else {
+                path = source.path
+                audio = data
+            }
+            guard audio.count <= 1024 * 1024 else {
+                subscriber.putError(.tooBig)
+                return EmptyDisposable
+            }
+            guard let reader = RecordedOpusReader(path: path) else {
+                subscriber.putError(.invalidAudio)
+                return EmptyDisposable
+            }
+            let capacity = 4800
+            var samples = [Int16](repeating: 0, count: capacity)
+            var total = 0
+            while true {
+                let count = reader.read(&samples)
+                guard count >= 0, count <= capacity else {
+                    subscriber.putError(.invalidAudio)
+                    return EmptyDisposable
+                }
+                if count == 0 { break }
+                total += count
+                if total > 1800 * 48000 {
+                    subscriber.putError(.tooLong)
+                    return EmptyDisposable
+                }
+            }
+            let duration = Double(total) / 48000
+            guard duration >= 1 else {
+                subscriber.putError(.invalidAudio)
+                return EmptyDisposable
+            }
+            subscriber.putNext((audio, duration))
+            subscriber.putCompletion()
+        } catch {
+            subscriber.putError(.invalidAudio)
+        }
+        return EmptyDisposable
+    } |> runOn(Queue.concurrentDefaultQueue())
+}

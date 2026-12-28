@@ -1,0 +1,159 @@
+{
+  "width": 380,
+  "height": 600,
+  "state": {
+    "country": {
+      "id": "AE",
+      "flag": "🇦🇪",
+      "name": "United Arab Emirates",
+      "sortName": "united arab emirates",
+      "englishName": "United Arab Emirates",
+      "hidden": false,
+      "codes": [
+        {
+          "code": "971",
+          "patterns": [
+            "XX XXX XXXX"
+          ],
+          "prefixes": []
+        }
+      ]
+    },
+    "dialing": {
+      "code": "971",
+      "patterns": [
+        "XX XXX XXXX"
+      ],
+      "prefixes": []
+    },
+    "resolved": true,
+    "code": "+971",
+    "number": "",
+    "shownNumber": "",
+    "typed": false,
+    "data": {
+      "ready": true,
+      "locked": false,
+      "error": "",
+      "qrEnabled": true,
+      "passkeyAvailable": true,
+      "appName": "Telegram",
+      "countries": [
+        {
+          "id": "AE",
+          "flag": "🇦🇪",
+          "name": "United Arab Emirates",
+          "sortName": "united arab emirates",
+          "englishName": "United Arab Emirates",
+          "hidden": false,
+          "codes": [
+            {
+              "code": "971",
+              "patterns": [
+                "XX XXX XXXX"
+              ],
+              "prefixes": []
+            }
+          ]
+        }
+      ],
+      "region": "AE",
+      "entry": null,
+      "external": ""
+    }
+  },
+  "scenarios": {
+    "rtl": {
+      "direction": "rtl"
+    },
+    "typed": {
+      "state": {
+        "country": {
+          "id": "AE",
+          "flag": "🇦🇪",
+          "name": "United Arab Emirates",
+          "sortName": "united arab emirates",
+          "englishName": "United Arab Emirates",
+          "hidden": false,
+          "codes": [
+            {
+              "code": "971",
+              "patterns": [
+                "XX XXX XXXX"
+              ],
+              "prefixes": []
+            }
+          ]
+        },
+        "dialing": {
+          "code": "971",
+          "patterns": [
+            "XX XXX XXXX"
+          ],
+          "prefixes": []
+        },
+        "resolved": true,
+        "code": "+971",
+        "number": "50 12",
+        "shownNumber": "50 12",
+        "typed": true,
+        "edited": true,
+        "data": {
+          "ready": true,
+          "locked": false,
+          "error": "",
+          "qrEnabled": true,
+          "passkeyAvailable": false,
+          "appName": "Telegram",
+          "countries": [
+            {
+              "id": "AE",
+              "flag": "🇦🇪",
+              "name": "United Arab Emirates",
+              "sortName": "united arab emirates",
+              "englishName": "United Arab Emirates",
+              "hidden": false,
+              "codes": [
+                {
+                  "code": "971",
+                  "patterns": [
+                    "XX XXX XXXX"
+                  ],
+                  "prefixes": []
+                }
+              ]
+            }
+          ],
+          "region": "AE",
+          "entry": null,
+          "external": ""
+        }
+      }
+    },
+    "error": {
+      "state": {
+        "lastError": "invalidPhoneNumber",
+        "code": "+",
+        "number": "",
+        "shownNumber": "",
+        "country": null,
+        "dialing": null,
+        "resolved": true,
+        "typed": true,
+        "edited": true,
+        "data": {
+          "ready": true,
+          "locked": true,
+          "error": "invalidPhoneNumber",
+          "qrEnabled": false,
+          "passkeyAvailable": false,
+          "appName": "Telegram",
+          "countries": [],
+          "region": "",
+          "entry": null,
+          "external": ""
+        }
+      }
+    }
+  }
+}

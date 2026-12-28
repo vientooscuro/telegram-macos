@@ -1,0 +1,267 @@
+test "a new topic starts from the letter icon and the create title" {
+    set(purpose: "create", peer: "1")
+    handle("appear")
+    expect(state("titleKey") == "ForumTopic.Title.Create")
+    expect(state("icon").kind == "letter")
+    expect(state("icon").title == "A")
+    expect(state("bar").title == "ForumTopic.Done.New")
+}
+
+test "a topic needs more than spaces and loses those around its name" {
+    set(name: "   ")
+    expect(!savable())
+    set(name: " News ")
+    expect(savable())
+    handle("done")
+    expectCall("peers.createForumTopic", args: [peer, "News", emojiId(), icon.kind == "letter" ? icon.color : nil], count: 1)
+}
+
+test "a renamed topic loses the spaces around its name" {
+    set(purpose: "edit", originalName: "Old", name: " News ")
+    handle("done")
+    expectCall("peers.editForumTopic", args: [peer, threadId, "News", nil, nil], count: 1)
+}
+
+test "a new topic is created with the letter colour it shows" {
+    set(peer: "1")
+    handle("appear")
+    expect(contains([7322096, 16766590, 13338331, 9367192, 16749490, 16478047], state("icon").color))
+    set(icon: ["kind": "letter", "fileId": "", "color": 13338331, "title": "A"])
+    handle("input", args: ["name", "Chess"])
+    handle("done")
+    expectCall("peers.createForumTopic", args: ["1", "Chess", "", 13338331], count: 1)
+}
+
+test "a new topic with a custom emoji leaves the letter colour to the server call" {
+    set(peer: "1")
+    handle("appear")
+    handle("input", args: ["name", "Chess"])
+    handle("pick", args: [["kind": "emoji", "fileId": "88", "premium": false]])
+    handle("done")
+    expectCall("peers.createForumTopic", args: ["1", "Chess", "88", nil], count: 1)
+}
+
+test "an edited topic seeds its icon from the original emoji, letter colour or general mark" {
+    set(peer: "1", threadId: "5", name: "Chess", originalIcon: "77", originalColor: 3)
+    handle("appear")
+    expect(state("titleKey") == "ForumTopic.Title.Edit")
+    expect(state("icon").kind == "emoji" && state("icon").fileId == "77")
+    expect(state("bar").title == "ForumTopic.Done.Edit")
+    expect(iconSpec() == "emoji:77")
+    set(titleKey: "", originalIcon: "")
+    handle("appear")
+    expect(state("icon").kind == "letter" && state("icon").color == 3 && state("icon").title == "Chess")
+    expect(iconSpec() == "letter:3:Chess")
+    set(titleKey: "", threadId: "1")
+    handle("appear")
+    expect(iconSpec() == "general")
+}
+
+test "appear after a pick keeps the picked icon" {
+    set(purpose: "edit", peer: "1", threadId: "5", name: "Chess", originalName: "Chess", originalIcon: "77")
+    handle("appear")
+    handle("pick", args: [["kind": "emoji", "fileId": "88", "premium": false]])
+    handle("appear")
+    expect(iconSpec() == "emoji:88")
+}
+
+test "the picker flies a sticker to the measured icon and only lands the current selection" {
+    set(iconBox: ["rootX": 25, "rootY": 65, "width": 30, "height": 30])
+    handle("pick", args: [["kind": "emoji", "fileId": "88", "from": [130, 260], "effectId": "88"]])
+    expect(state("flight").path.x[0] == 90 && state("flight").path.y[0] == 180)
+    expect(state("flight").path.x[9] == 0 && state("flight").path.y[9] == 0)
+    expect(element("flyingIcon").exists)
+    handle("pick", args: [["kind": "emoji", "fileId": "89", "from": [40, 280], "effectId": "89"]])
+    advance(201)
+    expect(!element("flyingIcon").exists && state("previousIcon") == nil)
+    expectCall("ui.request", args: [["landed", "89", 160, 120]], count: 1)
+}
+
+test "ordinary editing and refused choices never play a sticker effect" {
+    handle("input", args: ["name", "Berlin"])
+    expect(state("previousIcon").spec == "letter:0:A")
+    advance(201)
+    handle("pick", args: [["kind": "emoji", "fileId": "88", "premium": true, "from": [120, 120], "effectId": "88"]])
+    expect(state("flight") == nil && iconSpec() == "letter:0:Berlin")
+    expectCall("ui.request", args: [["landed", "88", 160, 120]], count: 0)
+}
+
+test "free topic emoji are allowed without Premium while other premium emoji stay locked" {
+    set(me: ["premium": false], freeTopicEmoji: ["42"])
+    handle("pick", args: [["kind": "emoji", "fileId": "42", "isPremiumEmoji": true, "effectId": "42"]])
+    expect(iconSpec() == "emoji:42")
+    handle("pick", args: [["kind": "emoji", "fileId": "99", "isPremiumEmoji": true, "effectId": "99"]])
+    expect(iconSpec() == "emoji:42")
+    expectCall("ui.toast", count: 1)
+    set(me: ["premium": true])
+    handle("pick", args: [["kind": "emoji", "fileId": "99", "isPremiumEmoji": true, "effectId": "99"]])
+    expect(iconSpec() == "emoji:99")
+}
+
+test "the name of a new topic counts as unsaved until it is saved" {
+    set(purpose: "create", peer: "1")
+    handle("appear")
+    expect(!hasDraft())
+    set(name: "News")
+    expect(hasDraft())
+    set(name: "")
+    expect(!hasDraft())
+    set(icon: ["kind": "emoji", "fileId": "7", "color": 0, "title": ""])
+    expect(hasDraft())
+    set(name: "News", saving: true)
+    expect(!hasDraft())
+}
+
+test "a topic page is ready once its icon picker is" {
+    set(threadId: "5", name: "Chess", originalIcon: "77", pickerReady: false, editor: ["ready": false])
+    handle("appear")
+    expect(!editor.ready)
+    set(pickerReady: true)
+    expect(editor.ready)
+    expectCall("ui.request", args: [["syncPicker", "emoji:77"]], count: 1)
+}
+
+test "a topic page waits for the group, and General needs no icon picker" {
+    set(forumInfo: nil, editor: ["ready": false])
+    expect(!editor.ready)
+    set(forumInfo: ["ready": true])
+    expect(editor.ready)
+    set(pickerReady: false)
+    expect(!editor.ready)
+    set(threadId: "1")
+    handle("appear")
+    expect(editor.ready)
+}
+
+test "a second rename stays on the page and Done saves it only once" {
+    scenario("slowEdit")
+    set(threadId: "7", name: "Design", originalIcon: "88")
+    handle("appear")
+    type("name", "News")
+    handle("done")
+    expectCall("peers.editForumTopic", args: ["1", "7", "DesignNews", nil, nil])
+    type("name", "Events")
+    handle("done")
+    expectCall("peers.editForumTopic", count: 1)
+    expect(hasDraft())
+    key("escape")
+    advance(500)
+    expectCall("navigate.back", count: 0)
+    expect(name == "DesignNewsEvents" && canSave && !bar.loading)
+    handle("done")
+    expectCall("peers.editForumTopic", args: ["1", "7", "DesignNewsEvents", nil, nil])
+    advance(500)
+    expectCall("navigate.back", count: 1)
+}
+
+test "returning to the old icon after Done is another edit" {
+    scenario("slowEdit")
+    set(threadId: "7", name: "Design", originalIcon: "88")
+    handle("appear")
+    handle("pick", args: [["kind": "emoji", "fileId": "99"]])
+    handle("done")
+    handle("pick", args: [["kind": "emoji", "fileId": "88"]])
+    advance(500)
+    expectCall("navigate.back", count: 0)
+    expect(hasDraft() && canSave && bar.enabled)
+    handle("done")
+    expectCall("peers.editForumTopic", args: ["1", "7", nil, "88", nil])
+    advance(500)
+    expectCall("navigate.back", count: 1)
+}
+
+test "showing General again while hiding it saves just the new visibility" {
+    scenario("slowEdit")
+    set(threadId: "1", name: "General")
+    handle("appear")
+    handle("toggle", args: ["hidden"])
+    handle("done")
+    expectCall("peers.editForumTopic", args: ["1", "1", nil, nil, true])
+    handle("toggle", args: ["hidden"])
+    advance(500)
+    expectCall("navigate.back", count: 0)
+    expect(!hidden && hasDraft() && canSave)
+    handle("done")
+    expectCall("peers.editForumTopic", args: ["1", "1", nil, nil, false])
+    advance(500)
+    expectCall("navigate.back", count: 1)
+}
+
+test "a refused rename keeps the latest draft and the last saved icon" {
+    scenario("retryEdit")
+    set(threadId: "7", name: "Design", originalIcon: "88")
+    handle("appear")
+    type("name", "News")
+    handle("done")
+    handle("pick", args: [["kind": "emoji", "fileId": "99"]])
+    expect(hasDraft())
+    advance(500)
+    expectCall("ui.info", count: 1)
+    expectCall("navigate.back", count: 0)
+    expect(originalName == "Design" && originalIcon == "88" && !saving && canSave)
+    handle("done")
+    expectCall("peers.editForumTopic", args: ["1", "7", "DesignNews", "99", nil])
+    expectCall("navigate.back", count: 1)
+}
+
+test "a new topic locks its name and icon until refusal and opens only once" {
+    scenario("retryCreate")
+    handle("appear")
+    type("name", "Design")
+    handle("done")
+    handle("done")
+    type("name", "Late")
+    handle("pick", args: [["kind": "emoji", "fileId": "88"]])
+    expect(name == "Design" && emojiId() == "")
+    expectCall("peers.createForumTopic", count: 1)
+    advance(500)
+    expect(!saving && hasDraft())
+    type("name", "News")
+    handle("pick", args: [["kind": "emoji", "fileId": "88"]])
+    handle("done")
+    expectCall("peers.createForumTopic", args: ["1", "DesignNews", "88", nil])
+    advance(500)
+    handle("done")
+    expectCall("peers.createForumTopic", count: 2)
+    expectCall("navigate.openTopic", args: ["1", "9"], count: 1)
+    type("name", "Now")
+    handle("done")
+    expectCall("peers.createForumTopic", count: 2)
+    expectCall("peers.editForumTopic", args: ["1", "9", "DesignNewsNow", nil, nil])
+}
+
+test "a rename finishing during Back cannot pop the next page" {
+    scenario("slowEdit")
+    set(threadId: "7", name: "Design")
+    handle("appear")
+    type("name", "News")
+    handle("done")
+    handle("input", args: ["name", "Design"])
+    expect(hasDraft())
+    handle("input", args: ["name", "DesignNews"])
+    expect(!hasDraft())
+    handle("willDisappear")
+    advance(500)
+    expectCall("navigate.back", count: 0)
+    expect(!saving && !hasDraft())
+    handle("willAppear")
+    type("name", "Events")
+    handle("done")
+    advance(500)
+    expectCall("navigate.back", count: 1)
+}
+
+test "Done sends only the name or the icon that was changed" {
+    set(threadId: "7", name: "Design", originalIcon: "88")
+    handle("appear")
+    handle("pick", args: [["kind": "letter", "fileId": "", "color": 3, "title": "Design"]])
+    handle("done")
+    expectCall("peers.editForumTopic", args: [peer, "7", nil, "", nil], count: 1)
+    type("name", "News")
+    handle("done")
+    expectCall("peers.editForumTopic", args: [peer, "7", "DesignNews", nil, nil], count: 1)
+}
+
+test "the icon of the topic stands in the middle of the row with its name" {
+    expect(abs(element("topicIcon").frame.y * 2 + element("topicIcon").frame.height - element("nameRow").frame.y * 2 - element("nameRow").frame.height) <= 1)
+}

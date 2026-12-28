@@ -1,13 +1,11 @@
-import CoreMedia
-import CoreGraphics
 import DocumentXPC
 import Foundation
 import ImageDecodeXPC
+import LottiePlayer
 import MediaDecodeXPC
 import Postbox
 import SwiftSignalKit
 import TelegramCore
-import TelegramMediaUtils
 
 enum RemoteDeletedArchiveMedia {
     struct Dimensions {
@@ -105,7 +103,7 @@ enum RemoteDeletedArchiveMedia {
         case .animatedSticker:
             return Signal { subscriber in
                 let data = try? Data(contentsOf: file.url, options: .mappedIfSafe)
-                let renderer = data.flatMap { LottieRenderHooks.shared.makeRendererFromData($0, nil, 8 * 1024 * 1024) }
+                let renderer = data.flatMap { LottieRemoteHooks.makeRenderer($0) }
                 subscriber.putNext(renderer.map { _ in Dimensions(width: nil, height: nil, duration: nil) })
                 subscriber.putCompletion()
                 return EmptyDisposable
@@ -113,17 +111,14 @@ enum RemoteDeletedArchiveMedia {
         case .video, .videoMessage, .videoSticker, .gif, .voice, .audio:
             let audio = descriptor.kind == .voice || descriptor.kind == .audio
             return Signal { subscriber in
-                MediaDecodeClient.shared.open(path: file.url.path, audio: audio, hardware: false) { result in
-                    guard let stream = try? result.get() else {
+                MediaDecodeClient.shared.metadata(path: file.url.path) { result in
+                    guard let info = try? result.get(), audio ? info.hasAudio : info.hasVideo else {
                         subscriber.putNext(nil)
                         subscriber.putCompletion()
                         return
                     }
-                    let info = stream.info
-                    stream.close()
-                    let size = CGSize(width: info.width, height: info.height).applying(info.displayTransform)
-                    let duration = info.duration.seconds
-                    let measured = Dimensions(width: pixelCount(abs(size.width)), height: pixelCount(abs(size.height)),
+                    let duration = audio && info.audioDuration > 0 ? info.audioDuration : info.duration
+                    let measured = Dimensions(width: pixelCount(CGFloat(info.width)), height: pixelCount(CGFloat(info.height)),
                                               duration: duration.isFinite && duration > 0 ? duration : nil)
                     subscriber.putNext(measured)
                     subscriber.putCompletion()

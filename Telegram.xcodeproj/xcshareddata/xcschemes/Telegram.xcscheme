@@ -4,13 +4,13 @@
    version = "1.7">
    <BuildAction
       parallelizeBuildables = "YES"
-      buildImplicitDependencies = "YES">
+      buildImplicitDependencies = "NO">
       <PreActions>
          <ExecutionAction
             ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
             <ActionContent
-               title = "Prepare TelegramApi Sources"
-               scriptText = "/usr/bin/env python3 &quot;$SRCROOT/scripts/prepare-telegram-api.py&quot;&#10;">
+               title = "Build Rust Library"
+               scriptText = "if [ &quot;$ONLY_ACTIVE_ARCH&quot; = YES ]; then ARCHS=&quot;$(uname -m)&quot;; fi&#10;ARCHS=&quot;$ARCHS&quot; &quot;$PROJECT_DIR/rust/app/build.sh&quot;&#10;">
                <EnvironmentBuildable>
                   <BuildableReference
                      BuildableIdentifier = "primary"

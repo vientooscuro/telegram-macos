@@ -1,5 +1,8 @@
 import Foundation
 import LoomTools
+#if canImport(LoomToolsGallery)
+import LoomToolsGallery
+#endif
 
 public final class LoomDeveloperDemoRunner: LoomDeveloperKindRunner {
     public enum Download: Equatable {
@@ -8,7 +11,6 @@ public final class LoomDeveloperDemoRunner: LoomDeveloperKindRunner {
         case failed
     }
 
-    public let kind = LoomDeveloperKind.demo
     public private(set) var phase: LoomDeveloperRunner.Phase = .stopped
     public private(set) var runningKey: String?
     public let diagnostics: [LoomDeveloperDiagnostic] = []

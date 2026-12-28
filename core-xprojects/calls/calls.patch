@@ -1,0 +1,466 @@
+--- a/tg_owt/src/call/payload_type_picker.cc
++++ b/tg_owt/src/call/payload_type_picker.cc
+@@ -406,7 +406,7 @@
+ RTCError RtpHeaderExtensionRecorder::AddMapping(RtpHeaderExtensionId id,
+                                                 absl::string_view uri,
+                                                 bool encrypt) {
+-  auto it = uri_to_id_.find(std::pair{uri, encrypt});
++  auto it = uri_to_id_.find(std::pair{std::string(uri), encrypt});
+   if (it != uri_to_id_.end()) {
+     if (it->second != id) {
+       RTC_HISTOGRAM_BOOLEAN(
+@@ -429,7 +429,7 @@
+ RTCErrorOr<RtpHeaderExtensionId> RtpHeaderExtensionRecorder::LookupId(
+     absl::string_view uri,
+     bool encrypt) const {
+-  auto it = uri_to_id_.find(std::pair{uri, encrypt});
++  auto it = uri_to_id_.find(std::pair{std::string(uri), encrypt});
+   if (it == uri_to_id_.end()) {
+     return RTCError(RTCErrorType::INVALID_PARAMETER,
+                     "No ID found for extension");
+--- a/tg_owt/src/call/rtp_config.cc
++++ b/tg_owt/src/call/rtp_config.cc
+@@ -254,7 +254,7 @@
+   stream_config.raw_payload = raw_payload;
+   if (!rtx.ssrcs.empty()) {
+     RTC_DCHECK_EQ(ssrcs.size(), rtx.ssrcs.size());
+-    auto& stream_config_rtx = stream_config.rtx.emplace();
++    auto& stream_config_rtx = stream_config.rtx.emplace(RtpStreamConfig::Rtx());
+     stream_config_rtx.ssrc = rtx.ssrcs[index];
+     stream_config_rtx.payload_type = rtx.payload_type;
+   }
+--- a/tg_owt/src/modules/audio_device/linux/audio_device_pulse_linux.cc
++++ b/tg_owt/src/modules/audio_device/linux/audio_device_pulse_linux.cc
+@@ -47,6 +47,14 @@
+               GetPulseSymbolTable(), sym)
+ 
+ namespace webrtc {
++
++static void CopySoundCard(const pa_proplist* properties, char* guid) {
++  const char* card = LATE(pa_proplist_gets)(properties, "alsa.card");
++  const char* device = LATE(pa_proplist_gets)(properties, "alsa.device");
++  if (guid && card && device) {
++    snprintf(guid, kAdmMaxGuidSize, "hw:%s,%s", card, device);
++  }
++}
+ 
+ AudioDeviceLinuxPulse::AudioDeviceLinuxPulse()
+     : _ptrAudioBuffer(nullptr),
+@@ -251,6 +259,8 @@
+     return -1;
+   }
+ 
++  PlayoutDevices();
++
+   // check if default device
+   if (_outputDeviceIndex == 0) {
+     uint16_t deviceIndex = 0;
+@@ -288,6 +298,8 @@
+     return -1;
+   }
+ 
++  RecordingDevices();
++
+   // Check if default device
+   if (_inputDeviceIndex == 0) {
+     uint16_t deviceIndex = 0;
+@@ -660,6 +672,7 @@
+ 
+   pa_operation* paOperation = nullptr;
+   _numPlayDevices = 1;  // init to 1 to account for "default"
++  _outputDeviceIndex = 0;
+ 
+   // get the whole list of devices and update _numPlayDevices
+   paOperation =
+@@ -688,6 +701,13 @@
+     return -1;
+   }
+ 
++  _outputDeviceName[0] = '\0';
++  _playDeviceName = _outputDeviceName;
++  _deviceIndex = index;
++  PlayoutDevices();
++  _playDeviceName = nullptr;
++  _deviceIndex = -1;
++
+   _outputDeviceIndex = index;
+   _outputDeviceIsSpecified = true;
+ 
+@@ -696,8 +716,7 @@
+ 
+ int32_t AudioDeviceLinuxPulse::SetPlayoutDevice(
+     AudioDeviceModule::WindowsDeviceType /*device*/) {
+-  RTC_LOG(LS_ERROR) << "WindowsDeviceType not supported";
+-  return -1;
++  return SetPlayoutDevice(uint16_t{0});
+ }
+ 
+ int32_t AudioDeviceLinuxPulse::PlayoutDeviceName(
+@@ -726,6 +745,7 @@
+   // Tell the callback that we want
+   // The name for this device
+   _playDisplayDeviceName = name;
++  _deviceGuid = guid;
+   _deviceIndex = index;
+ 
+   // get playout devices
+@@ -733,6 +753,7 @@
+ 
+   // clear device name and index
+   _playDisplayDeviceName = nullptr;
++  _deviceGuid = nullptr;
+   _deviceIndex = -1;
+ 
+   return 0;
+@@ -764,6 +785,7 @@
+   // Tell the callback that we want
+   // the name for this device
+   _recDisplayDeviceName = name;
++  _deviceGuid = guid;
+   _deviceIndex = index;
+ 
+   // Get recording devices
+@@ -771,6 +793,7 @@
+ 
+   // Clear device name and index
+   _recDisplayDeviceName = nullptr;
++  _deviceGuid = nullptr;
+   _deviceIndex = -1;
+ 
+   return 0;
+@@ -781,6 +804,7 @@
+ 
+   pa_operation* paOperation = nullptr;
+   _numRecDevices = 1;  // Init to 1 to account for "default"
++  _inputDeviceIndex = 0;
+ 
+   // Get the whole list of devices and update _numRecDevices
+   paOperation = LATE(pa_context_get_source_info_list)(
+@@ -809,6 +833,13 @@
+     return -1;
+   }
+ 
++  _inputDeviceName[0] = '\0';
++  _recDeviceName = _inputDeviceName;
++  _deviceIndex = index;
++  RecordingDevices();
++  _recDeviceName = nullptr;
++  _deviceIndex = -1;
++
+   _inputDeviceIndex = index;
+   _inputDeviceIsSpecified = true;
+ 
+@@ -817,8 +848,7 @@
+ 
+ int32_t AudioDeviceLinuxPulse::SetRecordingDevice(
+     AudioDeviceModule::WindowsDeviceType /*device*/) {
+-  RTC_LOG(LS_ERROR) << "WindowsDeviceType not supported";
+-  return -1;
++  return SetRecordingDevice(uint16_t{0});
+ }
+ 
+ int32_t AudioDeviceLinuxPulse::PlayoutIsAvailable(bool& available) {
+@@ -1352,9 +1382,13 @@
+     return;
+   }
+ 
++  if (strcmp(i->name, _outputDeviceName) == 0) {
++    _outputDeviceIndex = _numPlayDevices;
++  }
+   if (_numPlayDevices == _deviceIndex) {
+     // Convert the device index to the one of the sink
+     _paDeviceIndex = i->index;
++    CopySoundCard(i->proplist, _deviceGuid);
+ 
+     if (_playDeviceName) {
+       // Copy the sink name
+@@ -1381,9 +1415,13 @@
+ 
+   // We don't want to list output devices
+   if (i->monitor_of_sink == PA_INVALID_INDEX) {
++    if (strcmp(i->name, _inputDeviceName) == 0) {
++      _inputDeviceIndex = _numRecDevices;
++    }
+     if (_numRecDevices == _deviceIndex) {
+       // Convert the device index to the one of the source
+       _paDeviceIndex = i->index;
++      CopySoundCard(i->proplist, _deviceGuid);
+ 
+       if (_recDeviceName) {
+         // copy the source name
+@@ -2009,12 +2047,13 @@
+     _startPlay = false;
+     _playDeviceName = nullptr;
+ 
++    PlayoutDevices();
++
+     // Set if not default device
+     if (_outputDeviceIndex > 0) {
+       // Get the playout device name
+       _playDeviceName = new char[kAdmMaxDeviceNameSize];
+-      _deviceIndex = _outputDeviceIndex;
+-      PlayoutDevices();
++      strcpy(_playDeviceName, _outputDeviceName);
+     }
+ 
+     // Start muted only supported on 0.9.11 and up
+@@ -2180,12 +2219,13 @@
+ 
+     _recDeviceName = nullptr;
+ 
++    RecordingDevices();
++
+     // Set if not default device
+     if (_inputDeviceIndex > 0) {
+       // Get the recording device name
+       _recDeviceName = new char[kAdmMaxDeviceNameSize];
+-      _deviceIndex = _inputDeviceIndex;
+-      RecordingDevices();
++      strcpy(_recDeviceName, _inputDeviceName);
+     }
+ 
+     PaLock();
+--- a/tg_owt/src/modules/audio_device/linux/audio_device_pulse_linux.h
++++ b/tg_owt/src/modules/audio_device/linux/audio_device_pulse_linux.h
+@@ -308,6 +308,9 @@
+   char* _recDeviceName;
+   char* _playDisplayDeviceName;
+   char* _recDisplayDeviceName;
++  char* _deviceGuid = nullptr;
++  char _inputDeviceName[kAdmMaxDeviceNameSize] = {0};
++  char _outputDeviceName[kAdmMaxDeviceNameSize] = {0};
+   char _paServerVersion[32];
+ 
+   int8_t* _playBuffer;
+--- a/tg_owt/src/modules/audio_device/linux/pulseaudiosymboltable_linux.h
++++ b/tg_owt/src/modules/audio_device/linux/pulseaudiosymboltable_linux.h
+@@ -61,6 +61,7 @@
+   X(pa_cvolume_set)                        \
+   X(pa_operation_get_state)                \
+   X(pa_operation_unref)                    \
++  X(pa_proplist_gets)                      \
+   X(pa_stream_connect_playback)            \
+   X(pa_stream_connect_record)              \
+   X(pa_stream_disconnect)                  \
+--- a/tg_owt/src/modules/audio_processing/echo_detector/mean_variance_estimator.cc
++++ b/tg_owt/src/modules/audio_processing/echo_detector/mean_variance_estimator.cc
+@@ -26,8 +26,8 @@
+   mean_ = (1.f - kAlpha) * mean_ + kAlpha * value;
+   variance_ =
+       (1.f - kAlpha) * variance_ + kAlpha * (value - mean_) * (value - mean_);
+-  RTC_DCHECK(isfinite(mean_));
+-  RTC_DCHECK(isfinite(variance_));
++  RTC_DCHECK(std::isfinite(mean_));
++  RTC_DCHECK(std::isfinite(variance_));
+ }
+ 
+ float MeanVarianceEstimator::std_deviation() const {
+--- a/tg_owt/src/modules/audio_processing/echo_detector/normalized_covariance_estimator.cc
++++ b/tg_owt/src/modules/audio_processing/echo_detector/normalized_covariance_estimator.cc
+@@ -31,8 +31,8 @@
+   covariance_ =
+       (1.f - kAlpha) * covariance_ + kAlpha * (x - x_mean) * (y - y_mean);
+   normalized_cross_correlation_ = covariance_ / (x_sigma * y_sigma + .0001f);
+-  RTC_DCHECK(isfinite(covariance_));
+-  RTC_DCHECK(isfinite(normalized_cross_correlation_));
++  RTC_DCHECK(std::isfinite(covariance_));
++  RTC_DCHECK(std::isfinite(normalized_cross_correlation_));
+ }
+ 
+ void NormalizedCovarianceEstimator::Clear() {
+--- a/tg_owt/src/modules/video_capture/linux/pipewire_session.cc
++++ b/tg_owt/src/modules/video_capture/linux/pipewire_session.cc
+@@ -50,7 +50,8 @@
+ 
+ // Checks that the pod matches the expected type and is large enough to hold it.
+ static bool SpaValueIsType(const spa_pod* val, uint32_t type) {
+-  return val->type == type && val->size >= spa_pod_type_size(type);
++  return val->type == type &&
++         val->size >= (type == SPA_TYPE_Fraction ? sizeof(spa_fraction) : sizeof(uint32_t));
+ }
+ 
+ VideoType PipeWireRawFormatToVideoType(uint32_t id) {
+--- a/tg_owt/src/modules/video_capture/video_capture_impl.cc
++++ b/tg_owt/src/modules/video_capture/video_capture_impl.cc
+@@ -232,6 +232,17 @@
+     return -1;
+   }
+ 
++  if (frameInfo.videoType == VideoType::kMJPEG) {
++    const auto limit = [](uint8_t* value, int count, int scale, int offset) {
++      for (const uint8_t* end = value + count; value != end; ++value) {
++        *value = static_cast<uint8_t>((*value * scale + offset) >> 8);
++      }
++    };
++    limit(buffer->MutableDataY(), buffer->StrideY() * buffer->height(), 220, 4204);
++    limit(buffer->MutableDataU(), buffer->StrideU() * buffer->ChromaHeight(), 225, 4096);
++    limit(buffer->MutableDataV(), buffer->StrideV() * buffer->ChromaHeight(), 225, 4096);
++  }
++
+   VideoFrame captureFrame =
+       VideoFrame::Builder()
+           .set_video_frame_buffer(buffer)
+--- a/tg_owt/src/rtc_base/ssl_stream_adapter.h
++++ b/tg_owt/src/rtc_base/ssl_stream_adapter.h
+@@ -129,7 +129,7 @@
+   static std::unique_ptr<SSLStreamAdapter> Create(
+       std::unique_ptr<StreamInterface> stream,
+       absl::AnyInvocable<void(SSLHandshakeError)> handshake_error,
+-      nullptr_t /*field_trials*/) {
++      std::nullptr_t /*field_trials*/) {
+     return Create(std::move(stream), std::move(handshake_error));
+   }
+ 
+--- a/tg_owt/src/third_party/sframe/src/src/crypto_openssl11.cpp
++++ b/tg_owt/src/third_party/sframe/src/src/crypto_openssl11.cpp
+@@ -113,9 +113,11 @@
+     // https://doi.org/10.6028/NIST.SP.800-131Ar2
+     static const auto fips_min_hmac_key_len = 14;
+     SFRAME_VALUE_OR_RETURN(key_size, checked_int(key.size()));
++#if OPENSSL_VERSION_NUMBER < 0x30000000L
+     if (FIPS_mode() != 0 && key_size < fips_min_hmac_key_len) {
+       HMAC_CTX_set_flags(ctx.get(), EVP_MD_CTX_FLAG_NON_FIPS_ALLOW);
+     }
++#endif
+ 
+     // Guard against sending nullptr to HMAC_Init_ex
+     const auto* key_data = key.data();
+--- a/tgcalls/tgcalls/group/GroupInstanceCustomImpl.cpp
++++ b/tgcalls/tgcalls/group/GroupInstanceCustomImpl.cpp
+@@ -1,4 +1,4 @@
+-#if defined(WEBRTC_MAC) && __has_include("CallsRemoteAudio.hpp")
++#if __has_include("CallsRemoteAudio.hpp")
+ #include "CallsRemoteAudio.hpp"
+ #endif
+ #include "GroupInstanceCustomImpl.h"
+@@ -1288,7 +1288,7 @@
+         peerConnectionFactoryDeps.audio_encoder_factory =
+             CreateGroupAudioEncoderFactory(_dredFixedPacketLossPercent, _opusDnnWeights, true);
+         peerConnectionFactoryDeps.audio_decoder_factory = CreateGroupAudioDecoderFactory(_opusDnnWeights, true);
+-#if defined(WEBRTC_MAC) && __has_include("CallsRemoteAudio.hpp")
++#if __has_include("CallsRemoteAudio.hpp")
+         const bool sandboxAudio = calls::audio::enabled();
+         peerConnectionFactoryDeps.audio_decoder_factory = calls::audio::wrapFactory(peerConnectionFactoryDeps.audio_decoder_factory, sandboxAudio, _opusDnnWeights);
+         if (sandboxAudio) peerConnectionFactoryDeps.audio_mixer = calls::audio::makeMixer();
+--- a/tgcalls/tgcalls/group/GroupInstanceReferenceImpl.cpp
++++ b/tgcalls/tgcalls/group/GroupInstanceReferenceImpl.cpp
+@@ -1,4 +1,4 @@
+-#if defined(WEBRTC_MAC) && __has_include("CallsRemoteAudio.hpp")
++#if __has_include("CallsRemoteAudio.hpp")
+ #include "CallsRemoteAudio.hpp"
+ #endif
+ #include "group/GroupInstanceReferenceImpl.h"
+@@ -740,7 +740,7 @@
+         // Opus with the DRED weights (the decoders use them only with the receive trials on).
+         deps.audio_encoder_factory = CreateGroupAudioEncoderFactory(_dredFixedPacketLossPercent, _opusDnnWeights, false);
+         deps.audio_decoder_factory = CreateGroupAudioDecoderFactory(_opusDnnWeights, false);
+-#if defined(WEBRTC_MAC) && __has_include("CallsRemoteAudio.hpp")
++#if __has_include("CallsRemoteAudio.hpp")
+         const bool sandboxAudio = calls::audio::enabled();
+         deps.audio_decoder_factory = calls::audio::wrapFactory(deps.audio_decoder_factory, sandboxAudio, _opusDnnWeights);
+         if (sandboxAudio) deps.audio_mixer = calls::audio::makeMixer();
+--- a/tgcalls/tgcalls/platform/tdesktop/DesktopInterface.cpp
++++ b/tgcalls/tgcalls/platform/tdesktop/DesktopInterface.cpp
+@@ -7,6 +7,8 @@
+ #include "api/video_codecs/builtin_video_decoder_factory.h"
+ #include "pc/video_track_source_proxy.h"
+ 
++#include "CallsRemoteVideo.hpp"
++
+ #if TGCALLS_UWP_DESKTOP
+ #include "modules/video_coding/codecs/h264/win/h264_mf_factory.h"
+ #endif
+@@ -25,7 +27,7 @@
+ #if TGCALLS_UWP_DESKTOP
+ 	return std::make_unique<webrtc::H264MFDecoderFactory>();
+ #else
+-	return webrtc::CreateBuiltinVideoDecoderFactory();
++	return calls::video::wrapFactory(webrtc::CreateBuiltinVideoDecoderFactory(), calls::video::enabled());
+ #endif
+ }
+ 
+--- a/tgcalls/tgcalls/v2/InstanceV2CompatImpl.cpp
++++ b/tgcalls/tgcalls/v2/InstanceV2CompatImpl.cpp
+@@ -1,8 +1,10 @@
+-#if defined(WEBRTC_MAC) && __has_include("CallsRemoteAudio.hpp")
++#if __has_include("CallsRemoteAudio.hpp")
+ #include "CallsRemoteAudio.hpp"
+ #endif
+ #include "v2/InstanceV2CompatImpl.h"
+ 
++#include "absl/cleanup/cleanup.h"
++
+ #include "LogSinkImpl.h"
+ #include "VideoCaptureInterfaceImpl.h"
+ #include "VideoCapturerInterface.h"
+@@ -461,7 +463,7 @@
+ 
+         peerConnectionFactoryDependencies.audio_encoder_factory = webrtc::CreateAudioEncoderFactory<webrtc::AudioEncoderOpus>();
+         peerConnectionFactoryDependencies.audio_decoder_factory = webrtc::CreateAudioDecoderFactory<webrtc::AudioDecoderOpus>();
+-#if defined(WEBRTC_MAC) && __has_include("CallsRemoteAudio.hpp")
++#if __has_include("CallsRemoteAudio.hpp")
+         const bool sandboxAudio = calls::audio::enabled();
+         peerConnectionFactoryDependencies.audio_decoder_factory = calls::audio::wrapFactory(peerConnectionFactoryDependencies.audio_decoder_factory, sandboxAudio);
+         if (sandboxAudio) peerConnectionFactoryDependencies.audio_mixer = calls::audio::makeMixer();
+@@ -1016,6 +1018,10 @@
+             if (!strong) {
+                 return;
+             }
++            const absl::Cleanup release = [&strong] {
++                const auto media = strong->_threads->getMediaThread();
++                media->PostTask([strong = std::move(strong)] {});
++            };
+             if (strong->_isStopped.load()) {
+                 return;
+             }
+--- a/tgcalls/tgcalls/v2/InstanceV2Impl.cpp
++++ b/tgcalls/tgcalls/v2/InstanceV2Impl.cpp
+@@ -1,4 +1,4 @@
+-#if defined(WEBRTC_MAC) && __has_include("CallsRemoteAudio.hpp")
++#if __has_include("CallsRemoteAudio.hpp")
+ #include "CallsRemoteAudio.hpp"
+ #endif
+ #include "v2/InstanceV2Impl.h"
+@@ -1149,7 +1149,7 @@
+ 
+         peerConnectionFactoryDependencies.audio_encoder_factory = webrtc::CreateAudioEncoderFactory<webrtc::AudioEncoderOpus, webrtc::AudioEncoderL16>();
+         peerConnectionFactoryDependencies.audio_decoder_factory = webrtc::CreateAudioDecoderFactory<webrtc::AudioDecoderOpus, webrtc::AudioDecoderL16>();
+-#if defined(WEBRTC_MAC) && __has_include("CallsRemoteAudio.hpp")
++#if __has_include("CallsRemoteAudio.hpp")
+         const bool sandboxAudio = calls::audio::enabled();
+         peerConnectionFactoryDependencies.audio_decoder_factory = calls::audio::wrapFactory(peerConnectionFactoryDependencies.audio_decoder_factory, sandboxAudio);
+         if (sandboxAudio) peerConnectionFactoryDependencies.audio_mixer = calls::audio::makeMixer();
+--- a/tgcalls/tgcalls/v2/InstanceV2ReferenceImpl.cpp
++++ b/tgcalls/tgcalls/v2/InstanceV2ReferenceImpl.cpp
+@@ -1,8 +1,10 @@
+-#if defined(WEBRTC_MAC) && __has_include("CallsRemoteAudio.hpp")
++#if __has_include("CallsRemoteAudio.hpp")
+ #include "CallsRemoteAudio.hpp"
+ #endif
+ #include "v2/InstanceV2ReferenceImpl.h"
+ 
++#include "absl/cleanup/cleanup.h"
++
+ #include "LogSinkImpl.h"
+ #include "VideoCaptureInterfaceImpl.h"
+ #include "VideoCapturerInterface.h"
+@@ -565,7 +567,7 @@
+         peerConnectionFactoryDependencies.audio_encoder_factory = CreateP2PAudioEncoderFactory(_dred, _opusDnnWeights);
+         peerConnectionFactoryDependencies.audio_decoder_factory =
+             CreateGroupAudioDecoderFactory(_dred ? _opusDnnWeights : nullptr, false);
+-#if defined(WEBRTC_MAC) && __has_include("CallsRemoteAudio.hpp")
++#if __has_include("CallsRemoteAudio.hpp")
+         const bool sandboxAudio = calls::audio::enabled();
+         peerConnectionFactoryDependencies.audio_decoder_factory = calls::audio::wrapFactory(peerConnectionFactoryDependencies.audio_decoder_factory, sandboxAudio, _dred ? _opusDnnWeights : nullptr);
+         if (sandboxAudio) peerConnectionFactoryDependencies.audio_mixer = calls::audio::makeMixer();
+@@ -1226,6 +1228,10 @@
+             if (!strong) {
+                 return;
+             }
++            const absl::Cleanup release = [&strong] {
++                const auto media = strong->_threads->getMediaThread();
++                media->PostTask([strong = std::move(strong)] {});
++            };
+             if (strong->_isStopped.load()) {
+                 return;
+             }

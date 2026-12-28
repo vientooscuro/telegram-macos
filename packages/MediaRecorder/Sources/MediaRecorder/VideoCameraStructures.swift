@@ -1,17 +1,6 @@
-import Cocoa
 import Foundation
-import IdentifiedEquatable
-import TGUIKit
-import TelegramCore
-import Postbox
-import SwiftSignalKit
-import ColorPalette
-import InAppSettings
-import TelegramTheme
-import TelegramContext
+import Strings
 import TelegramUtils
-import ObjcUtils
-import AVFoundation
 
 public struct VideoRecorderPreviewCommand {
     public let trimRange: Range<Double>?
@@ -24,18 +13,18 @@ public struct VideoRecorderPreviewCommand {
     }
 }
 
-public enum VideoCameraRecordingStatus : ValueEquatable {
+public enum VideoRecordingStatus<Thumbnail: AnyObject>: ValueEquatable {
     case idle
     case startingRecording
     case recording
-    case madeThumbnail(CGImage)
+    case madeThumbnail(Thumbnail)
     case stoppingRecording
     case paused(info: ChatRecordingPreviewData)
-    case stopped(thumb: CGImage?)
+    case stopped(thumb: Thumbnail?)
     case failed
-    case finishRecording(path:String, duration:Int, id: Int64?, thumb: CGImage?)
+    case finishRecording(path:String, duration:Int, id: Int64?, thumb: Thumbnail?)
 
-    public func isValueEqual(to rhs: VideoCameraRecordingStatus) -> Bool {
+    public func isValueEqual(to rhs: VideoRecordingStatus) -> Bool {
         let lhs = self
         switch (lhs, rhs) {
         case (.idle, .idle), (.startingRecording, .startingRecording), (.recording, .recording), (.stoppingRecording, .stoppingRecording), (.failed, .failed):

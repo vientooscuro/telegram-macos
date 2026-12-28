@@ -1,0 +1,307 @@
+import AccountTestSupport
+@testable import AppWiring
+import ChatCore
+import ChatHistoryModel
+import ChatListUI
+import ChatModeTypes
+import ChatUI
+import Foundation
+import GroupCallScreenUI
+import HiddenChats
+@testable import InputDataUI
+import Localization
+import LoomCore
+import LoomUI
+import Postbox
+import SwiftSignalKit
+import TelegramContext
+@testable import TelegramCore
+import TelegramUtils
+import XCTest
+
+final class ChatWindowsTests: WiringTestCase {
+    private final class HiddenSlot: HiddenChatsSpaceSlot {
+        let index = 1, directory: URL
+        init(_ directory: URL) { self.directory = directory }
+        func readPaddedSealedFile(name: String, label: String) -> Data? { nil }
+        func writePaddedSealedFile(_ data: Data, name: String, label: String) throws {}
+        func scrubFile(name: String) throws {}
+    }
+
+    private final class Window: PortableWindow {
+        var fronts = 0, ended: XCTestExpectation?
+        deinit { if Thread.isMainThread { ended?.fulfill() } }
+        override func makeKeyAndOrderFront(_ sender: Any?) {
+            fronts += 1
+            super.makeKeyAndOrderFront(sender)
+        }
+    }
+
+    private let friend = ChatWindowsTests.person(13), other = ChatWindowsTests.person(14)
+    private var parents: [WiredAccount] = [], made: [Window] = []
+    private lazy var windows = ChatWindows<WiredShared, WiredAccount>(open: { [unowned self] parent, size, minimum in
+        let window = Window(size: size)
+        window.orderOut(nil)
+        window.minSize = minimum
+        made.append(window)
+        return WiredAccount(parent.account, shared: parent.sharedContext, window: window, environment: environment, isExternal: true)
+    }, show: { $0.context.hostWindow.contentHost?.attachSlot($0.split.view, below: nil) }, account: { [unowned self] id in parents.first { $0.account.id == id } })
+
+    private static func person(_ id: Int64) -> PeerId { PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(id)) }
+
+    private func open(accounts count: Int) throws {
+        for number in 0 ..< count {
+            let context = number == 0 ? try account() : WiredAccount(try OfflineAccount.open(at: folder().path), window: window, environment: environment, navigation: navigation)
+            if number > 0 { addTeardownBlock { context.cleanup() } }
+            parents.append(context)
+            let shared = context.sharedContext, account = context.account
+            shared.openAccounts(with: OpenAccounts.Host(open: { _ in .single(.authorized(account)) }, openSignIn: { _ in .never() }, setup: { _ in }, cleanup: { .never() }, signsInToTest: true))
+            shared.openAccounts.start()
+            waitUntil("The account is open") { shared.openAccounts.state?.primary === account }
+        }
+        windows.page = { [environment] _, _ in try! LoomScreenController(.source("Rect()"), environment: environment) }
+        windows.register()
+    }
+
+    override func tearDown() {
+        parents.forEach { windows.close(peerIds: [friend, other, $0.peerId], accountId: $0.account.id) }
+        parents = []
+        super.tearDown()
+    }
+
+    private func request(_ peerId: PeerId, from parent: Int = 0) { AppActions.perform(.chatListOpenPeerInNewWindow, parents[parent], peerId) }
+
+    func testAChatHasOneWindowThatOwnsItUntilItCloses() throws {
+        try open(accounts: 1)
+        XCTAssertNil(AppActions.perform(.featureExternalContext, parents[0], friend) ?? nil)
+        request(friend)
+        XCTAssertEqual(made.count, 1)
+        let own = made[0], fronts = own.fronts
+        XCTAssertEqual(own.root.bounds.size, CGSize(width: 500, height: 600))
+        XCTAssertEqual(own.minSize, CGSize(width: 400, height: 550))
+        request(friend)
+        XCTAssertEqual(made.count, 1)
+        XCTAssertEqual(own.fronts, fronts + 1)
+        XCTAssertTrue(own.isVisible)
+        let owner = try XCTUnwrap(AppActions.perform(.featureExternalContext, parents[0], friend) ?? nil)
+        XCTAssertTrue(owner.isExternal && owner.hostWindow === made[0])
+        XCTAssertEqual([owner, parents[0]].map { AppActions.perform(.groupCallIsExternalChatOpen, $0) }, [true, false])
+        (owner.bindings.rootNavigation().controller as? LoomScreenController)?.hasUnsavedInput = true
+        made[0].close()
+        XCTAssertTrue(made[0].isVisible)
+        parents[0].sharedContext.lock.update { $0.isPasscodeLocked = true }
+        made[0].close()
+        parents[0].sharedContext.lock.update { $0.isPasscodeLocked = false }
+        XCTAssertFalse(made[0].isVisible)
+        XCTAssertNil(AppActions.perform(.featureExternalContext, parents[0], friend) ?? nil)
+        XCTAssertEqual(AppActions.perform(.groupCallIsExternalChatOpen, owner), false)
+        request(friend)
+        XCTAssertEqual(made.count, 2)
+    }
+
+    func testEveryChatOfEveryAccountHasItsOwnWindow() throws {
+        try open(accounts: 2)
+        request(friend)
+        request(other)
+        request(friend, from: 1)
+        let contexts = [(friend, 0), (other, 0), (friend, 1)].compactMap { windows.context(peerId: $0, accountId: parents[$1].account.id) }
+        XCTAssertEqual(contexts.map { ObjectIdentifier($0.hostWindow) }, made.map { ObjectIdentifier($0) })
+        XCTAssertNil(windows.context(peerId: other, accountId: parents[1].account.id))
+        XCTAssertEqual(Set(contexts.map { ObjectIdentifier($0.bindings.rootNavigation()) } + [ObjectIdentifier(navigation)]).count, 4)
+        for (context, peer) in zip(contexts, [other, friend]) {
+            context.bindings.rootNavigation().push(try XCTUnwrap(LoomScreens.controller("chat.screen", context: context, state: ["peerId": .int(Int(peer.toInt64()))]) as? LoomScreenController), false)
+        }
+        waitUntil("Each shows the other chat") { contexts.prefix(2).map { $0.bindings.rootNavigation().stack.last.flatMap(ChatController<WiredAccount>.binding)?.chatLocation.peerId } == [other, friend] }
+        let present = LoomAsk.presentProvider, removals = PendingChatRemovals.get(parents[0])
+        defer { (LoomAsk.presentProvider, _) = (present, removals.undo()) }
+        LoomAsk.presentProvider = { _, _, _, _, _, _, _, reply in reply(.record(LoomRecord(["button": .string("ok")]))) }
+        _ = parents[0].account.postbox.transaction { updatePeersCustom(transaction: $0, peers: [wiringUser(self.friend, "Ada")], update: { $1 }) }.start()
+        _ = removeChatInteractively(context: parents[0], peerId: friend).start()
+        waitUntil("The window showing it closes") { self.windows.context(peerId: self.other, accountId: self.parents[0].account.id) == nil }
+        XCTAssertEqual(Set(windows.contexts.map { ObjectIdentifier($0.hostWindow) }), Set([made[0], made[2]].map { ObjectIdentifier($0) }))
+        windows.close(peerIds: [friend], accountId: parents[1].account.id)
+        XCTAssertEqual(windows.contexts.map { ObjectIdentifier($0.hostWindow) }, [ObjectIdentifier(made[0])])
+    }
+
+    func testTheTitleNamesTheChatAndTheSearchKeyOpensItInTheMainWindow() throws {
+        try open(accounts: 1)
+        var links = AppLinks(window: { [window] in window }), answer = KeyHandlerResult.rejected
+        links.accounts = { [unowned self] in parents }
+        installLinks(links)
+        window.set(shortcut: "global_search", with: self) { _ in answer }
+        request(friend)
+        window.orderOut(nil)
+        XCTAssertEqual(made[0].perform(shortcut: "global_search"), .rejected)
+        XCTAssertFalse(window.isVisible)
+        answer = .invoked
+        XCTAssertEqual(made[0].perform(shortcut: "global_search"), .invoked)
+        XCTAssertTrue(window.isVisible && window.isKeyWindow)
+        let people = [wiringUser(OfflineAccount.ownId, "Owner", "One"), wiringUser(friend, "Ada", "Lovelace")]
+        _ = parents[0].account.postbox.transaction { updatePeersCustom(transaction: $0, peers: people, update: { $1 }) }.start()
+        request(OfflineAccount.ownId)
+        let account = " @ " + people[0].compactDisplayTitle
+        waitUntil("The title names the friend") { made[0].title == "Ada Lovelace" + account }
+        waitUntil("The title names the saved messages") { made[1].title == _NSLocalizedString("Peer.SavedMessages") + account }
+        XCTAssertEqual(chatWindowTitle(chat: EnginePeer(people[1]), account: EnginePeer(people[0]), isSavedMessages: false, isLocked: true), appName + account)
+    }
+
+    func testTheMainWindowNamesTheOpenChatUnlessItIsHidden() throws {
+        try open(accounts: 1)
+        let context = parents[0], lock = context.sharedContext.lock, hidden = HiddenChatsContext.context(for: context.account), slot = HiddenSlot(try folder())
+        let people = [wiringUser(OfflineAccount.ownId, "Owner", "One"), wiringUser(friend, "Ada", "Lovelace")]
+        _ = context.account.postbox.transaction { updatePeersCustom(transaction: $0, peers: people, update: { $1 }) }.start()
+        var titles: [String] = []
+        let title = mainWindowTitle(context).start(next: { titles.append($0) })
+        defer {
+            title.dispose()
+            HiddenChatsEntry.shared.setSlot(slot.index, occupied: false)
+        }
+        func follows(_ name: String, _ change: () -> Void) {
+            change()
+            waitUntil("The title is \(name)") { titles.last == name }
+        }
+        follows(appName) {}
+        follows("Ada Lovelace") { context.globalPeerHandler.set(.single(.peer(friend))) }
+        follows(appName) { lock.update { $0.isPasscodeLocked = true } }
+        follows("Ada Lovelace") { lock.update { $0.isPasscodeLocked = false } }
+        follows(appName) { hidden.enterPrivate(slot: slot) }
+        follows("Ada Lovelace") { hidden.leavePrivate() }
+        follows(appName) { hidden.enterPrivate(slot: slot) }
+        _ = hidden.hide([friend]).start()
+        waitUntil("Ada's chat is hidden") { hidden.current.hiddenPeerIds.contains(friend) }
+        hidden.leavePrivate()
+        follows(_NSLocalizedString("Peer.SavedMessages")) { context.globalPeerHandler.set(.single(.peer(OfflineAccount.ownId))) }
+        XCTAssertEqual(titles.suffix(2), [appName, _NSLocalizedString("Peer.SavedMessages")], "A hidden name never shows on the way out")
+        let shared = context.sharedContext, second = try OfflineAccount.open(at: folder().path, manager: shared.accountManager, ownId: other).account
+        shared.openAccounts(with: OpenAccounts.Host(open: { .single(.authorized($0.id == second.id ? second : context.account)) }, openSignIn: { _ in .never() }, setup: { _ in }, cleanup: { .never() }, signsInToTest: true))
+        shared.openAccounts.start()
+        let named = mainWindowTitle(context).start(next: { titles.append($0) })
+        defer { named.dispose() }
+        follows(_NSLocalizedString("Peer.SavedMessages") + " @ " + people[0].compactDisplayTitle) {}
+        follows(appName) { context.globalPeerHandler.set(.single(nil)) }
+    }
+
+    func testAWindowEndsOnTheMainThreadWhenItsAccountIsLetGoElsewhere() throws {
+        try open(accounts: 1)
+        request(friend)
+        let ended = expectation(description: "The window ends on the main thread"), account = Unmanaged.passRetained(windows.contexts[0])
+        made[0].ended = ended
+        made.removeLast().close()
+        DispatchQueue.global().async { account.release() }
+        wait(for: [ended], timeout: 5)
+    }
+
+    func testHashtagReturnsToTheMatchingAccount() throws {
+        try open(accounts: 2)
+        request(friend, from: 1)
+        let parent = parents[1], chat = try XCTUnwrap(windows.contexts.first)
+        var searches: [String] = []
+        parent.bindings = AccountContextBindings(globalSearch: { [friend] query, peer, _ in
+            XCTAssertEqual(peer, friend)
+            searches.append(query)
+        })
+        window.orderOut(nil)
+        chat.bindings.globalSearch("#samples", friend, nil)
+        XCTAssertTrue(window.isVisible)
+        parent.sharedContext.lock.update { $0.isPasscodeLocked = true }
+        chat.bindings.globalSearch("#locked", nil, nil)
+        parent.sharedContext.lock.update { $0.isPasscodeLocked = false }
+        parents.removeLast()
+        chat.bindings.globalSearch("#superseded", friend, nil)
+        chat.bindings.globalSearch("#switched", friend, nil)
+        XCTAssertEqual(parent.sharedContext.switched, [parent.account.id, parent.account.id])
+        parent.sharedContext.mainWindowOpened.putNext(parents[0])
+        parent.sharedContext.mainWindowOpened.putNext(parent)
+        parent.sharedContext.mainWindowOpened.putNext(parent)
+        chat.bindings.globalSearch("#closing", friend, nil)
+        made[0].close()
+        parents.append(parent)
+        parent.sharedContext.mainWindowOpened.putNext(parent)
+        chat.bindings.globalSearch("#closed", nil, nil)
+        XCTAssertEqual(searches, ["#samples", "#switched"])
+    }
+
+    func testQuickSearchOpensTheSelectionInTheMainWindow() throws {
+        try open(accounts: 1)
+        request(friend)
+        let main = parents[0], own = try XCTUnwrap(windows.contexts.first), page = own.bindings.rootNavigation().controller
+        MainPanes<WiredAccount>.installQuickSearch(in: window, context: main, for: self)
+        let id = "quick.switcher"
+        LoomScreenIndex.added[id] = LoomScreenEntry(source: .screen(id: id, bundled: "meta presentation = \"modal\"\nRect()"), header: LoomScreenHeader(id: id))
+        var selection: ChatOpening?
+        AppActions.register(.chatOpen) { _, opening in selection = opening }
+        defer {
+            AppActions.unregister(.chatOpen)
+            LoomModals.closeAll(in: window)
+            LoomScreenIndex.added[id] = nil
+        }
+        XCTAssertEqual(made[0].perform(shortcut: "quick_search"), .invoked)
+        let switcher = try XCTUnwrap(LoomModals.controllers(in: window).last as? LoomScreenModal)
+        XCTAssertTrue(switcher.screen.account === main)
+        let call = LoomCall(origin: try XCTUnwrap(switcher.screen.loomView), trust: .app) { _, _ in }
+        libraries.callAction("navigate.pushChat", [.string(String(other.toInt64())), .string("")], call)
+        XCTAssertEqual(selection?.location.peerId, other)
+        XCTAssertEqual(selection?.additional, false)
+        XCTAssertTrue(selection?.navigation === navigation)
+        XCTAssertTrue(own.bindings.rootNavigation().controller === page)
+    }
+
+    func testPasscodeSetupOpensInTheChatWindow() throws {
+        try open(accounts: 1)
+        parents[0].sharedContext.lock.start(.init(windows: { [unowned self] in windows.contexts }, hideContent: { _ in }, erase: { false }))
+        request(friend)
+        watch("settings.passcode_settings")
+        XCTAssertEqual(made[0].perform(shortcut: "lock_passcode"), .invoked)
+        waitUntil("Passcode settings open") { OpenedScreen.opened.last?.id == "settings.passcode_settings" }
+        XCTAssertTrue(OpenedScreen.opened.last?.account === windows.contexts.first)
+    }
+
+    func testLockShortcutLeavesTheHiddenSpaceFromItsChatWindow() throws {
+        try open(accounts: 1)
+        parents[0].sharedContext.lock.start(.init(windows: { [unowned self] in windows.contexts }, hideContent: { _ in }, erase: { false }))
+        let hidden = HiddenChatsContext.context(for: parents[0].account), slot = HiddenSlot(try folder())
+        hidden.enterPrivate(slot: slot)
+        defer {
+            hidden.leavePrivate()
+            HiddenChatsEntry.shared.setSlot(slot.index, occupied: false)
+        }
+        _ = hidden.hide([friend]).start()
+        request(friend)
+        XCTAssertEqual(hidden.current.privatePeerIds, [friend])
+        XCTAssertEqual(made[0].perform(shortcut: "lock_passcode"), .invoked)
+        XCTAssertFalse(hidden.isPrivate)
+    }
+
+    func testAWindowThatMovedOnGoesBackToItsChatWhenHiddenChatsClose() throws {
+        try open(accounts: 1)
+        let ids = [friend, ChatWindowsTests.person(15)], hidden = other, account = parents[0].account.id
+        defer { windows.close(peerIds: Set(ids), accountId: account) }
+        ids.forEach { request($0) }
+        let contexts = ids.compactMap { windows.context(peerId: $0, accountId: account) }, chats = contexts.map { $0.bindings.rootNavigation().controller }
+        contexts[0].bindings.rootNavigation().push(try XCTUnwrap(LoomScreens.controller("chat.screen", context: contexts[0], state: ["peerId": .int(Int(hidden.toInt64()))]) as? LoomScreenController), false)
+        waitUntil("The first window shows the hidden chat") { contexts[0].bindings.rootNavigation().controller !== chats[0] }
+        let id = "hidden.box"
+        LoomScreenIndex.added[id] = LoomScreenEntry(source: .screen(id: id, bundled: "meta presentation = \"modal\"\nRect()"), header: LoomScreenHeader(id: id))
+        defer { LoomScreenIndex.added[id] = nil }
+        contexts.forEach { LoomScreens.open(id, context: $0) }
+        XCTAssertEqual(made.map { LoomModals.has(in: $0) }, [true, true])
+        windows.close(peerIds: [hidden], accountId: account)
+        XCTAssertEqual(contexts.map { $0.bindings.rootNavigation().stack.map { ObjectIdentifier($0) } }, chats.map { [ObjectIdentifier($0)] })
+        XCTAssertTrue(contexts[0].bindings.rootNavigation().controller === chats[0])
+        XCTAssertEqual(made.map { LoomModals.has(in: $0) }, [false, true])
+        XCTAssertEqual(windows.contexts.count, 2)
+    }
+
+    func testLoggingOutOrAServerEndingTheSessionClosesTheWindowsOfThatAccount() throws {
+        try open(accounts: 3)
+        (0 ..< 3).reversed().forEach { request(friend, from: $0) }
+        settle()
+        XCTAssertEqual(made.map(\.isVisible), [true, true, true])
+        _ = logoutFromAccount(id: parents[2].account.id, accountManager: parents[2].sharedContext.accountManager, alreadyLoggedOutRemotely: false).start()
+        waitUntil("The window closes") { windows.context(peerId: friend, accountId: parents[2].account.id) == nil }
+        parents[1].account.network.loggedOut?()
+        waitUntil("The other window closes") { windows.context(peerId: friend, accountId: parents[1].account.id) == nil }
+        XCTAssertEqual(made.map(\.isVisible), [false, false, true])
+        XCTAssertNotNil(windows.context(peerId: friend, accountId: parents[0].account.id))
+    }
+}

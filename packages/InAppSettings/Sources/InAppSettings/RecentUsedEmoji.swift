@@ -1,40 +1,29 @@
-import Cocoa
+import Foundation
+import PlatformServices
 import Postbox
 import SwiftSignalKit
 import TelegramCore
 import Strings
-import IdentifiedEquatable
 
 public let diceSymbol: String = "🎲"
 public let dartSymbol: String = "🎯"
 
-
 public struct EmojiSkinModifier : Codable, Equatable {
+    private enum CodingKeys: String, CodingKey {
+        case emoji = "e"
+        case modifier = "m"
+    }
     public let emoji: String
     public let modifier: String
     public init(emoji: String, modifier: String) {
         self.emoji = emoji.emojiUnmodified
         self.modifier = modifier
     }
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: StringCodingKey.self)
-        try container.encode(emoji, forKey: "e")
-        try container.encode(modifier, forKey: "m")
-    }
-    
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: StringCodingKey.self)
-        self.emoji = try container.decode(String.self, forKey: "e")
-        self.modifier = try container.decode(String.self, forKey: "m")
-    }
 }
 
-private func recentEmojiLineWidth(_ string: String) -> CGFloat {
-    let line = CTLineCreateWithAttributedString(NSAttributedString(string: string, attributes: [.font: NSFont.systemFont(ofSize: 26)]))
-    return CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-}
+private let recentEmojiFont = Platform.current.fonts.typeface(named: nil, size: 26)
 
-private let recentSingleEmojiWidth = recentEmojiLineWidth("😀")
+private let recentSingleEmojiWidth = recentEmojiFont.width(of: "😀")
 
 public extension String {
     var recentEmojiCandidates: [String] {
@@ -48,7 +37,7 @@ private func recentEmojiLegacyDisplayed(_ emoji: String, skinModifiers: [EmojiSk
     var displayed = emoji
     if !emoji.unicodeScalars.contains(where: { $0.properties.isEmojiModifier }) {
         let unmodified = emoji.emojiUnmodified
-        if let skin = skinModifiers.first(where: { $0.emoji == unmodified && unmodified.canHaveSkinToneModifier }) {
+        if let skin = skinModifiers.first(where: { $0.emoji == unmodified && unmodified.emojiWithSkinModifier($0.modifier).rendersAsSingleEmoji }) {
             displayed = unmodified.emojiWithSkinModifier(skin.modifier)
         }
     }
@@ -92,7 +81,7 @@ private extension String {
         if glyphCount == 1 {
             return true
         }
-        return recentEmojiLineWidth(self) <= recentSingleEmojiWidth * 1.5
+        return recentEmojiFont.width(of: self) <= recentSingleEmojiWidth * 1.5
     }
     
     var isRecentEmojiCandidate: Bool {
@@ -178,83 +167,50 @@ extension RecentUsedEmoji {
 
 
 public func saveUsedEmoji(_ list:[String], postbox:Postbox) -> Signal<Void, NoError> {
-    return postbox.transaction { transaction -> Void in
-        transaction.updatePreferencesEntry(key: ApplicationSpecificPreferencesKeys.recentEmoji, { entry in
-            let value: RecentUsedEmoji = entry?.get(RecentUsedEmoji.self) ?? RecentUsedEmoji.defaultSettings
-            let used = list.map { $0.recentEmojiCanonical }
-            let lastForms = Dictionary(used.map { ($0.strippedEmoji, $0) }, uniquingKeysWith: { _, last in last })
-            var emojies = value.emojies
-            for emoji in used.reversed() {
-                emojies = recentEmojiUsing(lastForms[emoji.strippedEmoji] ?? emoji, in: emojies)
-            }
-            return PreferencesEntry(RecentUsedEmoji(emojies: emojies, animated: value.animated, skinModifiers: value.skinModifiers))
-        })
+    return postbox.updateSetting(ApplicationSpecificPreferencesKeys.recentEmoji, default: .defaultSettings) { (value: RecentUsedEmoji) in
+        let used = list.map { $0.recentEmojiCanonical }
+        let lastForms = Dictionary(used.map { ($0.strippedEmoji, $0) }, uniquingKeysWith: { _, last in last })
+        var emojies = value.emojies
+        for emoji in used.reversed() {
+            emojies = recentEmojiUsing(lastForms[emoji.strippedEmoji] ?? emoji, in: emojies)
+        }
+        return RecentUsedEmoji(emojies: emojies, animated: value.animated, skinModifiers: value.skinModifiers)
     }
 }
 
 public func saveAnimatedUsedEmoji(_ list:[MediaId], postbox:Postbox) -> Signal<Void, NoError> {
-    return postbox.transaction { transaction -> Void in
-        transaction.updatePreferencesEntry(key: ApplicationSpecificPreferencesKeys.recentEmoji, { entry in
-            let value: RecentUsedEmoji = entry?.get(RecentUsedEmoji.self) ?? RecentUsedEmoji.defaultSettings
-
-            var animated: [MediaId] = value.animated
-            
-            animated.insert(contentsOf: list, at: 0)
-            var seen = Set<MediaId>()
-            animated = animated.filter { seen.insert($0).inserted }
-            animated = Array(animated.prefix(32))
-            return PreferencesEntry(RecentUsedEmoji(emojies: value.emojies, animated: animated, skinModifiers: value.skinModifiers))
-        })
+    return postbox.updateSetting(ApplicationSpecificPreferencesKeys.recentEmoji, default: .defaultSettings) { (value: RecentUsedEmoji) in
+        var animated: [MediaId] = value.animated
+        animated.insert(contentsOf: list, at: 0)
+        var seen = Set<MediaId>()
+        animated = animated.filter { seen.insert($0).inserted }
+        animated = Array(animated.prefix(32))
+        return RecentUsedEmoji(emojies: value.emojies, animated: animated, skinModifiers: value.skinModifiers)
     }
 }
 
 public func modifySkinEmoji(_ emoji:String, modifier: String?, recentEmoji: String?, postbox: Postbox) -> Signal<Void, NoError> {
-    return postbox.transaction { transaction -> Void in
-        transaction.updatePreferencesEntry(key: ApplicationSpecificPreferencesKeys.recentEmoji, { entry in
-            let settings = entry?.get(RecentUsedEmoji.self) ?? RecentUsedEmoji.defaultSettings
-            var skinModifiers = settings.skinModifiers
-            let index:Int? = skinModifiers.firstIndex(where: {$0.emoji == emoji})
-            
-            if let modifier = modifier {
-                if let index = index {
-                    skinModifiers[index] = EmojiSkinModifier(emoji: emoji, modifier: modifier)
-                } else {
-                    skinModifiers.append(EmojiSkinModifier(emoji: emoji, modifier: modifier))
-                }
-            } else if let index = index {
-                skinModifiers.remove(at: index)
-            }
-           
-            var emojies = settings.emojies
-            if let recentEmoji = recentEmoji, emojies.contains(where: { $0.strippedEmoji == recentEmoji.recentEmojiCanonical.strippedEmoji }) {
-                emojies = recentEmojiUsing((modifier.map { emoji.emojiWithSkinModifier($0) } ?? emoji).recentEmojiCanonical, in: emojies)
-            }
-            return PreferencesEntry(RecentUsedEmoji(emojies: emojies, animated: settings.animated, skinModifiers: skinModifiers))
-            
-        })
+    return postbox.updateSetting(ApplicationSpecificPreferencesKeys.recentEmoji, default: .defaultSettings) { (settings: RecentUsedEmoji) in
+        var skinModifiers = settings.skinModifiers.filter { $0.emoji != emoji }
+        if let modifier {
+            skinModifiers.append(EmojiSkinModifier(emoji: emoji, modifier: modifier))
+        }
+        var emojies = settings.emojies
+        if let recentEmoji = recentEmoji, emojies.contains(where: { $0.strippedEmoji == recentEmoji.recentEmojiCanonical.strippedEmoji }) {
+            emojies = recentEmojiUsing((modifier.map { emoji.emojiWithSkinModifier($0) } ?? emoji).recentEmojiCanonical, in: emojies)
+        }
+        return RecentUsedEmoji(emojies: emojies, animated: settings.animated, skinModifiers: skinModifiers)
     }
 }
 
 public func removeUsedEmoji(_ emoji: String, postbox: Postbox) -> Signal<Void, NoError> {
-    return postbox.transaction { transaction -> Void in
-        transaction.updatePreferencesEntry(key: ApplicationSpecificPreferencesKeys.recentEmoji, { entry in
-            let value = entry?.get(RecentUsedEmoji.self) ?? RecentUsedEmoji.defaultSettings
-            return PreferencesEntry(value.removingEmoji(emoji))
-        })
-    }
+    return postbox.updateSetting(ApplicationSpecificPreferencesKeys.recentEmoji, default: .defaultSettings) { (value: RecentUsedEmoji) in value.removingEmoji(emoji) }
 }
 
 public func removeAnimatedUsedEmoji(_ id: MediaId, postbox: Postbox) -> Signal<Void, NoError> {
-    return postbox.transaction { transaction -> Void in
-        transaction.updatePreferencesEntry(key: ApplicationSpecificPreferencesKeys.recentEmoji, { entry in
-            let value = entry?.get(RecentUsedEmoji.self) ?? RecentUsedEmoji.defaultSettings
-            return PreferencesEntry(value.removingAnimatedEmoji(id))
-        })
-    }
+    return postbox.updateSetting(ApplicationSpecificPreferencesKeys.recentEmoji, default: .defaultSettings) { (value: RecentUsedEmoji) in value.removingAnimatedEmoji(id) }
 }
 
 public func recentUsedEmoji(postbox: Postbox) -> Signal<RecentUsedEmoji, NoError> {
-    return postbox.preferencesView(keys: [ApplicationSpecificPreferencesKeys.recentEmoji]) |> map { preferences in
-        return preferences.values[ApplicationSpecificPreferencesKeys.recentEmoji]?.get(RecentUsedEmoji.self) ?? RecentUsedEmoji.defaultSettings
-    } |> deliverOn(.concurrentDefaultQueue())
+    return postbox.observeSetting(ApplicationSpecificPreferencesKeys.recentEmoji, default: RecentUsedEmoji.defaultSettings) |> deliverOn(.concurrentDefaultQueue())
 }

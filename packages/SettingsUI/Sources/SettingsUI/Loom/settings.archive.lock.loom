@@ -1,5 +1,7 @@
 title "Archive.Lock.Title"
 meta presentation = "modal"
+meta host = "SettingsUI.ArchivePasswordLoomLibrary"
+requires account
 meta button = "Navigation.Done"
 meta closeButton = true
 meta width = 420

@@ -1,6 +1,6 @@
-import AppKit
+import Foundation; import PlatformServices
 import FoundationUtils
-import Postbox
+import HiddenSpace
 import TelegramCore
 import SwiftSignalKit
 
@@ -16,24 +16,41 @@ public struct HiddenAccountManagementRow {
     }
 }
 
+public protocol HiddenChatsSpaceSlot: AnyObject {
+    var accountAuthorizationID: Data? { get }
+    var index: Int { get }
+    var directory: URL { get }
+    func readPaddedSealedFile(name: String, label: String) -> Data?
+    func writePaddedSealedFile(_ data: Data, name: String, label: String) throws
+    func scrubFile(name: String) throws
+}
+
+public extension HiddenChatsSpaceSlot {
+    var accountAuthorizationID: Data? { nil }
+}
+
+extension HiddenSpaceSlot: HiddenChatsSpaceSlot {
+    public var accountAuthorizationID: Data? { hiddenAccountsOwner }
+}
+
 public final class HiddenChatsEntry {
     public static let shared = HiddenChatsEntry()
 
-    public var backend: HiddenChatsSpaceBackend?
-    public var enter: ((Account, any HiddenChatsSpaceSlot, NSView) -> Void)?
+    public var enter: ((Account, any HiddenChatsSpaceSlot, PlatformHost) -> Void)?
     public var addChats: ((Account) -> Void)?
     public var deleteCurrentSpace: ((Account) -> Void)?
     public var hiddenAccounts: ((Account) -> Signal<[HiddenAccountManagementRow], NoError>)?
     public var changeHiddenAccount: ((Account, Int64, Bool) -> Void)?
+    public var leave: ((Account) -> Void)?
 
     private struct EnterTarget {
         let query: String
         weak var account: Account?
-        weak var origin: NSView?
+        weak var origin: PlatformHost?
     }
 
-    private var store: (any HiddenChatsSpaceStore)?
-    private var gate: (any HiddenChatsSpaceGate)?
+    private var store: HiddenSpaceStore?
+    private var gate: HiddenSpaceGate?
     private let prepareQueue = DispatchQueue(label: "HiddenChatsEntry.prepare", qos: .utility)
     private let clearedQuery = ValuePromise<String?>(nil, ignoreRepeated: true)
     private var submittedQuery: String?
@@ -46,17 +63,10 @@ public final class HiddenChatsEntry {
     private init() {
     }
 
-    func slotChangedError() -> Error {
-        return self.backend?.slotChangedError() ?? HiddenChatsSpaceError.slotChanged
-    }
-
     public func configure(directory: URL) {
-        guard let backend = self.backend else {
-            return
-        }
-        let store = backend.makeStore(directory)
+        let store = HiddenSpaceStore(directory: directory)
         self.store = store
-        self.gate = backend.makeGate(store)
+        self.gate = HiddenSpaceGate(store: store)
         let queue = self.prepareQueue
         self.prepareQueue.async {
             try? store.prepare()
@@ -85,7 +95,7 @@ public final class HiddenChatsEntry {
         }
     }
 
-    private func markSlotsReady(store: any HiddenChatsSpaceStore) {
+    private func markSlotsReady(store: HiddenSpaceStore) {
         self.slotsReady = true
         try? store.ensureSlotFiles(names: Array(self.slotFileNames).sorted())
         try? store.refreshSlotFiles()
@@ -105,33 +115,15 @@ public final class HiddenChatsEntry {
                 return
             }
             self.slotFileNames.formUnion(added)
-            if self.slotsReady, let store = self.store {
-                try? store.ensureSlotFiles(names: Array(self.slotFileNames).sorted())
-                try? store.refreshSlotFiles()
-            }
+            self.refreshSlotFiles()
         }
     }
 
     public func setSlot(_ index: Int, occupied: Bool) {
-        _ = self.occupiedSlotsValue.modify { slots in
-            var slots = slots
-            if occupied {
-                slots.insert(index)
-            } else {
-                slots.remove(index)
-            }
-            return slots
-        }
+        let change: (Set<Int>) -> Set<Int> = { occupied ? $0.union([index]) : $0.subtracting([index]) }
+        _ = self.occupiedSlotsValue.modify(change)
         if let accountManager = HiddenChatsStorage.accountManager {
-            _ = HiddenChatsStorage.updateOccupiedSlots(accountManager: accountManager, { slots in
-                var slots = slots
-                if occupied {
-                    slots.insert(index)
-                } else {
-                    slots.remove(index)
-                }
-                return slots
-            }).start()
+            _ = HiddenChatsStorage.updateOccupiedSlots(accountManager: accountManager, change).start()
         }
         self.refreshSlotFiles()
     }
@@ -146,13 +138,13 @@ public final class HiddenChatsEntry {
         }
     }
 
-    public var spaceStore: (any HiddenChatsSpaceStore)? {
+    public var spaceStore: HiddenSpaceStore? {
         return self.store
     }
 
-    public func evaluate(query: String, account: Account, origin: NSView) {
+    public func evaluate(query: String, account: Account, origin: PlatformHost) {
         assert(Thread.isMainThread)
-        guard self.gate != nil, let normalized = self.backend?.normalizePhrase(query) else {
+        guard self.gate != nil, let normalized = HiddenSpacePhrase.normalize(query) else {
             self.cancel()
             return
         }
@@ -161,7 +153,7 @@ public final class HiddenChatsEntry {
     }
 
     public func cleared(for query: String) -> Signal<Void, NoError> {
-        guard self.gate != nil, let normalized = self.backend?.normalizePhrase(query) else {
+        guard self.gate != nil, let normalized = HiddenSpacePhrase.normalize(query) else {
             return .single(Void())
         }
         return Signal { [weak self] subscriber in
@@ -222,6 +214,31 @@ public final class HiddenChatsEntry {
             case .superseded:
                 break
             }
+        }
+    }
+
+    public func updatePhrase(account: Account, phrase: String, repeated: String, change: Bool?, reply: @escaping (String) -> Void) {
+        guard let normalized = HiddenSpacePhrase.normalize(phrase) else { return reply("phrase") }
+        guard HiddenSpacePhrase.normalize(repeated) == normalized else { return reply("repeat") }
+        guard let store = self.store else { return reply("unavailable") }
+        guard let change else { return reply("ok") }
+        let hidden = HiddenChatsContext.context(for: account)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result: String
+            do {
+                if change {
+                    try hidden.changePhrase(to: normalized, store: store)
+                } else {
+                    let creation = try store.create(phrase: normalized, avoiding: self.occupiedSlots)
+                    self.setSlot(creation.slot.index, occupied: true)
+                }
+                result = "ok"
+            } catch HiddenSpaceError.phraseInUse where change {
+                result = "inUse"
+            } catch {
+                result = "failed"
+            }
+            DispatchQueue.main.async { reply(result) }
         }
     }
 }

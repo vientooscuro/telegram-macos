@@ -1,17 +1,21 @@
 import contextlib
 import io
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(TOOLS))
 
 import lint_deps
-from lint_deps_manifest import Call, ManifestError, evaluate
+from lint_deps_manifest import Call, ManifestError, evaluate, mac_graph
+from checkout_links import checkout_links, source_paths
 
 
 def simple(name, deps=(), products=None, extra_targets="", sources_path=None, settings=""):
@@ -116,12 +120,112 @@ let package = Package(name: "X", targets: [.target(name: "X", dependencies: list
 
     def test_unsupported_statements_are_errors(self):
         for text in ('for target in package.targets { target.dependencies.append("X") }\n',
-                     '#if os(macOS)\nlet x = 1\n#endif\n',
+                     '#if canImport(Foundation)\nlet x = 1\n#endif\n',
+                     '#if os(macOS)\nlet x = 1\n',
                      'func f() {}\n',
                      'package.targets = []\n',
                      'var deps: [Target.Dependency] = []\nprint(deps)\n'):
             with self.subTest(text=text), self.assertRaises(ManifestError):
                 evaluate(text)
+
+    def test_portable_package_mutations_are_checked_only_in_reachable_branches(self):
+        manifest = '''let package = Package(name: "Loom", targets: [.target(name: "Desktop")])
+let portableOnly = ProcessInfo.processInfo.environment["LOOM_PORTABLE"] == "1"
+if portableOnly {
+    package.targets = package.targets.filter { portableTargets.contains($0.name) }
+    package.targets.append(.testTarget(name: "PortableTests"))
+    package.products = package.products.filter { portableTargets.contains($0.name) }
+}
+'''
+        targets = evaluate(manifest)["package"].arg("targets").values()
+        self.assertEqual([target.arg("name") for target in targets], ["Desktop"])
+        for condition in ("true", "unknown"):
+            for mutation in ("package.targets = []", "package.products = []", 'package.targets.append(.target(name: "X"))'):
+                with self.subTest(condition=condition, mutation=mutation), self.assertRaises(ManifestError):
+                    evaluate(f"if {condition} {{ {mutation} }}")
+
+    def test_the_mac_graph_leaves_out_the_portable_blocks(self):
+        flag = '#if os(macOS)\nlet portableOnly = Context.environment["LOOM_PORTABLE"] == "1"\n#else\nlet portableOnly = true\n#endif\n'
+        portable, mac = '.target(name: "A{}")', '.target(name: "B", dependencies: [{ "C" }()])'
+        for text in (f"if portableOnly {{\n{portable}\n}} else {{\n{mac}\n}}\n", f"if !portableOnly {{\n{mac}\n}} else {{\n{portable}\n}}\n",
+                     f"if portableOnly {{\n{portable}\n}}\n{mac}\n"):
+            with self.subTest(text=text):
+                result = mac_graph(flag + text)
+                self.assertNotIn(portable, result)
+                self.assertIn(mac, result)
+                self.assertEqual(len(result), len(flag + text))
+        self.assertEqual(mac_graph(f"if portableOnly {{ {portable} }}"), f"if portableOnly {{ {portable} }}")
+
+    def test_os_conditions_keep_the_macos_branch(self):
+        env = evaluate('''let first = "kept"
+#if !os(macOS)
+package.targets = []
+let other = "linux"
+#elseif os(Windows)
+let other = "windows"
+#else
+let other = "mac"
+#endif
+#if os(macOS)
+let last = "kept"
+#endif
+''')
+        self.assertEqual(env["first"], "kept")
+        self.assertEqual(env["other"], "mac")
+        self.assertEqual(env["last"], "kept")
+
+    def test_arch_conditions_keep_the_branch_of_an_arm_mac(self):
+        env = evaluate('''#if arch(arm64)
+let processor = "arm64"
+#else
+let processor = "x64"
+#endif
+''')
+        self.assertEqual(env["processor"], "arm64")
+
+    def test_manifest_directives_inside_block_comments_are_ignored(self):
+        env = evaluate('''/* example
+/* nested */
+#if DEBUG
+*/
+#if os(Linux)
+let π = 3
+#else
+let name = "mac"
+#endif
+''')
+        self.assertEqual(env["name"], "mac")
+
+    def test_manifest_directives_inside_multiline_strings_are_literal(self):
+        for hashes in ("", "##"):
+            with self.subTest(hashes=hashes):
+                literal = '"""\n#if os(Linux)\nexample\n#endif\n"""'
+                env = evaluate(f'let sample = {hashes}{literal}{hashes}\n')
+                self.assertEqual(env["sample"], "\n#if os(Linux)\nexample\n#endif\n")
+
+    def test_trailing_comments_on_os_conditions(self):
+        env = evaluate('''#if !os(macOS) // other platforms
+let name = "other"
+#elseif os(macOS) // desktop
+let name = "mac"
+#endif
+''')
+        self.assertEqual(env["name"], "mac")
+        with self.assertRaises(ManifestError):
+            evaluate("#if os(macOS) && DEBUG // unsupported\n#endif\n")
+
+    def test_os_conditions_joined_by_or_and_and(self):
+        env = evaluate('''#if os(Linux) || os(Windows)
+let name = "other"
+#elseif !os(Linux) && !os(Windows)
+let name = "mac"
+#endif
+#if os(Windows) || os(macOS)
+let either = "kept"
+#endif
+''')
+        self.assertEqual(env["name"], "mac")
+        self.assertEqual(env["either"], "kept")
 
     def test_qualified_calls_and_raw_strings(self):
         env = evaluate('''let flag = #"-I\\(root)"#
@@ -152,7 +256,7 @@ class RuleTests(unittest.TestCase):
     def setUp(self):
         self.repo = Repo(self)
 
-    def core(self, members=("TGUIKit",)):
+    def core(self, members=("LoomNative",)):
         repo = self.repo
         for member in members:
             repo.package(member, simple(member), repo.swift(member, "Foundation"))
@@ -163,11 +267,45 @@ class RuleTests(unittest.TestCase):
             'deps.map { .product(name: $0.0, package: $0.0, condition: nil) } + [.product(name: "TelegramCore", package: "TelegramCore")]')
         repo.package("SharedCore", manifest, repo.swift("SharedCore", "Foundation"))
 
+    def test_local_plugin_name_and_external_plugin_keep_package_checks(self):
+        self.repo.package("Bridge", '''let package = Package(name: "Bridge",
+    dependencies: [.package(path: "../Tools"), .package(path: "../BuildRust")],
+    targets: [
+        .plugin(name: "BuildRust", capability: .buildTool()),
+        .target(name: "Bridge", plugins: ["BuildRust", .plugin(name: "Plans", package: "Tools")])
+    ])
+''')
+        result = self.repo.analyze()
+        self.assertEqual(result["graph"].errors, [])
+        self.assertIn(("Bridge (package)", "BuildRust"), found(result, "unused"))
+        self.assertNotIn(("Bridge (package)", "Tools"), found(result, "unused"))
+
+    def test_a_nonliteral_plugin_is_still_reported(self):
+        self.repo.package("Bridge", simple("Bridge", settings=", plugins: [unknown]"))
+        self.assertIn("plugin of Bridge", " ".join(self.repo.analyze()["graph"].errors))
+
     def test_unused_declared_dependency(self):
         repo = self.repo
         repo.package("Lib", simple("Lib"), repo.swift("Lib"))
         repo.package("Feature", simple("Feature", ["Lib"]), repo.swift("Feature", "Foundation"))
         self.assertIn(("Feature", "Lib"), found(repo.analyze(), "unused"))
+
+    def test_small_packages_need_a_reason_once_the_baseline_tracks_them(self):
+        repo = self.repo
+        repo.package("Feature", simple("Feature"), repo.swift("Feature", "Foundation"))
+        self.assertIn(("Feature", lint_deps.SMALL_PACKAGE), found(repo.analyze(), "small_package"))
+        code, out = repo.run("--ci")
+        self.assertEqual(code, 0, out)
+        repo.write(lint_deps.BASELINE, {"small_package": {}})
+        code, out = repo.run("--ci")
+        self.assertEqual(code, 1, out)
+        self.assertIn("[small_package] packages/Feature", out)
+        repo.write(lint_deps.ALLOW, {"Feature -> small package": "kept apart for the share extension"})
+        code, out = repo.run("--update-baseline")
+        self.assertEqual(code, 0, out)
+        code, out = repo.run("--ci")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("stale entries", out)
 
     def test_reexported_module_counts_as_use(self):
         repo = self.repo
@@ -181,7 +319,7 @@ class RuleTests(unittest.TestCase):
     def test_shared_core_is_an_umbrella(self):
         self.core()
         repo = self.repo
-        repo.package("Feature", simple("Feature", ["SharedCore"]), repo.swift("Feature", "TGUIKit", "TelegramCore"))
+        repo.package("Feature", simple("Feature", ["SharedCore"]), repo.swift("Feature", "LoomNative", "TelegramCore"))
         result = repo.analyze()
         self.assertNotIn(("Feature", "SharedCore"), found(result, "unused"))
         self.assertFalse([pair for pair in found(result, "undeclared") if pair[0] == "Feature"])
@@ -195,14 +333,16 @@ class RuleTests(unittest.TestCase):
         result = repo.analyze()
         self.assertIn(("Feature", "Base"), found(result, "undeclared"))
         self.assertTrue(result["details"][("undeclared", "Feature", "Base")]["transitive"])
+        self.assertEqual(result["details"][("undeclared", "Feature", "Base")]["file"],
+                         "packages/Feature/Sources/Feature/Feature.swift")
 
     def test_undeclared_member_suggests_shared_core(self):
         self.core()
         repo = self.repo
-        repo.package("Lib", simple("Lib", ["SharedCore"]), repo.swift("Lib", "TGUIKit"))
-        repo.package("Feature", simple("Feature", ["Lib"]), repo.swift("Feature", "Lib", "TGUIKit"))
+        repo.package("Lib", simple("Lib", ["SharedCore"]), repo.swift("Lib", "LoomNative"))
+        repo.package("Feature", simple("Feature", ["Lib"]), repo.swift("Feature", "Lib", "LoomNative"))
         result = repo.analyze()
-        self.assertEqual(result["details"][("undeclared", "Feature", "TGUIKit")]["suggest"], "SharedCore")
+        self.assertEqual(result["details"][("undeclared", "Feature", "LoomNative")]["suggest"], "SharedCore")
 
     def test_conditional_imports(self):
         repo = self.repo
@@ -215,12 +355,29 @@ class RuleTests(unittest.TestCase):
         self.assertFalse([pair for pair in found(result, "undeclared") if pair[0] == "Feature"])
         self.assertNotIn(("Feature", "Lib"), found(result, "unused"))
 
+    def test_known_elseif_exhausts_unknown_condition(self):
+        repo = self.repo
+        for name in ("DebugLib", "MacLib", "Other"):
+            repo.package(name, simple(name), repo.swift(name))
+        source = """#if CUSTOM
+import DebugLib
+#elseif os(macOS)
+import MacLib
+#else
+import Other
+#endif
+"""
+        repo.package("Feature", simple("Feature", ["DebugLib", "MacLib"]), {"Sources/Feature/Feature.swift": source})
+        result = repo.analyze()
+        self.assertNotIn(("Feature", "Other"), found(result, "undeclared"))
+        self.assertFalse(found(result, "unused"))
+
     def test_screen_to_screen_is_baselined(self):
         repo = self.repo
         repo.package("BarUI", simple("BarUI"), repo.swift("BarUI"), loom=True)
         repo.package("FooUI", simple("FooUI", ["BarUI"]), repo.swift("FooUI", "BarUI"), loom=True)
-        repo.package("AvatarUI", simple("AvatarUI"), repo.swift("AvatarUI"), loom=True)
-        repo.package("BazUI", simple("BazUI", ["AvatarUI"]), repo.swift("BazUI", "AvatarUI"), loom=True)
+        repo.package("InputView", simple("InputView"), repo.swift("InputView"), loom=True)
+        repo.package("BazUI", simple("BazUI", ["InputView"]), repo.swift("BazUI", "InputView"), loom=True)
         result = repo.analyze()
         self.assertEqual({pair for pair in found(result, "screen_to_screen")}, {("FooUI", "BarUI")})
         code, out = repo.run("--ci")
@@ -237,15 +394,26 @@ class RuleTests(unittest.TestCase):
         repo.package("TelegramUtils", simple("TelegramUtils", ["Feature", "Strings"]), repo.swift("TelegramUtils", "Feature", "Strings"))
         self.assertEqual(found(repo.analyze(), "hub_feature"), {("TelegramUtils", "Feature")})
 
-    def test_foundation_and_xpc_packages_must_not_pull_in_ui(self):
-        self.core()
+    def test_telegram_rust_is_a_foundation_dependency_of_hubs(self):
         repo = self.repo
-        repo.package("Colors", simple("Colors"), repo.swift("Colors"))
-        repo.package("DateUtils", simple("DateUtils", ["SharedCore", "Colors"]), repo.swift("DateUtils", "TGUIKit", "Colors"))
-        repo.package("ThingXPC", simple("ThingXPC", ["TGUIKit"]), repo.swift("ThingXPC", "TGUIKit"))
+        repo.package("InputDataUI", simple("InputDataUI"))
+        repo.package("TelegramRust", simple("TelegramRust", ["InputDataUI"]), repo.swift("TelegramRust", "InputDataUI"))
+        repo.package("InAppSettings", simple("InAppSettings", ["TelegramRust"]), repo.swift("InAppSettings", "TelegramRust"))
         result = repo.analyze()
-        self.assertEqual(found(result, "foundation_ui"), {("DateUtils", "SharedCore")})
-        self.assertEqual(found(result, "xpc_ui"), {("ThingXPC", "TGUIKit")})
+        self.assertEqual(found(result, "hub_feature"), set())
+        self.assertEqual(found(result, "foundation_ui"), {("TelegramRust", "InputDataUI")})
+
+    def test_foundation_and_xpc_packages_must_not_pull_in_ui(self):
+        self.core(("LoomAppKit",))
+        repo = self.repo
+        repo.package("LoomNative", simple("LoomNative", ["LoomAppKit"]),
+                     repo.swift("LoomNative", extra="@_exported import LoomAppKit\n"))
+        repo.package("Colors", simple("Colors"), repo.swift("Colors"))
+        repo.package("FoundationUtils", simple("FoundationUtils", ["SharedCore", "Colors"]), repo.swift("FoundationUtils", "LoomAppKit", "Colors"))
+        repo.package("ThingXPC", simple("ThingXPC", ["LoomNative"]), repo.swift("ThingXPC", "LoomNative"))
+        result = repo.analyze()
+        self.assertEqual(found(result, "foundation_ui"), {("FoundationUtils", "SharedCore")})
+        self.assertEqual(found(result, "xpc_ui"), {("ThingXPC", "LoomNative")})
 
     def test_share_products_are_for_share_targets(self):
         repo = self.repo
@@ -280,11 +448,54 @@ class RuleTests(unittest.TestCase):
         repo.write("Telegram.xcodeproj/project.pbxproj", project)
         self.assertEqual(found(repo.analyze(), "share_product"), {("Telegram.xcodeproj:Telegram", "ThemeShare")})
 
+    def test_project_names_only_sources_that_exist_and_the_share_extension_imports_what_it_links(self):
+        repo = self.repo
+        repo.package("Base", simple("Base"), repo.swift("Base"))
+        repo.package("Lib", simple("Lib", ["Base"]), repo.swift("Lib", "Base"))
+        repo.package("Wiring", simple("Wiring"), repo.swift("Wiring"))
+        repo.write(lint_deps.BASELINE, {"edges": {"Lib": ["Base"]}})
+        repo.write("Telegram.xcodeproj/project.pbxproj", """{
+        objects = {
+            G1 = { isa = PBXGroup; children = (G2, ); path = "Telegram-Mac"; sourceTree = "<group>"; };
+            G2 = { isa = PBXGroup; children = (F1, F2, ); path = account; sourceTree = "<group>"; };
+            F1 = { isa = PBXFileReference; path = Account.swift; sourceTree = "<group>"; };
+            F2 = { isa = PBXFileReference; path = Gone.swift; sourceTree = "<group>"; };
+            B1 = { isa = PBXBuildFile; fileRef = F1; };
+            S1 = { isa = PBXSourcesBuildPhase; files = (B1, ); };
+\t\tAAAAAAAAAAAAAAAAAAAAAAA1 /* Lib */ = {
+\t\t\tisa = XCSwiftPackageProductDependency;
+\t\t\tproductName = Lib;
+\t\t};
+\t\tBBBBBBBBBBBBBBBBBBBBBBB1 /* TelegramShare */ = {
+\t\t\tisa = PBXNativeTarget;
+\t\t\tbuildPhases = (S1, );
+\t\t\tname = TelegramShare;
+\t\t\tpackageProductDependencies = (
+\t\t\t\tAAAAAAAAAAAAAAAAAAAAAAA1 /* Lib */,
+\t\t\t);
+\t\t};
+        }; }""")
+        source = "Telegram-Mac/account/Account.swift"
+        repo.write(source, "import Foundation\nimport Base\n#if !SHARE\nimport Wiring\n#endif\n")
+        self.assertEqual(found(repo.analyze(), "missing_source"), {("Telegram.xcodeproj", "Telegram-Mac/account/Gone.swift")})
+        self.assertEqual(found(repo.analyze(), "share_import"), set())
+        repo.write("Telegram-Mac/account/Gone.swift", "")
+        self.assertEqual(repo.run("--ci")[0], 0)
+        repo.write(source, "import Lib\nimport Wiring\n")
+        code, output = repo.run("--ci")
+        self.assertEqual(code, 1)
+        self.assertIn("doesn't link Wiring", output)
+
     def test_sources_linked_from_submodules_skip_the_unused_check(self):
         repo = self.repo
         repo.package("Lib", simple("Lib"), repo.swift("Lib"))
         directory = repo.package("Feature", simple("Feature", ["Lib"]), repo.swift("Feature", "Foundation"))
-        (directory / "Sources/Feature/Linked.swift").symlink_to(repo.root / "submodules/missing/Linked.swift")
+        try:
+            (directory / "Sources/Feature/Linked.swift").symlink_to(repo.root / "submodules/missing/Linked.swift")
+        except OSError as error:
+            if getattr(error, "winerror", None) != 1314:
+                raise
+            self.skipTest("Windows denied permission to create a native symlink")
         self.assertNotIn(("Feature", "Lib"), found(repo.analyze(), "unused"))
 
     def test_package_cycles(self):
@@ -296,16 +507,129 @@ class RuleTests(unittest.TestCase):
     def test_shared_core_member_declared_directly(self):
         self.core()
         repo = self.repo
-        repo.package("Feature", simple("Feature", ["SharedCore", "TGUIKit"]), repo.swift("Feature", "TGUIKit"))
+        repo.package("Feature", simple("Feature", ["SharedCore", "LoomNative"]), repo.swift("Feature", "LoomNative"))
         result = repo.analyze()
-        self.assertEqual(found(result, "core_member"), {("Feature", "TGUIKit")})
-        self.assertTrue(result["details"][("core_member", "Feature", "TGUIKit")]["redundant"])
+        self.assertEqual(found(result, "core_member"), {("Feature", "LoomNative")})
+        self.assertTrue(result["details"][("core_member", "Feature", "LoomNative")]["redundant"])
+
+    def test_packages_below_shared_core_declare_its_members_directly(self):
+        self.core()
+        repo = self.repo
+        repo.package("Below", simple("Below", ["LoomNative"]), repo.swift("Below", "LoomNative"))
+        graph = lint_deps.Graph(repo.root)
+        self.assertEqual("Below" in lint_deps.packages_below(graph, "SharedCore"), False)
+        self.assertEqual(found(repo.analyze(), "core_member"), {("Below", "LoomNative")})
+        repo.package("LoomNative", simple("LoomNative", ["Below"]), repo.swift("LoomNative"))
+        self.assertIn("Below", lint_deps.packages_below(lint_deps.Graph(repo.root), "SharedCore"))
+        self.assertEqual(found(repo.analyze(), "core_member"), set())
+
+    def test_dependencies_of_other_systems_are_not_inside_shared_core(self):
+        self.core()
+        repo = self.repo
+        repo.package("Pixels", simple("Pixels"), repo.swift("Pixels"))
+        repo.package("Feature", simple("Feature", ["Pixels"]), repo.swift("Feature", "Pixels"))
+        linux = simple("LoomNative", ["Pixels"]).replace("condition: nil", "condition: .when(platforms: [.linux])")
+        self.assertIn(".linux", linux)
+        repo.package("LoomNative", linux, repo.swift("LoomNative", "Pixels"))
+        self.assertNotIn("Pixels", lint_deps.Graph(repo.root).closure("SharedCore"))
+        repo.package("LoomNative", simple("LoomNative", ["Pixels"]), repo.swift("LoomNative", "Pixels"))
+        self.assertIn("Pixels", lint_deps.Graph(repo.root).closure("SharedCore"))
 
     def test_duplicate_declarations(self):
         repo = self.repo
         repo.package("Lib", simple("Lib"), repo.swift("Lib"))
         repo.package("Feature", simple("Feature", ["Lib", "Lib"]), repo.swift("Feature", "Lib"))
         self.assertIn(("Feature", "Lib"), found(repo.analyze(), "duplicate"))
+
+
+class LottieIsolationTests(unittest.TestCase):
+    def setUp(self):
+        self.repo = Repo(self)
+        self.xpc = self.repo.package("TelegramXPC", '''
+let package = Package(name: "TelegramXPC", products: [
+    .library(name: "TLottie", targets: ["TLottie"]),
+    .library(name: "LottieRenderXPC", targets: ["LottieRenderXPC"]),
+    .library(name: "LottieRenderServer", targets: ["LottieRenderServer"])
+], targets: [
+    .target(name: "TLottie", linkerSettings: [.linkedLibrary("tlottie")]),
+    .target(name: "LottieRenderCore"),
+    .target(name: "LottieRenderXPC", dependencies: ["LottieRenderCore"]),
+    .target(name: "LottieRenderServer", dependencies: ["LottieRenderXPC", "TLottie"]),
+    .testTarget(name: "LottieRenderXPCTests", dependencies: ["TLottie"])
+])
+''')
+
+    def project(self, app="LottieRenderXPC", share="LottieRenderXPC"):
+        blocks = []
+        for index, (target, product) in enumerate([
+            ("Telegram", app), ("TelegramShare", share), ("LottieRenderService", "LottieRenderServer")
+        ]):
+            ref = f"A{index:023X}"
+            blocks.append(f"""
+\t\t{ref} /* {product} */ = {{
+\t\t\tisa = XCSwiftPackageProductDependency;
+\t\t\tproductName = {product};
+\t\t}};
+\t\tB{index:023X} /* {target} */ = {{
+\t\t\tisa = PBXNativeTarget;
+\t\t\tname = {target};
+\t\t\tpackageProductDependencies = ({ref} /* {product} */,);
+\t\t}};
+""")
+        self.repo.write("Telegram.xcodeproj/project.pbxproj", "".join(blocks))
+
+    def test_clients_and_embedded_service_are_separate_roots(self):
+        self.project()
+        code, output = self.repo.run("--ci")
+        self.assertEqual(code, 0, output)
+
+    def test_direct_engine_link_fails_for_each_host(self):
+        for slot, host in [("app", "Telegram"), ("share", "TelegramShare")]:
+            with self.subTest(host=host):
+                self.project(**{slot: "TLottie"})
+                code, output = self.repo.run("--ci")
+                self.assertEqual(code, 1, output)
+                self.assertIn(f"{host} -> TLottie", output)
+                self.assertNotIn("LottieRenderService ->", output)
+
+    def test_product_alias_and_transitive_server_link_report_the_chain(self):
+        self.repo.package("Feature", '''
+let package = Package(name: "Feature",
+    products: [.library(name: "FeatureKit", targets: ["Feature"])],
+    dependencies: [.package(path: "../TelegramXPC")],
+    targets: [.target(name: "Feature", dependencies: [
+        .product(name: "LottieRenderServer", package: "TelegramXPC")
+    ])])
+''', self.repo.swift("Feature", "LottieRenderServer"))
+        self.project(share="FeatureKit")
+        self.repo.write(lint_deps.BASELINE, {"edges": {"Feature": ["LottieRenderServer"]}})
+        code, output = self.repo.run("--ci", "--json")
+        self.assertEqual(code, 1, output)
+        rules = json.loads(output)["rules"]
+        self.assertEqual([name for name, rule in rules.items() if rule["new"]], ["lottie_isolation"])
+        self.assertIn("TelegramShare -> FeatureKit -> Feature -> LottieRenderServer -> TLottie",
+                      rules["lottie_isolation"]["new"][0]["message"])
+
+    def test_client_cannot_pull_in_the_engine_even_if_baselined(self):
+        self.project()
+        manifest = self.xpc / "Package.swift"
+        manifest.write_text(manifest.read_text().replace('dependencies: ["LottieRenderCore"]',
+                                                         'dependencies: ["LottieRenderCore", "TLottie"]'))
+        self.repo.write(lint_deps.BASELINE, {"lottie_isolation": {"Telegram": ["TLottie"], "TelegramShare": ["TLottie"]}})
+        code, output = self.repo.run("--ci")
+        self.assertEqual(code, 1, output)
+        self.assertIn("Telegram -> LottieRenderXPC -> TLottie", output)
+        self.assertIn("TelegramShare -> LottieRenderXPC -> TLottie", output)
+
+    def test_native_library_link_in_client_fails(self):
+        self.repo.package("Client", '''
+let package = Package(name: "Client", products: [.library(name: "Client", targets: ["Client"])],
+    targets: [.target(name: "Client", linkerSettings: [.linkedLibrary("tlottie")])])
+''')
+        self.project(app="Client")
+        code, output = self.repo.run("--ci")
+        self.assertEqual(code, 1, output)
+        self.assertIn("Telegram -> Client -> libtlottie", output)
 
 
 class NewEdgeTests(unittest.TestCase):
@@ -370,6 +694,135 @@ class NewEdgeTests(unittest.TestCase):
         self.assertEqual(report["rules"]["new_edge"]["new"][0]["source"], "Feature")
 
 
+class GitLinkTests(unittest.TestCase):
+    def setUp(self):
+        self.repo = Repo(self)
+        self.repo.package("Lib", simple("Lib"))
+        self.repo.package("Other", simple("Other"))
+        self.directory = self.repo.package("Feature", simple("Feature", ["Lib", "Other"]))
+        self.git("init", "-q")
+
+    def git(self, *args, data=None):
+        return subprocess.check_output(["git", "-c", "core.symlinks=false", *args], cwd=self.repo.root, input=data)
+
+    def checkout_link(self, destination, name="Linked.swift"):
+        path = f"packages/Feature/Sources/Feature/{name}"
+        blob = self.git("hash-object", "-w", "--stdin", data=destination.encode()).decode().strip()
+        self.git("update-index", "--add", "--cacheinfo", "120000", blob, path)
+        self.git("checkout-index", "--", path)
+        self.assertFalse((self.repo.root / path).is_symlink())
+        return path
+
+    def test_imports_and_line_count_use_the_linked_source(self):
+        self.repo.write("packages/Feature/Sources/Shared/A file.swift", "import Lib\nstruct Item {}\n")
+        path = self.checkout_link("../Shared/A file.swift")
+        result = self.repo.analyze()
+        self.assertEqual(found(result, "unused"), {("Feature", "Other")})
+        self.assertEqual(result["graph"].targets["Feature"].imports["Lib"]["file"], path)
+        size = result["details"][("small_package", "Feature", lint_deps.SMALL_PACKAGE)]
+        self.assertEqual(size["lines"], 3)
+        code, out = self.repo.run("--fix-unused")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.directory / "Package.swift").read_text(), simple("Feature", ["Lib"]))
+
+    def test_exact_materialized_copy_is_an_ordinary_source(self):
+        source = "packages/Feature/Sources/Shared/A file.swift"
+        self.repo.write(source, "import Lib\nstruct Item {}\n")
+        path = self.checkout_link("../Shared/A file.swift")
+        (self.repo.root / path).write_bytes((self.repo.root / source).read_bytes())
+        # Localization migration still resolves canonical sources only.
+        links = checkout_links(self.repo.root, include_submodules=True)
+        with self.assertRaisesRegex(ValueError, "cannot resolve package source link"):
+            list(source_paths([self.repo.root / path], links))
+        result = self.repo.analyze()
+        target = result["graph"].targets["Feature"]
+        self.assertFalse(target.partial)
+        self.assertEqual(target.imports["Lib"]["file"], path)
+        self.assertEqual(found(result, "unused"), {("Feature", "Other")})
+        size = result["details"][("small_package", "Feature", lint_deps.SMALL_PACKAGE)]
+        self.assertEqual(size["lines"], 3)
+        code, out = self.repo.run("--fix-unused")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.directory / "Package.swift").read_text(), simple("Feature", ["Lib"]))
+
+    def test_copies_and_chain_to_materialized_source(self):
+        source = "packages/Feature/Sources/Shared/A file.swift"
+        self.repo.write(source, "import Lib")
+        # A valid one-line Swift source can also be the name of a real file.
+        self.repo.write("packages/Feature/Sources/Feature/import Lib", "import Other\n")
+        first = self.checkout_link("../Shared/A file.swift", "First.swift")
+        second = self.checkout_link("../Shared/A file.swift", "Second.swift")
+        for path in (first, second):
+            (self.repo.root / path).write_bytes((self.repo.root / source).read_bytes())
+        self.checkout_link("First.swift", "Third.swift")
+        result = self.repo.analyze()
+        self.assertFalse(result["graph"].targets["Feature"].partial)
+        self.assertEqual(found(result, "unused"), {("Feature", "Other")})
+        size = result["details"][("small_package", "Feature", lint_deps.SMALL_PACKAGE)]
+        self.assertEqual(size["lines"], 4)
+
+    def test_copy_of_materialized_link_stays_partial(self):
+        source = "packages/Feature/Sources/Shared/A file.swift"
+        self.repo.write(source, "import Lib\n")
+        first = self.checkout_link("../Shared/A file.swift", "First.swift")
+        second = self.checkout_link("First.swift", "Second.swift")
+        for path in (first, second):
+            (self.repo.root / path).write_bytes((self.repo.root / source).read_bytes())
+        result = self.repo.analyze()
+        self.assertTrue(result["graph"].targets["Feature"].partial)
+        self.assertEqual(result["graph"].targets["Feature"].imports["Lib"]["file"], first)
+
+    def test_stale_copies_and_materialized_external_links_stay_partial(self):
+        source = "packages/Feature/Sources/Shared/A file.swift"
+        self.repo.write(source, "import Lib\n")
+        path = self.checkout_link("../Shared/A file.swift")
+        self.repo.write(path, "import Other\n")
+        result = self.repo.analyze()
+        self.assertTrue(result["graph"].targets["Feature"].partial)
+        self.assertNotIn("Other", result["graph"].targets["Feature"].imports)
+        self.repo.write(path, "import Lib\n")
+        external = "submodules/Shared.swift"
+        self.repo.write(external, "import Lib\n")
+        alias = self.checkout_link("../../../../submodules/Shared.swift", "External.swift")
+        (self.repo.root / alias).write_bytes((self.repo.root / external).read_bytes())
+        result = self.repo.analyze()
+        self.assertTrue(result["graph"].targets["Feature"].partial)
+        self.assertEqual(result["graph"].targets["Feature"].imports["Lib"]["file"], path)
+
+    def test_materialized_copies_do_not_mask_missing_or_cyclic_sources(self):
+        missing = self.checkout_link("../Shared/Missing.swift", "Missing.swift")
+        loop = self.checkout_link("Loop.swift", "Loop.swift")
+        for path in (missing, loop):
+            self.repo.write(path, "import Lib\n")
+        self.assertTrue(self.repo.analyze()["graph"].targets["Feature"].partial)
+        self.assertNotIn("Lib", self.repo.analyze()["graph"].targets["Feature"].imports)
+
+    def test_external_link_keeps_the_target_partial(self):
+        self.repo.write("submodules/Shared.swift", "import Lib\n")
+        self.checkout_link("../../../../submodules/Shared.swift")
+        result = self.repo.analyze()
+        self.assertFalse(found(result, "unused"))
+        self.assertNotIn("Lib", result["graph"].targets["Feature"].imports)
+
+    def test_link_chains_and_cycles(self):
+        self.repo.write("packages/Feature/Sources/Shared.swift", "import Lib\n")
+        self.checkout_link("../Shared.swift", "Intermediate")
+        lower = self.directory / "Sources/Feature/intermediate"
+        self.checkout_link("intermediate" if lower.is_file() else "Intermediate")
+        self.assertEqual(found(self.repo.analyze(), "unused"), {("Feature", "Other")})
+        with patch("os.path.realpath", os.path.abspath):
+            self.assertEqual(found(self.repo.analyze(), "unused"), {("Feature", "Other")})
+        self.checkout_link("Loop.swift", "Loop.swift")
+        self.assertFalse(found(self.repo.analyze(), "unused"))
+
+    def test_plain_file_containing_a_path_is_not_a_link(self):
+        self.repo.write("packages/Feature/Sources/Shared.swift", "import Lib\n")
+        path = "packages/Feature/Sources/Feature/Plain.swift"
+        self.repo.write(path, "../Shared.swift")
+        self.git("add", "--", path)
+        self.assertIn(("Feature", "Lib"), found(self.repo.analyze(), "unused"))
+
+
 class FixUnusedTests(unittest.TestCase):
     def setUp(self):
         self.repo = Repo(self)
@@ -381,6 +834,7 @@ class FixUnusedTests(unittest.TestCase):
         repo = self.repo
         directory = repo.package("Feature", simple("Feature", ["Lib", "Other"]), repo.swift("Feature", "Lib"))
         code, out = repo.run("--fix-unused")
+        self.assertIn("--- a/packages/Feature/Package.swift\n+++ b/packages/Feature/Package.swift", out)
         self.assertIn('-    ("Other", "../Other"),', out)
         text = (directory / "Package.swift").read_text()
         self.assertNotIn("Other", text)
@@ -495,6 +949,34 @@ class SourceScanTests(unittest.TestCase):
         text = 'import A\nlet s = """\nimport B\n#if X\n"""\n/* import C\n*/\nlet x = "a/*b"\nimport D\n'
         self.assertEqual([entry[2] for entry in lint_deps.swift_imports(text)], ["A", "D"])
 
+    def test_block_comment_anywhere_in_a_line_hides_imports(self):
+        text = 'let x = 1 /* import Gone */\nlet y = 2 /* note\n#if DEBUG\nimport Hidden\n*/\nimport Visible\n'
+        entries = lint_deps.swift_imports(text)
+        self.assertEqual([entry[2] for entry in entries if entry[2]], ["Visible"])
+        self.assertEqual([entry[0] for entry in entries if entry[0]], [])
+
+    def test_nested_block_comments_hide_imports_until_the_outer_close(self):
+        text = '/* outer\n/* inner */\nimport Hidden\n*/\nimport Visible\n'
+        self.assertEqual([entry[2] for entry in lint_deps.swift_imports(text)], ["Visible"])
+
+    def test_line_comment_text_is_never_a_comment_or_string_opener(self):
+        text = '// /* note\n// """\nlet s = "x /* y"\nlet t = #"/* raw */"#\nimport Visible\n'
+        self.assertEqual([entry[2] for entry in lint_deps.swift_imports(text)], ["Visible"])
+
+    def test_comment_markers_inside_interpolated_strings_hide_nothing(self):
+        text = 'let s = "\\(foo("/*"))"\nlet r = #"\\#(bar("*/ /*"))"#\nimport Visible\n#if DEBUG\n#endif\n'
+        entries = lint_deps.swift_imports(text)
+        self.assertEqual([entry[2] for entry in entries if entry[2]], ["Visible"])
+        self.assertEqual([entry[0] for entry in entries if entry[0]], ["#if", "#endif"])
+
+    def test_raw_multiline_string_hides_imports(self):
+        text = 'let s = #"""\nimport Hidden\n"""#\nimport Visible\n'
+        self.assertEqual([entry[2] for entry in lint_deps.swift_imports(text)], ["Visible"])
+
+    def test_joined_imports_count_and_other_statements_do_not(self):
+        text = 'import A; import B; @testable import C\nlet s = "x; import Fake"\n// note; import Commented\n'
+        self.assertEqual([entry[2] for entry in lint_deps.swift_imports(text)], ["A", "B", "C"])
+
     def test_manifest_is_not_a_source(self):
         repo = Repo(self)
         repo.package("Lib", simple("Lib"), repo.swift("Lib"))
@@ -521,6 +1003,11 @@ let important = "import Fake"
         self.assertEqual(modules, ["Foundation", "Feature", "Kit", "Old", "Open", "Tools", "Debug"])
         self.assertEqual([entry[0] for entry in entries if entry[0]], ["#if", "#endif"])
 
+    def test_imports_sharing_a_line(self):
+        text = 'import A; import B;@testable import C\nlet a = 1; import D\n// see; import E\nlet s = "x; import F"\n'
+        modules = [module for _, _, module, _ in lint_deps.swift_imports(text) if module]
+        self.assertEqual(modules, ["A", "B", "C", "D"])
+
     def test_conditions(self):
         self.assertIs(lint_deps._condition("SHARE", {"SHARE"}, {"SHARE"}), True)
         self.assertIs(lint_deps._condition("!SHARE", set(), {"SHARE"}), True)
@@ -528,6 +1015,22 @@ let important = "import Fake"
         self.assertIs(lint_deps._condition("os(macOS) && !SHARE", set(), {"SHARE"}), True)
         self.assertIs(lint_deps._condition("os(iOS) || os(visionOS)", set(), set()), False)
         self.assertIs(lint_deps._condition("swift(>=5.8)", set(), set()), True)
+
+    def test_unsupported_statements_count_only_where_a_macos_manifest_runs_them(self):
+        body = "package.targets = package.targets.filter { $0.isTest }\npackage.targets.append(.target(name: \"A\"))\n"
+        guard = "let portable = ProcessInfo.processInfo.environment[\"PORTABLE\"] == \"1\"\n"
+        self.assertIs(evaluate(guard + "if portable {\n" + body + "}\n")["portable"], False)
+        for text in (body, guard + "if !portable {\n" + body + "}\n"):
+            with self.subTest(text=text), self.assertRaises(ManifestError):
+                evaluate(text)
+
+    def test_a_loop_counts_only_where_the_manifest_runs_it(self):
+        loop = "for target in package.targets where target.type == .regular {\n    if target.isTest { target.settings = [] }\n}\n"
+        switch = "Context.environment[\"FAST\"] == \"1\""
+        self.assertEqual(evaluate("if " + switch + " {\n" + loop + "}\nlet after = \"read\"\n")["after"], "read")
+        for text in (loop, "if !(" + switch + ") {\n" + loop + "}\n", loop.rstrip("}\n")):
+            with self.subTest(text=text), self.assertRaises(ManifestError):
+                evaluate(text)
 
     def test_removal_spans(self):
         text = "[.a, .b, .c]"
@@ -541,6 +1044,116 @@ let important = "import Fake"
         start = text.index(".b")
         cut = lint_deps.removal_span(text, (start, start + 2))
         self.assertEqual(text[:cut[0]] + text[cut[1]:], "[\n    .a,\n]")
+
+    def test_fix_unused_keeps_linux_and_windows_dependencies(self):
+        repo = Repo(self)
+        repo.package("LinuxLib", simple("LinuxLib"), {"Sources/LinuxLib/LinuxLib.swift": "public struct LinuxValue {}\n"})
+        repo.package("WinLib", simple("WinLib"), {"Sources/WinLib/WinLib.swift": "public struct WinValue {}\n"})
+        repo.package("DeadLib", simple("DeadLib"), {"Sources/DeadLib/DeadLib.swift": "public struct DeadValue {}\n"})
+        repo.package("Feature", simple("Feature", ["LinuxLib", "WinLib", "DeadLib"]), {
+            "Sources/Feature/Feature.swift": (
+                "#if os(Linux)\nimport LinuxLib\npublic typealias L = LinuxLib.LinuxValue\n"
+                "#elseif os(Windows)\nimport WinLib\npublic typealias W = WinLib.WinValue\n"
+                "#endif\n"
+            ),
+        })
+        before = repo.analyze()
+        self.assertEqual(found(before, "unused"), {("Feature", "LinuxLib"), ("Feature", "WinLib"), ("Feature", "DeadLib")})
+        code, out = repo.run("--fix-unused")
+        self.assertEqual(code, 0)
+        self.assertIn("still used on Linux", out)
+        self.assertIn("still used on Windows", out)
+        with open(os.path.join(repo.root, "packages/Feature/Package.swift"), encoding="utf-8") as fh:
+            manifest = fh.read()
+        self.assertIn("LinuxLib", manifest)
+        self.assertIn("WinLib", manifest)
+        self.assertNotIn("DeadLib", manifest)
+        code2, out2 = repo.run("--fix-unused")
+        self.assertEqual(code2, 0)
+        self.assertNotIn("--- a/packages/Feature/Package.swift", out2)
+
+    def test_fix_unused_preserves_each_portable_manifest_architecture(self):
+        for platform in ("Linux", "Windows"):
+            for architecture, alternative in (("x86_64", "arm64"), ("arm64", "x86_64")):
+                with self.subTest(platform=platform, architecture=architecture):
+                    repo = Repo(self)
+                    repo.package("Native", simple("Native"))
+                    repo.package("Dead", simple("Dead"))
+                    manifest = simple("Feature", ["Native", "Dead"], sources_path="Sources/Normal")
+                    branch = f"""#if os({platform}) && arch({alternative})
+let featurePath = "Sources/Normal"
+#elseif os({platform}) && arch({architecture})
+let featurePath = "Sources/Specific"
+#else
+let featurePath = "Sources/Normal"
+#endif
+"""
+                    manifest = manifest.replace("let package = Package(", branch + "let package = Package(")
+                    manifest = manifest.replace('path: "Sources/Normal"', "path: featurePath")
+                    folder = repo.package("Feature", manifest, {
+                        "Sources/Normal/Feature.swift": "public let ordinary = 1\n",
+                        "Sources/Specific/Feature.swift": "import Native\npublic let specific = 1\n",
+                    })
+                    code, output = repo.run("--fix-unused")
+                    self.assertEqual(code, 0, output)
+                    after = (folder / "Package.swift").read_text()
+                    self.assertIn('("Native", "../Native")', after, output)
+                    self.assertNotIn('("Dead", "../Dead")', after, output)
+
+    def test_fix_unused_keeps_shared_package_used_by_platform_target(self):
+        repo = Repo(self)
+        repo.package("SharedDep", simple("SharedDep"), {"Sources/SharedDep/SharedDep.swift": "public struct SharedValue {}\n"})
+        manifest = '''// swift-tools-version: 5.10
+import PackageDescription
+
+let package = Package(
+    name: "Multi",
+    dependencies: [
+        .package(path: "../SharedDep"),
+    ],
+    targets: [
+        .target(name: "Core", dependencies: [.product(name: "SharedDep", package: "SharedDep")]),
+        .target(name: "LinuxAdapter", dependencies: [.product(name: "SharedDep", package: "SharedDep", condition: .when(platforms: [.linux]))]),
+    ]
+)
+'''
+        repo.package("Multi", manifest, {
+            "Sources/Core/Core.swift": "public let core = 1\n",
+            "Sources/LinuxAdapter/LinuxAdapter.swift": "#if os(Linux)\nimport SharedDep\npublic typealias S = SharedDep.SharedValue\n#endif\n",
+        })
+        code, out = repo.run("--fix-unused")
+        self.assertEqual(code, 0)
+        self.assertIn("still used on Linux", out)
+        with open(os.path.join(repo.root, "packages/Multi/Package.swift"), encoding="utf-8") as fh:
+            after = fh.read()
+        self.assertIn('.package(path: "../SharedDep")', after)
+        self.assertIn('.when(platforms: [.linux])', after)
+
+    def test_a_dependency_for_android_is_not_one_of_the_mac(self):
+        repo = Repo(self)
+        repo.package("Base", simple("Base"), {"Sources/Base/Base.swift": "public struct BaseValue {}\n"})
+        repo.package("Consumer", simple("Consumer", ["Base"]).replace("condition: nil", "condition: .when(platforms: [.linux, .android])"),
+                     {"Sources/Consumer/Consumer.swift": "import Base\n"})
+        dependency = lint_deps.Graph(repo.root).targets["Consumer"].dependencies[0]
+        self.assertEqual(dependency.platforms, {"Linux", "android"})
+        self.assertFalse(dependency.is_on_mac)
+        self.assertTrue(dependency.is_on("Linux"))
+
+    def test_fix_unused_keeps_exported_dependency_on_linux(self):
+        repo = Repo(self)
+        repo.package("Base", simple("Base"), {"Sources/Base/Base.swift": "public struct BaseValue {}\n"})
+        repo.package("Reexport", simple("Reexport", ["Base"]), {
+            "Sources/Reexport/Reexport.swift": "#if os(Linux)\n@_exported import Base\n#endif\n",
+        })
+        repo.package("Consumer", simple("Consumer", ["Reexport"]), {
+            "Sources/Consumer/Consumer.swift": "#if os(Linux)\nimport Base\npublic typealias B = Base.BaseValue\n#endif\n",
+        })
+        code, out = repo.run("--fix-unused")
+        self.assertEqual(code, 0)
+        self.assertIn("still used on Linux", out)
+        with open(os.path.join(repo.root, "packages/Consumer/Package.swift"), encoding="utf-8") as fh:
+            consumer_manifest = fh.read()
+        self.assertIn("Reexport", consumer_manifest)
 
 
 if __name__ == "__main__":

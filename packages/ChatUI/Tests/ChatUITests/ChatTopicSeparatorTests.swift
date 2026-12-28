@@ -1,137 +1,103 @@
-import AppKit
-import XCTest
+import Foundation
 import HostedRows
-import TGUIKit
-import ChatHistoryModel
 import InAppSettings
+import InputDataUI
+import Postbox
+import TelegramCore
+import TelegramMediaResources
+import XCTest
+import LoomCore
+import LoomUI
+import ChatHistoryModel
 import TelegramTheme
 import TelegramUtils
-import ThemeSettings
-import ColorPalette
+import LoomSignalBridge; import FoundationUtils; import Colors
 @testable import ChatUI
 
 final class ChatTopicSeparatorTests: XCTestCase {
     override func setUp() {
         super.setUp()
         UITestBootstrap.install()
-        TelegramUtilsHooks.install(.init(animationsAreLite: { false }, isLite: { _ in false }, peerTitle: { _ in "" }, peerLetters: { _ in [] }, peerIsForum: { _ in false }, peerCompactTitle: { _ in "" }, repliesPeerId: { .init(0) }))
     }
 
-    func testSourceChatHeaderDoesNotInsertAnExtraFortyPointGap() {
+    func testDateHoverCounterAndThreadInsets() throws {
+        applyMacEnglishStrings()
+        let peer = PeerId(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(811))
+        func source(_ thread: Int64, _ start: Int32) -> Value {
+            ChatLoomDrawnDateHover.cacheSource(for: .peer(peerId: peer, fromId: nil, tags: nil, reactions: nil, threadId: thread, minDate: start, maxDate: 199))
+        }
+        let original = source(9_007_199_254_740_992, 100), current = source(9_007_199_254_740_993, 100)
+        XCTAssertTrue(original != current && current != source(9_007_199_254_740_993, 101) && ChatLoomDrawnDateHover.cacheSource(for: nil) == .null)
+        let policy = try XCTUnwrap(ChatLoomDrawnDateHover.makePolicy())
+        policy.handle("hover", [.int(1), original, .double(100)])
+        policy.handle("probeChecked", [.int(1), original, .double(100.3)])
+        policy.handle("reply", [.int(1), original, .int(1), .double(101)])
+        policy.handle("hover", [.int(1), current, .double(102)])
+        XCTAssertEqual(policy.value(of: "displayed"), .null)
+        policy.handle("probeChecked", [.int(1), current, .double(102.3)])
+        policy.handle("reply", [.int(1), current, .int(4), .double(103)])
+        policy.handle("prepareCounter", [.int(400), .int(62), .bool(false), .record(["dateInset": .int(40), "verticalDateInset": .int(120), "counterGap": .int(6)])])
+        guard case let .record(plan)? = policy.value(of: "counterPlan") else { return XCTFail() }
+        XCTAssertTrue(plan["width"]?.asDouble == 292 && plan["label"]?.asString == "(4 messages)")
+
         for state in [MonoforumUIState.horizontal, .vertical, .sidebar] {
-            let entries = messageEntries([], monoforumState: state)
-            XCTAssertFalse(entries.contains { entry in
-                if case .topThreadInset = entry { return true }
-                return false
-            }, "Unexpected history spacer for \(state)")
+            XCTAssertFalse(messageEntries([], monoforumState: state).contains { if case .topThreadInset = $0 { return true }; return false })
         }
-    }
-
-    func testExplicitThreadInsetIsPreservedWithoutAnExtraHeaderGap() {
-        let entries = messageEntries([], addTopThreadInset: 24, monoforumState: .horizontal)
-        let insets = entries.compactMap { entry -> CGFloat? in
-            if case let .topThreadInset(height, _, _) = entry { return height }
-            return nil
-        }
-        XCTAssertEqual(insets, [24])
-    }
-
-    private func makeSeparator(presentation: TelegramPresentationTheme = theme) -> ChatHistoryStickView {
-        let item = TopicSeparatorRow(entry: .topicSeparator(.absoluteLowerBound(), .topic(1, .init(title: "Separator Test", icon: nil, iconColor: 0, isClosed: false)), .bubble, .init(nil, .init(monoforumState: .horizontal))), presentation: presentation)
-        _ = item.makeSize(400, oldWidth: 0)
-        let view = (item.viewClass() as! ChatHistoryStickView.Type).init(frame: NSRect(x: 0, y: 0, width: 400, height: 28))
-        view.set(item: item, animated: false)
-        view.updateLayout(size: view.frame.size, transition: .immediate)
-        return view
-    }
-
-    private func servicePill(in view: ChatHistoryStickView) throws -> (container: NSView, service: NSView) {
-        let containers = view.subviews.filter { candidate in
-            candidate.subviews.contains { $0 is LiquidGlassView }
-        }
-        XCTAssertEqual(containers.count, 1)
-        let container = try XCTUnwrap(containers.first)
-        let services = container.subviews.filter { $0 is View && !($0 is LiquidGlassView) }
-        XCTAssertEqual(services.count, 1)
-        return (container, try XCTUnwrap(services.first))
-    }
-
-    func testHiddenInlinePillLeavesCompleteDashedSeparator() {
-        let view = makeSeparator()
-        view.updateIsVisible(false, animated: false)
-        XCTAssertTrue(view.subviews[1].isHidden)
-        XCTAssertTrue(view.subviews[2].isHidden)
-        let line = view.subviews[0]
-        let image = ViewSnapshot.render(line)
-        let center = image.height / 2
-        func alpha(in range: Range<Int>) -> Int {
-            var result = 0
-            for y in max(0, center - 2) ..< min(image.height, center + 3) {
-                for x in range {
-                    result += Int(image.bytes[(y * image.width + x) * 4 + 3])
-                }
-            }
-            return result
-        }
-        XCTAssertGreaterThan(alpha(in: 0 ..< 60), 0)
-        XCTAssertGreaterThan(alpha(in: image.width / 2 - 30 ..< image.width / 2 + 30), 0)
-        XCTAssertGreaterThan(alpha(in: image.width - 60 ..< image.width), 0)
-    }
-
-    func testPillUsesStandardServiceColorAndRoundedBackground() throws {
-        let view = makeSeparator()
-        let layers = try servicePill(in: view)
-        let background = layers.service
-        XCTAssertEqual(background.layer?.backgroundColor, theme.chatServiceItemColor.cgColor)
-        XCTAssertEqual(background.layer?.masksToBounds, true)
-        XCTAssertGreaterThan(background.layer?.cornerRadius ?? 0, 0)
-        let glass = try XCTUnwrap(layers.container.subviews.first(where: { $0 is LiquidGlassView }))
-        XCTAssertTrue(glass.isHidden, "a resting pill is a plain service pill")
-        view.header = true
-        view.updateIsVisible(true, animated: false)
-        XCTAssertEqual(layers.container.layer?.opacity, 1)
-        XCTAssertEqual(view.subviews[0].layer?.opacity, 0)
-        XCTAssertFalse(glass.isHidden, "a floating pill uses glass")
-        XCTAssertEqual(glass.layer?.opacity, 1)
-        XCTAssertEqual(background.layer?.opacity, 0)
-    }
-
-    func testWallpaperPillBlursUnderneathUsingUnmodifiedServiceTint() throws {
-        let presentation = generateTheme(palette: dayClassicPalette, cloudTheme: nil, bubbled: true, fontSize: 13, wallpaper: .init(wallpaper: .gradient(nil, [0xff99bf80, 0xff99bf80], nil), associated: nil), liquidGlass: false)
-        let view = makeSeparator(presentation: presentation)
-        let layers = try servicePill(in: view)
-        let background = layers.service
-        let effect = background.subviews.first(where: { $0 is VisualEffect }) as? VisualEffect
-        XCTAssertNotNil(effect)
-        XCTAssertEqual(effect?.bgColor, presentation.chatServiceItemColor)
-        XCTAssertEqual(effect?.blendingMode, .withinWindow)
-        XCTAssertEqual(effect?.state, .active)
-        XCTAssertEqual(background.layer?.masksToBounds, true)
-        XCTAssertEqual(background.layer?.backgroundColor?.alpha ?? 0, 0)
+        XCTAssertEqual(messageEntries([], addTopThreadInset: 24, monoforumState: .horizontal).compactMap { if case let .topThreadInset(h, _, _) = $0 { return h }; return nil }, [24])
     }
 }
 
-private final class TopicSeparatorRow: ChatHistoryStickItem, ChatHistoryTopicSeparator {
-    let entry: ChatHistoryEntry
-    let interaction: ChatInteraction? = nil
-    let presentation: TelegramPresentationTheme
-
-    init(entry: ChatHistoryEntry, presentation: TelegramPresentationTheme) {
-        self.entry = entry
-        self.presentation = presentation
-        super.init(NSSize(width: 400, height: 28))
+extension ChatHistoryMediaModeTests {
+    func testDrawnTopicKeepsOnePressTargetAndServiceRowsNeverMountViews() throws {
+        UITestBootstrap.install()
+        let context = try sharedCardAccount(), revisions = LoomLiveRevisions()
+        LoomScreenSource.liveDocuments = (revisions, { _, _ in })
+        defer { LoomScreenSource.liveDocuments = nil }
+        let interaction = ChatInteraction(chatLocation: .peer(PeerId(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(811))), context: context, mode: .history)
+        var opened: [Int64] = []
+        interaction.updateChatLocationThread = { if let id = $0 { opened.append(id) } }
+        let frame = CGRect(x: 0, y: 0, width: 400, height: 200)
+        let list = try XCTUnwrap(ChatLoomHistoryList(context: context, environment: LoomUIEnvironment { LoomUIContext(theme: .light, localize: { $0 }) }, frame: frame, bubbleShape: .direct))
+        func topic(_ title: String, _ id: Int64) throws -> ChatLoomHistoryTopicItem {
+            try XCTUnwrap(ChatLoomHistorySeparatorItem.make(frame.size, entry: .topicSeparator(.absoluteLowerBound(), .topic(id, .init(title: title, icon: nil, iconColor: 0, isClosed: false)), .bubble, .init(nil, .init(monoforumState: .horizontal))), interaction: interaction, presentation: theme) as? ChatLoomHistoryTopicItem)
+        }
+        let item = try topic("Design Review", 17)
+        let service = try XCTUnwrap(ChatLoomHistoryServiceItem.make(frame.size, entry: bubbleTestEntry(cardMessage(id: 5, chat: user(context.peerId, name: "Alice"), media: [TelegramMediaAction(action: .historyScreenshot)]), isRead: false),
+                                                                    interaction: interaction, presentation: theme, anyAction: true))
+        let window = UITestBootstrap.window(size: frame.size, deferred: false)
+        window.mount(list.view); defer { window.close() }
+        func publish(_ items: [HostedRowItem], width: CGFloat, settled: Bool) {
+            list.set(newestFirst: items, animated: false, drawnWidth: .init(points: width, epoch: Int(width), isSettled: settled))
+            list.view.updateNow()
+        }
+        func press(_ row: ChatLoomHistoryTopicItem, _ title: String) -> Bool {
+            let shown = list.view.elements(where: { $0.style.accessibilityLabel == title && $0.style.accessibilityRole == "button" })
+            list.view.onEmit?("drawnTopic", [.int(list.key(for: row))])
+            return shown.count == 1
+        }
+        for (width, settled) in [(CGFloat(400), true), (300, false), (300, true)] {
+            publish([service, item], width: width, settled: settled)
+            for row in [service, item] as [HostedRowItem] {
+                XCTAssertNotNil(list.drawnRows.registration(for: list.key(for: row)))
+            }
+            XCTAssertTrue(list.view.subviews.isEmpty && list.view.elements(where: { $0.kind == .media }).isEmpty)
+        }
+        XCTAssertTrue(press(item, "Design Review") && opened == [17])
+        list.hideSeparators([list.key(for: item)])
+        list.view.updateNow()
+        XCTAssertTrue(!press(item, "Design Review") && opened == [17])
+        list.hideSeparators([])
+        let handoff = try topic("Handoff", 23)
+        publish([handoff], width: 300, settled: true)
+        XCTAssertTrue(press(handoff, "Handoff") && opened == [17, 23])
+        XCTAssertTrue(list.performDrawnService(.topic, item: handoff) && !list.performDrawnService(.datePill, item: handoff) && opened == [17, 23, 23])
+        var edited = list.view.runtime.document
+        edited.title = "Edited"
+        revisions.publish(id: "chat.history.list.drawn", document: edited)
+        let deadline = Date(timeIntervalSinceNow: 5)
+        while list.view.runtime.document != edited, Date() < deadline { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01)) }
+        XCTAssertEqual(list.view.runtime.document.title, "Edited")
+        XCTAssertNotNil(list.drawnRows.registration(for: list.key(for: handoff)))
+        XCTAssertTrue(press(handoff, "Handoff") && opened == [17, 23, 23, 23])
     }
-
-    required init(_ initialSize: NSSize) {
-        fatalError()
-    }
-
-    var color: NSColor { presentation.chatServiceItemTextColor }
-    var shouldBlurService: Bool {
-        !TelegramUtilsHooks.shared.isLite(.blur) && (presentation.shouldBlurService || presentation.bubbled && presentation.backgroundMode.hasWallpaper)
-    }
-    var pillHeight: CGFloat { 22 }
-    override var stableId: AnyHashable { entry.stableId }
-    override var height: CGFloat { 34 }
-    override func viewClass() -> AnyClass { ChatTopicSeparatorItemView.self }
 }

@@ -2,6 +2,14 @@ import CoreGraphics
 import Foundation
 import SwiftSignalKit
 
+struct Platform {
+    static let current = Platform()
+    var application: Self { self }
+    var isActive: Bool { false }
+    enum Event: String { case didBecomeActive, didResignActive }
+    func notification(_ event: Event) -> Notification.Name { Notification.Name(event.rawValue) }
+}
+
 final class NSBackgroundActivityScheduler {
     enum Result { case finished, deferred }
     static let lock = DispatchQueue(label: "test-scheduler")
@@ -36,6 +44,7 @@ enum PanelStickerPowerSource { static func hasExternalPower() -> Bool { true } }
 protocol PanelStickerDescriptionProvider { var availability: PanelStickerDescriptionAvailability { get }; func describe(image: CGImage, primaryLanguage: String) async throws -> StickerDescription }
 enum PanelStickerDescriptionProviderFactory { static func make() -> any PanelStickerDescriptionProvider { FakeProvider() } }
 struct FakeProvider: PanelStickerDescriptionProvider { var availability: PanelStickerDescriptionAvailability { .available }; func describe(image: CGImage, primaryLanguage: String) async throws -> StickerDescription { StickerDescription(captionPrimary: "", captionEnglish: "", tags: [], hasText: false) } }
+@available(macOS 10.15, *)
 final class BlockingProvider: PanelStickerDescriptionProvider {
     let started = DispatchSemaphore(value: 0)
     let continuation = Atomic<CheckedContinuation<Void, Never>?>(value: nil)
@@ -77,6 +86,8 @@ struct PanelStickerIndexReembedding {
 struct PanelStickerVersionedIndex { let indexes: [FakeIndex]; let revision: Int }
 struct PanelStickerCollectionSnapshot: Equatable { let files: [TelegramMediaFile]; let mayBeTruncated: Bool }
 final class PanelStickerSemanticSearch {
+    private(set) var automaticJSONLEnabled = false
+    func setAutomaticJSONLEnabled(_ enabled: Bool) { automaticJSONLEnabled = enabled }
     let collectionValue: ValuePromise<PanelStickerCollectionSnapshot?>
     let saved = Atomic(value: [PanelStickerIndexUpdate]())
     let imported = ValuePromise<Int>(0, ignoreRepeated: true)

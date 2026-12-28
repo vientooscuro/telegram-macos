@@ -1,13 +1,11 @@
-import Foundation
-import IdentifiedEquatable
-import Cocoa
+import Strings
+import Foundation; import LoomCore; import PlatformServices
 import TelegramCore
 import Postbox
 import SwiftSignalKit
-import TGUIKit
-import Localization
+import LoomUI
 import TelegramUtils
-import InputView
+import ChatInputText
 
 public enum ReplyThreadMode : Equatable {
     case replies(origin: MessageId)
@@ -51,31 +49,20 @@ public enum ChatCustomContentsKind: Equatable {
             return L.welcomeMessage.title
         case let .searchHashtag(hashtag, _):
             return "#\(hashtag)"
-        case let .htmlDemo(title, _):
-            return title
-        case let .aiAssistant(title, _):
+        case let .htmlDemo(title, _), let .aiAssistant(title, _):
             return title
         }
     }
 
     public var status: String {
         switch self {
-        case let .htmlDemo(_, status):
-            return status
-        case let .aiAssistant(_, status):
+        case let .htmlDemo(_, status), let .aiAssistant(_, status):
             return status
         default:
             return ""
         }
     }
 
-    public var isHTMLDemo: Bool {
-        if case .htmlDemo = self {
-            return true
-        }
-        return false
-    }
-    
     public var isAIAssistant: Bool {
         if case .aiAssistant = self {
             return true
@@ -84,16 +71,19 @@ public enum ChatCustomContentsKind: Equatable {
     }
 
     public var isLocalConversation: Bool {
-        return isHTMLDemo || isAIAssistant
+        switch self {
+        case .htmlDemo, .aiAssistant:
+            return true
+        default:
+            return false
+        }
     }
 
     public var hashtag: String? {
-        switch self {
-        case let .searchHashtag(hashtag, _):
-            return "#\(hashtag)"
-        default:
-            return nil
+        if case .searchHashtag = self {
+            return text
         }
+        return nil
     }
 }
 
@@ -145,12 +135,9 @@ public protocol ChatCustomContentsProtocol: AnyObject {
 
     func enqueueMessages(messages: [EnqueueMessage]) -> Signal<[MessageId?],NoError>
     func deleteMessages(ids: [EngineMessage.Id])
-    func editMessage(id: EngineMessage.Id, text: String, media: RequestEditMessageMedia, entities: TextEntitiesMessageAttribute?, webpagePreviewAttribute: WebpagePreviewMessageAttribute?, disableUrlPreview: Bool)
+    func editMessage(id: EngineMessage.Id, text: String)
     
     func messagesAtIds(_ ids: [MessageId], album: Bool) -> Signal<[Message], NoError>
-
-    
-    var hashtagSearchResultsUpdate: ((SearchMessagesResult, SearchMessagesState)) -> Void { get set }
 
     func loadMore()
 
@@ -158,12 +145,11 @@ public protocol ChatCustomContentsProtocol: AnyObject {
     var avatarPeer: Peer? { get }
     var companionPeer: Peer? { get }
     var headerAgentPeers: [Peer] { get }
-    func openHeaderProfile(in navigation: NavigationViewController?) -> Bool
-    func authorAvatarPeers(_ message: Message) -> [Peer]
+    func openHeaderProfile(in navigation: LoomNavigationHost?) -> Bool
     func showsAuthor(_ message: Message) -> Bool
     func openAuthor(_ peerId: PeerId) -> Bool
     func messageMenuItems(_ message: Message) -> [ContextMenuItem]
-    func sideAction(_ message: Message) -> ChatCustomSideAction?
+    func cardButtons(_ message: Message) -> [ChatCustomCardButton]
     func activity(_ message: Message) -> ChatCustomActivity?
     func dissolvesOnRemoval(_ id: MessageId) -> Bool
     func isThinking(_ message: Message) -> Bool
@@ -207,8 +193,8 @@ public protocol ChatCustomContentsProtocol: AnyObject {
     func keyboardCallback(messageId: MessageId, data: MemoryBuffer?) -> Bool
     var actionChips: Signal<[ChatCustomActionChip], NoError> { get }
     func messageActionChips(_ message: Message) -> [ChatCustomActionChip]
-    var actionChipsToggle: Signal<ChatCustomActionChipsToggle?, NoError> { get }
     var inputCommands: Signal<[BotCommand], NoError>? { get }
+    var menuCommands: (bot: Peer, commands: [BotCommand])? { get }
 }
 
 public struct ChatCustomSetupPanel: ValueEquatable {
@@ -257,23 +243,6 @@ public struct ChatCustomLoomWidget: Equatable {
     }
 }
 
-public struct ChatCustomActionChipsToggle: ValueEquatable {
-    public let isShown: Bool
-    public let tap: (NSView) -> Void
-    public let menu: (NSView) -> [ContextMenuItem]
-
-    public init(isShown: Bool, tap: @escaping (NSView) -> Void, menu: @escaping (NSView) -> [ContextMenuItem] = { _ in [] }) {
-        self.isShown = isShown
-        self.tap = tap
-        self.menu = menu
-    }
-
-    public func isValueEqual(to rhs: ChatCustomActionChipsToggle) -> Bool {
-        let lhs = self
-        return lhs.isShown == rhs.isShown
-    }
-}
-
 public struct ChatCustomActionChip: ValueEquatable {
     public enum Style: Equatable {
         case pinned
@@ -287,10 +256,10 @@ public struct ChatCustomActionChip: ValueEquatable {
     public let iconFileId: Int64?
     public let style: Style
     public let isRunning: Bool
-    public let tap: (NSView) -> Void
-    public let menu: (NSView) -> [ContextMenuItem]
+    public let tap: (InteractionContentAnchor.Region) -> Void
+    public let menu: (InteractionContentAnchor.Region) -> [ContextMenuItem]
 
-    public init(id: String, title: String, icon: String, iconFileId: Int64? = nil, style: Style, isRunning: Bool = false, tap: @escaping (NSView) -> Void, menu: @escaping (NSView) -> [ContextMenuItem] = { _ in [] }) {
+    public init(id: String, title: String, icon: String, iconFileId: Int64? = nil, style: Style, isRunning: Bool = false, tap: @escaping (InteractionContentAnchor.Region) -> Void, menu: @escaping (InteractionContentAnchor.Region) -> [ContextMenuItem] = { _ in [] }) {
         self.id = id
         self.title = title
         self.icon = icon
@@ -439,36 +408,7 @@ public struct ChatCustomActivity: Equatable {
     public static let detailsRequest = "details"
 }
 
-public struct ChatCustomSideAction {
-    public enum State: Equatable {
-        case ready
-        case working
-        case done
-        case unavailable
-    }
-
-    public struct Button {
-        public let symbol: String
-        public let state: State
-        public let label: String
-        public let invoke: () -> Void
-
-        public init(symbol: String, state: State, label: String, invoke: @escaping () -> Void) {
-            self.symbol = symbol
-            self.state = state
-            self.label = label
-            self.invoke = invoke
-        }
-    }
-
-    public let buttons: [Button]
-    public let menu: () -> [ContextMenuItem]
-
-    public init(buttons: [Button], menu: @escaping () -> [ContextMenuItem] = { [] }) {
-        self.buttons = buttons
-        self.menu = menu
-    }
-}
+public typealias ChatCustomCardButton = (title: String, isReady: Bool, press: () -> Void)
 
 public struct ChatCustomInputChip: ValueEquatable {
     public let id: String
@@ -494,12 +434,12 @@ public struct ChatCustomInputChip: ValueEquatable {
 }
 
 public struct ChatCustomHeaderAction {
-    public let icon: () -> CGImage?
+    public let icon: () -> LoomPixelImage?
     public let accessibilityLabel: String
-    public let handler: (_ button: NSView, _ chatView: NSView) -> Void
+    public let handler: (_ button: PlatformHost, _ chatView: PlatformHost) -> Void
     public let showsInPlainLayout: Bool
 
-    public init(icon: @escaping () -> CGImage?, accessibilityLabel: String, showsInPlainLayout: Bool = false, handler: @escaping (_ button: NSView, _ chatView: NSView) -> Void) {
+    public init(icon: @escaping () -> LoomPixelImage?, accessibilityLabel: String, showsInPlainLayout: Bool = false, handler: @escaping (_ button: PlatformHost, _ chatView: PlatformHost) -> Void) {
         self.icon = icon
         self.accessibilityLabel = accessibilityLabel
         self.showsInPlainLayout = showsInPlainLayout
@@ -514,9 +454,9 @@ public enum ChatCustomWidgetRequestError: Error {
 }
 
 public extension ChatCustomContentsProtocol {
-    var maxReadIndex: MessageIndex? {
-        return nil
-    }
+    func editMessage(id: EngineMessage.Id, text: String) {}
+
+    var maxReadIndex: MessageIndex? { nil }
 
     var emptyNote: (title: String, text: String)? {
         return nil
@@ -545,6 +485,8 @@ public extension ChatCustomContentsProtocol {
     var inputCommands: Signal<[BotCommand], NoError>? {
         return nil
     }
+
+    var menuCommands: (bot: Peer, commands: [BotCommand])? { nil }
 
     var replyRequest: Signal<MessageId?, NoError> {
         return .single(nil)
@@ -678,20 +620,12 @@ public extension ChatCustomContentsProtocol {
         return []
     }
 
-    var actionChipsToggle: Signal<ChatCustomActionChipsToggle?, NoError> {
-        return .single(nil)
-    }
-
     var kindUpdated: Signal<Void, NoError> {
         return .never()
     }
 
     var avatarPeer: Peer? {
         return nil
-    }
-
-    func authorAvatarPeers(_ message: Message) -> [Peer] {
-        return []
     }
 
     func showsAuthor(_ message: Message) -> Bool {
@@ -706,8 +640,8 @@ public extension ChatCustomContentsProtocol {
         return []
     }
 
-    func sideAction(_ message: Message) -> ChatCustomSideAction? {
-        return nil
+    func cardButtons(_ message: Message) -> [ChatCustomCardButton] {
+        return []
     }
 
     func activity(_ message: Message) -> ChatCustomActivity? {
@@ -730,7 +664,7 @@ public extension ChatCustomContentsProtocol {
         return []
     }
 
-    func openHeaderProfile(in navigation: NavigationViewController?) -> Bool {
+    func openHeaderProfile(in navigation: LoomNavigationHost?) -> Bool {
         return false
     }
 
@@ -758,7 +692,7 @@ public class ChatCustomLinkContent  {
     
     public var editName: (()->Void)? = nil
     public var interfaceUpdate:(()->Void)? = nil
-    public var saveText:((ChatTextInputState)->Void)? = nil
+    public var saveText:((ChatTextInputState, _ saved: @escaping () -> Void)->Void)? = nil
 
     public init(link: String, name: String, text: ChatTextInputState) {
         self.link = link
@@ -769,50 +703,13 @@ public class ChatCustomLinkContent  {
 
 public enum ChatMode : ValueEquatable {
     public func isValueEqual(to rhs: ChatMode) -> Bool {
-        let lhs = self
-        switch lhs {
-        case .history:
-            if case .history = rhs {
-                return true
-            } else {
-                return false
-            }
-        case .scheduled:
-            if case .scheduled = rhs {
-                return true
-            } else {
-                return false
-            }
-        case .pinned:
-            if case .pinned = rhs {
-                return true
-            } else {
-                return false
-            }
-        case let .thread(mode):
-            if case .thread(mode) = rhs {
-                return true
-            } else {
-                return false
-            }
-        case .customChatContents:
-            if case .customChatContents = rhs {
-                return true
-            } else {
-                return false
-            }
-        case .customLink:
-            if case .customLink = rhs {
-                return true
-            } else {
-                return false
-            }
-        case .preview:
-            if case .preview = rhs {
-                return true
-            } else {
-                return false
-            }
+        switch (self, rhs) {
+        case (.history, .history), (.scheduled, .scheduled), (.pinned, .pinned), (.preview, .preview), (.customChatContents, .customChatContents), (.customLink, .customLink):
+            return true
+        case let (.thread(left), .thread(right)):
+            return left == right
+        default:
+            return false
         }
     }
     
@@ -851,30 +748,12 @@ public enum ChatMode : ValueEquatable {
         }
     }
     public var isSavedMessagesThread: Bool {
-        switch self {
-        case let .thread(mode):
-            switch mode {
-            case .savedMessages:
-                return true
-            default:
-                return false
-            }
-        default:
-            return false
-        }
+        if case .savedMessages = threadMode { return true }
+        return false
     }
     public var isSavedMode: Bool {
-        switch self {
-        case let .thread(mode):
-            switch mode {
-            case .saved:
-                return true
-            default:
-                return false
-            }
-        default:
-            return false
-        }
+        if case .saved = threadMode { return true }
+        return false
     }
     
     
@@ -898,30 +777,14 @@ public enum ChatMode : ValueEquatable {
     }
     
     public var isThreadMode: Bool {
-        switch self {
-        case let .thread(mode):
-            switch mode {
-            case .topic, .savedMessages:
-                return false
-            default:
-                return true
-            }
-        default:
-            return false
+        switch threadMode {
+        case .replies, .comments, .saved: return true
+        case .topic, .savedMessages, nil: return false
         }
     }
     public var isTopicMode: Bool {
-        switch self {
-        case let .thread(mode):
-            switch mode {
-            case .topic:
-                return true
-            default:
-                return false
-            }
-        default:
-            return false
-        }
+        if case .topic = threadMode { return true }
+        return false
     }
     
     public var originId: MessageId? {

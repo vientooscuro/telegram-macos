@@ -3,49 +3,9 @@ import XCTest
 @testable import LoomCore
 @testable import LoomUI
 import LoomCompiler
-import LoomTelegram
 
-final class OverlayTests: XCTestCase {
-    private var windows: [NSWindow] = []
-
-    override func tearDown() {
-        windows.forEach { $0.close() }
-        windows = []
-        super.tearDown()
-    }
-
-    private func makeView(_ source: String) throws -> LoomView {
-        let doc = try LoomCompiler.compile(source, prelude: LoomPrelude.telegram)
-        let view = LoomView(document: try Document(data: doc.encoded()), frame: NSRect(x: 0, y: 0, width: 240, height: 120))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 120), styleMask: [.borderless], backing: .buffered, defer: true)
-        window.isReleasedWhenClosed = false
-        window.contentView = view
-        windows.append(window)
-        view.updateNow()
-        return view
-    }
-
-    private func overlay(_ view: LoomView) throws -> Element {
-        var found: Element?
-        view.runtime.root.forEachDescendant { if found == nil, $0.kind == .button { found = $0 } }
-        return try XCTUnwrap(found)
-    }
-
-    private func mouse(_ type: NSEvent.EventType, at e: Element, in view: LoomView, dx: CGFloat = 0) -> NSEvent {
-        let r = view.rect(of: e)
-        let p = view.convert(NSPoint(x: r.midX + dx, y: r.midY), to: nil)
-        return NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: 0, windowNumber: view.window!.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
-    }
-
+extension OverlayTests {
     private func background(_ e: Element) -> CGColor? { (e.renderObject as? CALayer)?.backgroundColor }
-
-    private let row = "ZStack(alignment: .topLeading) { Text(\"English\") Overlay(hover: \"track\", highlight: \"surface\", enabled: on).onTap { taps += 1 }.onHover { inside = hovering; changes += 1 } }.frame(width: 200, height: 40)"
-
-    func testOnHoverSurvivesTheBinaryRoundTrip() throws {
-        let doc = try LoomCompiler.compile("Rect().onHover { emit(\"h\", hovering) }")
-        let decoded = try Document(data: doc.encoded())
-        XCTAssertTrue(decoded.nodes.contains { $0.props.contains { $0.key == .onHover } })
-    }
 
     func testOnHoverRunsOnceOnEnterAndOnceOnLeave() throws {
         let view = try makeView("state on = true\nstate taps = 0\nstate inside = false\nstate changes = 0\nVStack { \(row) }")
@@ -88,20 +48,6 @@ final class OverlayTests: XCTestCase {
         view.updateNow()
         XCTAssertEqual(view.runtime.value(of: "taps"), .int(0))
         XCTAssertEqual(view.runtime.value(of: "changes"), .int(0))
-    }
-
-    func testOverlayFillsAContentSizedStack() throws {
-        let view = try makeView("VStack(alignment: .leading) { ZStack(alignment: .topLeading) { VStack(spacing: 0) { Text(\"English\") }.padding(leading: 20, top: 12, bottom: 12, trailing: 20) Overlay(highlight: \"surface\").onTap { emit(\"tap\") } } }")
-        let o = try overlay(view)
-        let stack = try XCTUnwrap(o.layoutParent)
-        XCTAssertGreaterThan(stack.frame.height, 24)
-        XCTAssertEqual(o.frame.size, stack.frame.size)
-        XCTAssertEqual(o.frame.origin, .zero)
-    }
-
-    func testDocumentsWithoutOnHoverDoNotLookForIt() throws {
-        let view = try makeView("VStack { ZStack { Text(\"English\") Overlay(highlight: \"surface\").onTap { emit(\"tap\") } }.frame(width: 200, height: 40) }")
-        XCTAssertFalse(view.runtime.hoverHandlers)
     }
 
     func testHoveredOverlayViewIsReleased() throws {

@@ -1,16 +1,34 @@
 import AppAnalytics
+import InlineStickerLayer
 import InputDataUI
+import LoomUI
+import Postbox
 import TelegramContext
 import TelegramCore
-import TGUIKit
+import TelegramMedia
+import TelegramTheme
+import TelegramUtils
 
-public func Star_PurschaseInApp(context: any AccountContextProtocol, invoice: TelegramMediaInvoice?, source: BotPaymentInvoiceSource, type: StarPurchaseType = .bot, completion: @escaping (StarPurchaseCompletionStatus) -> Void = { _ in }) -> ModalViewController? {
-    Star_PurschaseInApp(context: context, invoice: invoice, source: source, type: type, analyticsContext: nil, completion: completion)
-}
-
-public func Star_PurschaseInApp(context: any AccountContextProtocol, invoice: TelegramMediaInvoice?, source: BotPaymentInvoiceSource, type: StarPurchaseType = .bot, analyticsContext: AnalyticsContext?, completion: @escaping (StarPurchaseCompletionStatus) -> Void = { _ in }) -> ModalViewController? {
-    guard let environment = (context as? LoomUIContextProviding)?.loomUI,
-          let capabilities = StarPurchaseLoomLibrary.make(context: context, invoice: invoice, source: source, type: type, analyticsContext: analyticsContext, completion: completion) else { return nil }
-    return LoomScreens.make(.bundled(id: "stars.purchase", bundle: .module), environment: environment, account: context,
-                            libraries: capabilities.libraries, images: capabilities.images, modal: capabilities.modal, onResult: capabilities.onResult) as? ModalViewController
+func invoiceImages(context: any AccountContextProtocol, type: StarPurchaseType, invoice: TelegramMediaInvoice?) -> any LoomPeerAvatarSource {
+    let account = context.account
+    let icons = LoomImagePipeline()
+    icons.register("emoji:starsPurchaseBalance") { _, size, _, update in
+        let file = starsBundleStickerFile("star_currency_new")
+        var sticker: InlineStickerItemLayer? = InlineStickerItemLayer(account: account, inlinePacksContext: nil, emoji: .init(fileId: file.fileId.id, file: file, emoji: clown), size: size, playPolicy: .onceEnd, textColor: theme.colors.text, contentDidUpdate: { image in
+            update(image, false)
+        })
+        sticker?.isPlayable = true
+        return { sticker?.isPlayable = false; sticker = nil }
+    }
+    let media = LoomMediaImages(fallback: icons)
+    if case let .paidMedia(image, _) = type {
+        media.update(["starsPurchase": .init(media: image, dimensions: image.representationForDisplayAtSize(PixelDimensions(100, 100))?.dimensions.size, usesSharedCache: false, signal: { scale in
+            chatMessagePhoto(account: account, imageReference: .standalone(media: image), scale: scale)
+        })])
+    } else if let photo = invoice?.photo, let invoice = invoice {
+        media.update(["starsPurchase": .init(media: invoice, dimensions: photo.dimensions?.size, signal: { scale in
+            starsWebPhoto(account: account, photo: photo, scale: scale)
+        })])
+    }
+    return LoomPeerAvatars.make(account: account, fallback: media)
 }

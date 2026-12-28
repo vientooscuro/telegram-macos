@@ -1,7 +1,7 @@
 import XCTest
-import AppKit
 @testable import DocumentXPC
 @testable import DocumentServer
+@testable import DocumentTextCore
 
 final class DocumentExternalPreviewTests: XCTestCase {
     @available(macOS 12.0, *)
@@ -80,9 +80,16 @@ final class DocumentExternalPreviewTests: XCTestCase {
         XCTAssertNil(DocumentFilePreview.format(extension: "png", mimeType: "image/png"))
     }
 
-    func testPreparedSVGRejectsInvalidDimensionsAndTruncation() {
+    func testPreparedSVGRejectsInvalidDimensionsAndTruncation() throws {
+        let validate = try XCTUnwrap(DocumentParser.previews.preparedSVG).validate
+        let header = Data([0, 16, 0, 0, 1, 0, 0, 0])
+        XCTAssertTrue(validate(header + [3, 7]))
+        XCTAssertFalse(validate(Data([1, 16, 0, 0, 1, 0, 0, 0])))
+        XCTAssertFalse(validate(header + [6, 0, 0]))
+        XCTAssertFalse(validate(header + [4, 0, 0, 128, 127, 0, 0, 0, 0]))
         for bytes in [Data(), Data(repeating: 255, count: 8), Data([1, 0, 0, 0, 1, 0, 0, 0, 255])] {
-            XCTAssertNil(DocumentParser.preparedSVG(DocumentFaviconInput(data: bytes, size: CGSize(width: 90, height: 90), scale: 2, allowSVG: true)))
+            let input = DocumentFaviconInput(data: bytes, size: CGSize(width: 90, height: 90), scale: 2, allowSVG: true)
+            XCTAssertNil(DocumentParser.reply(to: .preparedSVG, data: DocumentWire.encode(input) ?? Data()))
         }
     }
 
@@ -94,12 +101,27 @@ final class DocumentExternalPreviewTests: XCTestCase {
     }
 
     func testWallpaperBitmapSharesDocumentBoundary() throws {
-        let context = try XCTUnwrap(CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 16, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        context.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
-        context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
-        let pixels = try XCTUnwrap(context.makeImage())
-        let data = try XCTUnwrap(NSBitmapImageRep(cgImage: pixels).representation(using: .png, properties: [:]))
+        let data = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR42mP4z8AARwzEcQCukw/xOF6MEQAAAABJRU5ErkJggg=="))
         let result = try XCTUnwrap(DocumentParser.wallpaperSVG(.init(data: data, size: CGSize(width: 4, height: 4), pattern: nil, render: true)))
         XCTAssertEqual(result.image?.width, 4)
+    }
+
+    func testLockdownSanitizesLinksImagesAndRejectsExpansionAndOversize() throws {
+        let lockdown = DocumentMarkdownLockdown(imageWithAlt: "{alt} (image from {host})", image: "(image from {host})")
+        XCTAssertNil(DocumentLockdownMarkdown.sanitize(String(repeating: "![a](https://example.org) ", count: 100), labels: .init(imageWithAlt: String(repeating: "x", count: 4096), image: "")))
+        let transformed = try XCTUnwrap(DocumentInlineMarkdownParser.parse(data: Data("[Example](https://www.example.org) ![Cat](https://images.org/cat.png) ![](https://images.org/a) <img src='https://evil.org'> [Unsafe](file:///tmp/a)".utf8), arriving: false, lockdown: lockdown))
+        XCTAssertEqual(transformed.text, "Example (example.org) Cat (image from images.org) (image from images.org)  Unsafe")
+        XCTAssertTrue(transformed.entities.isEmpty)
+        XCTAssertFalse(transformed.wantsPage)
+        XCTAssertTrue(transformed.isValid)
+
+        let brackets = String(repeating: "[", count: 10_000)
+        XCTAssertEqual(DocumentInlineMarkdownParser.parse(data: Data(brackets.utf8), arriving: false, lockdown: lockdown)?.text, brackets)
+        XCTAssertNil(DocumentInlineMarkdownParser.parse(data: Data(String(repeating: "[", count: 400_001).utf8), arriving: false, lockdown: lockdown))
+        XCTAssertNil(DocumentInlineMarkdownParser.parse(data: Data("valid".utf8), arriving: false, lockdown: .init(imageWithAlt: String(repeating: "x", count: 4097), image: "")))
+
+        let literal = try XCTUnwrap(DocumentInlineMarkdownParser.parse(data: Data("![{host} [Join](tg://login)](https://images.org/a) [Site](https://www.example.org)".utf8), arriving: false, lockdown: lockdown))
+        XCTAssertFalse(literal.entities.contains { if case .TextUrl = $0.type { return true }; return false })
+        XCTAssertFalse(literal.wantsPage)
     }
 }

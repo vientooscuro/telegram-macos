@@ -1,0 +1,16 @@
+test "selecting a recommendation opens the matching chat" {
+    tap("b1")
+    expectCall("ui.publish", args: ["b1"], count: 1)
+}
+
+test "the live account controls the Premium offer" {
+    set(premium: false, premiumLimit: 80)
+    expect(element("premium").exists)
+    set(premium: true)
+    expect(!element("premium").exists)
+}
+
+test "the Premium offer on the page of bots speaks of bots" {
+    set(premium: false, premiumLimit: 80)
+    expect(element("premium").text == "Subscribe to **[Telegram Premium]()** to unlock up to **80** similar bots")
+}

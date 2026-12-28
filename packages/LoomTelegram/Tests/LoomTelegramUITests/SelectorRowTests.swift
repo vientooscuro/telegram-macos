@@ -1,4 +1,3 @@
-import AppKit
 import XCTest
 @testable import LoomCompiler
 @testable import LoomCore
@@ -6,38 +5,7 @@ import XCTest
 @testable import LoomTools
 import LoomTelegram
 
-final class SelectorRowTests: XCTestCase {
-    private var windows: [NSWindow] = []
-
-    override func tearDown() {
-        windows.forEach { $0.close() }
-        windows = []
-        super.tearDown()
-    }
-
-    private func makeView(_ source: String) throws -> LoomView {
-        let doc = try LoomCompiler.compile(source, prelude: LoomPrelude.telegram)
-        let view = LoomView(document: try Document(data: doc.encoded()), frame: NSRect(x: 0, y: 0, width: 400, height: 300))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.borderless], backing: .buffered, defer: true)
-        window.isReleasedWhenClosed = false
-        window.contentView = view
-        windows.append(window)
-        view.updateNow()
-        return view
-    }
-
-    private func element(_ view: LoomView, _ match: (Element) -> Bool) -> Element? {
-        var found: Element?
-        view.runtime.root.forEachDescendant { if found == nil, match($0) { found = $0 } }
-        return found
-    }
-
-    private func mouse(_ type: NSEvent.EventType, at e: Element, in view: LoomView, clicks: Int = 1) -> NSEvent {
-        let r = view.rect(of: e)
-        let p = view.convert(NSPoint(x: r.midX, y: r.midY), to: nil)
-        return NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: 0, windowNumber: view.window!.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)!
-    }
-
+extension SelectorRowTests {
     func testSelectorRowFiresOnMouseDownOnce() throws {
         let view = try makeView("""
         Screen { Card { SelectorRow(title: "From", value: "Everyone", id: "from") } }
@@ -111,26 +79,6 @@ final class SelectorRowTests: XCTestCase {
         XCTAssertEqual(events, ["open:sound"])
     }
 
-    func testArrowFollowsTheArrowParameter() throws {
-        let shown = try makeView("Screen { Card { SelectorRow(title: \"T\", value: \"V\", id: \"a\") } }")
-        XCTAssertNotNil(element(shown) { $0.kind == .image && $0.style.image == "next" })
-        let hidden = try makeView("Screen { Card { SelectorRow(title: \"T\", value: \"V\", id: \"a\", arrow: false) } }")
-        XCTAssertNil(element(hidden) { $0.kind == .image && $0.style.image == "next" })
-    }
-
-    func testRectOfMatchesHitTestingUnderScrollInsets() throws {
-        let view = try makeView("""
-        Screen { SectionGap(); Card { LinkRow(title: "A", id: "a"); RowSeparator(); SelectorRow(title: "B", value: "V", id: "b") } }
-        """)
-        view.setScrollInsets(top: 50, bottom: 10)
-        let row = try XCTUnwrap(element(view) { $0.style.tapOnPress })
-        let r = view.rect(of: row)
-        XCTAssertEqual(r.height, 40)
-        XCTAssertEqual(r.minX, 20)
-        XCTAssertEqual(r.minY, 50 + 20 + 41)
-        XCTAssertNotNil(view.hit(view.runtime.root, CGPoint(x: r.midX, y: r.midY), { $0 === row }))
-    }
-
     func testTableRowPointerActivationUsesLiveLayoutAtRelease() throws {
         let view = try makeView("""
         meta tableRowPointerActivation = true
@@ -171,16 +119,5 @@ final class SelectorRowTests: XCTestCase {
             view.mouseUp(with: mouse(.leftMouseUp, at: row, in: view, clicks: 2))
             XCTAssertEqual(opens, 1)
         }
-    }
-
-    func testTapOnPressSurvivesTheBinaryRoundTrip() throws {
-        let doc = try LoomCompiler.compile("Text(\"x\").tapOnPress().onTap { emit(\"a\") }")
-        XCTAssertTrue(doc.nodes.contains { $0.props.contains { $0.key == .tapOnPress } })
-        let decoded = try Document(data: doc.encoded())
-        XCTAssertEqual(decoded, doc)
-        let runtime = LoomRuntime(document: decoded)
-        var flagged = false
-        runtime.root.forEachDescendant { if $0.style.tapOnPress { flagged = true } }
-        XCTAssertTrue(flagged || runtime.root.style.tapOnPress)
     }
 }

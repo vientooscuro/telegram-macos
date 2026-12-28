@@ -1,0 +1,50 @@
+test "tile colours are hex strings, a plain wallpaper takes the background" {
+    expect(hexColor(16711680) == "#ff0000")
+    expect(hexColor(255) == "#0000ff")
+    expect(tileColors(["plain": true, "colors": []]) == ["background"])
+    expect(tileColors(["colors": [255, 16711680]]) == ["#0000ff", "#ff0000"])
+    expect(tileColors(["id": "none"]) == [])
+}
+
+test "a pattern fills the tile, or repeats across it when it fits narrower over a gradient" {
+    expect(tilePattern(["imageWidth": 200, "imageHeight": 400, "colors": [1, 2], "intensity": -30], false) == ["width": 250, "height": 500, "x": -75, "y": -360, "repeat": 1, "blend": true, "intensity": 0.3])
+    expect(tilePattern(["imageWidth": 100, "imageHeight": 1000, "colors": [1, 2], "intensity": 40], true) == ["width": 50, "height": 500, "x": 0, "y": -360, "repeat": 2, "blend": false, "intensity": 0.4])
+    expect(tilePattern(["imageWidth": 200, "imageHeight": 400, "colors": []], false) == ["width": 250, "height": 500, "x": -75, "y": 0, "repeat": 1, "blend": false, "intensity": 0.5])
+}
+
+test "a group reads its own custom wallpaper level" {
+    set(isGroup: true)
+    expectCall("account.config", args: ["group_custom_wallpaper_level_min"])
+}
+
+test "Apply waits for the wallpapers so it cannot clear the current one" {
+    set(data: ["ready": true, "loaded": false, "tiles": [], "custom": nil, "installedTheme": ""])
+    handle("appear")
+    handle("primary")
+    expectCall("ui.done", count: 0)
+    expect(!canApply)
+    set(data: ["ready": true, "loaded": true, "tiles": [["id": "theme-B", "emoji": "B"]], "custom": nil, "installedTheme": "theme-B"])
+    handle("change", args: ["data"])
+    expect(canApply)
+    handle("primary")
+    expectCall("ui.done", args: ["theme-B"], count: 1)
+}
+
+test "a picture chosen before the wallpapers arrive can be applied" {
+    set(data: ["ready": true, "loaded": false, "tiles": [], "custom": nil, "installedTheme": ""])
+    handle("imported", args: ["applied", ["id": "imported"]])
+    expect(canApply)
+    handle("primary")
+    expectCall("ui.done", args: ["imported"], count: 1)
+}
+
+test "a chosen wallpaper or picture counts as unsaved until it is put back" {
+    set(data: ["ready": true, "loaded": true, "tiles": [["id": "a"], ["id": "b"]], "custom": nil, "installedTheme": "a"])
+    expect(!hasDraft())
+    set(picked: "b")
+    expect(hasDraft())
+    set(picked: "a")
+    expect(!hasDraft())
+    handle("imported", args: ["applied", ["id": "imported"]])
+    expect(hasDraft())
+}

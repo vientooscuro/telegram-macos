@@ -1,0 +1,124 @@
+import AppAnalytics
+import Foundation
+import PlatformServices
+import Postbox
+import TelegramCore
+import TelegramUtils
+import TelegramContext
+import TelegramTheme
+import FeatureNavigation
+import InputDataUI
+import WalletContext
+import LoomCore
+import LoomUI
+import LoomTelegramAPI
+
+public func normalizedWalletAddress(_ input: String) -> String? {
+    if #available(macOS 10.15, *) { return WalletContext.transferAddress(from: input) }
+    return nil
+}
+
+@available(macOS 10.15, *)
+public final class WalletDestination: LoomBoundLibrary {
+    let context: any AccountContextProtocol
+    public let walletContext: WalletContext
+    private let usernameAssets: WalletCollectibleAssets?
+    let mode: WalletRecipientMode
+    let initialAmount: Int64?
+    let transferAnimation: WalletSendTransferAnimation?
+    let onSuccess: (() -> Void)?
+    let avatars: any LoomPeerAvatarSource
+
+    private var openedCollectiblePreview = false
+    let initialQuery: String
+    func eligible(_ peer: EnginePeer) -> Bool { (peer._asPeer() as? TelegramUser)?.canBeDirectRecipient(accountPeerId: context.peerId) == true }
+    private weak var sendPage: LoomScreenController?
+    weak var modal: LoomScreenModal?
+
+    public init?(_ arguments: LoomScreenArguments) {
+        guard let (context, walletContext) = arguments.walletServices else { return nil }
+        initialQuery = arguments.state["initialAddress"]?.asString.flatMap { $0.isEmpty ? nil : walletParseRecipient($0) }?.address ?? ""
+        self.context = context
+        self.walletContext = walletContext
+        usernameAssets = WalletCollectibleAssets(arguments)
+        mode = arguments.native("mode") ?? .transfer
+        initialAmount = arguments.state["initialAmount"]?.asInt.map { Int64($0) }
+        transferAnimation = arguments.native("animation")
+        onSuccess = arguments.native("success")
+        avatars = LoomPeerAvatars.make(account: context.account)
+    }
+
+    var window: PlatformWindow {
+        return walletUIWindow(context, modal)
+    }
+
+    func openSendStep(_ address: String?, _ publicKey: Data?, _ peer: Peer?, _ isTypedRecipient: Bool, amount: Int64?, comment: String?) {
+        guard sendPage == nil, let modal else {
+            return
+        }
+        let window = self.window
+        let opensRecipientChat = peer != nil && address != nil
+        let initial = isTypedRecipient ? amount ?? initialAmount : nil
+        var native: [String: Any] = ["wallet": walletContext, "parent": modal]
+        native["publicKey"] = publicKey
+        native["peer"] = peer
+        if opensRecipientChat, let peer {
+            native["completed"] = walletOpenRecipientChat(context: context, window: window, peerId: peer.id)
+        } else {
+            native["animation"] = transferAnimation
+        }
+        guard let page = LoomScreens.controller("wallet.send", context: context, state: [
+            "initialAddress": address.map(Value.string) ?? .null, "initialAmount": initial.map { .int(Int($0)) } ?? .null,
+            "initialComment": isTypedRecipient ? comment.map(Value.string) ?? .null : .null
+        ], native: native) as? LoomScreenController else { return }
+        page.onClose = { [weak self, weak page] in
+            if let page, self?.sendPage === page {
+                self?.sendPage = nil
+            }
+        }
+        sendPage = page
+        modal.push(page, animated: true)
+    }
+
+    func openCollectiblePreview(_ address: String, _ recipientPeer: EnginePeer?, _ collectible: WalletContext.Collectible) {
+        guard !openedCollectiblePreview, let modal else {
+            return
+        }
+        openedCollectiblePreview = true
+        let targetWindow = window
+        modal.closeDirectly()
+        let subject = WalletTransactionSubject.collectiblePreview(address: address, recipientPeer: recipientPeer, collectible: collectible)
+        LoomScreens.present("wallet.transaction", context: context, native: ["wallet": walletContext, "subject": subject, "success": onSuccess as Any], window: targetWindow)
+    }
+
+    func open(_ address: String?, _ key: Data?, _ peer: EnginePeer?, _ typed: Bool, _ amount: Int64?, _ comment: String?) {
+        switch mode {
+        case .transfer: openSendStep(address, key, peer?._asPeer(), typed, amount: amount, comment: comment)
+        case let .collectible(item): if let address { openCollectiblePreview(address, peer, item) }
+        }
+    }
+
+    func moveToGifts() {
+        guard let (collectible, slug) = mode.giftForMove(restrictsTrading: walletRestrictsTrading) else { return }
+        walletMoveCollectibleToGifts(context: context, walletContext: walletContext, collectible: collectible, slug: slug, name: collectible.name, window: context.window)
+    }
+
+    func deposit(_ address: String) {
+        LoomScreens.present("wallet.receive", context: context, state: ["address": .string(address)], native: ["wallet": walletContext], window: window)
+    }
+
+    public func bind(_ screen: inout LoomScreenConfiguration) {
+        if let usernameAssets {
+            usernameAssets.bind(&screen)
+            screen.state["usernameMode"] = true
+            screen.meta.merge(WalletLoomScreens.usernameRecipientMeta) { $1 }
+        }
+        screen.images = avatars
+        guard case let .collectible(item) = mode else { return }
+        screen.state["collectible"] = ["isGift": .bool(item.kind == .gift), "slug": item.giftSlug.map(Value.string) ?? .null,
+                                       "restrictsTrading": .bool(walletRestrictsTrading)]
+        screen.meta["analytics"] = .string(AnalyticsScreen.walletCollectibleRecipient.rawValue)
+    }
+
+    public func attach(_ screen: LoomScreenController) { modal = screen.hostModal; usernameAssets?.attach(screen) }
+}

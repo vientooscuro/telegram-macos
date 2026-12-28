@@ -1,0 +1,46 @@
+title "ProxySettings.Diagnostics.Title"
+meta analytics = "settings.proxy.diagnostics"
+meta priority = "medium"
+meta host = "SettingsUI.ProxyConnections"
+
+import proxy
+
+state datacenters = [] from proxy.datacenters()
+state connection = ["state": "connecting", "active": nil] from proxy.connectionInfo()
+
+func latency(server) = server.availability == "available" ? l10n("ProxySettings.Diagnostics.Milliseconds", str(floor(server.seconds * 1000)))
+    : server.availability == "checking" ? l10n("ProxySettings.Item.Checking")
+    : server.availability == "unavailable" ? l10n("ProxySettings.Item.NeverConnected") : l10n("ProxySettings.Web.NotTested")
+func status(state) = state == "online" ? l10n("ConnectingStatus.online") : state == "updating" ? l10n("ConnectingStatus.updating")
+    : state == "waitingForNetwork" ? l10n("ConnectingStatus.waitingNetwork") : l10n("ConnectingStatus.connecting")
+func protocolName(kind) = kind == "mtp" ? l10n("ProxySettings.MTP") : kind == "web" ? l10n("ProxySettings.WEB") : kind == "vless" ? "VLESS" : l10n("ProxySettings.Socks5")
+
+component FactRow(id, title, value) {
+    Row(id: id) { RowTitle(text: title); Spacer(); RowValue(text: value) }
+}
+
+SettingsScreen {
+    let active = connection.active
+    Header(text: l10n("ProxySettings.Diagnostics.Connection"))
+    Card {
+        FactRow(id: "route", title: l10n("ProxySettings.Diagnostics.Route"), value: active == nil ? l10n("ProxySettings.Diagnostics.Direct") : l10n("ProxySettings.Diagnostics.ThroughProxy"))
+        RowSeparator()
+        FactRow(id: "state", title: l10n("ProxySettings.Diagnostics.State"), value: status(connection.state))
+        if active != nil {
+            RowSeparator()
+            FactRow(id: "server", title: l10n("ProxySettings.Diagnostics.Server"), value: protocolName(active.kind) + " · " + active.host)
+            RowSeparator()
+            FactRow(id: "ping", title: l10n("ProxySettings.Diagnostics.LastResponse"), value: latency(active))
+        }
+    }
+    Footer(text: l10n("ProxySettings.Diagnostics.ConnectionFooter"))
+    Header(text: l10n("ProxySettings.Diagnostics.Datacenters"))
+    Card {
+        for dc in datacenters {
+            FactRow(id: "dc" + str(dc.id), title: "DC" + str(dc.id), value: latency(dc))
+            RowSeparator()
+        }
+        ActionRow(title: l10n("ProxySettings.Diagnostics.CheckAgain"), id: "checkAgain").onTap { proxy.checkDatacenters() }
+    }
+    Footer(text: l10n("ProxySettings.Diagnostics.Footer"))
+}

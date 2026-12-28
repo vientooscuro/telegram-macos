@@ -1,4 +1,5 @@
 import Foundation
+import PlatformServices
 
 public enum VideoDoubleClickSeekSetting {
     public static let intervals = [0, 5, 10, 15, 30]
@@ -6,12 +7,12 @@ public enum VideoDoubleClickSeekSetting {
 
     public static var seconds: Int {
         get {
-            guard let value = UserDefaults.standard.object(forKey: key) as? Int, intervals.contains(value) else { return 15 }
+            guard let value = UserDefaults.settings.object(forKey: key) as? Int, intervals.contains(value) else { return 15 }
             return value
         }
         set {
             guard intervals.contains(newValue) else { return }
-            UserDefaults.standard.set(newValue, forKey: key)
+            UserDefaults.settings.set(newValue, forKey: key)
         }
     }
 }

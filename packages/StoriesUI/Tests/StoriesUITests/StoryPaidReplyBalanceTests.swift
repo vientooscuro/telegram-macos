@@ -3,6 +3,26 @@ import SwiftSignalKit
 @testable import StoriesUI
 
 final class StoryPaidReplyBalanceTests: XCTestCase {
+    func testInputLimitsFollowTheCallAndPaidTier() {
+        var state = StoryInteraction.State(messageStarPrice: 10000)
+        XCTAssertEqual(state.inputLimits.length, 100000)
+        XCTAssertEqual(state.inputLimits.emojis, 100000)
+        state.mediaCall = .init()
+        for (price, length, emojis) in [(nil, 30, 0), (Int64(9), 30, 0), (10, 60, 1), (99, 80, 2), (500, 200, 7), (10000, 400, 20)] {
+            state.messageStarPrice = price
+            XCTAssertEqual(state.inputLimits.length, length)
+            XCTAssertEqual(state.inputLimits.emojis, emojis)
+        }
+    }
+
+    func testStealthModeCountsDownOnlyWhileItIsActive() {
+        var state = StoryInteraction.State()
+        for (until, seconds) in [(nil, nil), (130, 30), (100, nil), (70, nil)] as [(Int32?, Int?)] {
+            state.stealthMode = .init(activeUntilTimestamp: until, cooldownUntilTimestamp: nil)
+            XCTAssertEqual(state.stealthSeconds(now: 100), seconds)
+        }
+    }
+
     func testExactBalanceIsEnough() {
         var count = 0
         let disposable = storyPaidReplyBalanceReady(.single(10), required: 10).start(next: { count += 1 })

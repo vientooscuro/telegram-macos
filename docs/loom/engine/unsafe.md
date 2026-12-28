@@ -13,13 +13,13 @@ Untrusted input is anything the host did not build itself:
 - data that reaches a running document: state the host sets, `source` publications, async replies, tilemaps, sprite sheets and physics commands;
 - media and packages: models (glTF, GLB, model payloads), audio, images, plugin archives, plugin metadata and signatures.
 
-The property this page is about is **memory safety**: untrusted input must not cause an out-of-bounds read or write, a use after free or a type confusion in the host process. Resource limits (time, memory, element counts) are in [security.md](security.md#runtime-limits). A Swift runtime trap (a failed precondition, an integer overflow, an invalid numeric conversion) ends the process. That is a crash, not memory corruption: the admission checks on this page reject most malformed input before it reaches a trap, but availability is not part of the guarantee.
+The property this page is about is **memory safety**: untrusted input must not cause an out-of-bounds read or write, a use after free or a type confusion in the host process. Resource limits (time, memory, element counts) are in [security.md](https://github.com/TelegramMessenger/Loom/blob/main/docs/security.md#runtime-limits). A Swift runtime trap (a failed precondition, an integer overflow, an invalid numeric conversion) ends the process. That is a crash, not memory corruption: the admission checks on this page reject most malformed input before it reaches a trap, but availability is not part of the guarantee.
 
 Outside the engine's guarantee: the implementations of host library functions; Metal shader code (custom shaders need app trust, [shaders.md](shaders.md)); system frameworks that parse data themselves (Core Text, ImageIO, AVFoundation, the Security framework, Foundation's JSON and property-list parsers); and the C atomics in `LoomAtomic` and `Loom2DAtomics`, which operate only on engine-owned words.
 
 ## Guarantees
 
-1. **External input is source.** Hosts compile `.loom` text; compiled `.loomb` bytes are loaded only when the host built them. The decoder validates every index, jump, size and depth it reads ([security.md](security.md#decoding)).
+1. **External input is source.** Hosts compile `.loom` text; compiled `.loomb` bytes are loaded only when the host built them. The decoder validates every index, jump, size and depth it reads ([security.md](https://github.com/TelegramMessenger/Loom/blob/main/docs/security.md#decoding)).
 2. **Document execution is bounds-checked Swift.** The compiler, the `.loomb` decoder, the interpreter, the kernel tier, actions, values, records, the standard library and the data parsers documents reach (JSON, regex, dates, rich text) use checked storage. The only pointer-shaped APIs on these paths are the four helpers listed under [Document execution](#document-execution), and none of them indexes memory with a document value.
 3. **No unchecked exclusivity or unchecked builds.** No module uses `@exclusivity(unchecked)`, `-enforce-exclusivity=unchecked`, `unsafeFlags` or `-Ounchecked`.
 4. **Raw pointers left in the engine address engine-owned storage.** Every index they use is produced by the engine; every value from a document, a payload or a public API is checked or clamped where it enters (the admission point), not inside the loop.
@@ -105,8 +105,8 @@ Untrusted values reach these loops only through admission points that check or c
 | `.loomb` from the host's compiler | `Document(data:)` in the host process, checked Swift | A validated document |
 | JSON, regex, dates and rich text in documents | `LoomJSON` (checked Swift: 64 KiB, 8,192 values and depth 24 by default; duplicate keys refused on request), a bounded regex automaton, fixed-width date fields | Values within the runtime limits |
 | Model, audio and GID payloads; asset replies | `ModelPreviewPayload.decode`, `LoomAudioPayload.decode`, `LoomAssetValuePayload.decode`, `LoomAssetArchivePayload`, all on `LoomWireBytes`: checked `Span` loads on macOS 10.14.4 and later, checked `Data` indexing on 10.13 | Typed payloads whose counts, ranges and lengths are verified (`validate(limits:)`) |
-| Plugin archives (ZIP, deflate, CRC), legacy plist packages, JSON and plist metadata, legacy store records, localization tables | `LoomAssetService` (`LoomAssetServer`), for an XPC helper | Files, or a flat value record |
-| CMS signatures | `LoomCMSVerifierServer`, for an XPC helper | Only the signer's signature, algorithm and signed attributes (`LoomCMSSignerRecord`, bounded); the host verifies the signature against its pinned leaf key itself |
+| Plugin archives (ZIP, deflate, CRC), legacy plist packages, JSON and plist metadata, legacy store records, localization tables | `LoomAssetService` (`LoomAssetProcessor.answer` in Telegram, `LoomAssetServer` in other hosts), for an isolated helper | Files, or a flat value record |
+| CMS signatures | `LoomCMSVerifierServer`, for an isolated helper | Only the signer's signature, algorithm and signed attributes (`LoomCMSSignerRecord`, bounded); the host verifies the signature against its pinned leaf key itself |
 | glTF and GLB | `LoomGLTF`: a nesting-depth scan, Foundation JSON, then checked buffer reads; positions must be finite and within ±10⁹ (`ModelPreviewPayload.maxPositionMagnitude`, the bound Loom3D applies when it loads a payload) | A `ModelPreviewPayload` the host validates again |
 | Tiled maps in `tilemap(tiled:)` | The compiler: Foundation JSON, at most 8 MiB | Tilemap values, checked as in [Game data](#physics-2d-game-and-3d) |
 
@@ -126,7 +126,7 @@ A host has inputs of its own that never reach the engine's parsers: its own JSON
 
 | Test | What it covers |
 |---|---|
-| `loomc fuzz` | Child-process fuzzing of `decoder`, `compiler`, `vm`, `runtime`, `json`, `regex`, `date`, `modelPayload`, `audioPayload` and `gltf`; the input and seed of every crash or hang are saved ([security.md](security.md#fuzzing)) |
+| `loomc fuzz` | Child-process fuzzing of `decoder`, `compiler`, `vm`, `runtime`, `json`, `regex`, `date`, `modelPayload`, `audioPayload` and `gltf`; the input and seed of every crash or hang are saved ([security.md](https://github.com/TelegramMessenger/Loom/blob/main/docs/security.md#fuzzing)) |
 | `FuzzTests`; `ModelWireTests`, `GLTFImportTests`, `AudioPayloadTests` | Fixed slices of the decoder, compiler, VM, runtime, JSON, regex and date targets plus saved regressions; mutation fuzzing of the model, glTF and audio decoders |
 | `VMSafetyTests` | About 230,000 random programs per run through the interpreter, the kernel tier and loop actions |
 | `AdmissionFuzzTests` | About 1.67 million physics, 2D, game and 3D boundary cases per run |
@@ -158,3 +158,24 @@ swift test --filter UnsafeInventoryTests
 ```
 
 The script counts every line that matches `Unsafe*Pointer`, `withUnsafe`, `unsafeBitCast`, `unsafeDowncast`, `Unmanaged`, memory rebinding, `unsafeAddress`, `unsafelyUnwrapped`, `.allocate(`, `ManagedBuffer`, `nonisolated(unsafe)`, `@exclusivity(unchecked)`, `loadUnaligned`, `storeBytes`, `copyMemory`, `withContiguous(Mutable)StorageIfAvailable` and `.baseAddress`, then checks that no module uses unchecked exclusivity, `unsafeFlags` or `-Ounchecked`.
+
+## Telegram packages
+
+Telegram's own packages follow the same rule: no unsafe Swift. Where a system API only hands out memory through a pointer, a small C or Objective-C helper does the pointer work. A helper is allowed only when Swift has no safe way to reach that memory (IOSurface, CVPixelBuffer and CGBitmapContext storage, `mmap`, C callback contexts, signal handlers, and C APIs that take or return raw buffers). It must take explicit lengths, check every range against the owning allocation, and stay small. Logic that Swift can run over `Data` or arrays stays in Swift, unless a Release measurement shows a cost on a hot path. Bytes handed to Swift are wrapped with `-[NSData initWithBytesNoCopy:]` only after they are written: Swift `Data(bytesNoCopy:)` copies 14 bytes or fewer into inline storage and frees the buffer at once.
+
+Lines these helpers add (`.c`, `.m`, `.mm` and `.cpp`, headers excluded), as of the unsafe-removal landing on beta 283821:
+
+| Module | Lines | What they reach |
+|---|---:|---|
+| `BoundedMemoryNative` (`packages/BoundedInflate`) | 355 | Board words and the crash marker on an IOSurface, IOSurface byte ranges, heap bytes handed to `NSData` without a copy, drawing into owned bytes, row copies out of `CGDataProvider` data, file reads, SHA-256, callback-context tokens |
+| `MediaDecodeTransport`, `MediaDecodeFFmpeg` | 353 | The IOSurface audio ring, plane offsets, CVPixelBuffer row copies and data providers, the NV12 thumbnail resample, the WebM vImage conversion, FFmpeg input sinks, decoded audio |
+| `DocumentNative` | 37 | One mask byte from a CVPixelBuffer, the UTType check, Objective-C exceptions |
+| `PlatformImageMac` (`packages/PlatformMac`), `ImageDecodeTransportNative` | 139 | vImage conversion of a CGBitmapContext in place, CGPDF name and string out-parameters, the dictionary apply callback, the home-directory probe, read-only IOSurface bytes |
+| `AudioDecodeNative` (`packages/PlatformMac`), `TLottie` (`packages/TelegramXPC`) | 112 | AudioFile read callbacks over `CFData` and `AudioBufferList` planes, Lottie frames rendered into a checked IOSurface range |
+| `SpeechNative` (`packages/OnDeviceSpeech`) | 88 | Mapping speech model files for the duration of the load |
+
+The NV12 thumbnail resample (`MDPixelBufferResampleYUV`) is logic, not memory access, but it stays in C because the safe Swift version over plane copies was 1.9 times slower in Release (1080p 5.6 to 10.8 ms, 12.3 ms at `-Osize`) with byte-identical output. It checks plane geometry, strides against the surface limit and the output size, and every size product for overflow.
+
+Unsafe Swift left in those packages' `Sources`: LoomNative 21, NeuralActivityViews 15, LottiePlayer 12, AIAssistantUI 4, MediaPlayerCore 8, LiveCaptions 4, PerfLab 3, SceneEffects 3, TelegramXPC 3, TelegramMedia 2, MediaRecorder 1, OnDeviceSpeech 1. Each site has no pointer-free API (zlib streams, socket address structs, vImage and CVPixelBuffer memory, `DrawingContext` bytes, AudioUnit callbacks, AppKit signatures, the public Lottie `renderFrame(into:)` APIs), or the safe version was slower on a per-frame path: the audio renderer's frame fill (+23%) and overflow copy (+65%), the video chunk read (+17.5% per 512 KB chunk) and the NeuralActivity raster (+2 to 4%, mosaic +17 to 20%).
+
+The feature packages that were left out of that landing keep: CallVideoLayer 7 (the per-frame libyuv I420 to NV12 write into `CVPixelBuffer` planes, checked by `i420PlanesCover`), ChatUI 5 (the bench's `thread_selfcounts`, which the SDK doesn't declare; the history lab's private `CGEventSetWindowLocation`; reading converted samples out of an `AVAudioPCMBuffer`), PeerInfoUI 2 (the expanded photo's vImage blur over its bitmap context) and ChatInputPanel 1 (`AVAudioPCMBuffer` samples). `AVAudioPCMBuffer` channels have a span API only from macOS 27, and `vImage_CGImageFormat` takes a colour space without `Unmanaged` only from macOS 10.15. Run delegates come from Loom's text spacer, which keeps their extents in a table and passes only an index.

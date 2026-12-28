@@ -1,0 +1,13 @@
+test "marked text underlines each shaped segment that touches the viewport" {
+    set(facts: ["segments": [
+        ["x": 5.25, "y": 6.5, "width": 24.5, "height": 7.25],
+        ["x": 8, "y": 16, "width": 31, "height": 12],
+        ["x": 8, "y": 6, "width": 0, "height": 7]
+    ], "viewport": ["x": 5, "y": 13, "width": 10, "height": 1]])
+    expect(element("marked-text-0").frame.height == 1 && element("marked-text-0").frame.width == 24.5)
+    expect(!element("marked-text-1").exists && !element("marked-text-2").exists)
+    set(facts: [...facts, "viewport": ["x": 10, "y": 5, "width": 10, "height": 23]])
+    expect(element("marked-text-0").exists && element("marked-text-1").exists && !element("marked-text-2").exists)
+    set(facts: [...facts, "viewport": ["x": 40, "y": 5, "width": 10, "height": 23]])
+    expect(!element("marked-text-0").exists && !element("marked-text-1").exists)
+}

@@ -1,12 +1,12 @@
 import Foundation
-import ObjectiveC
 
 public final class LocalMessageRestoreAccessGate: NSObject {
     private final class WeakGate {
         weak var gate: LocalMessageRestoreAccessGate?
         init(_ gate: LocalMessageRestoreAccessGate) { self.gate = gate }
     }
-    private static let coordinator = NSObject()
+    private static let coordinator = NSRecursiveLock()
+    private let validity = NSRecursiveLock()
     private static var gates: [WeakGate] = []
     private static var generation: UInt64 = 0
     private var valid = true
@@ -19,27 +19,27 @@ public final class LocalMessageRestoreAccessGate: NSObject {
     public init(validate: @escaping () -> Bool) {
         self.validate = validate
         super.init()
-        objc_sync_enter(Self.coordinator)
+        Self.coordinator.lock()
         Self.gates.removeAll { $0.gate == nil }
         Self.gates.append(WeakGate(self))
-        objc_sync_exit(Self.coordinator)
+        Self.coordinator.unlock()
     }
 
     public static func acquire(ifAllowed: () -> Bool, validate: @escaping () -> Bool) -> LocalMessageRestoreAccessGate? {
         guard Thread.isMainThread else { return nil }
-        objc_sync_enter(coordinator)
+        coordinator.lock()
         let snapshot = generation
-        objc_sync_exit(coordinator)
+        coordinator.unlock()
         guard ifAllowed() else { return nil }
-        objc_sync_enter(coordinator)
-        defer { objc_sync_exit(coordinator) }
+        coordinator.lock()
+        defer { coordinator.unlock() }
         guard generation == snapshot else { return nil }
         return LocalMessageRestoreAccessGate(validate: validate)
     }
 
     public static func withAccessMutation<T>(_ action: () throws -> T) rethrows -> T {
-        objc_sync_enter(coordinator)
-        defer { objc_sync_exit(coordinator) }
+        coordinator.lock()
+        defer { coordinator.unlock() }
         generation &+= 1
         gates.removeAll { $0.gate == nil }
         for entry in gates { entry.gate?.invalidate() }
@@ -47,23 +47,25 @@ public final class LocalMessageRestoreAccessGate: NSObject {
     }
 
     public func invalidate() {
-        objc_sync_enter(self)
+        validity.lock()
         valid = false
-        objc_sync_exit(self)
+        validity.unlock()
     }
 
     public var isValid: Bool {
-        objc_sync_enter(self)
-        defer { objc_sync_exit(self) }
+        validity.lock()
+        defer { validity.unlock() }
         return valid
     }
 
+    #if os(macOS)
     func commit(_ action: () throws -> Void) throws {
-        objc_sync_enter(Self.coordinator)
-        defer { objc_sync_exit(Self.coordinator) }
-        objc_sync_enter(self)
-        defer { objc_sync_exit(self) }
+        Self.coordinator.lock()
+        defer { Self.coordinator.unlock() }
+        validity.lock()
+        defer { validity.unlock() }
         guard valid && validate() else { throw LocalDeletedMessagesJournal.RestoreError.accessChanged }
         try action()
     }
+    #endif
 }

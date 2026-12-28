@@ -1,0 +1,902 @@
+
+state selection = nil
+state pointer = nil
+state movement = nil
+state prepared = nil
+state placements = []
+state satellites = []
+state intro = nil
+state slots = []
+state pinnedIds = []
+state held = nil
+state concealed = nil
+state landing = false
+state probe = nil
+state ready = false
+state gate = ["shows": false, "cancels": true, "music": false, "runs": false, "awake": false, "freezes": false, "reduce": false, "cruise": 0.35, "lens": false]
+state reduced = false
+state page = nil
+state swallow = nil
+state swallowKey = ""
+state swallowCurve = map(range(17), i => 1 - suckWindow(1 - i / 16))
+state morphFrame = nil
+state takes = false
+state touch = nil
+state lights = []
+state clubLights = []
+state glints = []
+state glintIds = []
+state flakes = []
+state paints = [:]
+state look = [
+    "diameter": 60,
+    "bubble": [
+        "fill": ["radial": true, "startX": 0.46, "startY": 0.43, "endX": 0.98, "endY": 0.94, "locations": [0, 0.57, 0.82, 1],
+                 "colors": [["clear", 0], ["tint", 0.13], ["tint", 0.52], ["tint", 0.38]]],
+        "rim": ["startX": 0.2, "startY": 0.1, "endX": 0.8, "endY": 0.9, "colors": [["white", 0.57], ["tint", 0.36], ["white", 0.22]]],
+        "rimInset": 0.8, "rimWidth": 1.6,
+        "specular": ["radial": true, "frame": [8, 7, 22, 15], "startX": 0.5, "startY": 0.5, "endX": 1, "endY": 1,
+                     "colors": [["white", 0.52], ["clear", 0]]],
+        "specularAngle": -3.141592653589793 / 6,
+        "sticker": 32, "picture": 64, "sparkles": 12, "glints": 12
+    ],
+    "plain": ["sticker": 22, "picture": 22, "sparkles": 0],
+    "glass": ["picture": 64, "sparkles": 16, "pattern": 64],
+    "glint": ["size": 12, "points": [[6, 0], [7, 5], [12, 6], [7, 7], [6, 12], [5, 7], [0, 6], [5, 5]]]
+]
+
+shader giftDrop """
+float giftHash(float2 p) {
+    float2 q = fract(p * float2(123.34, 456.21));
+    q += dot(q, q + 45.32);
+    return fract(q.x * q.y);
+}
+
+float giftNoise(float2 p) {
+    float2 i = floor(p);
+    float2 f = fract(p);
+    float2 v = f * f * (3.0 - 2.0 * f);
+    return mix(mix(giftHash(i), giftHash(i + float2(1, 0)), v.x), mix(giftHash(i + float2(0, 1)), giftHash(i + float2(1, 1)), v.x), v.y);
+}
+
+float giftFbm(float2 p) {
+    float sum = 0.0;
+    float amp = 0.5;
+    float2 q = p;
+    for (int k = 0; k < 3; k++) {
+        sum += amp * giftNoise(q);
+        q = float2(1.6 * q.x - 1.2 * q.y, 1.2 * q.x + 1.6 * q.y) + float2(1.7, 9.2);
+        amp *= 0.5;
+    }
+    return sum;
+}
+
+float giftEdge(float a, float phase, float wobble) {
+    return 1.0 + wobble * (0.050 * sin(2.0 * a + 0.90 * phase) + 0.032 * sin(3.0 * a - 1.30 * phase + 1.0) + 0.008 * sin(4.0 * a + 1.70 * phase + 2.0));
+}
+
+float4 giftShape(float2 q, float radius, float flow, float wobble, float2 pull, float2 squash) {
+    float pullLength = length(pull);
+    float2 way = pullLength > 0.01 ? pull / pullLength : float2(1.0, 0.0);
+    float2 side = float2(-way.y, way.x);
+    float st = min(pullLength / radius, 0.8);
+    float along = 1.0 + 0.7 * st;
+    float across = 1.0 + 0.3 * st;
+    float ur = (dot(q, way) - 0.45 * pullLength) / radius / along;
+    ur -= 0.12 * st * ur * ur;
+    float vr = dot(q, side) / radius * across;
+    float2 p = (ur * way + vr * side) * radius;
+    float ju = (1.0 - 0.24 * st * ur) / along;
+    float dent = length(squash);
+    if (dent > 0.001) {
+        float2 toward = squash / dent;
+        float bump = smoothstep(0.2, 1.0, dot(p, toward) / radius);
+        p += toward * radius * dent * (1.6 * bump) - p * dent * 0.25;
+    }
+    float len = length(p);
+    float r = radius * giftEdge(atan2(p.y, p.x), flow, wobble);
+    float2 n = len > 0.001 ? p / len : float2(0.0, -1.0);
+    float grad = max(length(float2(dot(n, way) * ju, dot(n, side) * across)), 0.3);
+    return float4(p, (len - r) / grad, saturate(len / r));
+}
+
+float giftCoverage(float d) {
+    float width = max(fwidth(d), 0.0001);
+    return 1.0 - smoothstep(-width, width, d);
+}
+
+float4 giftSmoke(float2 p, float radius, float flow, float rho, float3 tint) {
+    float2 uv = p / radius;
+    float drift = flow * 0.35;
+    float2 warp = float2(giftFbm(uv * 1.7 + float2(0.0, drift)), giftFbm(uv * 1.7 + float2(5.2, -drift)));
+    float cloud = smoothstep(0.35, 0.80, giftFbm(uv * 2.2 + warp * 1.5 - drift * 0.6));
+    float rim = smoothstep(0.30, 1.0, rho);
+    return float4(mix(tint, mix(tint, float3(1.0), 0.18), warp.y), saturate(pow(rim, 1.6) * 0.75 + cloud * (0.30 + 0.45 * rho)));
+}
+
+float giftStar(LoomShaderInputs inputs, int i, int k, int count) {
+    return inputs.sample0(float2((float(k) + 0.5) / 8.0, (float(i) + 0.5) / float(count))).r;
+}
+
+float4 giftStars(LoomShaderInputs inputs, float2 e, int count, float icon, float3 tint, float scale, float wanted) {
+    float4 result = float4(0.0);
+    for (int i = 0; i < count; i++) {
+        float size = giftStar(inputs, i, 2, count);
+        float2 d = e - float2(giftStar(inputs, i, 0, count), giftStar(inputs, i, 1, count));
+        float reach = size * 1.3;
+        if (abs(d.x) > reach || abs(d.y) > reach || giftStar(inputs, i, 7, count) != wanted) { continue; }
+        float h = saturate(1.0 - length(d) / reach);
+        float haloA = giftStar(inputs, i, 6, count) * h * h;
+        float cs = giftStar(inputs, i, 3, count);
+        float sn = giftStar(inputs, i, 4, count);
+        float2 local = float2(cs * d.x + sn * d.y, cs * d.y - sn * d.x) / size + 0.5;
+        float iconA = 0.0;
+        if (icon > 0.5 && local.x > 0.0 && local.y > 0.0 && local.x < 1.0 && local.y < 1.0) {
+            float px = size * scale;
+            float lod = max(log2(icon / (px > 32.0 ? 64.0 : (px > 16.0 ? 32.0 : 16.0))), 0.0);
+            iconA = float(inputs.sample1(local, lod).a) * giftStar(inputs, i, 5, count);
+        }
+        float4 star = float4(iconA) + float4(tint * haloA, haloA) * (1.0 - iconA);
+        result = star + result * (1.0 - star.a);
+    }
+    return result;
+}
+
+float2 giftInner(float2 q, float2 p, float rho, float radius, float2 pull, float time) {
+    float pullLength = length(pull);
+    float2 way = pullLength > 0.01 ? pull / pullLength : float2(1.0, 0.0);
+    float2 side = float2(-way.y, way.x);
+    float2 e = q - pull * 0.45;
+    e += side * dot(e, side) * 0.1 * min(pullLength / radius, 0.8);
+    e *= 0.98 + 0.02 * rho * rho;
+    return e + float2(sin(p.y / radius * 2.8 + time * 1.1), cos(p.x / radius * 2.5 + time * 0.9)) * radius * 0.01;
+}
+
+float4 giftBody(LoomShaderInputs inputs, constant LoomUniforms &u, float2 q, float4 s, float inside) {
+    float radius = u.args[0].z;
+    float time = u.args[1].x;
+    float flow = u.args[1].y;
+    float dim = u.args[1].w;
+    float2 pull = u.args[2].xy;
+    float3 tint = u.args[3].rgb;
+    float fill = u.args[3].w;
+    float glow = u.args[4].x;
+    float2 p = s.xy;
+    float d = s.z;
+    float rho = s.w;
+    float haloWidth = clamp(radius * 0.12, 2.0, 4.5);
+    if (d > haloWidth * 5.0) { return float4(0.0); }
+    float halo = exp(-max(d, 0.0) / (haloWidth * (1.0 + 1.2 * glow))) * (0.18 + 0.18 * glow) * (1.0 - inside);
+    halo *= 1.0 - smoothstep(haloWidth * 3.0, haloWidth * 5.0, d);
+    if (inside <= 0.0) { return float4(tint * halo, halo); }
+    float4 smoke = giftSmoke(p, radius, flow, rho, tint);
+    float a = min(smoke.a * 0.9 * fill, 0.95);
+    float3 color = smoke.rgb * a * (1.0 - dim) + smoke.rgb * glow * (0.07 + 0.11 * (1.0 - rho * rho));
+    float alpha = 1.0 - (1.0 - a) * (1.0 - dim);
+    float4 back = giftStars(inputs, giftInner(q, p, rho, radius, pull, time), int(u.args[4].z), u.args[4].y, tint, u.scale, 0.0);
+    float3 veiled = mix(back.rgb, smoke.rgb * back.a, min(smoke.a * 0.45 * fill, 0.7));
+    color = (veiled + color * (1.0 - back.a)) * inside + tint * halo;
+    alpha = (back.a + alpha * (1.0 - back.a)) * inside + halo;
+    return float4(color, max(alpha, max(color.r, max(color.g, color.b))));
+}
+
+float4 giftFront(LoomShaderInputs inputs, constant LoomUniforms &u, float2 q, float4 s, float inside) {
+    float radius = u.args[0].z;
+    float time = u.args[1].x;
+    float flow = u.args[1].y;
+    float dim = u.args[1].w;
+    float2 pull = u.args[2].xy;
+    float3 tint = u.args[3].rgb;
+    float fill = u.args[3].w;
+    float glow = u.args[4].x;
+    float2 p = s.xy;
+    float d = s.z;
+    float rho = s.w;
+    if (inside <= 0.0) { return float4(0.0); }
+    float4 stars = giftStars(inputs, giftInner(q, p, rho, radius, pull, time), int(u.args[4].z), u.args[4].y, tint, u.scale, 1.0);
+    float4 smoke = giftSmoke(p, radius, flow, rho, tint);
+    float3 body = mix(stars.rgb, smoke.rgb * stars.a, min(smoke.a * 0.45 * fill, 0.7));
+    float r = radius * giftEdge(atan2(p.y, p.x), flow, u.args[1].z);
+    float edge = max(-d, 0.0);
+    float held = saturate(fill - 1.0);
+    float2 dir = normalize(p + float2(0.0, -0.0001));
+    float lit = saturate(dot(dir, normalize(float2(-0.55, -0.83))) * 0.5 + 0.5);
+    lit *= lit;
+    float width = mix(clamp(radius * 0.06, 1.3, 2.2), 2.0, held);
+    float middle = width * 0.5;
+    float rim = smoothstep(0.0, middle, edge) * (1.0 - smoothstep(middle, middle + width, edge)) * (0.06 + 0.2 * lit) * (1.0 - 0.35 * held);
+    float groove = smoothstep(width * 0.5, width, edge) * (1.0 - smoothstep(width, width * 2.7, edge));
+    float glint = smoothstep(width * 0.7, width * 1.3, edge) * (1.0 - smoothstep(width * 1.3, width * 3.0, edge)) * lit * lit * 0.1 * (1.0 - 0.6 * held);
+    float2 hq = p - float2(-0.42, -0.55) * r;
+    hq = float2((hq.x * 0.8 + hq.y * 0.6) / 1.5, hq.y * 0.8 - hq.x * 0.6);
+    float hr = clamp(r * 0.1, 1.8, mix(5.0, 3.5, held));
+    float spec = exp(-dot(hq, hq) / (hr * hr)) * mix(0.22, 0.14, held);
+    float2 bq = p - float2(0.42, 0.52) * r;
+    float br = clamp(r * 0.22, 3.0, 10.0);
+    float bounce = exp(-dot(bq, bq) / (br * br)) * 0.05;
+    float shine = rim + glint + spec + bounce + exp(-edge / 5.0) * 0.06 * (1.0 - 0.5 * held);
+    float shade = 0.1 * rho * rho * saturate(dot(dir, float2(0.45, 0.89))) + 0.05 * groove * (1.0 - 0.6 * lit);
+    float3 color = (body + shine) * (1.0 - dim) + tint * glow * (0.18 * exp(-rho * rho * 2.5) + 0.04) * (1.0 - 0.7 * stars.a);
+    float alpha = max(max(color.r, max(color.g, color.b)), 1.0 - (1.0 - stars.a) * (1.0 - shade));
+    return float4(color, alpha) * inside;
+}
+
+float4 giftLens(float4 s, float radius, float time, float amount) {
+    if (s.z > max(1.0, fwidth(s.z))) { return float4(0.5, 0.5, 1.0, 1.0); }
+    float rho = min(s.w, 1.0);
+    float2 uv = s.xy / radius;
+    float2 sway = float2(sin(uv.y * 2.6 + time * 0.9), cos(uv.x * 2.3 - time * 0.8)) * radius * 0.02 * (0.3 + 0.7 * rho);
+    float2 shift = s.xy * (1.47 * pow(rho, 4.0) - 0.7 * (1.0 - rho * rho)) + sway;
+    return float4(saturate(float2(0.5) + 0.5 * shift / max(amount, 1.0)), 1.0, 1.0);
+}
+
+LOOM_FILL(giftDrop) {
+    float2 q = position - u.args[0].xy;
+    float4 s = giftShape(q, u.args[0].z, u.args[1].y, u.args[1].z, u.args[2].xy, u.args[2].zw);
+    float inside = giftCoverage(s.z);
+    if (u.args[0].w > 1.5) { return half4(giftLens(s, u.args[0].z, u.args[1].x, u.args[4].w) * inside); }
+    if (u.args[0].w > 0.5) { return half4(giftFront(inputs, u, q, s, inside)); }
+    return half4(giftBody(inputs, u, q, s, inside));
+}
+"""
+
+let orbitWidth = 408
+let bubbleDiameter = 60
+let introDuration = 0.3
+let rolloff = 8
+let cruiseSpeed = 0.35
+let glintSize = 12
+
+func cruiseFor(holding, reduce) = holding || reduce || count(slots) > 0 ? 0 : cruiseSpeed
+
+func heldShown() = held != nil && (concealed != held || landing) && count(filter(placements, g => g.id == held && g.drawn)) > 0
+
+on scrolled(scroll) { page = scroll }
+
+on facts(shown, transition, scheduled, avatarW, avatarH, areaW, areaH, sprites, moving) {
+    let awake = transition < 1
+    let shows = shown && (awake || page != nil) && !scheduled && avatarW != 0 && avatarH != 0 && areaW != 0 && areaH != 0
+    reduced = env.reduceMotion
+    gate = [
+        "shows": shows,
+        "cancels": !shows || transition >= 0.05,
+        "music": shows && awake && sprites > 0 && !reduced,
+        "awake": awake,
+        "runs": shows && awake && (held != nil || moving || intro != nil),
+        "freezes": heldShown(),
+        "reduce": reduced,
+        "cruise": cruiseFor(held != nil, reduced),
+        "lens": lensBends && !env.reduceTransparency
+    ]
+}
+
+on morph(id, live) {
+    let g = find(placements, p => p.id == id)
+    morphFrame = ready && g != nil && g.drawn && g.opacity > 0.3 && (held == nil || held == id) && live
+        ? ["x": g.x - g.radius, "y": g.y - g.radius, "w": g.radius * 2, "h": g.radius * 2] : nil
+}
+
+func glint(stars, i) {
+    let front = stars[i + 7] > 0
+    let size = stars[i + 2] * 1.45
+    let x = stars[i]
+    let y = stars[i + 1]
+    let drawn = bubbleDiameter / 2
+    let limit = min(1, (drawn - size / 2) / max(sqrt(x * x + y * y) ?? 0, 1))
+    return [front, drawn + x * limit, drawn + y * limit, stars[i + 5] * (front ? 0.67 : 0.48), atan2(stars[i + 4], stars[i + 3]), size / glintSize]
+}
+
+on sparkle(ids, sets) {
+    glintIds = ids
+    flakes = sets
+    glints = map(range(count(ids)), n => glassy(ids[n]) ? [] : glintsOf(sets[n]))
+}
+
+func glassy(id) = find(placements, g => g.id == id).glass == true
+
+func glintsOf(stars) = map(filter(range(count(stars)), i => i % 8 == 0), i => glint(stars, i))
+
+on select(gifts, status) {
+    selection = reduce(gifts, ["items": [], "seen": [], "slugs": []], (selected, gift) => selectGift(selected, gift, status))
+    let back = filter(gifts, g => g.existing && g.slug == concealed && contains(selection.items, g.index))
+    if concealed != held && count(back) > 0 {
+        concealed = nil
+        landing = false
+    }
+}
+
+func selectGift(selected, gift, status) {
+    let skip = count(selected.items) == 12 || !gift.pinned || gift.id == status || contains(selected.seen, gift.slug)
+    return skip ? selected : [
+        "items": gift.existing || gift.file ? selected.items + [gift.index] : selected.items,
+        "slugs": gift.existing || gift.file ? selected.slugs + [gift.slug] : selected.slugs,
+        "seen": selected.seen + [gift.slug]
+    ]
+}
+
+func norm(x, y) = sqrt(x * x + y * y) ?? 0
+
+func clampUnit(x) = max(0, min(1, x))
+
+func bezierA(a1, a2) = 1 - 3 * a2 + 3 * a1
+func bezierB(a1, a2) = 3 * a2 - 6 * a1
+func bezierC(a1) = 3 * a1
+func bezierValue(t, a1, a2) = ((bezierA(a1, a2) * t + bezierB(a1, a2)) * t + bezierC(a1)) * t
+func bezierSlope(t, a1, a2) = 3 * bezierA(a1, a2) * t * t + 2 * bezierB(a1, a2) * t + bezierC(a1)
+func bezierStep(t, x, x1, x2) {
+    let slope = bezierSlope(t, x1, x2)
+    return slope == 0 ? t : t - (bezierValue(t, x1, x2) - x) / slope
+}
+func bezierT(x, x1, x2) = bezierStep(bezierStep(bezierStep(bezierStep(x, x, x1, x2), x, x1, x2), x, x1, x2), x, x1, x2)
+func bezierAt(x1, y1, x2, y2, x) = bezierValue(bezierT(x, x1, x2), y1, y2)
+
+func suckWindow(t) {
+    let value = bezierAt(0.6, 0, 0.4, 1, t)
+    return value >= 0.997 ? 1 : value
+}
+
+func suckAmount(fraction, t) {
+    let position = (1 - fraction) * -0.8 + fraction
+    return 1 - suckWindow(max(0, min(0.8, t - position)) / 0.8)
+}
+
+func swallowPath(x, y, delay, span) = [
+    "offset": 0, "at": map(range(17), i => (delay + i / 20) / (1.8 * 1.33) * span),
+    "x": map(swallowCurve, s => x * s), "y": map(swallowCurve, s => y * s),
+    "scale": map(swallowCurve, s => 1 - s), "opacity": map(swallowCurve, s => 1 - s)
+]
+
+func orbitScale(width) = min(1, max(0.25, (width - 16) / orbitWidth))
+
+on prepare(width, avatar, area, fraction, club, ripple, colored, pixel) {
+    let scale = orbitScale(width)
+    let transition = page == nil ? fraction : 0
+    let key = page == nil ? "" : str(avatar.x + avatar.w / 2) + ":" + str(avatar.y + avatar.h / 2) + ":" + str(page.span)
+    if key != swallowKey {
+        swallowKey = key
+        swallow = page == nil ? nil : map(range(6), wave => swallowPath(avatar.x + avatar.w / 2, avatar.y + avatar.h / 2, wave / 10, page.span))
+    }
+    let fade = clampUnit(2 * (1 - transition))
+    let groove = clampUnit(club) * fade * fade * (3 - 2 * fade)
+    prepared = [
+        "scale": scale, "avatar": avatar, "area": area, "transition": transition, "pixel": pixel ?? 2,
+        "bounds": ["x": (area.x - avatar.x - avatar.w / 2) / scale, "y": (area.y - avatar.y - avatar.h / 2) / scale,
+                   "w": area.w / scale, "h": area.h / scale],
+        "avatarRadius": avatar.w / (2 * scale),
+        "groove": groove, "night": colored ? groove : 0,
+        "beatScale": 1 + 0.05 * ripple * groove,
+        "fade": 1 - transition,
+        "rim": ["x": avatar.x - 7 - avatar.x, "y": avatar.y - 7 - avatar.y, "w": avatar.w + 14, "h": avatar.h + 14,
+                "radius": avatar.w / 2, "opacity": 1 - transition]
+    ]
+}
+
+func deformation(m, time, reduceMotion) {
+    let pull = norm(m.pullX, m.pullY)
+    let angle = pull > 0.01 ? atan2(m.pullY, m.pullX) : 0
+    let stretch = 0.28 * tanh(pull / max(m.radius * 0.55, 1))
+    let wobble = reduceMotion ? 0 : 0.015 * sin(time * 2)
+    let sx = 1 + stretch - m.squashX * 0.15 + wobble
+    let sy = 1 - stretch * 0.40 - m.squashY * 0.15 - wobble
+    let c = cos(angle)
+    let s = sin(angle)
+    return [sx * c * c + sy * s * s, (sx - sy) * s * c, (sx - sy) * s * c, sx * s * s + sy * c * c]
+}
+
+func tanh(x) = 1 - 2 / (pow(2.718281828459045, 2 * x) + 1)
+
+func liquidPull(pullX, pullY, radius, orbitRadius) {
+    let distance = norm(pullX, pullY)
+    let factor = distance > 0.01 ? radius * 0.55 * tanh(distance / max(1, orbitRadius * 0.55)) / distance : 0
+    return ["x": pullX * factor, "y": pullY * factor]
+}
+
+func hourly(time) = time - floor(time / 3600) * 3600
+
+func giftDropShape(m, x, y, radius, time, glow, pixel) {
+    let pull = liquidPull(m.pullX, m.pullY, radius, m.radius)
+    let side = ceil((radius * 1.22 + 1.2 * norm(pull.x, pull.y) + 24) / 8) * 16
+    let left = round((x - side / 2) * pixel) / pixel
+    let top = round((y - side / 2) * pixel) / pixel
+    let bend = ceil(radius * 1.639 / 16) * 16
+    return [
+        "x": left - x + radius, "y": top - y + radius, "side": side, "bend": bend,
+        "reach": max(side, ceil((radius + bend + 2) / 16) * 32),
+        "at": [x - left, y - top, radius],
+        "flow": [hourly(time), hourly(time * 0.9), 1.05 * (1 - 0.45 * clampUnit(m.grow)) * (m.liquid ?? 1), 0.08 * clampUnit(-m.z / 100)],
+        "pull": [pull.x, pull.y, m.squashX, m.squashY],
+        "tint": [m.r ?? 1, m.g ?? 1, m.b ?? 1, 1 + max(0, min(1.2, m.grow))],
+        "glow": min(glow, 1.4), "icon": m.icon ?? 0
+    ]
+}
+
+func glassClearance(m, radius) {
+    let pull = liquidPull(m.pullX, m.pullY, radius, m.radius)
+    return radius * (1.2 + 0.18 * norm(m.squashX, m.squashY)) + 1.7 * abs(pull.y) + 4
+}
+
+func bubbleClearance(m, radius, time, reduceMotion) {
+    let t = deformation(m, time, reduceMotion)
+    return radius * norm(t[1], t[3]) + 2
+}
+
+func displayY(y, top, area, clearance) {
+    let minimum = top + min(clearance, area.h / 2)
+    let overlap = max(0, rolloff - abs(y - minimum))
+    return max(y, minimum) + overlap * overlap / (4 * rolloff)
+}
+
+func glassSticker(m, radius, time, reduceMotion) {
+    let grow = clampUnit(m.grow)
+    let pull = liquidPull(m.pullX, m.pullY, radius, m.radius)
+    let driftX = reduceMotion ? 0 : radius * 0.07 * sin(time * 0.43)
+    let driftY = reduceMotion ? 0 : radius * (0.06 * sin(time * 0.61 + 1) + 0.03 * sin(time * 1.1))
+    return [
+        "size": radius * 0.95 * (1 + 0.2 * grow),
+        "x": radius + pull.x * 0.45 + driftX, "y": radius + pull.y * 0.45 + driftY,
+        "angle": 5 * 3.141592653589793 / 180 * sin(time * 0.5)
+    ]
+}
+
+func introPosition(intro, id, x, y, now) {
+    let target = intro == nil ? nil : find(intro.targets, entry => entry.id == id)
+    let progress = target == nil ? 1 : (now - intro.since) / introDuration
+    let eased = progress >= 1 ? 1 : bezierAt(0, 0, 0.58, 1, max(0, progress))
+    return progress >= 1 ? ["x": x, "y": y] : [
+        "x": intro.x + (target.x - intro.x) * eased,
+        "y": intro.y + (target.y - intro.y) * eased
+    ]
+}
+
+func placement(p, m, now, reduceMotion, intro) {
+    let scale = p.scale
+    let avatar = p.avatar
+    let centerX = avatar.x + avatar.w / 2
+    let centerY = avatar.y + avatar.h / 2
+    let distance = norm(m.x, m.y) * scale
+    let delay = max(0, min(0.5, (distance - avatar.w / 2) / 144))
+    let suck = suckAmount(min(1, p.transition * 1.33), delay)
+    let visible = 1 - suck
+    let orbitX = centerX + m.x * scale * (1 - suck)
+    let orbitY = centerY + m.y * scale * (1 - suck)
+    let radius = m.radius * scale * (1 - 0.7 * suck)
+    let time = reduceMotion ? 0 : now
+    let clearance = m.glass ? glassClearance(m, radius) : bubbleClearance(m, radius, now, reduceMotion)
+    let back = m.z < 0
+    let top = back ? max(p.area.y, 0) : p.area.y
+    let y = displayY(orbitY, top, p.area, clearance)
+    let shown = introPosition(intro, m.id, orbitX, y, now)
+    let night = p.night
+    let dim = m.glass ? 0 : 0.08 * clampUnit(-m.z / 100)
+    let rimX = avatar.x - 7
+    let rimY = avatar.y - 7
+    return [
+        "id": m.id, "back": back, "glass": m.glass == true, "plain": m.plain == true, "tint": m.tint ?? "#ffffff", "x": shown.x, "y": shown.y, "ox": m.x, "oy": m.y, "z": m.z,
+        "radius": radius, "visible": visible, "drawn": visible > 0.01 && radius > 0.5,
+        "opacity": visible * (1 - dim),
+        "clubGlow": m.glow,
+        "light": visible * (back ? 0.55 : 1), "lightX": shown.x - rimX, "lightY": shown.y - rimY,
+        "clubRadius": radius * visible,
+        "deform": m.glass ? nil : deformation(m, now, reduceMotion),
+        "scale": radius / (bubbleDiameter / 2),
+        "lean": m.glass || reduceMotion ? 0 : -0.22 * tanh(m.pullX / max(m.radius, 1)),
+        "time": time,
+        "drop": m.glass ? giftDropShape(m, shown.x, shown.y, radius, time, m.glow * (1 + 1.3 * night) + 0.25 * night, p.pixel) : nil,
+        "sticker": m.glass ? glassSticker(m, radius, time, reduceMotion) : nil,
+        "plays": m.playing == true && !reduceMotion, "halts": reduceMotion,
+        "wave": round(delay * 10),
+        "stars": ["step": !reduceMotion && m.plain != true, "stepRadius": m.glass ? radius : m.radius, "radius": m.glass ? radius : bubbleDiameter / 2,
+                  "grow": m.glass ? clampUnit(m.grow) : m.grow]
+    ]
+}
+
+func rimLight(g, m) = [g.lightX, g.lightY, g.radius, m.r, m.g, m.b, g.light]
+
+func clubLight(g, m) = [g.x, g.y, g.clubRadius, m.r, m.g, m.b, g.clubGlow]
+
+func gatherRimLights(placements, moments) = reduce(range(count(placements)), [],
+    (all, i) => placements[i].drawn && placements[i].plain != true ? all + rimLight(placements[i], moments[i]) : all)
+
+func gatherClubLights(placements, moments) = reduce(range(count(placements)), [],
+    (all, i) => placements[i].drawn ? all + clubLight(placements[i], moments[i]) : all)
+
+func missingPaints(moments) = filter(moments, m => m.plain != true && !m.glass && paints[m.tint ?? "#ffffff"] == nil)
+
+func pinnedPlacement(p, m, slot, now) {
+    let avatar = p.avatar
+    let x = avatar.x + avatar.w / 2
+    let y = avatar.y + avatar.h / 2
+    let bottom = avatar.y + avatar.h
+    let target = [
+        [x / 2 - 17, y - 14, 0.32],
+        [x * 2 / 3 - 4, avatar.y - 4, 0],
+        [x * 2 / 3 - 10, bottom - 18, 0.18],
+        [x + avatar.w / 2 + 55, y - 14, 0.32],
+        [x + avatar.w / 3 + 33, avatar.y - 4, 0.18],
+        [x + avatar.w / 3 + 44, bottom - 14, 0]
+    ][slot]
+    let elapsed = reduced || intro == nil ? 1 : clampUnit((now - intro.since) / 0.4)
+    let progress = p.fade * (1 - pow(1 - elapsed, 5))
+    let delay = target[2]
+    let amount = progress >= 1 - delay ? 1 : clampUnit((progress - 0.32 + delay) / 0.68)
+    return [
+        "id": m.id, "back": true, "glass": false, "plain": true, "z": 0,
+        "x": x + (target[0] - x) * amount * (2 - amount), "y": y + (target[1] - y) * amount,
+        "tint": m.tint, "radius": look.plain.sticker / 2, "drawn": true, "opacity": progress,
+        "plays": !reduced && intro != nil, "halts": reduced, "stars": ["step": false], "wave": 0
+    ]
+}
+
+on frame(now, moments, orbiting, moving) {
+    if prepared != nil && count(moments) > 0 && moments[0].plain == true {
+        let ids = map(moments, m => m.id)
+        let active = slice(filter(selection.slugs ?? ids, id => contains(ids, id)), 0, 6)
+        if pinnedIds != active {
+            pinnedIds = active
+            slots = sortBy(range(6), i => random(floor(now * 1000) + i))
+            if !reduced { intro = ["since": now] }
+        }
+        placements = map(filter(moments, m => contains(pinnedIds, m.id)), m => pinnedPlacement(prepared, m, slots[indexOf(pinnedIds, m.id)], now))
+    } else {
+        pinnedIds = []
+        slots = []
+        placements = prepared == nil ? [] : map(moments, m => placement(prepared, m, now, reduced, intro))
+    }
+    satellites = orbiting
+    lights = prepared == nil ? [] : gatherRimLights(placements, moments)
+    clubLights = prepared == nil || prepared.night <= 0.001 || count(slots) > 0 ? [] : gatherClubLights(placements, moments)
+    ready = interactive(prepared, placements, prepared.transition ?? 1)
+    if intro != nil && now - intro.since >= (count(slots) > 0 ? 0.4 : introDuration) {
+        intro = nil
+    }
+    if count(missingPaints(moments)) > 0 {
+        let tints = unique(map(filter(moments, m => m.plain != true && !m.glass), m => m.tint ?? "#ffffff"))
+        paints = groupBy(map(tints, t => ["tint": t, "paint": bubblePaint(look, t)]), x => x.tint)
+    }
+    gate = [...gate, "runs": gate.shows && gate.awake && (held != nil || moving || intro != nil), "freezes": heldShown()]
+}
+
+on animateIn(now) {
+    if prepared != nil && !reduced {
+        let avatar = prepared.avatar
+        intro = ["since": now, "x": avatar.x + avatar.w / 2, "y": avatar.y + avatar.h / 2,
+                 "targets": map(placements, p => ["id": p.id, "x": p.x, "y": p.y])]
+    }
+}
+
+on hold(id, holding, live, known) {
+    held = holding ? id : nil
+    let next = known ? (holding || !live ? id : nil) : concealed
+    if next != concealed {
+        landing = false
+    }
+    concealed = next
+    gate = [...gate, "cruise": cruiseFor(holding, reduced), "freezes": heldShown()]
+}
+
+on land(id) {
+    if concealed == id {
+        landing = true
+    }
+}
+
+on reset() {
+    pinnedIds = []
+    slots = []
+    placements = []
+    satellites = []
+    ready = false
+    intro = nil
+    held = nil
+    concealed = nil
+    landing = false
+}
+
+func interactive(p, placements, transition) = p != nil && transition < 0.05 && p.area.w > 0 && p.area.h > 0
+    && count(filter(placements, g => g.opacity > 0.3)) > 0
+
+func inArea(area, x, y) = x >= area.x && x < area.x + area.w && y >= area.y && y < area.y + area.h
+
+func grabbable(g, back, x, y, overAvatar, held) = g.back == back && g.id != held && g.opacity > 0.3 && (!overAvatar || g.z > 0)
+    && norm(x - g.x, y - g.y) < g.radius * 2 * 0.55
+
+func insideAvatar(avatar, x, y) = norm(x - avatar.x - avatar.w / 2, y - avatar.y - avatar.h / 2) < avatar.w / 2
+
+func grab(p, back, x, y, held) {
+    let overAvatar = insideAvatar(p.avatar, x, y)
+    let hits = filter(placements, g => grabbable(g, back, x, y, overAvatar, held))
+    let best = reduce(hits, nil, (top, g) => top == nil || g.z > top.z ? g : top)
+    return best == nil ? nil : [
+        "id": best.id, "ox": best.ox, "oy": best.oy,
+        "x": best.ox + (x - best.x) / p.scale, "y": best.oy + (y - best.y) / p.scale
+    ]
+}
+
+func spins(p, x, y) {
+    let avatar = p.avatar
+    let half = orbitWidth / 2 * p.scale
+    let inSpin = x >= avatar.x + avatar.w / 2 - half && x < avatar.x + avatar.w / 2 + half && y >= 0 && y < avatar.y + avatar.h
+    let onAvatar = x >= avatar.x && x < avatar.x + avatar.w && y >= avatar.y && y < avatar.y + avatar.h
+    return inSpin && !onAvatar
+}
+
+func orbitHit(x, y) {
+    let onAvatar = norm(x, y) < (prepared.avatarRadius ?? 0)
+    let hits = filter(satellites, s => s.grab && !(onAvatar && s.z < 0) && norm(x - s.x, y - s.y) < s.radius * reach)
+    let best = reduce(hits, nil, (top, s) => top == nil || s.z > top.z ? s : top)
+    return best == nil ? nil : best.id
+}
+
+func confirm(grab) = grab == nil ? nil : orbitHit(grab.x, grab.y) == grab.id ? ["x": grab.x, "y": grab.y]
+    : orbitHit(grab.ox, grab.oy) == grab.id ? ["x": grab.ox, "y": grab.oy] : nil
+
+func live(p, x, y) = gate.shows && interactive(p, placements, p.transition ?? 1) && inArea(p.area, x, y)
+
+on takes(plane, x, y) {
+    let p = prepared
+    takes = live(p, x, y) && (count(slots) > 0 ? pinnedHit(plane, x, y) != nil : (confirm(grab(p, plane == "back", x, y, held)) != nil || (plane == "back" && spins(p, x, y))))
+}
+
+func pinnedHit(plane, x, y) = plane == "front" && !insideAvatar(prepared.avatar, x, y)
+    ? find(placements, g => g.id != held && g.opacity > 0.3 && abs(x - g.x) <= g.radius && abs(y - g.y) <= g.radius) : nil
+
+on pointer(plane, x, y, phase, t) {
+    touch = nil
+    if count(slots) > 0 {
+        let hit = live(prepared, x, y) ? pinnedHit(plane, x, y) : nil
+        if phase == "press" {
+            pointer = hit
+        } else if phase == "release" {
+            if hit != nil && hit.id == pointer.id { touch = ["phase": "open", "id": hit.id] }
+            pointer = nil
+        }
+    } else if phase == "press" {
+        if gate.shows {
+            pressAt(x, y, t)
+        }
+    } else if phase == "release" {
+        releaseAt(x, y, t)
+    } else if gate.shows {
+        dragAt(x, y, t)
+    }
+    if touch != nil {
+        emit("touch")
+    }
+}
+
+func pressAt(x, y, t) {
+    let p = prepared
+    if interactive(p, placements, p.transition ?? 1) {
+        let ox = (x - p.avatar.x - p.avatar.w / 2) / p.scale
+        let oy = (y - p.avatar.y - p.avatar.h / 2) / p.scale
+        pointer = ["x": ox, "y": oy, "dragged": false, "samples": [["x": ox, "y": oy, "time": t]]]
+        probe = ["front": grab(p, false, x, y, held), "back": grab(p, true, x, y, held),
+                 "far": ["x": p.bounds.x + p.bounds.w + 200, "y": p.bounds.y]]
+        let target = confirm(probe.front) ?? confirm(probe.back) ?? probe.far
+        touch = ["phase": "grab", "x": target.x, "y": target.y]
+    } else {
+        pointer = nil
+        probe = nil
+    }
+    movement = nil
+}
+
+func dragAt(x, y, t) {
+    let p = prepared
+    if interactive(p, placements, p.transition ?? 1) {
+        moveTo((x - p.avatar.x - p.avatar.w / 2) / p.scale, (y - p.avatar.y - p.avatar.h / 2) / p.scale, t)
+        if movement != nil {
+            touch = [...movement, "phase": "drag"]
+        }
+    } else {
+        movement = nil
+    }
+}
+
+func releaseAt(x, y, t) {
+    let p = prepared
+    if p == nil {
+        pointer = nil
+        movement = nil
+    } else {
+        let inside = inArea(p.area, x, y)
+        endAt((x - p.avatar.x - p.avatar.w / 2) / p.scale, (y - p.avatar.y - p.avatar.h / 2) / p.scale, t)
+        if movement != nil {
+            movement = [...movement, "opens": !movement.dragged && inside]
+            touch = [...movement, "phase": "release"]
+        }
+    }
+}
+
+on begin(x, y, t) {
+    pointer = ["x": x, "y": y, "dragged": false, "samples": [["x": x, "y": y, "time": t]]]
+    movement = nil
+}
+
+func dragSamples(samples, x, y, t) {
+    return filter(samples + [["x": x, "y": y, "time": t]], sample => t - sample.time <= 0.1)
+}
+
+on move(x, y, t) {
+    moveTo(x, y, t)
+}
+
+func moveTo(x, y, t) {
+    if pointer == nil {
+        movement = nil
+    } else {
+        let dx = x - pointer.x
+        let dy = y - pointer.y
+        pointer = [...pointer, "dragged": pointer.dragged || dx * dx + dy * dy >= 64,
+            "samples": dragSamples(pointer.samples, x, y, t)]
+        movement = ["x": pointer.x, "y": pointer.y, "dx": dx, "dy": dy]
+    }
+}
+
+on end(x, y, t) {
+    endAt(x, y, t)
+}
+
+func endAt(x, y, t) {
+    if pointer == nil {
+        movement = nil
+    } else {
+        let sample = dragSamples(pointer.samples, x, y, t)[0]
+        let elapsed = t - sample.time
+        movement = [
+            "dx": x - pointer.x, "dy": y - pointer.y, "dragged": pointer.dragged,
+            "vx": elapsed > 0.001 ? (x - sample.x) / elapsed : 0,
+            "vy": elapsed > 0.001 ? (y - sample.y) / elapsed : 0
+        ]
+    }
+    pointer = nil
+}
+
+on cancel() {
+    pointer = nil
+    movement = nil
+}
+
+let reach = 1.1
+let lensBends = false
+
+func lookColor(entry, tint) = color(entry[0] == "tint" ? tint : entry[0] == "white" ? "#ffffff" : "clear", opacity: entry[1])
+
+func lookColors(look, tint) = map(look.colors, entry => lookColor(entry, tint))
+
+func ellipsePath(d, inset) {
+    let r = d / 2 - inset
+    return "M" + str(inset) + " " + str(d / 2) + " A" + str(r) + " " + str(r) + " 0 1 1 " + str(d - inset) + " " + str(d / 2)
+        + " A" + str(r) + " " + str(r) + " 0 1 1 " + str(inset) + " " + str(d / 2) + " Z"
+}
+
+func glintPath(points) = "M" + join(map(points, p => str(p[0]) + " " + str(p[1])), " L") + " Z"
+
+func degrees(radians) = radians * 180 / 3.141592653589793
+
+func glintPose(g, size) = ["x": g[1] - size / 2, "y": g[2] - size / 2, "opacity": g[3], "angle": degrees(g[4]), "scale": g[5]]
+
+func bubblePaint(look, tint) {
+    let d = look.diameter
+    let b = look.bubble
+    return [
+        "fill": ["colors": lookColors(b.fill, tint), "stops": b.fill.locations, "start": [b.fill.startX, b.fill.startY], "end": [b.fill.endX, b.fill.endY]],
+        "rim": ["colors": lookColors(b.rim, tint), "start": [b.rim.startX, b.rim.startY], "end": [b.rim.endX, b.rim.endY],
+                "path": ellipsePath(d, b.rimInset), "width": b.rimWidth],
+        "specular": ["colors": lookColors(b.specular, tint), "start": [b.specular.startX, b.specular.startY], "end": [b.specular.endX, b.specular.endY],
+                     "frame": b.specular.frame, "angle": degrees(b.specularAngle)],
+        "glint": ["path": glintPath(look.glint.points), "size": look.glint.size]
+    ]
+}
+
+func tintPaint(look, tint) {
+    let cached = paints[tint]
+    return cached == nil ? bubblePaint(look, tint) : cached[0].paint
+}
+
+func bubbleSpec(g, look, glints) {
+    let d = look.diameter
+    let s = look.bubble.sticker
+    let size = look.glint.size
+    let paint = tintPaint(look, g.tint)
+    return [
+        "id": "giftOrbit:" + g.id, "sticker": "giftOrbit:sticker:" + g.id, "diameter": d, "stickerSize": s, "stickerInset": (d - s) / 2,
+        "x": g.x - d / 2, "y": g.y - d / 2, "z": g.z, "scale": g.scale, "opacity": g.opacity, "lean": degrees(g.lean),
+        "fill": paint.fill, "rim": paint.rim, "specular": paint.specular, "glint": paint.glint,
+        "deform": g.deform == nil ? [1, 0, 0, 1, 0, 0] : [g.deform[0], g.deform[1], g.deform[2], g.deform[3], 0, 0],
+        "rear": map(filter(glints, x => !x[0]), x => glintPose(x, size)),
+        "front": map(filter(glints, x => x[0]), x => glintPose(x, size))
+    ]
+}
+
+component GiftDropPart(d, part, id, flakes) {
+    let count = floor(count(flakes) / 8)
+    MetalView("giftDrop", [d.at[0], d.at[1], d.at[2], part], d.flow, d.pull, d.tint, [d.glow, d.icon, count, d.bend],
+              textures: [["values": flakes, "width": 8, "height": count]] + (d.icon > 0 ? [["asset": "giftSymbol:" + id, "filter": "trilinear"]] : []))
+        .frame(width: d.side, height: d.side).offset(x: d.x, y: d.y).pixelSnap(false).accessibility(role: "none").id("giftOrbit:" + (part == 0 ? "glass:" : "front:") + id)
+}
+
+component GiftDropBack(d, id, flakes, lens) {
+    if lens {
+        let inset = (d.reach - d.side) / 2
+        ProfileGiftLens(size: d.reach, bend: d.bend) {
+            MetalView("giftDrop", [d.at[0], d.at[1], d.at[2], 2], d.flow, d.pull, d.tint, [0, 0, 0, d.bend])
+                .frame(width: d.side, height: d.side)
+        }.offset(x: d.x - inset, y: d.y - inset).pixelSnap(false).accessibility(role: "none").id("giftOrbit:lens:" + id)
+    }
+    if count(flakes) > 0 {
+        GiftDropPart(d: d, part: 0, id: id, flakes: flakes)
+    }
+}
+
+component GiftDropFront(d, id, flakes) {
+    if count(flakes) > 0 {
+        GiftDropPart(d: d, part: 1, id: id, flakes: flakes)
+    }
+}
+
+component OrbitSticker(id, size, pose = nil) {
+    Media("giftOrbit:sticker:" + id).frame(width: size, height: size).rotation(pose == nil ? 0 : degrees(pose.angle))
+        .offset(x: pose == nil ? 0 : pose.x - size / 2, y: pose == nil ? 0 : pose.y - size / 2).pixelSnap(false).accessibility(role: "none").id("giftOrbit:sticker:" + id)
+}
+
+component OrbitGift(g, hidden) {
+    let size = g.radius * 2
+    if g.plain && g.tint != nil && !hidden {
+        let glow = look.plain.sticker
+        StarsGlow(colors: [color(g.tint, g.opacity), color(g.tint, 0)], width: glow * 2, height: glow * 2, x: g.x - glow, y: g.y - glow)
+    }
+    ZStack(alignment: .topLeading) {
+        if g.plain {
+            OrbitSticker(id: g.id, size: size)
+        } else {
+            let own = dropFlakes(g.id)
+            GiftDropBack(d: g.drop, id: g.id, flakes: own, lens: gate.lens)
+            OrbitSticker(id: g.id, size: g.sticker.size, pose: g.sticker)
+            GiftDropFront(d: g.drop, id: g.id, flakes: own)
+        }
+    }.frame(width: size, height: size).opacity(hidden ? 0 : g.opacity).zIndex(g.z)
+        .offset(x: g.x - g.radius, y: g.y - g.radius).pixelSnap(false).accessibility(role: "none").id("giftOrbit:" + g.id)
+}
+
+component OrbitSprite(g, hidden) {
+    if g.glass || g.plain {
+        OrbitGift(g: g, hidden: hidden)
+    } else {
+        let spec = bubbleSpec(g, look, spriteGlints(g.id))
+        ProfileGiftBubble(b: hidden ? [...spec, "opacity": 0] : spec)
+    }
+}
+
+func planeSprites(placements, back) = filter(placements, g => g.drawn && g.back == back)
+
+func swallowed(g) = swallow == nil || intro != nil ? nil : swallow[g.wave]
+
+component Swallowed(path, z) {
+    ZStack(alignment: .topLeading) { content }.fillWidth().fillHeight().zIndex(z)
+        .scrollPath(offset: path.offset, at: path.at, x: path.x, y: path.y, scale: path.scale, opacity: path.opacity).pixelSnap(false).accessibility(role: "none")
+}
+
+func concealedNow(id) = concealed == id && !landing
+
+func dropFlakes(id) {
+    let index = indexOf(glintIds, id)
+    return index < 0 || index >= count(flakes) ? [] : flakes[index]
+}
+
+func spriteGlints(id) {
+    let index = indexOf(glintIds, id)
+    return index < 0 || index >= count(glints) ? [] : glints[index]
+}
+
+ZStack(alignment: .topLeading) {
+    for g in slice(planeSprites(placements, true), 0, 24) key g.id {
+        Swallowed(path: swallowed(g), z: g.z) { OrbitSprite(g: g, hidden: concealedNow(g.id)) }
+    }
+    ZStack(alignment: .topLeading) {
+        for g in slice(planeSprites(placements, false), 0, 24) key g.id {
+            Swallowed(path: swallowed(g), z: g.z) { OrbitSprite(g: g, hidden: concealedNow(g.id)) }
+        }
+    }.fillWidth().fillHeight().aboveNatives()
+}.fillWidth().fillHeight().layoutDirection(.leftToRight).accessibility(role: "none")
+    .onChange(of: [env.reduceMotion, env.reduceTransparency]) { emit("motion") }

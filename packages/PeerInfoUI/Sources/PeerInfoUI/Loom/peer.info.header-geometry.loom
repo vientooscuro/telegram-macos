@@ -1,0 +1,97 @@
+import "./peer.info.row-geometry.loom"
+export func storyInset(d) = d.story ? 3 : 0
+
+export func mediaFrames(d) {
+    let background = d.profile ? 0 - d.top : -110
+    let collapsed = [d.photoLeft ?? floor(((d.w - d.size) / 2) * d.scale) / d.scale, d.photoTop, d.size, d.size]
+    let inset = storyInset(d)
+    let w = d.expanded == nil ? d.size : d.w
+    let h = d.expanded ?? d.size
+    let tail = d.expanded == nil ? 0 : ceil(h * 0.14)
+    let fit = min(w / max(1, d.imageW), h / max(1, d.imageH))
+    let imageW = floor(d.imageW * fit)
+    let imageH = floor(d.imageH * fit)
+    let blurW = max(w, imageW * 2)
+    let x = floor((w - imageW) / 2 * d.scale) / d.scale
+    let y = floor((h - imageH) / 2 * d.scale) / d.scale
+    let video = d.dimension - 2 * inset
+    let thumb = max(d.imageW, d.imageH) <= 320 ? 1 : 320 / max(d.imageW, d.imageH)
+    let thumbW = max(1, round(d.imageW * thumb))
+    let thumbH = max(1, round(d.imageH * thumb))
+    let canvasH = thumbH + ceil(thumbH * 0.14)
+    return [
+        "background": [0, background, d.w, d.h - background],
+        "unique": [0, -110, d.w, d.h + 110],
+        "uniqueCenter": d.photoTop + d.size / 2 + 110,
+        "pattern": [round((d.w - 180) / 2), 20, 180, 180],
+        "collapsed": collapsed,
+        "avatar": d.expanded == nil ? collapsed : [0, 0, w, h + tail],
+        "clip": [x, y, imageW, imageH],
+        "blur": [(w - blurW) / 2, 0, blurW, h + tail],
+        "band": [blurW / 4, 0, blurW / 2, (h + tail) * thumbH / canvasH],
+        "sigma": [blurW / 48, (h + tail) / canvasH * thumbW / 24],
+        "photo": [(w - d.size) / 2 + inset, (h - d.size) / 2 + inset, d.size - inset * 2, d.size - inset * 2],
+        "topic": [floor((w - d.dimension) * d.scale) / d.scale / 2, floor((h + tail - d.dimension) * d.scale) / d.scale / 2, d.dimension, d.dimension],
+        "video": [inset, inset, video, video]
+    ]
+}
+
+func giftPatternCurve(t, a, b) = (((1 - 3 * b + 3 * a) * t + 3 * b - 6 * a) * t + 3 * a) * t
+func giftPatternStep(t, x) {
+    let slope = 4.8 * t * t - 4.8 * t + 1.8
+    return slope == 0 ? t : t - (giftPatternCurve(t, 0.6, 0.4) - x) / slope
+}
+func giftPatternGather(fraction, position) {
+    let x = min(0.8, max(0, position + 0.8 - fraction * 1.8)) / 0.8
+    let eased = giftPatternCurve(giftPatternStep(giftPatternStep(giftPatternStep(giftPatternStep(x, x), x), x), x), 0, 1)
+    return eased >= 0.997 ? 0 : 1 - eased
+}
+let giftPatternSides = [24, 18, 24, 19, 25, 22, 20, 20, 20, 25, 19, 18, 18, 18, 20, 18, 22, 18, 22, 24, 21, 18, 22, 23, 20, 18, 23, 20, 19, 22]
+
+export func giftPatternMarks(avatar, fraction) {
+    let reach = avatar / 2 + 22
+    let gathers = map(range(0, 5), row => giftPatternGather(fraction * 1.6, min(1, (reach + row * 28) / (reach * 2))))
+    return map(range(0, 30), i => giftPatternMark(floor(i / 6), i % 6, giftPatternSides[i], reach, gathers[floor(i / 6)]))
+}
+func giftPatternMark(row, column, side, reach, gathered) {
+    let distance = (reach + row * 28) * (1 - gathered) + 20 * gathered
+    let angle = (column * 60 + row % 2 * 30 - 90) * 3.141592653589793 / 180
+    return [cos(angle) * distance, sin(angle) * distance, side, 1 - gathered]
+}
+
+export func headerBlock(d) {
+    let w = d.card ?? min(d.legacy || d.compact ? d.width : 600, d.width - d.left - d.right)
+    return ["frame": [floor((d.width - w) / 2 * d.scale) / d.scale, d.top, w, d.height - d.top - d.bottom]]
+}
+
+func headerCornerFlag(d, side) = !d.compact && d[side] == true
+
+export func headerCornersRecord(input) {
+    let round = input.radius != nil || !input.plainList
+    let top = round && profileRoundTop(input.position)
+    let bottom = round && profileRoundBottom(input.position)
+    let d = input.position == nil ? input : [...input,
+        "topLeading": top, "topTrailing": top, "bottomLeading": bottom, "bottomTrailing": bottom,
+        "border": profileSeparator(input.position, input.plainList)]
+    let all = headerCornerFlag(d, "topLeading") && headerCornerFlag(d, "topTrailing")
+        && headerCornerFlag(d, "bottomLeading") && headerCornerFlag(d, "bottomTrailing")
+    return [
+        "all": all, "topLeading": headerCornerFlag(d, "topLeading"), "topTrailing": headerCornerFlag(d, "topTrailing"),
+        "bottomLeading": headerCornerFlag(d, "bottomLeading"), "bottomTrailing": headerCornerFlag(d, "bottomTrailing"),
+        "radius": d.radius ?? 20.0, "height": d.h, "x": d.x, "y": d.y, "w": d.w,
+        "unique": d.unique, "uniqueFrame": d.uniqueFrame, "uniqueCenter": d.uniqueCenter, "photo": d.photo,
+        "pattern": d.patternSource != nil && !d.patternHosted && !d.expanded ? d.patternSource : nil, "patternFrame": d.patternFrame,
+        "border": d.border ? [d.innerLeft, d.innerRight] : nil,
+        "move": d.move,
+    ]
+}
+
+export func headerIdentityPlacement(d) = [
+    "inline": !d.canPin || !d.pinHost,
+    "nameTop": d.avatarBottom == nil ? nil : d.topic ? d.avatarBottom - 12 : d.avatarBottom + d.innerTop,
+    "visible": !d.editing,
+]
+
+export func avatarEditable(d) = d.canEdit == true || d.uploading == true
+
+export func avatarPhotoRadius(d) = d.forum ? d.dimension / 3 : d.dimension / 2

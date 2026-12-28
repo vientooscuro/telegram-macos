@@ -1,13 +1,14 @@
 import Foundation
+import PlatformServices
 import SwiftSignalKit
 
 public extension FastSettings {
     private static let chooseFolderAfterJoinValue = ValuePromise(chooseFolderAfterJoin, ignoreRepeated: true)
 
     static var chooseFolderAfterJoin: Bool {
-        get { UserDefaults.standard.bool(forKey: "kChooseFolderAfterJoin") }
+        get { UserDefaults.settings.bool(forKey: "kChooseFolderAfterJoin") }
         set {
-            UserDefaults.standard.set(newValue, forKey: "kChooseFolderAfterJoin")
+            UserDefaults.settings.set(newValue, forKey: "kChooseFolderAfterJoin")
             chooseFolderAfterJoinValue.set(newValue)
         }
     }

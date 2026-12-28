@@ -1,8 +1,11 @@
 import LockdownMode
 import Foundation
-import AppKit
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+import HTMLBubblePolicy
 import LoomAssetClient
-import LoomAssetWire
+import PlatformServices
 
 protocol HTMLMultiplayerDemoSession: AnyObject {
     func start(state: HTMLBubbleState)
@@ -24,26 +27,19 @@ final class HTMLMultiplayerDemoClient: HTMLMultiplayerDemoSession {
     private var timer: Timer?
     private var socket: URLSessionWebSocketTask?
     private var socketGeneration = 0
-    private var connected = false
+    private var connection = HTMLMultiplayerConnection()
     private var loading = false
     private var pendingLink: (text: String, forceWatch: Bool)?
-    private var nextRetry: TimeInterval = 0
-    private var attempts = 0
-    private var lastHost: ObjectIdentifier?
-    private var pending: [String: [String: Any]] = [:]
-    private var lastPing: TimeInterval = 0
 
     init(name: String, accountKey: String, openExternalLink: @escaping (String) -> Void) {
         self.openExternalLink = openExternalLink
-        var commanderName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        while commanderName.utf16.count > 24 { commanderName.removeLast() }
-        self.name = commanderName.isEmpty ? "Player" : commanderName
+        self.name = HTMLMultiplayerConnection.playerName(name)
         self.storageKey = "voxelClash.v2." + accountKey
         let identityKey = "voxelClash.client." + accountKey
-        let identity = UserDefaults.standard.string(forKey: identityKey) ?? UUID().uuidString
-        UserDefaults.standard.set(identity, forKey: identityKey)
+        let identity = UserDefaults.settings.string(forKey: identityKey) ?? UUID().uuidString
+        UserDefaults.settings.set(identity, forKey: identityKey)
         self.clientId = identity
-        self.credential = UserDefaults.standard.dictionary(forKey: storageKey) as? [String: String]
+        self.credential = UserDefaults.settings.dictionary(forKey: storageKey) as? [String: String]
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 15
         self.session = URLSession(configuration: configuration)
@@ -58,7 +54,7 @@ final class HTMLMultiplayerDemoClient: HTMLMultiplayerDemoSession {
     func start(state: HTMLBubbleState) {
         self.state = state
         timer?.invalidate()
-        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.maintain() }
+        let timer = PlatformTimer.runLoop(after: 1, repeats: true) { [weak self] _ in self?.maintain() }
         self.timer = timer
         RunLoop.main.add(timer, forMode: .common)
     }
@@ -66,60 +62,44 @@ final class HTMLMultiplayerDemoClient: HTMLMultiplayerDemoSession {
     private func maintain() {
         guard let state = state else { return }
         guard state.twidgetHost != nil else { return }
-        let host = state.twidgetHost.map { ObjectIdentifier($0) }
-        if host != lastHost {
-            lastHost = host
-            publish()
-        }
-        if credential == nil, !loading, Date().timeIntervalSince1970 >= nextRetry, state.visibility?.isHTMLBubbleVisible == true {
+        let now = Date().timeIntervalSince1970
+        if credential == nil, !loading, connection.canRetry(at: now), state.visibility?.isHTMLBubbleVisible == true {
             load("api/games", body: ["name": name, "clientId": clientId]) { [weak self] result in self?.adopt(result) }
-        } else if credential != nil, socket == nil, !loading, Date().timeIntervalSince1970 >= nextRetry {
+        } else if credential != nil, socket == nil, !loading, connection.canRetry(at: now) {
             connect()
         }
-        if connected, Date().timeIntervalSince1970 - lastPing >= 5 {
-            lastPing = Date().timeIntervalSince1970
+        if connection.takePing(at: now) {
             write(["type": "ping"])
         }
     }
 
     func receive(_ input: [String: Any], state: HTMLBubbleState) {
         self.state = state
-        var action = input
-        guard let type = action["type"] as? String else { return }
+        guard let type = input["type"] as? String else { return }
         switch type {
         case "sync":
             maintain()
         case "create", "demo":
             load("api/games", body: ["name": name, "clientId": clientId, "title": "\(name)’s sky kingdom"]) { [weak self] result in self?.adopt(result) }
         case "join", "watch":
-            if let link = action["url"] as? String { openLink(link, forceWatch: type == "watch") }
+            if let link = input["url"] as? String { openLink(link, forceWatch: type == "watch") }
         case "joinClipboard":
-            if let link = NSPasteboard.general.string(forType: .string) { openLink(link) }
-            else { publish(error: "Copy an invitation or spectator link first.") }
+            if let link = Platform.current.pasteboard.string(forType: .string) { openLink(link) }
         case "copyInvite", "copyWatch":
             let key = type == "copyInvite" ? "invite" : "watch"
             if let links = latest?["links"] as? [String: String], let link = links[key] {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(link, forType: .string)
-                publish(notice: type == "copyInvite" ? "Invitation copied. Share it with anyone you want to play with." : "Spectator link copied. Anyone with this link can watch live.")
-            } else { publish(error: "Create or join a match first.") }
+                Platform.current.pasteboard.copy(link)
+            }
         case "openWatch":
             if let links = latest?["links"] as? [String: String], let text = links["watch"], let url = URL(string: text), url.host == endpoint.host {
                 if LockdownMode.effectiveRule(for: .links, scope: .extended) == .allow {
-                    NSWorkspace.shared.open(url)
+                    Platform.current.workspace.open(url)
                 } else {
                     openExternalLink(url.absoluteString)
                 }
             }
         default:
-            guard credential?["role"] != "spectator" else { publish(error: "You are watching this match. Spectators cannot change the game."); return }
-            guard connected, socket != nil else { publish(error: "Reconnecting. Your match is saved; try again in a moment."); return }
-            if type == "raid" { action["type"] = "attack" }
-            if type == "reset" { action["type"] = "rematch" }
-            guard pending.count < 8 else { publish(error: "Waiting for your previous actions…"); return }
-            let id = UUID().uuidString
-            action["requestId"] = id
-            pending[id] = action
+            guard credential?["role"] != "spectator", socket != nil, let action = connection.send(input, id: UUID().uuidString) else { return }
             write(action)
         }
     }
@@ -129,31 +109,17 @@ final class HTMLMultiplayerDemoClient: HTMLMultiplayerDemoSession {
             pendingLink = (text, forceWatch)
             return
         }
-        guard let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)), url.scheme == "https", url.host == endpoint.host,
-              let components = URLComponents(url: url, resolvingAgainstBaseURL: false), let key = components.queryItems?.first(where: { $0.name == "key" })?.value,
-              key.count >= 24, key.count <= 100 else {
-            publish(error: "Copy a Voxel Clash invitation or spectator link, then choose Join link.")
-            return
-        }
-        let path = url.pathComponents.filter { $0 != "/" }
-        guard path.count == 2, ["play", "watch"].contains(path[0]), path[1].allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }) else {
-            publish(error: "This game link is invalid.")
-            return
-        }
-        let watching = path[0] == "watch" || forceWatch
-        if watching {
-            var query = URLComponents()
-            query.queryItems = [URLQueryItem(name: "key", value: key)]
-            load("api/games/\(path[1])/view" + (query.string ?? ""), body: nil) { [weak self] result in self?.adopt(result, watchKey: key) }
+        guard let host = endpoint.host, let link = HTMLMultiplayerLink(text, host: host, forceWatch: forceWatch) else { return }
+        if link.watching {
+            load(link.path, body: nil) { [weak self] result in self?.adopt(result, watchKey: link.key) }
         } else {
-            load("api/games/\(path[1])/join", body: ["name": name, "clientId": clientId, "key": key]) { [weak self] result in self?.adopt(result) }
+            load(link.path, body: ["name": name, "clientId": clientId, "key": link.key]) { [weak self] result in self?.adopt(result) }
         }
     }
 
     private func load(_ path: String, body: [String: Any]?, completion: @escaping ([String: Any]) -> Void) {
         guard !loading, let url = URL(string: path, relativeTo: endpoint.appendingPathComponent("/"))?.absoluteURL else { return }
         loading = true
-        publish()
         var request = URLRequest(url: url)
         request.httpMethod = body == nil ? "GET" : "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -170,12 +136,10 @@ final class HTMLMultiplayerDemoClient: HTMLMultiplayerDemoSession {
                     }
                 }
                 guard let result = result else {
-                    self.nextRetry = Date().timeIntervalSince1970 + 4
-                    self.publish(error: "Connection interrupted. Your match is safe; please try again.")
+                    self.connection.loadFailed(at: Date().timeIntervalSince1970)
                     return
                 }
                 guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-                    self.publish(error: result["error"] as? String ?? "Could not join this match.")
                     return
                 }
                 completion(result)
@@ -190,10 +154,9 @@ final class HTMLMultiplayerDemoClient: HTMLMultiplayerDemoSession {
         if let token = result["token"] as? String { credential["token"] = token }
         if let watchKey = watchKey { credential["watch"] = watchKey }
         self.credential = credential
-        UserDefaults.standard.set(credential, forKey: storageKey)
+        UserDefaults.settings.set(credential, forKey: storageKey)
         latest = result
         latest?.removeValue(forKey: "token")
-        publish(notice: watchKey == nil ? "Your kingdom is ready." : "You are watching live. Game controls are read only.")
         connect()
     }
 
@@ -213,7 +176,6 @@ final class HTMLMultiplayerDemoClient: HTMLMultiplayerDemoSession {
         let generation = socketGeneration
         socket.resume()
         read(socket, generation: generation)
-        publish()
     }
 
     private func read(_ task: URLSessionWebSocketTask, generation: Int) {
@@ -235,10 +197,7 @@ final class HTMLMultiplayerDemoClient: HTMLMultiplayerDemoSession {
                     self.read(task, generation: generation)
                 case .failure:
                     self.socket = nil
-                    self.connected = false
-                    self.attempts += 1
-                    self.nextRetry = Date().timeIntervalSince1970 + min(12, pow(1.6, Double(self.attempts)))
-                    self.publish(error: "Reconnecting to the live match…")
+                    self.connection.readFailed(at: Date().timeIntervalSince1970)
                 }
             }
         }
@@ -250,22 +209,8 @@ final class HTMLMultiplayerDemoClient: HTMLMultiplayerDemoSession {
     }
 
     private func handle(_ value: [String: Any]) {
-        switch value["type"] as? String {
-        case "state":
-            let wasConnected = connected
-            connected = true
-            attempts = 0
-            latest = value
-            publish()
-            if !wasConnected { for action in pending.values { write(action) } }
-        case "ack":
-            if let id = value["requestId"] as? String { pending.removeValue(forKey: id) }
-        case "error":
-            if let id = value["requestId"] as? String { pending.removeValue(forKey: id) } else { pending.removeAll() }
-            publish(error: value["error"] as? String ?? "This action could not be completed.")
-        default:
-            break
-        }
+        if value["type"] as? String == "state" { latest = value }
+        for action in connection.receive(value) { write(action) }
     }
 
     private func write(_ object: [String: Any]) {
@@ -277,9 +222,7 @@ final class HTMLMultiplayerDemoClient: HTMLMultiplayerDemoSession {
                 guard let self = self, generation == self.socketGeneration else { return }
                 self.socket?.cancel(with: .goingAway, reason: nil)
                 self.socket = nil
-                self.connected = false
-                self.nextRetry = Date().timeIntervalSince1970 + 2
-                self.publish(error: "Reconnecting to the live match…")
+                self.connection.writeFailed(at: Date().timeIntervalSince1970)
             }
         }
     }
@@ -288,12 +231,6 @@ final class HTMLMultiplayerDemoClient: HTMLMultiplayerDemoSession {
         socketGeneration += 1
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
-        connected = false
-        pending.removeAll()
-        attempts = 0
-        nextRetry = 0
-    }
-
-    private func publish(error: String? = nil, notice: String? = nil) {
+        connection.reset()
     }
 }

@@ -1,0 +1,68 @@
+meta presentation = "modal"
+meta width = 340
+meta button = "Lockdown.SettingsController.EnableOk"
+meta buttonState = "button"
+meta analytics = "app.feature_info"
+
+import intro from "./settings.intro.loom"
+import app
+import lockdown
+import ui
+
+func systemTint(tint) = theme.monochrome == true ? "#676767" : ["blue": "systemBlue", "teal": "systemTeal", "orange": "systemOrange"][tint]
+state button = ["image": "", "imageInset": 0]
+state theme = nil from app.theme()
+
+let headerSymbols = ["lock.shield.fill", "lock.fill"]
+
+func feature(symbols, tint, title, text) = ["symbols": symbols, "tint": tint, "title": l10n(title), "text": l10n(text)]
+func features() = [
+    feature(["photo.on.rectangle.angled", "photo"], "blue", "Lockdown.Intro.MediaTitle", "Lockdown.Intro.MediaText"),
+    feature(["safari", "link"], "teal", "Lockdown.SettingsController.WebTitle", "Lockdown.Intro.WebText"),
+    feature(["doc.text.magnifyingglass", "doc"], "orange", "Lockdown.SettingsController.FilesTitle", "Lockdown.Intro.FilesText")
+]
+func glyph(symbols) = first(symbols, name => symbolAvailable(name)) ?? ""
+
+on primary() {
+    ui.done()
+    lockdown.enable()
+}
+on key(name) { if name == "return" { ui.done() } else { ui.pass() } }
+
+InfoSheet(bottom: 0, blocks: intro.blocks(l10n("Lockdown.SettingsController.IntroText"))) {
+    slot custom(b) {
+        if b.kind == "band" {
+            ZStack(alignment: .topLeading) {
+                Surface(role: .accent) {
+                    VStack(spacing: 0, alignment: .center) {
+                        ZStack {
+                            let symbol = glyph(headerSymbols)
+                            if symbol != "" { Icon(name: symbol, role: .onAccent).symbol(size: 84, weight: .semibold) }
+                        }.frame(width: 120, height: 120).accessibility("", role: "none").id("header")
+                    }.padding(top: 10).fillWidth()
+                }.fillWidth()
+                SheetIconButton(image: "theme:Icon_Pip_Close:accentText", tint: "accent", appearance: "light")
+                    .margin(top: 10, leading: 10)
+                    .accessibility(l10n("VoiceOver.Common.Close"), role: "button").id("dismiss")
+                    .onTap { ui.done() }
+            }.fillWidth().accessibility(l10n("Lockdown.SettingsController.IntroTitle"))
+        } else if b.kind == "headline" {
+            intro.Headline(text: l10n("Lockdown.SettingsController.IntroTitle"))
+        } else if b.kind == "features" {
+            VStack(spacing: 16, alignment: .leading) {
+                for f, index in slice(features(), 0, 3) key index {
+                    HStack(spacing: 0, alignment: .top) {
+                        ColorFill(color: systemTint(f.tint), shape: "iconTile") {
+                            let symbol = glyph(f.symbols)
+                            if symbol != "" { Icon(name: symbol, role: .onColor).symbol(size: 15, weight: .semibold) }
+                        }.frame(width: 30, height: 30).accessibility("", role: "none")
+                        Spacer().frame(width: 10)
+                        intro.FeatureText(title: f.title, text: f.text)
+                    }.frame(minHeight: 24).fillWidth().id("feature-" + str(index))
+                }
+            }.padding(h: infoInset).fillWidth().id("features")
+        } else if b.kind == "footnote" {
+            intro.Footnote(text: l10n("Lockdown.Intro.Footer"))
+        }
+    }
+}

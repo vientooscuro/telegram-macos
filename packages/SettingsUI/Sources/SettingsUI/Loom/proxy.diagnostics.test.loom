@@ -1,0 +1,6 @@
+test "checking again requests fresh datacenter status" {
+    set(datacenters: [["id": 1, "availability": "checking"]], connection: ["state": "online", "active": nil])
+    expect(element("dc1").exists && !element("server").exists)
+    tap("checkAgain")
+    expectCall("proxy.checkDatacenters", count: 1)
+}

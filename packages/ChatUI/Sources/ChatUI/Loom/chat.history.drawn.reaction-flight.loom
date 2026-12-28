@@ -1,0 +1,7 @@
+import "./chat.history.drawn.reactions.loom"
+
+state chips = []
+
+ZStack(alignment: .topLeading) {
+    DrawnReactions(chips: chips, row: 0, selecting: true)
+}.fillWidth().fillHeight().accessibility(role: "none")

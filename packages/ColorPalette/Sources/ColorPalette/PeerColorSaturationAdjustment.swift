@@ -1,15 +1,11 @@
-import AppKit
+import Colors
+import Foundation
+import PlatformServices
 
 public enum PeerColorSaturationAdjustment {
-    public static func apply(_ color: NSColor, percent: Int) -> NSColor {
-        let fraction = CGFloat(min(100, max(0, percent))) / 100
-        guard fraction < 1, let rgb = color.usingColorSpace(.sRGB) else { return color }
-        var hue: CGFloat = 0
-        var saturation: CGFloat = 0
-        var brightness: CGFloat = 0
-        var alpha: CGFloat = 0
-        rgb.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
-        return NSColor(hue: hue, saturation: saturation * fraction, brightness: brightness, alpha: alpha)
+    public static func apply(_ color: PlatformColor, percent: Int) -> PlatformColor {
+        guard percent < 100 else { return color }
+        return color.withMultiplied(hue: 1, saturation: CGFloat(max(0, percent)) / 100, brightness: 1)
     }
 }
 

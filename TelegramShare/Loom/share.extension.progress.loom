@@ -1,11 +1,18 @@
+meta background = "clear"
+
 state progress = 0.5
-state uploadingText = ""
+state started = false
+state failed = false
 state smoothText = false
 
-on updateProgress(value, title) {
+func uploadingText() = started ? l10n("ShareExtension.Uploading", l10n("bullet") + " " + str(ceil(progress * 100)) + "%") : ""
+
+on updateProgress(value) {
     progress = value
-    uploadingText = title
+    started = true
 }
+
+on fail() { failed = true }
 
 on cancelPressed() {
     emit("cancel")
@@ -13,16 +20,20 @@ on cancelPressed() {
 
 ZStack(alignment: .topLeading) {
     VStack(spacing: 20, alignment: .center) {
-        Media("shareExtension:uploadAnimation").frame(width: 150, height: 150).id("uploadAnimation")
-        if uploadingText != "" {
-            Text(uploadingText).font(size: 14).smoothFonts(smoothText).color(.text).lineLimit(1).id("uploadLabel")
+        if failed {
+            Text(l10n("Share.IncompleteDelivery")).font(size: 14).smoothFonts(smoothText).color(.text).textAlign(.center).frame(width: 250).id("failedLabel")
         } else {
-            Spacer().frame(height: 0)
+            Media("shareExtension:uploadAnimation").frame(width: 150, height: 150).id("uploadAnimation")
+            if uploadingText() != "" {
+                Text(uploadingText()).font(size: 14).smoothFonts(smoothText).color(.text).lineLimit(1).id("uploadLabel")
+            } else {
+                Spacer().frame(height: 0)
+            }
+            ZStack(alignment: .topLeading) {
+                Rect().fill(.accent).frame(width: 250 * progress, height: 8)
+                    .animation(0.2, curve: .linear).id("progressFill")
+            }.frame(width: 250, height: 8).background(.surface).cornerRadius(4).clip().id("progressTrack")
         }
-        ZStack(alignment: .topLeading) {
-            Rect().fill(.accent).frame(width: 250 * progress, height: 8)
-                .animation(0.2, curve: .linear).id("progressFill")
-        }.frame(width: 250, height: 8).background(.surface).cornerRadius(4).clip().id("progressTrack")
     }.padding(top: 90).fillWidth().pixelCenter("round")
 
     ImageButton(image: "icon.modalClose", width: 30, height: 30, scale: 1.03)
@@ -30,3 +41,4 @@ ZStack(alignment: .topLeading) {
         .accessibility(l10n("VoiceOver.Common.Cancel"))
         .onTap { emit("cancelPressed") }
 }.fillWidth().fillHeight().background(.card)
+    .keyframes(opacity: [0, 1], duration: 0.35, curve: "easeOut").id("upload")

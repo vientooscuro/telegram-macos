@@ -1,14 +1,18 @@
-import json
 from pathlib import Path
 import plistlib
-import subprocess
+import sys
 import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PROJECT = json.loads(subprocess.check_output([
-    "plutil", "-convert", "json", "-o", "-", str(ROOT / "Telegram.xcodeproj/project.pbxproj")
-]))
+TOOLS = Path(__file__).resolve().parents[1]
+sys.dont_write_bytecode = True
+sys.path[:0] = [str(TOOLS), str(TOOLS / "tests")]
+
+from test_service_entitlements import HARDENED_SANDBOX
+from xcode_project import load as load_xcode_project
+
+PROJECT = load_xcode_project(ROOT / "Telegram.xcodeproj/project.pbxproj")
 OBJECTS = PROJECT["objects"]
 
 
@@ -56,10 +60,10 @@ class MediaServiceProjectTests(unittest.TestCase):
         self.assertIn("import MediaDecodeServer", source)
         self.assertIn("MediaDecodeService.run()", source)
 
-    def test_only_app_sandbox_entitlement(self):
+    def test_only_hardened_sandbox_entitlements(self):
         path = ROOT / "Telegram-Mac/MediaDecodeService/MediaDecodeService.entitlements"
         self.assertTrue(path.exists())
-        self.assertEqual(plistlib.loads(path.read_bytes()), {"com.apple.security.app-sandbox": True})
+        self.assertEqual(plistlib.loads(path.read_bytes()), HARDENED_SANDBOX)
 
     def test_service_info_has_application_lifetime(self):
         path = ROOT / "Telegram-Mac/MediaDecodeService/Info.plist"

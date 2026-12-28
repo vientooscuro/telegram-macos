@@ -1,37 +1,25 @@
-import Cocoa
-import TGUIKit
+import Foundation
 import TelegramCore
 import Postbox
 import SwiftSignalKit
-import Localization
-import TelegramTheme
 import TelegramContext
-import TelegramUtils
+import TelegramUtils; import FeatureNavigation
 
-final class CommunityInfoRowItem: PeerInfoRowItem {
+final class CommunityInfoRowItem: PeerInfoButtonRowItem {
 
-    public let context: (any AccountContextProtocol)
-    public let communityId: PeerId
+    let communityId: PeerId
 
-    public private(set) var peer: Peer?
-    public private(set) var chatCount: Int32 = 0
+    private(set) var peer: Peer?
+    private(set) var chatCount: Int32 = 0
 
-    public var title: String {
-        peer?.displayTitle ?? L.communityInfo.community
-    }
-
-    public var subtitle: String {
-        peer == nil ? L.communityInfo.community : L.communityInfo.communityWithChats(Int(chatCount))
-    }
-
+    private(set) var hiddenLink = false
     private let disposable = MetaDisposable()
-    public var onUpdate: (() -> Void)?
+    var onUpdate: (() -> Void)?
 
-    public init(_ initialSize: NSSize, stableId: AnyHashable, context: (any AccountContextProtocol), communityId: PeerId, viewType: PeerInfoViewType, action: @escaping () -> Void, customTheme: PeerInfoRowTheme? = nil) {
-        self.context = context
+    init(_ initialSize: NSSize, stableId: AnyHashable, context: (any AccountContextProtocol), peerId: PeerId, communityId: PeerId, viewType: PeerInfoViewType) {
         self.communityId = communityId
 
-        super.init(initialSize, stableId: stableId, viewType: viewType, action: action, customTheme: customTheme)
+        super.init(initialSize, stableId: stableId, viewType: viewType, action: { AppActions.perform(.featureShowCommunityView, context, communityId) })
 
         context.account.viewTracker.forceUpdateCachedPeerData(peerId: communityId)
 
@@ -41,38 +29,15 @@ final class CommunityInfoRowItem: PeerInfoRowItem {
         disposable.set((combineLatest(peerSignal, cachedSignal) |> deliverOnMainQueue).start(next: { [weak self] enginePeer, cachedData in
             guard let self else { return }
             self.peer = enginePeer?._asPeer()
-            self.chatCount = Int32((cachedData as? CachedCommunityData)?.linkedPeers.count ?? 0)
+            let links = (cachedData as? CachedCommunityData)?.linkedPeers ?? []
+            self.chatCount = Int32(links.count)
+            self.hiddenLink = links.contains { $0.peerId == peerId && $0.visible == false }
             self.redraw(animated: true)
             self.onUpdate?()
         }))
     }
 
-    public override var height: CGFloat {
-        return 50
-    }
+    override var height: CGFloat { 50 }
 
-    public override var accessibilityLabel: String? {
-        return title
-    }
-
-    public override var accessibilityValue: String? {
-        return subtitle
-    }
-
-    public override var accessibilityRole: NSAccessibility.Role? {
-        return .button
-    }
-
-    public override var accessibilityIncludesChildren: Bool {
-        return false
-    }
-
-    public override func accessibilityPerformPress() -> Bool {
-        action()
-        return true
-    }
-
-    deinit {
-        disposable.dispose()
-    }
+    deinit { disposable.dispose() }
 }

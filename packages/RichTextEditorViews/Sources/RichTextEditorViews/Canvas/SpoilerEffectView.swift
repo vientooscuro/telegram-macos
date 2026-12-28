@@ -1,41 +1,35 @@
-#if canImport(AppKit)
-import AppKit
+import Foundation; import LoomCore; import LoomUI
 
-/// Pluggable spoiler "dust" overlay. The package ships a private-API-free default; a host may inject a
-/// richer effect via RichTextEditorView.spoilerEffectProvider.
 @available(macOS 12, *)
 public protocol SpoilerEffect: AnyObject {
-    var nsView: NSView { get }
-    var isRevealed: Bool { get }
-    func update(size: CGSize, color: NSColor, lineRects: [CGRect], wordRects: [CGRect])
-    func dissolve(explodingAt point: CGPoint?, completion: @escaping () -> Void)
+    var surface: LoomView { get }
+    func update(size: CGSize, color: LoomColor, lineRects: [CGRect], wordRects: [CGRect])
+    func dissolve()
 }
 
-/// Minimal fallback: translucent fill over the hidden rects that cross-fades out on reveal. No private API.
 @available(macOS 12, *)
-final class DefaultSpoilerEffectView: NSView, SpoilerEffect {
-    private(set) var isRevealed = false
-    private var fillColor: NSColor = .secondaryLabelColor
-    private var rects: [CGRect] = []
-    var nsView: NSView { self }
-    override init(frame frameRect: NSRect) { super.init(frame: frameRect); wantsLayer = true }
-    required convenience init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    func update(size: CGSize, color: NSColor, lineRects: [CGRect], wordRects: [CGRect]) {
-        fillColor = color; rects = wordRects.isEmpty ? lineRects : wordRects
-        needsDisplay = true
+final class DefaultSpoilerEffect: SpoilerEffect {
+    private static let document = RichEditorLoom.requiredDocument("rich.editor.spoiler-cover")
+
+    let surface: LoomView
+
+    init(frame: CGRect) {
+        surface = LoomView(document: Self.document, frame: frame, trust: .app, startsSources: false, rendersInitially: false, usesContextInk: true)
+        surface.backgroundToken = "clear"
+        surface.acceptsFocus = false
+        surface.hostHitTest = { _, _ in nil }
+        surface.hostAccessibilityHitTest = { _, _ in nil }
+        surface.onEmit = { [weak surface] _, _ in surface?.removeFromSuperview() }
     }
-    override func draw(_ dirtyRect: NSRect) {
-        guard !isRevealed else { return }
-        fillColor.withAlphaComponent(0.9).setFill()
-        for r in rects { NSBezierPath(roundedRect: r, xRadius: 2, yRadius: 2).fill() }
+
+    func update(size: CGSize, color: LoomColor, lineRects: [CGRect], wordRects: [CGRect]) {
+        surface.performPresentationUpdate {
+            if surface.frame.size != size { surface.setFrameSize(size) }
+            if surface.theme.colors["editorSpoiler"] != color { surface.theme.colors["editorSpoiler"] = color }
+            surface.runtime.handle("updateCover", [lineRects.map(DocumentFrame.init).loomValue, wordRects.map(DocumentFrame.init).loomValue])
+            surface.updateNow()
+        }
     }
-    func dissolve(explodingAt point: CGPoint?, completion: @escaping () -> Void) {
-        guard !isRevealed else { completion(); return }
-        isRevealed = true
-        NSAnimationContext.runAnimationGroup({ ctx in ctx.duration = 0.3; animator().alphaValue = 0 },
-                                             completionHandler: { [weak self] in self?.removeFromSuperview(); completion() })
-    }
+
+    func dissolve() { surface.handle("dissolve") }
 }
-#endif

@@ -6,23 +6,44 @@ meta height = 300
 meta button = "Modal.Done"
 meta returnKey = "primary"
 meta analytics = "chat.rich_editor.inline_button"
+requires account
 
-import richTextEditor
+import peers
+import app
 import ui
+import people from "telegram:people"
 
 state label = ""
 state actionKind = "url"
 state actionText = ""
 state profileId = ""
 state pickedProfileName = ""
-state loadedProfileName = "" from richTextEditor.buttonProfileName(profileId)
+state profile = nil from peers.peer(profileId)
 state style = "none"
+state isLink = false
+state color = nil
 state isBlockPill = false
 state showsDelete = true
 state pickVersion = 0
+state opened = nil
+state unsaved = false from ui.unsaved(hasDraft())
 
+func fields() = [label, actionKind, trim(actionText), profileId, style]
+func hasDraft() = opened != nil && fields() != opened
+func hasActionText() = actionKind == "url" || actionKind == "copyText"
 func actionTitleKey() = actionKind == "url" ? "RichTextEditor.WindowController.ActionURL" : (actionKind == "copyText" ? "RichTextEditor.WindowController.ActionCopyText" : (actionKind == "userProfile" ? "RichTextEditor.WindowController.ActionUserProfile" : "RichTextEditor.ButtonActionNotEditable"))
-func displayProfileName() = pickedProfileName != "" ? pickedProfileName : loadedProfileName
+func displayProfileName() {
+    if pickedProfileName != "" { return pickedProfileName }
+    if profile == nil || profile.id != profileId { return "" }
+    return people.readyTitle(profile)
+}
+
+on appear() {
+    if opened == nil {
+        if isLink { style = "link" } else if color != nil { style = color }
+        opened = fields()
+    }
+}
 
 on submit(id) {
     if id == "label" || id == "url" { emit("primary") }
@@ -45,7 +66,7 @@ on menu(id) {
 on actionPicked(choice) {
     if choice != actionKind {
         pickVersion += 1
-        richTextEditor.cancelButtonUserPick()
+        ui.unfocus()
         actionKind = choice
         actionText = ""
         profileId = ""
@@ -53,16 +74,17 @@ on actionPicked(choice) {
     }
 }
 
-on userPicked(version, id, name) {
-    if version == pickVersion && actionKind == "userProfile" && id != "" {
+on userPicked(id, peer, version) {
+    if version == pickVersion && actionKind == "userProfile" && peer.user != nil && id != "" {
         profileId = id
-        pickedProfileName = name
+        pickedProfileName = people.longName(peer.user)
     }
 }
 
 on open(id) {
     if id == "user" {
-        richTextEditor.pickButtonUser("userPicked", pickVersion)
+        ui.unfocus()
+        ui.pickPeer("userPicked", l10n("RichTextEditor.WindowController.ChooseUser"), ["contacts", "remote", "bots"], [], pickVersion)
     } else if id == "style.none" {
         style = "none"
     } else if id == "style.primary" {
@@ -79,15 +101,22 @@ on open(id) {
 }
 
 on primary() {
-    if actionKind == "url" {
-        let valid = richTextEditor.validateButtonURL(trim(actionText))
+    if utf16(label) > 64 {
+        ui.shake("label")
+    } else if actionKind == "url" {
+        let raw = trim(actionText)
+        let valid = app.urlDetect(raw) ?? app.urlDetect(app.urlNormalize(raw))
         if valid == nil {
             ui.shake("url")
         } else {
             ui.done(["label": label, "actionKind": "url", "actionText": valid, "profileId": "", "style": style])
         }
     } else if actionKind == "copyText" {
-        ui.done(["label": label, "actionKind": "copyText", "actionText": actionText, "profileId": "", "style": style])
+        if actionText == "" {
+            ui.shake("url")
+        } else {
+            ui.done(["label": label, "actionKind": "copyText", "actionText": actionText, "profileId": "", "style": style])
+        }
     } else if actionKind == "userProfile" {
         if profileId == "" {
             ui.shake("user")
@@ -99,60 +128,26 @@ on primary() {
     }
 }
 
-Screen {
-    SectionGap().frame(height: 10)
-    VStack(spacing: 0) {
-        Media("richTextButton.preview:\(actionKind):\(style):\(label)")
-            .fillWidth()
-            .id("preview")
-            .accessibility(l10n("VoiceOver.RichEditor.ButtonPreview"), role: "staticText", value: label == "" ? l10n("RichTextEditor.ButtonLabelPlaceholder") : label)
-    }.padding(leading: headerInset, trailing: 34, top: 16, bottom: 16).fillWidth()
-    SectionGap()
-    Header(text: l10n("RichTextEditor.ButtonSectionContent"))
-    if actionKind == "url" || actionKind == "copyText" {
-        Card(trailing: 0) {
-            InputRow(text: $label, id: "label", placeholder: l10n("RichTextEditor.ButtonLabelPlaceholder"), limit: 64, counter: true)
-            RowSeparator()
-            InputRow(text: $actionText, id: "url", placeholder: l10n(actionKind == "url" ? "RichTextEditor.ButtonURLPlaceholder" : "RichTextEditor.WindowController.CopyTextPlaceholder"), limit: actionKind == "url" ? 1024 : 4096, counter: true)
-        }
-    } else if actionKind == "userProfile" {
-        Card {
-            InputRow(text: $label, id: "label", placeholder: l10n("RichTextEditor.ButtonLabelPlaceholder"), limit: 64, counter: true)
-            RowSeparator()
-            Row(id: "user") {
-                RowTitle(text: displayProfileName() != "" ? displayProfileName() : l10n("RichTextEditor.WindowController.ChooseUser"))
-                Spacer()
-                RowNext()
-            }
-        }
-    } else {
-        Card(trailing: 0) {
-            InputRow(text: $label, id: "label", placeholder: l10n("RichTextEditor.ButtonLabelPlaceholder"), limit: 64, counter: true)
-        }
-        Footer(text: l10n(actionKind == "disabled" ? "RichTextEditor.ButtonActionDisabled" : "RichTextEditor.ButtonActionNotEditable")).markdown(false)
-    }
-    Card {
-        SelectorRow(title: l10n("RichTextEditor.WindowController.Action"), value: l10n(actionTitleKey()), id: "action")
-    }
-    SectionGap()
-    Header(text: l10n("RichTextEditor.ButtonSectionStyle"))
-    Card {
-        Row(id: "style.none") { RowTitle(text: l10n("RichTextEditor.ButtonStyleDefault")); Spacer(); RowCheck(on: style == "none") }
-        RowSeparator()
-        Row(id: "style.primary") { RowTitle(text: l10n("RichTextEditor.ButtonStylePrimary")); Spacer(); RowCheck(on: style == "primary") }
-        RowSeparator()
-        Row(id: "style.danger") { RowTitle(text: l10n("RichTextEditor.ButtonStyleDanger")); Spacer(); RowCheck(on: style == "danger") }
-        RowSeparator()
-        Row(id: "style.success") { RowTitle(text: l10n("RichTextEditor.ButtonStyleSuccess")); Spacer(); RowCheck(on: style == "success") }
-        if !isBlockPill {
-            RowSeparator()
-            Row(id: "style.link") { RowTitle(text: l10n("RichTextEditor.ButtonStyleLink")); Spacer(); RowCheck(on: style == "link") }
-        }
-    }
-    if showsDelete {
-        SectionGap()
-        Card {
-            ActionRow(title: l10n("RichTextEditor.ButtonDelete"), id: "delete", color: "red")
-        }
+FormPage(sections: [
+    ["id": "preview"],
+    ["header": l10n("RichTextEditor.ButtonSectionContent"), "footerId": "actionNote", "plain": true,
+     "footer": hasActionText() || actionKind == "userProfile" ? nil : l10n(actionKind == "disabled" ? "RichTextEditor.ButtonActionDisabled" : "RichTextEditor.ButtonActionNotEditable"), "rows": [
+        ["kind": "input", "id": "label", "value": $label, "placeholder": l10n("RichTextEditor.ButtonLabelPlaceholder"), "limit": 64, "counter": true],
+        ["hidden": !hasActionText(), "kind": "input", "id": "url", "value": $actionText, "placeholder": l10n(actionKind == "url" ? "RichTextEditor.ButtonURLPlaceholder" : "RichTextEditor.WindowController.CopyTextPlaceholder"), "limit": actionKind == "url" ? 1024 : 4096, "counter": true],
+        ["hidden": actionKind != "userProfile", "kind": "action", "id": "user", "title": displayProfileName() != "" ? displayProfileName() : l10n("RichTextEditor.WindowController.ChooseUser"), "color": "text", "arrow": true],
+        ["kind": "selector", "id": "action", "title": l10n("RichTextEditor.WindowController.Action"), "value": l10n(actionTitleKey())]]],
+    ["header": l10n("RichTextEditor.ButtonSectionStyle"), "rows": [
+        ["kind": "check", "id": "style.none", "title": l10n("RichTextEditor.ButtonStyleDefault"), "on": style == "none"],
+        ["kind": "check", "id": "style.primary", "title": l10n("RichTextEditor.ButtonStylePrimary"), "on": style == "primary"],
+        ["kind": "check", "id": "style.danger", "title": l10n("RichTextEditor.ButtonStyleDanger"), "on": style == "danger"],
+        ["kind": "check", "id": "style.success", "title": l10n("RichTextEditor.ButtonStyleSuccess"), "on": style == "success"],
+        ["kind": "check", "id": "style.link", "title": l10n("RichTextEditor.ButtonStyleLink"), "on": style == "link", "hidden": isBlockPill]]],
+    ["hidden": !showsDelete, "rows": [["kind": "action", "id": "delete", "title": l10n("RichTextEditor.ButtonDelete"), "color": "red"]]]
+]) {
+    slot section(s) {
+        VStack(spacing: 0) {
+            EmbeddedScreenSlot(source: "richTextButton.preview:\(actionKind):\(style):\(label)", id: "preview")
+                .accessibility(l10n("VoiceOver.RichEditor.ButtonPreview"), role: "staticText", value: label == "" ? l10n("RichTextEditor.ButtonLabelPlaceholder") : label)
+        }.padding(leading: headerInset, trailing: 34, top: 16, bottom: 16).fillWidth()
     }
 }

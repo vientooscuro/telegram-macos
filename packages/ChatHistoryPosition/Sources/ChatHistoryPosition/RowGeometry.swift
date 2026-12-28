@@ -1,298 +1,227 @@
-import Foundation
-
-struct RowHitStamp: Equatable {
-    var lineage: UInt64
-    var edits: UInt64
-
-    static let none = RowHitStamp(lineage: 0, edits: 0)
-}
+import TelegramRust
 
 public struct RowHit: Hashable {
-    public var key: RowKey {
-        didSet { stamp = .none }
-    }
-    public var index: Int {
-        didSet { stamp = .none }
-    }
-    public var topPx: Px {
-        didSet { stamp = .none }
-    }
-    public var heightPx: Px {
-        didSet { stamp = .none }
-    }
-    public var flags: RowFlags {
-        didSet { stamp = .none }
-    }
-    public var order: HistoryOrder {
-        didSet { stamp = .none }
-    }
-    var stamp: RowHitStamp = .none
-
-    public init(key: RowKey, index: Int, topPx: Px, heightPx: Px, flags: RowFlags, order: HistoryOrder) {
-        self.key = key
-        self.index = index
-        self.topPx = topPx
-        self.heightPx = heightPx
-        self.flags = flags
-        self.order = order
-    }
-
-    public static func == (a: RowHit, b: RowHit) -> Bool {
-        a.key == b.key && a.index == b.index && a.topPx == b.topPx && a.heightPx == b.heightPx && a.flags == b.flags && a.order == b.order
-    }
-
-    public func hash(into hasher: inout Hasher) {
-        hasher.combine(key)
-        hasher.combine(index)
-        hasher.combine(topPx)
-        hasher.combine(heightPx)
-        hasher.combine(flags)
-        hasher.combine(order)
-    }
+    public var key: RowKey
+    public var index: Int
+    public var topPx: Px
+    public var heightPx: Px
+    public var flags: RowFlags
+    public var order: HistoryOrder
 
     public var bottomPx: Px { topPx + heightPx }
+}
 
-    public var isReadingAnchorCandidate: Bool {
-        heightPx > 0 && flags.isDisjoint(with: .readingExcluded)
+final class PositionBox {
+    let id: UInt64
+
+    init(_ answer: TelegramRustAnswer) {
+        id = answer.object ?? 0
+    }
+
+    deinit {
+        if id != 0 { _ = loom_bridge_free(id) }
     }
 }
 
-public struct RowGeometry {
-    private var storage: HeightTree
-    public private(set) var copies = 0
+struct RowGeometry {
+    private var storage: PositionBox
 
-    public init(reserving capacity: Int = 512) {
-        storage = HeightTree(reserving: capacity)
+    var handle: UInt64 { storage.id }
+
+    init(reserving capacity: Int = 512) {
+        let input: [UInt64] = [0, UInt64(max(0, capacity))]
+        storage = PositionBox(telegram_chat_position_geometry(0, input, 16))
     }
 
-    public var count: Int { storage.count }
-    public var totalPx: Px { storage.total }
-    public var isEmpty: Bool { storage.root < 0 }
-
-    public var visits: Int { storage.visits }
-    public var growths: Int { storage.growths }
-
-    @discardableResult
-    public func takeVisits() -> Int {
-        let taken = storage.visits
-        storage.visits = 0
-        return taken
+    init(box: PositionBox) {
+        storage = box
     }
 
-    public func contains(_ key: RowKey) -> Bool {
-        storage.slot[key] != nil
+    var count: Int {
+        var out: [UInt64] = [0, 0]
+        _ = telegram_chat_position_geom_query(storage.id, [UInt64(0)], 8, &out, 16)
+        return Int(out[0])
     }
 
-    public func hit(_ key: RowKey) -> RowHit? {
-        guard let n = storage.slot[key] else { return nil }
-        return makeHit(n, top: storage.top(of: n), index: storage.index(of: n))
+    var totalPx: Px {
+        var out: [UInt64] = [0, 0]
+        _ = telegram_chat_position_geom_query(storage.id, [UInt64(0)], 8, &out, 16)
+        return Int64(bitPattern: out[1])
     }
 
-    public func topPx(of key: RowKey) -> Px? {
-        guard let n = storage.slot[key] else { return nil }
-        return storage.top(of: n)
+    var isEmpty: Bool { count == 0 }
+
+    func contains(_ key: RowKey) -> Bool {
+        let input: [UInt64] = [1, UInt64(bitPattern: key.raw)]
+        var out: [UInt64] = [0]
+        return telegram_chat_position_geom_query(storage.id, input, 16, &out, 8) == TELEGRAM_RUST_DONE && out[0] != 0
     }
 
-    public func heightPx(of key: RowKey) -> Px? {
-        guard let n = storage.slot[key] else { return nil }
-        return Px(storage.height[Int(n)])
+    private func queryHit(_ input: [UInt64]) -> RowHit? {
+        var out: [UInt64] = [0, 0, 0, 0, 0, 0, 0]
+        guard telegram_chat_position_geom_query(storage.id, input, input.count * 8, &out, 56) == TELEGRAM_RUST_DONE, out[0] != 0 else { return nil }
+        return PositionCodec.decodeHit(out, at: 1)
     }
 
-    public func flags(of key: RowKey) -> RowFlags? {
-        guard let n = storage.slot[key] else { return nil }
-        return storage.flags[Int(n)]
+    func hit(_ key: RowKey) -> RowHit? { queryHit([2, UInt64(bitPattern: key.raw)]) }
+
+    func topPx(of key: RowKey) -> Px? {
+        let input: [UInt64] = [3, UInt64(bitPattern: key.raw)]
+        var out: [UInt64] = [0, 0]
+        guard telegram_chat_position_geom_query(storage.id, input, 16, &out, 16) == TELEGRAM_RUST_DONE, out[0] != 0 else { return nil }
+        return Int64(bitPattern: out[1])
     }
 
-    public func order(of key: RowKey) -> HistoryOrder? {
-        guard let n = storage.slot[key] else { return nil }
-        return storage.order[Int(n)]
+    func heightPx(of key: RowKey) -> Px? {
+        let input: [UInt64] = [4, UInt64(bitPattern: key.raw)]
+        var out: [UInt64] = [0, 0]
+        guard telegram_chat_position_geom_query(storage.id, input, 16, &out, 16) == TELEGRAM_RUST_DONE, out[0] != 0 else { return nil }
+        return Int64(bitPattern: out[1])
     }
 
-    public func index(of key: RowKey) -> Int? {
-        guard let n = storage.slot[key] else { return nil }
-        return storage.index(of: n)
+    func order(of key: RowKey) -> HistoryOrder? {
+        let input: [UInt64] = [5, UInt64(bitPattern: key.raw)]
+        var out: [UInt64] = [0, 0, 0]
+        guard telegram_chat_position_geom_query(storage.id, input, 16, &out, 24) == TELEGRAM_RUST_DONE, out[0] != 0 else { return nil }
+        return HistoryOrder(major: Int64(bitPattern: out[1]), minor: Int32(Int64(bitPattern: out[2])))
     }
 
-    public func row(at y: Px) -> RowHit? {
-        guard let found = storage.node(atY: y) else { return nil }
-        return makeHit(found.node, top: found.top, index: found.index)
+    func index(of key: RowKey) -> Int? {
+        let input: [UInt64] = [6, UInt64(bitPattern: key.raw)]
+        var out: [UInt64] = [0, 0]
+        guard telegram_chat_position_geom_query(storage.id, input, 16, &out, 16) == TELEGRAM_RUST_DONE, out[0] != 0 else { return nil }
+        return Int(out[1])
     }
 
-    public func row(atIndex i: Int) -> RowHit? {
-        guard let found = storage.node(atIndex: i) else { return nil }
-        return makeHit(found.node, top: found.top, index: i)
+    func row(at y: Px) -> RowHit? { queryHit([7, UInt64(bitPattern: y)]) }
+    func first() -> RowHit? { queryHit([8]) }
+    func last() -> RowHit? { queryHit([9]) }
+    func next(after hit: RowHit) -> RowHit? { queryHit([10, UInt64(bitPattern: hit.key.raw)]) }
+    func previous(before hit: RowHit) -> RowHit? { queryHit([11, UInt64(bitPattern: hit.key.raw)]) }
+
+    func firstReadingAnchor(atOrBelow y: Px, scanLimit: Int) -> RowHit? {
+        guard scanLimit > 0 else { return nil }
+        return queryHit([12, UInt64(bitPattern: y), UInt64(scanLimit)])
     }
 
-    public func first() -> RowHit? {
-        row(atIndex: 0)
+    func lastPinTarget(scanLimit: Int) -> RowHit? {
+        guard scanLimit > 0 else { return nil }
+        return queryHit([13, UInt64(scanLimit)])
     }
 
-    public func last() -> RowHit? {
-        row(atIndex: count - 1)
-    }
-
-    public func next(after hit: RowHit) -> RowHit? {
-        guard let n = storage.slot[hit.key] else { return nil }
-        let s = storage.successor(n)
-        guard s >= 0 else { return nil }
-        guard hit.stamp == storage.stamp else { return makeHit(s, top: storage.top(of: s), index: storage.index(of: s)) }
-        return makeHit(s, top: hit.topPx + Px(storage.height[Int(n)]), index: hit.index + 1)
-    }
-
-    public func previous(before hit: RowHit) -> RowHit? {
-        guard let n = storage.slot[hit.key] else { return nil }
-        let p = storage.predecessor(n)
-        guard p >= 0 else { return nil }
-        guard hit.stamp == storage.stamp else { return makeHit(p, top: storage.top(of: p), index: storage.index(of: p)) }
-        return makeHit(p, top: hit.topPx - Px(storage.height[Int(p)]), index: hit.index - 1)
-    }
-
-    public func firstReadingAnchor(atOrBelow y: Px, scanLimit: Int) -> RowHit? {
-        var current = y < 0 ? first() : row(at: y)
-        var examined = 0
-        while let candidate = current, examined < scanLimit {
-            if candidate.isReadingAnchorCandidate { return candidate }
-            examined += 1
-            current = next(after: candidate)
-        }
-        return nil
-    }
-
-    public func lastPinTarget(scanLimit: Int) -> RowHit? {
-        lastPinTarget(from: last(), scanLimit: scanLimit)
-    }
-
-    public func lastPinTarget(from last: RowHit?, scanLimit: Int) -> RowHit? {
-        var current = last
-        var examined = 0
-        while let candidate = current, examined < scanLimit {
-            if !candidate.flags.contains(.sponsored) { return candidate }
-            examined += 1
-            current = previous(before: candidate)
-        }
-        return nil
-    }
-
-    public func lowerBound(order: HistoryOrder) -> RowHit? {
-        guard let found = storage.lowerBound(order) else { return nil }
-        return makeHit(found.node, top: found.top, index: found.index)
-    }
-
-    public func forEach(indices: Range<Int>, _ body: (RowHit) -> Void) {
-        let lower = max(indices.lowerBound, 0)
-        let upper = min(indices.upperBound, count)
-        guard lower < upper else { return }
-        var current = row(atIndex: lower)
-        var remaining = upper - lower
-        while let hit = current, remaining > 0 {
-            body(hit)
-            remaining -= 1
-            if remaining > 0 { current = next(after: hit) }
-        }
+    func lowerBound(order: HistoryOrder) -> RowHit? {
+        queryHit([14, UInt64(bitPattern: order.major), UInt64(bitPattern: Int64(order.minor))])
     }
 
     @discardableResult
-    public mutating func insert<C: Collection>(_ rows: C, at index: Int) -> Int where C.Element == RowSpec {
+    mutating func insert<C: Collection>(_ rows: C, at index: Int) -> Int where C.Element == RowSpec {
         guard !rows.isEmpty else { return 0 }
         makeUnique()
-        return storage.insert(rows, at: index)
+        var input: [UInt64] = []
+        input.reserveCapacity(3 + rows.count * 4)
+        input.append(0)
+        input.append(UInt64(bitPattern: Int64(index)))
+        input.append(UInt64(rows.count))
+        for row in rows { PositionCodec.appendRowSpec(row, to: &input) }
+        var out: [UInt64] = [0]
+        _ = telegram_chat_position_geom_mutate(storage.id, input, input.count * 8, &out, 8)
+        return Int(out[0])
+    }
+
+    mutating func insert<C: Collection>(_ rows: C, at index: Int, onInsert: (RowSpec) -> Void) -> Int where C.Element == RowSpec {
+        guard !rows.isEmpty else { return 0 }
+        makeUnique()
+        let list = Array(rows)
+        var input: [UInt64] = []
+        input.reserveCapacity(3 + list.count * 4)
+        input.append(0)
+        input.append(UInt64(bitPattern: Int64(index)))
+        input.append(UInt64(list.count))
+        for row in list { PositionCodec.appendRowSpec(row, to: &input) }
+        var out = [UInt64](repeating: 0, count: 1 + list.count)
+        guard telegram_chat_position_geom_mutate(storage.id, input, input.count * 8, &out, out.count * 8) == TELEGRAM_RUST_DONE else { return 0 }
+        let inserted = Int(out[0])
+        var cursor = 0
+        for i in 0..<inserted {
+            let key = RowKey(Int64(bitPattern: out[1 + i]))
+            while cursor < list.count, list[cursor].key != key { cursor += 1 }
+            if cursor < list.count {
+                onInsert(list[cursor])
+                cursor += 1
+            }
+        }
+        return inserted
     }
 
     @discardableResult
-    public mutating func remove(_ key: RowKey) -> RowHit? {
-        guard let removed = hit(key) else { return nil }
+    mutating func remove(_ key: RowKey) -> RowHit? {
         makeUnique()
-        storage.removeRange(removed.index, removed.index + 1)
-        return removed
+        let input: [UInt64] = [1, UInt64(bitPattern: key.raw)]
+        var out: [UInt64] = [0, 0, 0, 0, 0, 0, 0]
+        guard telegram_chat_position_geom_mutate(storage.id, input, 16, &out, 56) == TELEGRAM_RUST_DONE, out[0] != 0 else { return nil }
+        return PositionCodec.decodeHit(out, at: 1)
     }
 
-    public mutating func removeRange(_ indices: Range<Int>) {
-        guard !indices.isEmpty, !isEmpty else { return }
+    mutating func removeSingle(_ key: RowKey) {
         makeUnique()
-        storage.removeRange(indices.lowerBound, indices.upperBound)
+        let input: [UInt64] = [2, UInt64(bitPattern: key.raw)]
+        var none: [UInt8] = []
+        _ = telegram_chat_position_geom_mutate(storage.id, input, 16, &none, 0)
     }
 
-    public mutating func removeAll() {
-        guard !isEmpty else { return }
+    mutating func removeRange(_ indices: Range<Int>) {
+        guard !indices.isEmpty else { return }
         makeUnique()
-        storage.freeSubtree(storage.root)
-        storage.root = -1
+        let input: [UInt64] = [3, UInt64(bitPattern: Int64(indices.lowerBound)), UInt64(bitPattern: Int64(indices.upperBound))]
+        var none: [UInt8] = []
+        _ = telegram_chat_position_geom_mutate(storage.id, input, 24, &none, 0)
     }
 
-    public mutating func setHeight(_ key: RowKey, _ heightPx: Px) {
-        guard let n = storage.slot[key] else { return }
+    mutating func replaceHeight(_ key: RowKey, _ heightPx: Px) -> (old: Px, new: Px)? {
         makeUnique()
-        storage.setHeight(n, Int32(clamping: max(0, heightPx)))
+        let input: [UInt64] = [4, UInt64(bitPattern: key.raw), UInt64(bitPattern: heightPx)]
+        var out: [UInt64] = [0, 0, 0]
+        guard telegram_chat_position_geom_mutate(storage.id, input, 24, &out, 24) == TELEGRAM_RUST_DONE, out[0] != 0 else { return nil }
+        return (Int64(bitPattern: out[1]), Int64(bitPattern: out[2]))
     }
 
-    public mutating func setFlags(_ key: RowKey, _ flags: RowFlags) {
-        guard let n = storage.slot[key] else { return }
+    mutating func setFlags(_ key: RowKey, _ flags: RowFlags) {
         makeUnique()
-        storage.flags[Int(n)] = flags
-    }
-
-    public mutating func setOrder(_ key: RowKey, _ order: HistoryOrder) {
-        guard let n = storage.slot[key] else { return }
-        makeUnique()
-        storage.order[Int(n)] = order
+        let input: [UInt64] = [5, UInt64(bitPattern: key.raw), UInt64(flags.rawValue)]
+        var none: [UInt8] = []
+        _ = telegram_chat_position_geom_mutate(storage.id, input, 24, &none, 0)
     }
 
     @discardableResult
-    public mutating func rename(_ key: RowKey, to newKey: RowKey) -> Bool {
-        if key == newKey { return contains(key) }
-        guard let n = storage.slot[key], storage.slot[newKey] == nil else { return false }
+    mutating func rename(_ key: RowKey, to newKey: RowKey) -> Bool {
         makeUnique()
-        storage.slot.removeValue(forKey: key)
-        storage.key[Int(n)] = newKey
-        storage.slot[newKey] = n
-        return true
+        let input: [UInt64] = [6, UInt64(bitPattern: key.raw), UInt64(bitPattern: newKey.raw)]
+        var out: [UInt64] = [0]
+        return telegram_chat_position_geom_mutate(storage.id, input, 24, &out, 8) == TELEGRAM_RUST_DONE && out[0] != 0
     }
 
-    public mutating func move(_ key: RowKey, toIndex: Int) {
-        guard let n = storage.slot[key] else { return }
+    mutating func replaceAll<C: Collection>(_ rows: C) where C.Element == RowSpec {
         makeUnique()
-        storage.detach(n, at: storage.index(of: n))
-        storage.attach(n, at: toIndex)
+        var input: [UInt64] = []
+        input.reserveCapacity(2 + rows.count * 4)
+        input.append(7)
+        input.append(UInt64(rows.count))
+        for row in rows { PositionCodec.appendRowSpec(row, to: &input) }
+        var none: [UInt8] = []
+        _ = telegram_chat_position_geom_mutate(storage.id, input, input.count * 8, &none, 0)
     }
 
-    public mutating func replaceAll<C: Collection>(_ rows: C) where C.Element == RowSpec {
+    mutating func rescale(from old: PixelScale, to new: PixelScale) {
+        guard old != new else { return }
         makeUnique()
-        storage.freeSubtree(storage.root)
-        storage.root = -1
-        let (run, _) = storage.buildRun(rows)
-        storage.setRoot(run)
-    }
-
-    public mutating func rescale(from old: PixelScale, to new: PixelScale) {
-        guard old != new, !isEmpty else { return }
-        makeUnique()
-        storage.rescaleHeights { Int32(clamping: max(0, old.rescale(Px($0), to: new))) }
-    }
-
-    var depth: Int { storage.depth }
-    var slotCapacity: Int { storage.height.count }
-    var freeSlots: Int { storage.free.count }
-
-    func slotIndex(of key: RowKey) -> Int? {
-        storage.slot[key].map { Int($0) }
-    }
-
-    func validate() -> String? {
-        storage.validate()
-    }
-
-    private func makeHit(_ n: Int32, top: Int64, index: Int) -> RowHit {
-        let i = Int(n)
-        var hit = RowHit(key: storage.key[i], index: index, topPx: top, heightPx: Px(storage.height[i]), flags: storage.flags[i], order: storage.order[i])
-        hit.stamp = storage.stamp
-        return hit
+        let input: [UInt64] = [8, UInt64(bitPattern: old.factor), UInt64(bitPattern: new.factor)]
+        var none: [UInt8] = []
+        _ = telegram_chat_position_geom_mutate(storage.id, input, 24, &none, 0)
     }
 
     private mutating func makeUnique() {
         if !isKnownUniquelyReferenced(&storage) {
-            storage = storage.copy()
-            copies += 1
+            storage = PositionBox(telegram_chat_position_geometry(storage.id, [UInt64(1)], 8))
         }
-        storage.edits &+= 1
     }
 }

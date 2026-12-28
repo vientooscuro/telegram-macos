@@ -1,4 +1,6 @@
 import Cocoa
+import PlatformMac
+import PlatformServices
 import WidgetSandbox
 import TwidgetRenderer
 @testable import HTMLBubbles
@@ -16,6 +18,7 @@ extension LiteHTMLWidgetRenderer: Renderer {
 }
 
 extension LiteHTMLWidgetRenderer: TwidgetRendering {
+    public func setSelectionColor(_ color: PlatformColor) { textSelectionColor = color.nsColor }
     public var colorMatrix: [Double]? {
         get { nil }
         set {}
@@ -26,7 +29,7 @@ extension LiteHTMLWidgetRenderer: TwidgetRendering {
     }
 
     public func captureSnapshot() -> (snapshot: AnyObject, bytes: Int)? {
-        return HTMLTwidgetSnapshot.capture(view)
+        return snapshot().flatMap { HTMLTwidgetSnapshot.capture($0) }
     }
 }
 

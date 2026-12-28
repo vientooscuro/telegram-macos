@@ -1,0 +1,69 @@
+test "active and inactive names keep their row heights and toggle targets" {
+    expect(element("ada_l").frame.height == 50)
+    expect(element("lovelace").frame.height == 50)
+    tap("lovelace")
+    expect(toggling.username == "lovelace")
+    expect(toggling.active == true)
+    expectCall("ui.confirm", count: 1)
+}
+
+test "a pasted link or name is checked as the name in it" {
+    set(name: "")
+    type("name", " @ada_news ")
+    expect(name == "ada_news" && query == "ada_news")
+    set(name: "")
+    type("name", "https://t.me/ada_news_from_the_harbour?start=1")
+    expect(name == "ada_news_from_the_harbour")
+    expectCall("account.checkUsername", args: ["ada_news_from_the_harbour"], count: 1)
+}
+
+test "a refused name says why" {
+    scenario("invalid")
+    expect(failText(current()) == "Usernames must have at least 5 characters." && failColor(current()) == "red")
+    set(name: "adal", query: "adal", check: ["username": "adal", "kind": "availability", "availability": "purchaseAvailable"])
+    expect(failText(current()) == "This username is already taken. However, it is currently available for purchase. [Learn more...](fragment.com)" && failColor(current()) == "secondary")
+    set(check: ["username": "adal", "kind": "availability", "availability": "taken"])
+    expect(failText(current()) == "This username is already taken." && failColor(current()) == "red")
+}
+
+test "a failed activation puts the toggle back and says so" {
+    scenario("toggleFails")
+    tap("lovelace")
+    handle("toggleConfirmed", args: [])
+    expectCall("peers.setUsernameActive", count: 1)
+    expect(pending.lovelace == nil)
+    expectCall("ui.info", args: ["An error occurred, please try again later."], count: 1)
+}
+
+test "a refused order of the usernames goes back and says so" {
+    scenario("reorderFails")
+    handle("reordered", args: [1, 0])
+    expectCall("peers.reorderUsernames", count: 1)
+    expect(usernames.items[0].username == "ada" && usernames.items[1].username == "ada_l")
+    expectCall("ui.info", args: ["An error occurred, please try again later."], count: 1)
+}
+
+test "a username changed elsewhere replaces an untouched name" {
+    scenario("renamedElsewhere")
+    handle("change", args: ["usernames"])
+    handle("done", args: [])
+    expect(name == "grace")
+    expectCall("account.setUsername", count: 0)
+}
+
+test "a name the server refuses to save keeps the page and says so" {
+    scenario("saveFails")
+    handle("done", args: [])
+    expectCall("account.setUsername", args: ["adanew"], count: 1)
+    expectCall("ui.done", count: 0)
+    expectCall("ui.info", args: ["An error occurred, please try again later."], count: 1)
+    expect(name == "adanew" && !saving)
+}
+
+test "one username too many says to hide one first" {
+    scenario("toggleLimit")
+    tap("lovelace")
+    handle("toggleConfirmed", args: [])
+    expect(pending.lovelace == nil)
+    expectCall("ui.info", args: ["Too many usernames are shown already; hide one first."], count: 1)
+}

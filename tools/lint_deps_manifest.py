@@ -64,9 +64,10 @@ def _skip_string(text, start):
     raise ManifestError(f"unterminated string at {start}")
 
 
+DIRECTIVE_LEXEME = re.compile(r"(?P<space>[ \t\r\n]+)|(?P<line>//[^\n]*)|(?P<block>/\*)|(?P<string>\")|(?P<raw>#+\")|(?P<pound>#[A-Za-z_][A-Za-z0-9_]*)")
 LEXEME = re.compile(
-    r"(?P<space>[ \t\r\n]+)|(?P<line>//[^\n]*)|(?P<block>/\*)|(?P<string>\")|(?P<raw>#+\")|(?P<pound>#[A-Za-z_][A-Za-z0-9_]*)"
-    r"|(?P<ident>\$[0-9]+|[A-Za-z_][A-Za-z0-9_]*)|(?P<number>[0-9][0-9_]*(?:\.[0-9][0-9_]*)?)"
+    DIRECTIVE_LEXEME.pattern
+    + r"|(?P<ident>\$[0-9]+|[A-Za-z_][A-Za-z0-9_]*)|(?P<number>[0-9][0-9_]*(?:\.[0-9][0-9_]*)?)"
     r"|(?P<punct>" + "|".join(re.escape(p) for p in PUNCTUATION) + r")")
 
 
@@ -87,15 +88,18 @@ def _skip_block_comment(text, i):
     return i
 
 
-def tokenize(text):
+def tokenize(text, *, directives_only=False):
     tokens = []
     i = 0
     n = len(text)
-    match = LEXEME.match
+    match = DIRECTIVE_LEXEME.search if directives_only else LEXEME.match
     while i < n:
         m = match(text, i)
         if m is None:
+            if directives_only:
+                break
             raise ManifestError(f"unexpected character {text[i]!r} at {i}")
+        i = m.start()
         kind = m.lastgroup
         if kind == "space" or kind == "line":
             i = m.end()
@@ -103,7 +107,8 @@ def tokenize(text):
             i = _skip_block_comment(text, i)
         elif kind == "string":
             end, value, interpolated = _skip_string(text, i)
-            tokens.append(Token("istring" if interpolated else "string", value, i, end))
+            if not directives_only:
+                tokens.append(Token("istring" if interpolated else "string", value, i, end))
             i = end
         elif kind == "raw":
             hashes = m.group(0)[:-1]
@@ -114,7 +119,8 @@ def tokenize(text):
             if end < 0:
                 raise ManifestError(f"unterminated raw string at {i}")
             value = text[opening:end]
-            tokens.append(Token("istring" if "\\" + hashes + "(" in value else "string", value, i, end + len(closing)))
+            if not directives_only:
+                tokens.append(Token("istring" if "\\" + hashes + "(" in value else "string", value, i, end + len(closing)))
             i = end + len(closing)
         else:
             tokens.append(Token(kind, m.group(0), i, m.end()))
@@ -208,6 +214,19 @@ class Parser:
                 return
             self.i += 1
 
+    def skip_block(self, first):
+        depth = 0
+        while self.peek().kind != "eof":
+            t = self.peek()
+            self.i += 1
+            if t.kind == "punct" and t.text == "{":
+                depth += 1
+            elif t.kind == "punct" and t.text == "}":
+                depth -= 1
+                if depth == 0:
+                    return
+        raise ManifestError(f"`{first.text}` at {first.start} has no closing brace")
+
     def statement(self):
         t = self.peek()
         if t.kind == "ident" and t.text == "import":
@@ -247,16 +266,20 @@ class Parser:
                     self.take("}")
             return Node("if", t.start, self.tokens[self.i - 1].end, condition, body, other)
         if t.kind == "ident" and t.text in UNSUPPORTED_STATEMENTS:
-            raise ManifestError(f"`{t.text}` at {t.start} isn't supported in a manifest; use literal arrays and `deps.map`")
+            reason = f"`{t.text}` at {t.start} isn't supported in a manifest; use literal arrays and `deps.map`"
+            if t.text not in ("for", "while"):
+                raise ManifestError(reason)
+            self.skip_block(t)
+            return Node("unsupported", t.start, self.tokens[self.i - 1].end, reason)
         expr = self.expression()
         if self.peek().kind == "punct" and self.peek().text in ("=", "+=", "-="):
             op = self.take().text
             value = self.expression()
             if expr.kind != "ident" or op == "-=":
-                raise ManifestError(f"the assignment at {t.start} isn't supported in a manifest; assign to a plain variable")
+                return Node("unsupported", t.start, self.tokens[self.i - 1].end, f"the assignment at {t.start} isn't supported in a manifest; assign to a plain variable")
             return Node("assign", t.start, self.tokens[self.i - 1].end, expr, op, value)
         if not (expr.kind == "call" and expr.a.kind == "member" and expr.a.a.kind == "ident" and expr.a.b == "append"):
-            raise ManifestError(f"the statement at {t.start} isn't supported in a manifest")
+            return Node("unsupported", t.start, self.tokens[self.i - 1].end, f"the statement at {t.start} isn't supported in a manifest")
         return Node("expr", t.start, self.tokens[self.i - 1].end, expr)
 
     def expression(self, no_closure=False):
@@ -497,9 +520,9 @@ class Evaluator:
     def exec(self, s):
         if s.kind == "decl":
             self.env[s.a] = self.eval(s.b) if s.b is not None else OPAQUE
+        elif s.kind == "unsupported":
+            raise ManifestError(s.a)
         elif s.kind == "assign":
-            if s.a.kind != "ident":
-                return
             value = self.eval(s.c)
             if s.b == "=":
                 self.env[s.a.a] = value
@@ -662,7 +685,123 @@ class Evaluator:
         return OPAQUE
 
 
-def evaluate(text):
+_DIRECTIVE = re.compile(r"[ \t]*#(if|elseif|else|endif)\b(.*)")
+
+PLATFORM_OS_NAMES = {
+    "macOS": ("macOS", "OSX"),
+    "Linux": ("Linux",),
+    "Windows": ("Windows",),
+}
+
+
+def _os_term_on_platform(term, condition, start, platform="macOS", architecture="arm64"):
+    expression = term.strip()
+    negated = False
+    while expression.startswith("!"):
+        negated = not negated
+        expression = expression[1:].strip()
+    match = re.fullmatch(r"(os|arch)\(\s*(\w+)\s*\)", expression)
+    if match is None:
+        raise ManifestError(f"#if {condition.strip()} at {start} isn't supported in a manifest; only os(...) and arch(...) conditions joined by || or && are")
+    kind, arg = match.group(1), match.group(2)
+    allowed = PLATFORM_OS_NAMES.get(platform, ()) if kind == "os" else (architecture,)
+    return (arg in allowed) != negated
+
+
+def _active_on_platform(condition, start, platform="macOS", architecture="arm64"):
+    expression = condition.partition("//")[0].strip()
+    return any(all(_os_term_on_platform(term, condition, start, platform, architecture) for term in clause.split("&&")) for clause in expression.split("||"))
+
+
+def _blank(line):
+    return "".join(c if c in "\r\n" else " " for c in line)
+
+
+def platform_branches(text, platform="macOS", architecture="arm64"):
+    if "#" not in text:
+        return text
+    directives = {t.start for t in tokenize(text, directives_only=True) if t.kind == "pound"}
+    result = []
+    stack = []
+    active = True
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        match = _DIRECTIVE.match(line)
+        if match is None or offset + line.index("#") not in directives:
+            result.append(line if active else _blank(line))
+            offset += len(line)
+            continue
+        kind, rest = match.group(1), match.group(2)
+        if kind == "if":
+            taken = _active_on_platform(rest, offset, platform, architecture)
+            stack.append((active, taken))
+            active = active and taken
+        elif not stack:
+            raise ManifestError(f"#{kind} at {offset} has no matching #if")
+        elif kind == "elseif":
+            parent, taken = stack[-1]
+            branch = _active_on_platform(rest, offset, platform, architecture)
+            active = parent and not taken and branch
+            stack[-1] = (parent, taken or branch)
+        elif kind == "else":
+            parent, taken = stack[-1]
+            active = parent and not taken
+            stack[-1] = (parent, True)
+        else:
+            active = stack.pop()[0]
+        result.append(_blank(line))
+        offset += len(line)
+    if stack:
+        raise ManifestError("an #if in the manifest has no #endif")
+    return "".join(result)
+
+
+def macos_branches(text):
+    return platform_branches(text, "macOS")
+
+
+_PORTABLE_FLAG = re.compile(r'\blet\s+(\w+)\s*=\s*[\w.]+\.environment\["LOOM_PORTABLE"\]\s*==\s*"1"')
+
+
+def _block_end(tokens, opening):
+    depth = 0
+    for index in range(opening, len(tokens)):
+        depth += {"{": 1, "}": -1}.get(tokens[index].text, 0) if tokens[index].kind not in ("string", "istring") else 0
+        if depth == 0:
+            return index
+    raise ManifestError(f"a block at {tokens[opening].start} has no end")
+
+
+def platform_graph(text, platform="macOS", portable=False, architecture="arm64"):
+    text = platform_branches(text, platform, architecture)
+    flag = _PORTABLE_FLAG.search(text)
+    if flag is None:
+        return text
+    tokens = tokenize(text)
+    values = [token.text for token in tokens]
+    for index, value in enumerate(values):
+        for condition in ([flag.group(1)], ["!", flag.group(1)]):
+            opening = index + 1 + len(condition)
+            if value != "if" or values[index + 1:opening + 1] != [*condition, "{"]:
+                continue
+            closing = _block_end(tokens, opening)
+            negated = len(condition) == 2
+            blank_then = negated if portable else not negated
+            if not blank_then:
+                if values[closing + 1:closing + 3] != ["else", "{"]:
+                    continue
+                opening, closing = closing + 2, _block_end(tokens, closing + 2)
+            start, end = tokens[opening].end, tokens[closing].start
+            text = text[:start] + "".join(map(_blank, text[start:end].splitlines(keepends=True))) + text[end:]
+    return text
+
+
+def mac_graph(text):
+    return platform_graph(text, "macOS", False)
+
+
+def evaluate(text, platform="macOS", portable=False, architecture="arm64"):
+    text = platform_graph(text, platform=platform, portable=portable, architecture=architecture)
     parser = Parser(text)
     statements = parser.statements()
     evaluator = Evaluator(text)

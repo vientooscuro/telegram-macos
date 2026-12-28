@@ -1,24 +1,15 @@
 import ImageDecodeXPC
-import Cocoa
+import Foundation
 import SwiftSignalKit
 import TelegramCore
-import FastBlur
-import Postbox
-import TGUIKit
-import AVFoundation
-import Accelerate
-import ColorPalette
-import ThemeSettings
+import LoomCore; import LoomUI
 import RangeSet
-import ImageIO
 import FoundationUtils
 import TelegramMediaResources
-import Localization
 import TelegramUtils
-import TelegramContext
 import TelegramTheme
 
-public func chatMapSnapshotData(account: Account, resource: MapSnapshotMediaResource) -> Signal<Data?, NoError> {
+func chatMapSnapshotData(account: Account, resource: MapSnapshotMediaResource) -> Signal<Data?, NoError> {
     return Signal<Data?, NoError> { subscriber in
         let dataDisposable = account.postbox.mediaBox.cachedResourceRepresentation(resource, representation: MapSnapshotMediaResourceRepresentation(), complete: true).start(next: { next in
             if next.size != 0 {
@@ -42,60 +33,16 @@ public func chatMapSnapshotImage(account: Account, resource: MapSnapshotMediaRes
     }
 }
 
-func drawChatMapSnapshotImage(arguments: TransformImageArguments, data: ImageRenderData) -> DrawingContext? {
-
-    let fullSizeData = data.fullSizeData
-
-    let context = DrawingContext(size: arguments.drawingSize, scale: arguments.scale, clear: true)
-
-    var fullSizeImage: CGImage?
-    if let fullSizeData = fullSizeData {
-        let options = NSMutableDictionary()
-        options[kCGImageSourceShouldCache as NSString] = false as NSNumber
-        if let imageSource = remoteImageSourceCreateWithData(fullSizeData as CFData, nil), let image = remoteImageSourceCreateImageAtIndex(imageSource, 0, options as CFDictionary) {
-            fullSizeImage = image
-        }
-
-        if let fullSizeImage = fullSizeImage {
-            let drawingRect = arguments.drawingRect
-            var fittedSize = snappedToBoundingSize(CGSize(width: CGFloat(fullSizeImage.width), height: CGFloat(fullSizeImage.height)).aspectFilled(drawingRect.size), arguments)
-
-            let fittedRect = CGRect(origin: CGPoint(x: drawingRect.origin.x + floorToScreenPixels(System.backingScale, (drawingRect.size.width - fittedSize.width) / 2.0), y: drawingRect.origin.y + floorToScreenPixels(System.backingScale, (drawingRect.size.height - fittedSize.height) / 2.0)), size: fittedSize)
-
-            context.withFlippedContext { c in
-                c.setBlendMode(.copy)
-                if arguments.imageSize.width < arguments.boundingSize.width || arguments.imageSize.height < arguments.boundingSize.height {
-                    c.fill(arguments.drawingRect)
-                }
-
-                c.setBlendMode(.copy)
-
-                c.interpolationQuality = .medium
-
-                c.draw(fullSizeImage, in: fittedRect)
-
-                c.setBlendMode(.normal)
-            }
+func drawChatMapSnapshotImage(arguments: TransformImageArguments, data: ImageRenderData) -> LoomPicture? {
+    arguments.picture(scale: arguments.scale) { drawing in
+        guard let bytes = data.fullSizeData else { return }
+        if let image = decodeFullMediaImage(bytes) {
+            if arguments.underfills { drawing.fill(arguments.drawingRect, blend: .copy) }
+            drawing.draw(image, in: arguments.centered(snappedToBoundingSize(image.size.aspectFilled(arguments.boundingSize), arguments), scale: System.backingScale), quality: .medium, blend: .copy)
         } else {
-            context.withFlippedContext { c in
-                c.setBlendMode(.copy)
-                if let empty = arguments.emptyColor {
-                    switch empty {
-                    case let .color(color):
-                        c.setFillColor(color.cgColor)
-                    default:
-                        c.setFillColor(.white)
-                    }
-                } else {
-                    c.setFillColor(.white)
-                }
-                c.fill(arguments.drawingRect)
-
-                c.setBlendMode(.normal)
-            }
+            var fill = LoomColor.white
+            if case let .color(color)? = arguments.emptyColor { fill = color }
+            drawing.fill(arguments.drawingRect, fill, blend: .copy)
         }
     }
-    addCorners(context, arguments: arguments, scale: arguments.scale)
-
-    return context
 }

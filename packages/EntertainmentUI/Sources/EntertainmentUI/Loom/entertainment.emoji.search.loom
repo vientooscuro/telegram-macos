@@ -1,0 +1,56 @@
+import glyphs from "./entertainment.emoji.glyphs.loom"
+import catalog from "./entertainment.emoji.catalog.loom"
+
+func showsUnicode(mode) = mode == "emoji" || mode == "stories"
+
+func searchIndex(values) {
+    let keys = map(unique(map(values, value => glyphs.glyphKey(value))), key => ["key": key, "first": count(key) > 0 ? codepoints(key)[0] : nil])
+    return ["keys": groupBy(keys, "key"), "starts": groupBy(filter(keys, key => key.first != nil), "first")]
+}
+func matchesKey(key, index) =
+    (key.first == nil || index.starts[str(key.first)] != nil) && (index.keys[key.raw] != nil || index.keys[key.normalized] != nil)
+func itemLabel(item) = item.customText ?? item.stickerText ?? ""
+func matchingLabels(items, values) {
+    let index = searchIndex(values ?? [])
+    return count(values ?? []) == 0 ? [] : filter(items, item => matchesKey(glyphs.glyphRecord(itemLabel(item)), index))
+}
+func searchTokens(values) = unique(reduce(values ?? [], [], (tokens, value) => tokens + glyphs.glyphSearchTokens(value)))
+
+func searchValues(request, category, groups, keywords) =
+    category != "" ? (find(groups, group => group.id == category)?.identifiers ?? [])
+    : request == "" ? nil
+    : keywords?.query == request ? keywords.values : nil
+func searchLoading(request, category, values, found) =
+    (category != "" ? count(values) > 0 : request != "") && (values == nil || !answers(found, request, category, values) || found.loading == true)
+func answers(found, request, category, values) =
+    found?.values == values && (found?.query ?? "") == (category != "" ? "" : request)
+
+func unicodeResult(emoji, index) = [
+    "id": "se_" + str(index) + "_" + emoji, "emoji": emoji, "unmodified": emojiStripSkinTone(emoji), "source": emoji
+]
+func searchSections(mode, values, direct, local, statuses) {
+    let unicode = showsUnicode(mode) && count(values) > 0 ? [
+        catalog.stickyHeader("search_e_stick", false),
+        ["id": "search_e", "kind": "unicodeBlock", "isRecent": false, "items": map(values, (emoji, index) => unicodeResult(emoji, index))]
+    ] : []
+    let items = catalog.uniqueBy(direct + local + statuses, "id")
+    let animated = map(chunk(items, 24), (block, index) => catalog.animatedBlock("search_ae_" + str(index), block, [:]))
+    return unicode + (showsUnicode(mode) && count(animated) > 0 ? [catalog.stickyHeader("search_ae_stick", false)] : []) + animated
+}
+func matchingPacks(infos, entries, installed) {
+    let itemsByPack = groupBy(entries, "pack")
+    let local = groupBy(installed, "id")
+    return map(filter(catalog.uniqueBy(infos, "id"), info => count(itemsByPack[info.id] ?? []) > 0), info =>
+        matchingPack(info, catalog.uniqueBy(map(itemsByPack[info.id], "item"), "id"), local[info.id] != nil))
+}
+func matchingPack(info, items, local) = catalog.packEntry(mergeRecord(info, [
+    "kind": info.installed == true || local ? "installed" : "featured", "hasPremium": any(items, item => item.isPremium == true), "items": items
+]), items, count(items))
+
+func stickerSearchRequest(query, categoryKind, glyphCount, singleEmoji) {
+    let category = categoryKind != "" && categoryKind != "premium"
+    return [
+        "lane": category ? "category" : "keyword", "premium": query == "premium", "packs": !category,
+        "completeMatch": !category && glyphCount < 3, "stickerQuery": singleEmoji ? nil : query
+    ]
+}

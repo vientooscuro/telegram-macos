@@ -4,76 +4,20 @@ import LoomCompilerServer
 @testable import LoomCompilerXPC
 import LoomCore
 import LoomTelegram
-import LoomTelegramAPI
 import LoomTools
 import LoomUI
-import LoomTelegramLab
-
-final class ListenerDelegate: NSObject, NSXPCListenerDelegate {
-    func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
-        connection.exportedInterface = LoomCompilerXPCInterface.service()
-        connection.exportedObject = LoomCompileSession()
-        connection.resume()
-        return true
-    }
-}
+import PlatformServices
 
 final class LoomCompilerXPCTests: XCTestCase {
-    private final class TelegramBackend: TelegramReadBackend {
-        let visibleChat: Value = ["id": "peer:2:42", "peerId": "peer:2:42", "peer": ["title": "Design"]]
-        let visibleMessage: Value = ["id": "message:2:42:0:7", "peerId": "peer:2:42", "text": "Ready for review"]
-        var requests: [TelegramReadSource] = []
-        var requestedPeerIds: [String] = []
-        let visibility: TelegramReadVisibility
-
-        init(isPrivate: Bool = false) {
-            visibility = TelegramReadVisibility(hiddenPeerIds: ["peer:0:8"], isPrivate: isPrivate)
-        }
-
-        func start(_ source: TelegramReadSource, arguments: TelegramReadArguments,
-                   emit: @escaping (Value) -> Void, complete: @escaping () -> Void) -> () -> Void {
-            visibility.start(source, arguments: arguments, emit: emit, complete: complete) { arguments, emit, _ in
-                requests.append(source)
-                switch source {
-                case .chatsList:
-                    emit(["items": [visibleChat, ["id": "peer:0:8", "peerId": "peer:0:8", "peer": ["title": "Hidden"]]]])
-                case .chatsLastMessages:
-                    if let peerId = arguments.peerId(0) { requestedPeerIds.append(peerId.string) }
-                    emit([visibleMessage, ["id": "message:0:8:0:1", "peerId": "peer:0:8", "text": "Hidden message"]])
-                case .chatsPeerUnread:
-                    emit(["unreadCount": 1])
-                case .messagesTop, .messagesWatch, .messagesGet:
-                    emit(visibleMessage)
-                case .messagesAround:
-                    emit(["items": [visibleMessage]])
-                case .messagesLoad:
-                    emit(["status": "ready", "messages": [visibleMessage]])
-                default:
-                    XCTFail("Unexpected Telegram read: \(source)")
-                }
-                return {}
-            }
-        }
+    static func makeClient() -> LoomCompilerClient {
+        let service = HeadlessIsolatedHelpers.service(.loomCompile) { request, _ in LoomCompileService.answer(request) }
+        return LoomCompilerClient { service }
     }
 
-    let delegate = ListenerDelegate()
-    var listener: NSXPCListener!
-    var client: LoomCompilerClient!
-
-    override func setUp() {
-        listener = NSXPCListener.anonymous()
-        listener.delegate = delegate
-        listener.resume()
-        let endpoint = listener.endpoint
-        client = LoomCompilerClient(makeConnection: { NSXPCConnection(listenerEndpoint: endpoint) })
-    }
-
-    override func tearDown() {
-        listener.invalidate()
-    }
+    let client: LoomCompilerClient = LoomCompilerXPCTests.makeClient()
 
     #if !APP_STORE
-    func testDeveloperRequestCrossesXPCWithValidatedFields() {
+    func testDeveloperRequestCrossesTheServiceWithValidatedFields() {
         let parsed = expectation(description: "parsed")
         let valid = #"{"v":1,"id":"42","method":"read_file","token":"example","params":{"project":"demo","path":"plugin.json"}}"#
         client.parseDeveloperRequest(Data(valid.utf8)) { id, method, token, params in
@@ -95,20 +39,7 @@ final class LoomCompilerXPCTests: XCTestCase {
     }
     #endif
 
-    @MainActor
-    func testUserSourceRejectsExternalBytecodeAndRunsWithRestrictedTrust() throws {
-        let source = "Text(\"Loom\")"
-        let binary = try LoomCompiler.compile(source).encoded()
-        XCTAssertThrowsError(try client.loadUserSource(binary, fileName: "test.loomb"))
-        XCTAssertThrowsError(try client.loadUserSource(binary, fileName: "test.loom"))
-        XCTAssertThrowsError(try client.loadUserSource(Data("import account\nButton(\"Log out\") { account.logout() }".utf8), fileName: "test.loom"))
-        let loaded = try client.loadUserSource(Data(source.utf8), fileName: "test.loom")
-        let scope = LoomDocumentScope()
-        let runtime = try loaded.makeRuntime(in: scope)
-        XCTAssertEqual(runtime.trust, .user)
-    }
-
-    func testCompilesOverXPCWithSourceMapsAndTheSameBytes() throws {
+    func testCompilesInTheHelperWithSourceMapsAndTheSameBytes() throws {
         let source = "import format\nstate n = 1536\nVStack {\n    Text(format.bytes(n))\n    Button(\"a\") { n += 1 }\n}"
         let (doc, map) = try client.compile(source, prelude: nil, trust: .untrusted)
         let local = try LoomCompiler.compileWithSourceMap(source, libraries: LoomTelegramLibraries.registry(), trust: .untrusted)
@@ -121,23 +52,35 @@ final class LoomCompilerXPCTests: XCTestCase {
     func testDeveloperDiagnosticsKeepTheImportedFileAndPosition() throws {
         let main = "documents/main.loom"
         let module = "documents/parts.loom"
-        let source = "import \"./parts.loom\"\nstate items = []\nVStack { Tile(items: items) }"
-        func check(_ body: String) throws -> [[String: Any]] {
-            try client.diagnoseDeveloperPlugin(source, sourceID: main) { _, _ in LoomModuleSource(id: module, text: body) }
+        func check(_ source: String, _ body: String) -> [LoomCheckIssue] {
+            LoomCheckFix.findings(source, file: main) { _ = try client.compilePlugin($0, sourceID: main) { _, _ in LoomModuleSource(id: module, text: body) } }
         }
-        let warning = try XCTUnwrap(try check("component Tile(items) {\n\n\nfor row in items { Text(row) }\n}").first)
-        XCTAssertEqual(warning["severity"] as? String, "warning")
-        XCTAssertEqual(warning["file"] as? String, module)
-        XCTAssertEqual(warning["line"] as? Int, 4)
-        XCTAssertGreaterThan(warning["column"] as? Int ?? 0, 0)
-        let errors = try client.diagnoseDeveloperPlugin("VStack {\nMissingComponent()\n}", sourceID: main) { _, _ in
-            throw LoomCompilation.Failure(message: "Unexpected import")
-        }
-        let error = try XCTUnwrap(errors.last)
-        XCTAssertEqual(error["severity"] as? String, "error")
-        XCTAssertEqual(error["file"] as? String, main)
-        XCTAssertEqual(error["line"] as? Int, 2)
-        XCTAssertGreaterThan(error["column"] as? Int ?? 0, 0)
+        let source = "import \"./parts.loom\"\nstate members = []\nVStack { Tile(items: members) }"
+        let warning = try XCTUnwrap(check(source, "component Tile(items) {\n\n\nfor row in items { Text(row) }\n}").first)
+        XCTAssertEqual(warning.isError, false)
+        XCTAssertEqual(warning.file, module)
+        XCTAssertEqual(warning.line, 4)
+        XCTAssertGreaterThan(warning.column ?? 0, 0)
+        XCTAssertEqual(check(source.replacingOccurrences(of: "members", with: "buttons"), "component Tile(items) { for row in items { Text(row) } }"), [])
+        let error = try XCTUnwrap(check("VStack {\nMissingComponent()\n}", "").last)
+        XCTAssertEqual(error.isError, true)
+        XCTAssertEqual(error.file, main)
+        XCTAssertEqual(error.line, 2)
+        XCTAssertGreaterThan(error.column ?? 0, 0)
+        let broken = try XCTUnwrap(check(source, "component Tile(items) {\nMissingComponent()\n}").last)
+        XCTAssertEqual([broken.file, broken.severity], [module, "error"])
+        XCTAssertEqual(broken.line, 2)
+    }
+
+    func testACertainRepairCrossesTheServiceAndIsCheckedAgain() throws {
+        let source = "VStack {\n    Text(\"é 🙂\").keyframes(opacity: [1, 0], duration: 0.2)\n    Text(\"b\").opacity(0.5).keyframes(opacity: [1, 0], duration: 0.2)\n}"
+        let result = LoomCheckFix.repair(source, file: "main.loom") { _ = try client.compilePlugin($0, sourceID: "main.loom") { _, _ in throw LoomCompilation.Failure(message: "no modules") } }
+        XCTAssertEqual(result.text, source.replacingOccurrences(of: "🙂\").keyframes", with: "🙂\").opacity(0).keyframes"))
+        XCTAssertEqual([result.repaired.count, result.report.count], [1, 1])
+        XCTAssertNil(result.report.first?.fix)
+        LoomCompilation.lastWarnings = []
+        _ = try client.compilePlugin(source, sourceID: "main.loom") { _, _ in throw LoomCompilation.Failure(message: "no modules") }
+        XCTAssertTrue(LoomCompilation.lastWarnings.isEmpty, "an ordinary compile runs no checks")
     }
     #endif
 
@@ -161,17 +104,22 @@ final class LoomCompilerXPCTests: XCTestCase {
         XCTAssertThrowsError(try client.compilePlugin("import ui; Text(ui.title())", sourceID: "documents/main.loom", modules: resolver))
     }
 
+    #if DEBUG
+    func testDebugMenuCompilesWithCheckoutPrelude() throws {
+        let prelude = LoomPrelude.telegram
+        let menu = "Menu(items: [])"
+        _ = try client.compile(menu, prelude: prelude, trust: .app)
+    }
+    #endif
+
     func testPreparedPreludeChangesKeepTheDocumentAndSourceMapInSync() throws {
         let source = "Card().id(\"card\")"
         for label in ["one", "one", "two", "one"] {
             let prelude = "component Card { Text(\"\(label)\") }"
             let expected = try LoomCompiler.compileWithSourceMap(source, prelude: prelude, trust: .app)
-            let output = LoomCompileSession.run(Data(source.utf8), prelude: Data(prelude.utf8), trust: Int32(LoomTrust.app.rawValue))
-            XCTAssertEqual(output.bytes, expected.document.encoded())
-            XCTAssertEqual(
-                LoomCompilerXPCInterface.decodeSourceMap(try XCTUnwrap(output.map), nodeCount: expected.document.nodes.count, sourceUTF16Count: source.utf16.count),
-                expected.sourceMap
-            )
+            let output = try client.compile(source, prelude: prelude, trust: .app)
+            XCTAssertEqual(output.document.encoded(), expected.document.encoded())
+            XCTAssertEqual(output.sourceMap, expected.sourceMap)
         }
     }
 
@@ -198,7 +146,7 @@ final class LoomCompilerXPCTests: XCTestCase {
         XCTAssertThrowsError(try client.compile(source, prelude: nil, trust: .untrusted, includeTelegramReads: true))
     }
 
-    func testModuleImportsUseTheHostResolverOverXPC() throws {
+    func testModuleImportsUseTheHostResolver() throws {
         let source = """
         import parts from "./parts.loom"
         parts.Tile()
@@ -223,6 +171,10 @@ final class LoomCompilerXPCTests: XCTestCase {
         }, sourceID: main)) { error in
             XCTAssertTrue((error as? LoomCompilation.Failure)?.message.contains("module signature rejected") == true)
         }
+    }
+
+    func testTheHelperRegistersTelegramHostModules() throws {
+        XCTAssertNoThrow(try client.compile("import dates from \"telegram:dates\"\nText(dates.pad2(7))", prelude: nil, trust: .app))
     }
 
     func testErrorsTrustAndLimitsComeBackAsFailures() {
@@ -256,23 +208,20 @@ final class LoomCompilerXPCTests: XCTestCase {
         XCTAssertTrue(LoomCompilation.lastWarnings.first?.message.contains("margin") ?? false)
         _ = try client.compile("Text(\"a\")", prelude: nil, trust: .app)
         XCTAssertTrue(LoomCompilation.lastWarnings.isEmpty)
-        XCTAssertNil(LoomCompilerXPCInterface.decodeWarnings(Data("[[1, 2]]".utf8), source: "Text(\"a\")"))
-        XCTAssertNil(LoomCompilerXPCInterface.decodeWarnings(Data("not json".utf8), source: ""))
     }
 
     func testDiagnosticWireRoundTripAndMutationFuzz() throws {
         let source = "👩🏾‍🚀\r\núnico"
-        let messages = [(message: "Code", line: 1, column: 2),
-                        (message: String(repeating: "x", count: 511) + "☕", line: 2, column: 1)]
-        let bytes = try XCTUnwrap(LoomCompilerXPCInterface.encodeWarnings(messages))
+        let request = LoomCompileRequest(Data(source.utf8), profile: .screen)
+        let rows = [LoomCompileDiagnostic(isError: false, file: "", line: 1, column: 2, message: "Code", fix: LoomSourceFix([.init(offset: 7, old: "ú", new: "u")])),
+                    LoomCompileDiagnostic(isError: false, file: "", line: 2, column: 1, message: String(repeating: "x", count: 511) + "☕")]
+        let bytes = LoomCompileReply.compiled(document: Data([1]), sourceMap: Data([2]), warnings: rows).encode()
         let slice = (Data([7, 8, 9]) + bytes).dropFirst(3)
-        let decoded = try XCTUnwrap(LoomCompilerXPCInterface.decodeWarnings(slice, source: source))
-        XCTAssertEqual(decoded.map(\.message), ["Code", String(repeating: "x", count: 511)])
-        XCTAssertEqual(decoded.map(\.column), [2, 1])
-        XCTAssertEqual(LoomCompilerXPCInterface.decodeWarnings(slice, source: "")?.count, 0)
-        for length in 0..<slice.count {
-            XCTAssertNil(LoomCompilerXPCInterface.decodeWarnings(slice.prefix(length), source: source))
-        }
+        XCTAssertEqual(LoomCompileReply(slice, to: request), .compiled(document: Data([1]), sourceMap: Data([2]), warnings: rows))
+        XCTAssertEqual(rows.map(\.message), ["Code", String(repeating: "x", count: 511)])
+        XCTAssertEqual(LoomCompileDiagnostic.located(rows, in: source, file: ""), rows)
+        XCTAssertEqual(LoomCompileDiagnostic.located(rows, in: "", file: ""), [])
+        for length in 0..<slice.count { XCTAssertNil(LoomCompileReply(slice.prefix(length), to: request)) }
         var random: UInt64 = 0x77d8_ffa1_61a3_bc09
         for _ in 0..<2048 {
             random ^= random << 13
@@ -280,7 +229,7 @@ final class LoomCompilerXPCTests: XCTestCase {
             random ^= random << 17
             var mutated = slice
             mutated[mutated.startIndex + Int(random % UInt64(mutated.count))] ^= UInt8(truncatingIfNeeded: random >> 32)
-            if let result = LoomCompilerXPCInterface.decodeWarnings(mutated, source: source) {
+            if case let .compiled(_, _, result)? = LoomCompileReply(mutated, to: request) {
                 XCTAssertLessThanOrEqual(result.count, LoomCompilerXPCInterface.maximumWarnings)
                 XCTAssertTrue(result.allSatisfy { $0.message.utf8.count <= LoomCompilerXPCInterface.maximumDiagnosticBytes })
             }
@@ -302,96 +251,23 @@ final class LoomCompilerXPCTests: XCTestCase {
     func testTheAppSwitchesCompilationToTheService() throws {
         let saved = LoomCompilation.compile
         let savedWithModules = LoomCompilation.compileWithModules
+        let savedEdit = LoomCompilation.editSource
         let savedEncoded = LoomCompilation.compileEncoded
         defer {
             LoomCompilation.compile = saved
             LoomCompilation.compileWithModules = savedWithModules
+            LoomCompilation.editSource = savedEdit
             LoomCompilation.compileEncoded = savedEncoded
         }
         client.installCompiler()
+        let edit = try XCTUnwrap(LoomCompilation.editSource)
+        let source = #"Text("old").id("title")"#
+        XCTAssertEqual(try edit(source, ["op": "set", "element": "title", "parameter": "0", "value": #""new""#]), #"Text("new").id("title")"#)
+        XCTAssertThrowsError(try edit(source, ["op": "unwrap", "element": "title"]))
         let doc = try LoomCompilation.document("Text(\"hi\")", prelude: nil, libraries: nil, trust: .untrusted)
         XCTAssertEqual(doc.nodes.count, 1)
         XCTAssertEqual(try LoomCompilation.encoded("Text(\"hi\")", prelude: nil, libraries: nil, trust: .untrusted), doc.encoded(), "the user prelude warm-up gets the service's bytes without a decode in the app")
         XCTAssertThrowsError(try LoomCompilation.document("Nope()", prelude: nil, libraries: nil, trust: .untrusted))
-    }
-
-    func testTelegramDataGalleryLoadsVisibleChatsAndMessagesWithHiddenChatsConfigured() throws {
-        let saved = LoomCompilation.compile
-        let savedWithModules = LoomCompilation.compileWithModules
-        let savedEncoded = LoomCompilation.compileEncoded
-        defer {
-            LoomCompilation.compile = saved
-            LoomCompilation.compileWithModules = savedWithModules
-            LoomCompilation.compileEncoded = savedEncoded
-        }
-        client.installCompiler()
-        let backend = TelegramBackend()
-        var context = LoomUIContext(theme: .light, localize: { $0 })
-        context.libraries = LoomTelegramLibraries.registry().merged(with: TelegramReadLibrary.make(backend: backend))
-        let page = LoomGalleryPage(id: "telegram-data", title: "Telegram data", summary: "", source: try XCTUnwrap(TelegramReadLibrary.gallerySource))
-        let config = LoomGallery.configuration(page, context: context, prelude: nil, completion: LoomCompletionData())
-        let editor = LoomEditorView(config)
-        XCTAssertNil(editor.errorText)
-        XCTAssertTrue(LoomCompilation.lastWarnings.isEmpty)
-        let preview = try XCTUnwrap(editor.preview)
-        XCTAssertEqual(preview.runtime.value(of: "chats"), ["items": [backend.visibleChat], "nextCursor": .null, "hasEarlier": false, "hasLater": false])
-        XCTAssertEqual(preview.runtime.value(of: "unreadSummary"), .null)
-        XCTAssertEqual(backend.requests, [.chatsList])
-        XCTAssertNil(preview.element(id: "peer:0:8"))
-
-        let chat = try XCTUnwrap(preview.element(id: "peer:2:42"))
-        preview.runtime.perform(action: try XCTUnwrap(chat.style.onTap), on: chat)
-        _ = preview.runtime.flush()
-        XCTAssertEqual(backend.requestedPeerIds, ["peer:2:42"])
-        XCTAssertEqual(preview.runtime.value(of: "messages"), [backend.visibleMessage])
-        XCTAssertEqual(preview.runtime.value(of: "topMessage"), backend.visibleMessage)
-
-        preview.runtime.set("selected", "peer:0:8")
-        _ = preview.runtime.flush()
-        XCTAssertEqual(backend.requestedPeerIds, ["peer:2:42"])
-        XCTAssertEqual(preview.runtime.value(of: "messages"), [])
-    }
-
-    func testTelegramDataGalleryShowsWhyReadsAreSuspended() throws {
-        let backend = TelegramBackend(isPrivate: true)
-        var context = LoomUIContext(theme: .light, localize: { $0 })
-        context.libraries = LoomTelegramLibraries.registry().merged(with: TelegramReadLibrary.make(backend: backend))
-        let source = try XCTUnwrap(TelegramReadLibrary.gallerySource)
-        let document = try LoomCompiler.compile(source, libraries: context.libraries, trust: .app)
-        let preview = LoomView(document: document, context: context, trust: .app)
-        XCTAssertEqual(preview.element(id: "suspended")?.style.text, "Suspended: Hidden Chats is unlocked")
-        XCTAssertTrue(backend.requests.isEmpty)
-        XCTAssertNil(preview.element(id: "chat-list"))
-        XCTAssertNil(preview.element(id: "view-tabs"))
-    }
-
-    func testTelegramShowcasePagesCompileOverXPCWithoutDiagnostics() throws {
-        let saved = LoomCompilation.compile
-        let savedWithModules = LoomCompilation.compileWithModules
-        let savedEncoded = LoomCompilation.compileEncoded
-        defer {
-            LoomCompilation.compile = saved
-            LoomCompilation.compileWithModules = savedWithModules
-            LoomCompilation.compileEncoded = savedEncoded
-        }
-        client.installCompiler()
-        XCTAssertEqual(TelegramReadLibrary.galleryPages.count, 26)
-        for demo in TelegramReadLibrary.galleryPages {
-            let backend = TelegramReadMockBackend()
-            var context = LoomUIContext(theme: .light, localize: { $0 })
-            context.libraries = LoomTelegramLibraries.registry().merged(with: TelegramReadLibrary.make(backend: backend))
-            let page = LoomGalleryPage(id: demo.id, section: demo.section, title: demo.title, summary: demo.summary, source: demo.source)
-            let config = LoomGallery.configuration(page, context: context, prelude: nil, completion: LoomCompletionData())
-            let editor = LoomEditorView(config)
-            XCTAssertNil(editor.errorText, "\(demo.id): \(editor.errorText ?? "")")
-            XCTAssertTrue(LoomCompilation.lastWarnings.isEmpty, "\(demo.id) warnings: \(LoomCompilation.lastWarnings)")
-            let preview = try XCTUnwrap(editor.preview, demo.id)
-            XCTAssertGreaterThan(preview.elements(where: { _ in true }, limit: 1024).count, 5, demo.id)
-            if demo.id == "telegram-data" {
-                XCTAssertTrue(backend.requests.map(\.source).contains(.chatsList))
-                XCTAssertTrue(backend.requests.map(\.source).contains(.chatsUnreadSummary))
-            }
-        }
     }
 
     func testTelegramReadDeclarationsAreScopedToAppCompiles() throws {

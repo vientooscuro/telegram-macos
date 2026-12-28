@@ -1,5 +1,5 @@
-import AppKit
-import LoomCore
+import PlatformServices; import Foundation; import LoomCore
+import InputDataUI
 import LoomUI
 
 final class ChatListFolderLoomSurface {
@@ -9,46 +9,24 @@ final class ChatListFolderLoomSurface {
         let key: Value
     }
 
-    private struct Backing {
-        weak var element: Element?
-        let layer: CALayer
-    }
-
-    private weak var view: LoomView?
-    private weak var element: Element?
-    private let layer: CALayer?
-    private let backings: [Backing]
+    private(set) weak var view: LoomView?
+    private(set) var targetFrame: CGRect = .zero
+    fileprivate private(set) weak var element: Element?
+    private let backing: LoomElementBacking
     private let ancestry: [Ancestor]
-    private let hiddenKey = "chatFolderDragHidden." + UUID().uuidString
-    private var hidden = false
 
     init?(view: LoomView, element: Element) {
-        let layer = element.renderObject as? CALayer
         self.view = view
         self.element = element
-        self.layer = layer
-        var backings: [Backing] = []
-        func collect(_ element: Element) {
-            if let layer = element.renderObject as? CALayer {
-                backings.append(Backing(element: element, layer: layer))
-            } else {
-                for child in element.children where element.hostsChosenAlternative(child) && !child.style.hidden { collect(child) }
-            }
+        backing = LoomElementBacking(element, in: view)
+        ancestry = sequence(first: element, next: \.parent).map {
+            Ancestor(element: $0, id: $0.style.id, key: $0.key)
         }
-        collect(element)
-        self.backings = backings
-        var ancestry: [Ancestor] = []
-        var current: Element? = element
-        while let ancestor = current {
-            ancestry.append(Ancestor(element: ancestor, id: ancestor.style.id, key: ancestor.key))
-            current = ancestor.parent
-        }
-        self.ancestry = ancestry
         guard isCurrent else { return nil }
     }
 
     var isCurrent: Bool {
-        guard let view, let element, element.renderObject === layer,
+        guard let view, let element, backing.isAttached,
               ancestry.last?.element === view.runtime.root else { return false }
         var current: Element? = element
         for ancestor in ancestry {
@@ -58,16 +36,7 @@ final class ChatListFolderLoomSurface {
                   node.parent.map({ parent in parent.children.contains(where: { $0 === node }) }) != false else { return false }
             current = node.parent
         }
-        for backing in backings {
-            guard let content = backing.element, content.renderObject === backing.layer, content.rendered else { return false }
-            var ancestor: Element? = content
-            while let node = ancestor, node !== element { ancestor = node.parent }
-            guard ancestor === element else { return false }
-            var parent: CALayer? = backing.layer
-            while let node = parent, node !== view.contentLayer { parent = node.superlayer }
-            guard parent === view.contentLayer else { return false }
-        }
-        return !backings.isEmpty
+        return true
     }
 
     var frame: CGRect? {
@@ -78,7 +47,11 @@ final class ChatListFolderLoomSurface {
     }
 
     var visibleFrame: CGRect? {
-        guard let view, !view.isHiddenOrHasHiddenAncestor, let frame else { return nil }
+        frame.flatMap(clippedFrame)
+    }
+
+    private func clippedFrame(_ frame: CGRect) -> CGRect? {
+        guard let view, !view.isHiddenOrHasHiddenAncestor else { return nil }
         var visible = frame.intersection(view.bounds).intersection(view.visibleRect)
         for ancestor in ancestry.dropFirst() {
             if let element = ancestor.element, element.kind.isScroll || element.style.clip {
@@ -89,87 +62,19 @@ final class ChatListFolderLoomSurface {
     }
 
     var screenFrame: CGRect? {
-        guard visibleFrame != nil, let frame, let view, let window = view.window, window.isVisible else { return nil }
+        guard let frame, clippedFrame(frame) != nil, let view, let window = view.window, window.isVisible else { return nil }
         return window.convertToScreen(view.convert(frame, to: nil))
     }
 
-    func matches(_ element: Element) -> Bool {
-        self.element === element && isCurrent
-    }
-
-    func snapshot(scale: CGFloat? = nil) -> CGImage? {
-        guard isCurrent, let view, let frame else { return nil }
-        let bounds = layer?.bounds ?? CGRect(origin: .zero, size: frame.size)
-        let scale = scale ?? max(1, view.window?.backingScaleFactor ?? backings.first?.layer.contentsScale ?? 1)
-        let width = ceil(bounds.width * scale), height = ceil(bounds.height * scale)
-        guard scale.isFinite, scale > 0, width.isFinite, height.isFinite, width > 0, height > 0,
-              width <= 8192, height <= 8192, width * height <= 16_777_216,
-              let context = CGContext(data: nil, width: Int(width), height: Int(height), bitsPerComponent: 8, bytesPerRow: 0,
-                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        context.scaleBy(x: scale, y: scale)
-        if let layer {
-            if layer.contentsAreFlipped() || layer.isGeometryFlipped || layer.superlayer?.contentsAreFlipped() == true {
-                context.translateBy(x: 0, y: bounds.height)
-                context.scaleBy(x: 1, y: -1)
-            }
-            context.translateBy(x: -bounds.minX, y: -bounds.minY)
-            layer.render(in: context)
-        } else {
-            context.translateBy(x: 0, y: bounds.height)
-            context.scaleBy(x: 1, y: -1)
-            for backing in backings {
-                guard let element = backing.element else { return nil }
-                let child = view.renderedFrame(element).offsetBy(dx: -frame.minX, dy: -frame.minY)
-                context.saveGState()
-                context.translateBy(x: child.minX - backing.layer.bounds.minX, y: child.minY - backing.layer.bounds.minY)
-                backing.layer.render(in: context)
-                context.restoreGState()
-            }
-        }
-        return context.makeImage()
-    }
-
-    func hide() {
-        guard !hidden, isCurrent else { return }
-        let animation = CABasicAnimation(keyPath: "opacity")
-        animation.fromValue = 0
-        animation.toValue = 0
-        animation.duration = 0.01
-        animation.fillMode = .both
-        animation.isRemovedOnCompletion = false
-        for backing in backings { backing.layer.add(animation, forKey: hiddenKey) }
-        hidden = true
-    }
-
-    func restore() {
-        guard hidden else { return }
-        for backing in backings { backing.layer.removeAnimation(forKey: hiddenKey) }
-        hidden = false
-    }
-
-    deinit {
-        restore()
-    }
-}
-
-final class ChatListFolderLoomSurfaceView: NSView {
-    let surface: ChatListFolderLoomSurface
-
-    init(surface: ChatListFolderLoomSurface) {
-        self.surface = surface
-        super.init(frame: surface.frame ?? .zero)
-        setAccessibilityElement(false)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    func refresh() -> Bool {
-        guard let frame = surface.frame, surface.visibleFrame != nil else { return false }
-        self.frame = frame
+    fileprivate func refresh(_ element: Element) -> Bool {
+        guard self.element === element, let frame, clippedFrame(frame) != nil else { return false }
+        targetFrame = frame
         return true
     }
+
+    func snapshot(scale: CGFloat? = nil) -> LoomPixelImage? { frame.flatMap { _ in backing.picture(scale: scale) } }
+    func hide() { if isCurrent { backing.hide() } }
+    func restore() { backing.show() }
 }
 
 final class ChatListFolderLoomPointer: LoomViewPlugin {
@@ -177,7 +82,7 @@ final class ChatListFolderLoomPointer: LoomViewPlugin {
         let avatar: ChatListFolderLoomSurface
         let decorations: [ChatListFolderLoomSurface]
         let eligible: () -> Bool
-        let begin: (NSEvent, Candidate) -> Session?
+        let begin: (PlatformInputEvent, Candidate) -> Session?
     }
 
     struct Session {
@@ -185,24 +90,13 @@ final class ChatListFolderLoomPointer: LoomViewPlugin {
         let isPresenting: () -> Bool
     }
 
-    private struct Press {
-        let event: NSEvent
-        let point: CGPoint
-        let candidate: Candidate
-        let action: Int32?
-        weak var target: Element?
-        let targetSurface: ChatListFolderLoomSurface
-    }
-
     var candidate: ((CGPoint) -> Candidate?)?
-    private var press: Press?
-    private var active: Candidate?
-    private var session: Session?
+    var scheduleHold: (Double, DispatchWorkItem) -> Void = { DispatchQueue.main.asyncAfter(deadline: .now() + $0, execute: $1) }
+    private var press: (event: PlatformInputEvent, point: CGPoint, candidate: Candidate, target: ChatListFolderLoomSurface, tap: Int32?, hold: DispatchWorkItem?)?
+    private var drag: (candidate: Candidate, session: Session)?
     private var consumed = false
 
-    static func register() {
-        _ = registration
-    }
+    static func register() { _ = registration }
 
     private static let registration: Void = {
         LoomPlugins.register { _, document in
@@ -210,71 +104,77 @@ final class ChatListFolderLoomPointer: LoomViewPlugin {
         }
     }()
 
-    func mouseDown(_ view: LoomView, at point: CGPoint, event: NSEvent) -> Bool {
+    func mouseDown(_ view: LoomView, at point: CGPoint, event: LoomInputEvent) -> Bool {
         invalidate()
         consumed = false
-        guard event.clickCount == 1, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+        guard let event = event.platformEvent, event.clickCount == 1, event.modifiers.isDisjoint(with: [.command, .control, .option, .shift]),
               !view.isRevealActive, !view.isReordering, let candidate = candidate?(point), candidate.eligible(),
               candidate.avatar.visibleFrame?.contains(point) == true,
-              let target = view.interactiveElement(at: point), let targetSurface = ChatListFolderLoomSurface(view: view, element: target) else { return false }
-        press = Press(event: event, point: point, candidate: candidate, action: target.style.onTap, target: target, targetSurface: targetSurface)
+              let target = view.interactiveElement(at: point),
+              let targetSurface = ChatListFolderLoomSurface(view: view, element: target) else { return false }
+        press = (event, point, candidate, targetSurface, target.style.onTap, nil)
+        if let action = target.style.onLongPress, let delay = LoomPointerPress.holdDelay(of: target) {
+            let hold = DispatchWorkItem { [weak self, weak view, weak targetSurface] in
+                guard let self, let view, let targetSurface, self.press?.target === targetSurface else { return }
+                self.validate(view)
+                guard self.press != nil, let target = targetSurface.element, target.style.onLongPress == action, !target.style.disabled else { return }
+                (self.press, self.consumed) = (nil, true)
+                view.runtime.perform(action: action, on: target, directInput: true)
+            }
+            press?.hold = hold
+            scheduleHold(delay, hold)
+        }
         return true
     }
 
     func mouseDragged(_ view: LoomView, at point: CGPoint) -> Bool {
         guard !consumed else { return true }
         guard let press else { return false }
-        guard hypot(point.x - press.point.x, point.y - press.point.y) >= 5 else { return true }
-        self.press = nil
-        consumed = true
-        guard press.candidate.eligible(), press.candidate.avatar.visibleFrame != nil, !view.isRevealActive, !view.isReordering else { return true }
-        active = press.candidate
-        session = press.candidate.begin(press.event, press.candidate)
-        if session == nil { active = nil }
+        if !LoomPressTravel.isStill(point, from: press.point) { press.hold?.cancel() }
+        guard LoomPressTravel.reaches(point, from: press.point, threshold: 5) else { return true }
+        validate(view)
+        guard self.press != nil else { return true }
+        (self.press, consumed) = (nil, true)
+        if let session = press.candidate.begin(press.event, press.candidate) { drag = (press.candidate, session) }
         return true
     }
 
     func mouseUp(_ view: LoomView, at point: CGPoint) -> Bool {
         if consumed { return true }
         guard let press else { return false }
+        validate(view)
+        guard self.press != nil else { return true }
         self.press = nil
-        guard !view.isRevealActive, !view.isReordering, press.candidate.eligible(), press.candidate.avatar.visibleFrame != nil,
-              press.targetSurface.isCurrent, let target = press.target, let action = press.action,
+        guard let target = press.target.element, let action = press.tap,
               target.style.onTap == action, view.interactiveElement(at: point) === target else { return true }
         view.runtime.perform(action: action, on: target, directInput: true)
         return true
     }
 
-    func scrollWheel(_ view: LoomView, at point: CGPoint, event: NSEvent) -> Bool {
-        if press != nil {
-            press = nil
-            consumed = true
-        }
+    func scrollWheel(_ view: LoomView, at point: CGPoint, event: LoomInputEvent) -> Bool {
+        if press != nil { (press, consumed) = (nil, true) }
         return false
     }
 
     func didRender(_ view: LoomView) { validate(view) }
     func didScroll(_ view: LoomView, _ scroll: Element) { validate(view) }
-    var blocksScrollFastPath: Bool { press != nil || active != nil }
-    func transform(for element: Element) -> CATransform3D? { nil }
+    var blocksScrollFastPath: Bool { press != nil || drag != nil }
     func detach(_ view: LoomView) { invalidate() }
 
     private func validate(_ view: LoomView) {
-        if let press, !press.candidate.eligible() || press.candidate.avatar.visibleFrame == nil || !press.targetSurface.isCurrent || view.isRevealActive || view.isReordering {
-            self.press = nil
-            consumed = true
+        let interrupted = view.window == nil || view.isRevealActive || view.isReordering
+        if let press, interrupted || !press.candidate.eligible() || press.candidate.avatar.visibleFrame == nil || !press.target.isCurrent {
+            (self.press, consumed) = (nil, true)
         }
-        if let active, session?.isPresenting() != true || !active.eligible() || active.avatar.visibleFrame == nil || view.window == nil || view.isRevealActive || view.isReordering {
+        if let drag, interrupted || !drag.session.isPresenting() || !drag.candidate.eligible() || drag.candidate.avatar.visibleFrame == nil {
             invalidate()
             consumed = true
         }
     }
 
     func invalidate() {
-        press = nil
-        active = nil
-        let cancel = session?.cancel
-        session = nil
+        let cancel = drag?.session.cancel
+        (press, drag) = (nil, nil)
         cancel?()
     }
 
@@ -283,8 +183,8 @@ final class ChatListFolderLoomPointer: LoomViewPlugin {
 
 final class ChatListFolderLoomTargets {
     private struct Entry {
-        let row: ChatListFolderLoomSurfaceView
-        let contents: [NSView]
+        let row: ChatListFolderLoomSurface
+        let contents: [ChatListFolderLoomSurface]
         let contentIds: [String]
     }
 
@@ -295,58 +195,46 @@ final class ChatListFolderLoomTargets {
 
     func update(_ targets: [(String, [String])]) {
         guard let view else { clear(); return }
-        var retained = Set<String>()
+        var updated: [String: Entry] = [:]
+        updated.reserveCapacity(targets.count)
         for (id, ids) in targets {
             guard let element = view.element(id: id) else { continue }
-            if let entry = entries[id], entry.contentIds == ids, entry.row.surface.matches(element),
-               entry.row.refresh(), zip(ids, entry.contents).allSatisfy({ contentId, content in
-                   guard !contentId.isEmpty else { return true }
-                   guard let content = content as? ChatListFolderLoomSurfaceView,
-                         let element = view.element(id: contentId) else { return false }
-                   return content.surface.matches(element) && content.refresh()
+            let visibleIds = ids.lazy.filter { !$0.isEmpty }
+            if let entry = entries[id], entry.contentIds == ids, entry.row.refresh(element),
+               zip(visibleIds, entry.contents).allSatisfy({ contentId, content in
+                   guard let element = view.element(id: contentId) else { return false }
+                   return content.refresh(element)
                }) {
-                for content in entry.contents where content is ChatListFolderLoomEmptyView {
-                    content.frame.origin = entry.contents.first?.frame.origin ?? entry.row.frame.origin
-                }
-                retained.insert(id)
+                updated[id] = entry
                 continue
             }
-            remove(id)
-            guard let surface = ChatListFolderLoomSurface(view: view, element: element), surface.visibleFrame != nil else { continue }
-            let row = ChatListFolderLoomSurfaceView(surface: surface)
-            let contents: [NSView] = ids.compactMap { id in
-                if id.isEmpty { return ChatListFolderLoomEmptyView(frame: .zero) }
-                guard let element = view.element(id: id), let surface = ChatListFolderLoomSurface(view: view, element: element), surface.visibleFrame != nil else { return nil }
-                return ChatListFolderLoomSurfaceView(surface: surface)
+            guard let row = ChatListFolderLoomSurface(view: view, element: element), row.refresh(element) else { continue }
+            let contents: [ChatListFolderLoomSurface] = visibleIds.compactMap { id in
+                guard let element = view.element(id: id), let surface = ChatListFolderLoomSurface(view: view, element: element), surface.refresh(element) else { return nil }
+                return surface
             }
-            guard contents.count == ids.count else { continue }
-            for content in contents where content is ChatListFolderLoomEmptyView {
-                content.frame.origin = contents.first?.frame.origin ?? row.frame.origin
-            }
-            view.addSubview(row)
-            for content in contents { view.addSubview(content) }
-            entries[id] = Entry(row: row, contents: contents, contentIds: ids)
-            retained.insert(id)
+            guard contents.count == visibleIds.count else { continue }
+            updated[id] = Entry(row: row, contents: contents, contentIds: ids)
         }
-        for id in Array(entries.keys) where !retained.contains(id) { remove(id) }
+        entries = updated
     }
 
-    func row(_ id: String) -> NSView? { entries[id]?.row }
-    func contents(_ id: String) -> [NSView]? { entries[id]?.contents }
-    func id(for row: NSView) -> String? { entries.first(where: { $0.value.row === row })?.key }
+    func row(_ id: String) -> ChatListFolderLoomSurface? { entries[id]?.row }
+    func contents(_ id: String) -> [ChatListFolderLoomSurface]? { entries[id]?.contents }
+    func id(for row: ChatListFolderLoomSurface) -> String? { entries.first(where: { $0.value.row === row })?.key }
 
-    private func remove(_ id: String) {
-        guard let entry = entries.removeValue(forKey: id) else { return }
-        entry.row.removeFromSuperview()
-        for content in entry.contents { content.removeFromSuperview() }
+    func appearance(_ id: String, make: (String, () -> [LoomPixelImage?]) -> ChatListFolderDropAppearance?) -> ChatListFolderDropAppearance? {
+        guard let entry = entries[id] else { return nil }
+        let ids = entry.contentIds
+        guard let result = make(id, {
+            var views = entry.contents.makeIterator()
+            return ids.map { $0.isEmpty ? nil : views.next()?.snapshot() }
+        }) else { return nil }
+        guard ids.count != entry.contents.count else { return result }
+        return (result.identity, result.selected, { zip(ids, result.images()).compactMap { $0.isEmpty ? nil : $1 } })
     }
 
-    func clear() { for id in Array(entries.keys) { remove(id) } }
-    deinit { clear() }
-}
-
-private final class ChatListFolderLoomEmptyView: NSView {
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    func clear() { entries.removeAll() }
 }
 
 final class ChatListFolderLoomViewport {

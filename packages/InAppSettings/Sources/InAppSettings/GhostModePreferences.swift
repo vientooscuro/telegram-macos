@@ -1,4 +1,5 @@
 import Foundation
+import PlatformServices
 import TelegramCore
 
 public enum GhostModeOption: String, CaseIterable {
@@ -38,12 +39,12 @@ public enum GhostModePreferences {
     private static let storyPromptKey = "ForkGhostModePreferences.askBeforeStory.v1"
 
     public static var asksBeforeOpeningStory: Bool {
-        return UserDefaults.standard.bool(forKey: storyPromptKey)
+        return UserDefaults.settings.bool(forKey: storyPromptKey)
     }
 
     public static func set(_ enabled: Bool, for option: GhostModeOption) {
         if option == .askBeforeStory {
-            UserDefaults.standard.set(enabled, forKey: storyPromptKey)
+            UserDefaults.settings.set(enabled, forKey: storyPromptKey)
             return
         }
         let state = option.changing(enabled, in: ForkGhostModeSettings.current)

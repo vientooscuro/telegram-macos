@@ -1,5 +1,8 @@
-import Cocoa
-import TGUIKit
+import Foundation
+#if canImport(ObjcUtils)
+import ObjcUtils
+#endif
+import LoomCore; import LoomUI; import PlatformServices; import Colors
 import ColorPalette
 import TelegramIconsTheme
 import InAppSettings
@@ -12,8 +15,6 @@ public enum TelegramThemeImage: String, CaseIterable {
     case iconChannelViews = "Icon_ChannelViews"
     case iconChatInvoice = "Icon_ChatInvoice"
     case iconChatPinnedMessage = "Icon_ChatPinnedMessage"
-    case iconCopyCode = "Icon_CopyCode"
-    case iconEmptyShowTips = "Icon_Empty_ShowTips"
     case iconGeneralNext = "Icon_GeneralNext"
     case iconGotoBubbleMessage = "Icon_GotoBubbleMessage"
     case iconInlineBotCopy = "Icon_InlineBotCopy"
@@ -31,11 +32,9 @@ public enum TelegramThemeImage: String, CaseIterable {
     case icons8CircledPlay48 = "icons8-circled-play-48"
     case iconYouTubePlay = "icon_YouTubePlay"
     case iconVimeoPlay = "Icon_VimeoPlay"
-    case iconRegisterAddPhoto = "Icon_Register_AddPhoto"
     case iconPremiumLock = "Icon_Premium_Lock"
     case iconPremiumStickerPack = "Icon_Premium_StickerPack"
     case iconPeerPremium = "Icon_Peer_Premium"
-    case iconAffiliateChevron = "Icon_Affiliate_Chevron"
     case iconStoryRepost = "Icon_StoryRepost"
     case iconStoryInputRepost = "Icon_StoryInputRepost"
     case iconFilterBots = "Icon_FilterBots"
@@ -44,24 +43,14 @@ public enum TelegramThemeImage: String, CaseIterable {
     case iconUsernameAvailability = "Icon_UsernameAvailability"
     case iconCommunityHidden = "Icon_Community_Hidden"
     case iconChatAdmins = "Icon_ChatAdmins"
-    case iconCommunityPendingRequests = "Icon_Community_PendingRequests"
     case iconInstantViewFavicon = "Icon_InstantView_Favicon"
-    case iconMiniAppMembers = "Icon_MiniApp_Members"
     case iconChatActionsActive = "Icon_ChatActionsActive"
     case iconPipClose = "Icon_Pip_Close"
     case iconChatNavigationBack = "Icon_ChatNavigationBack"
     case iconNavigationBack = "Icon_NavigationBack"
-    case iconSmallChevronUp = "Icon_Small_Chevron_Up"
-    case iconSmallChevronDown = "Icon_Small_Chevron_Down"
     case iconExportedInvitationLink = "Icon_ExportedInvitation_Link"
-    case iconExportedInvitationExpired = "Icon_ExportedInvitation_Expired"
-    case iconBusinessLinksAdd = "Icon_Business_Links_Add"
-    case textSpeckleNormal = "textSpeckle_Normal"
-    case iconVideoMessageShadow = "Icon_VideoMessageShadow"
-    case videoMessagePlaceholder = "VideoMessagePlaceholder"
     case iconNftUnlist = "Icon_Nft_Unlist"
     case iconNftSell = "Icon_Nft_Sell"
-    case iconAuctionPreviewArrow = "Icon_AuctionPreview_Arrow"
     case giftRibbon = "GiftRibbon"
     case iconAffiliateEarnStars = "Icon_Affiliate_EarnStars"
     case iconAuctionInfoOption1 = "Icon_Auction_Info_Option1"
@@ -73,49 +62,19 @@ public enum TelegramThemeImage: String, CaseIterable {
     case iconChatAttach = "Icon_ChatAttach"
     case iconChatListPinned = "Icon_ChatListPinned"
     case iconCustomEmojiSmall = "Icon_CustomEmoji_Small"
-    case iconGiftThemeUndo = "Icon_GiftTheme_Undo"
     case iconHorizontalChevron = "Icon_HorizontalChevron"
     case iconMarket = "Icon_Market"
-    case iconNFTRadiantBadge = "Icon_NFT_Radiant_Badge"
     case iconNFTShare = "Icon_NFT_Share"
-    case iconNFTTradable = "Icon_NFT_Tradable"
     case iconNFTTransfer = "Icon_NFT_Transfer"
-    case iconNFTTransferable = "Icon_NFT_Transferable"
-    case iconNFTUnique = "Icon_NFT_Unique"
-    case iconNFTVerification = "Icon_NFT_Verification"
     case iconNFTWear = "Icon_NFT_Wear"
     case iconNftAnvil = "Icon_Nft_Anvil"
-    case iconOptionCraft = "Icon_Option_Craft"
-    case iconOptionDiamond = "Icon_Option_Diamond"
-    case iconOptionDice = "Icon_Option_Dice"
     case iconSendMessage = "Icon_SendMessage"
-    case iconSendViaTon = "Icon_SendVia_Ton"
     case iconStarCurrency = "Icon_Star_Currency"
-    case iconStarGiftLock = "Icon_StarGift_Lock"
-    case iconStarInfoBot = "Icon_StarInfo_Bot"
-    case iconStarInfoCash = "Icon_StarInfo_Cash"
-    case iconStarInfoGift = "Icon_StarInfo_Gift"
-    case iconStarInfoLock = "Icon_StarInfo_Lock"
-    case iconStarTransactionAnonymous = "Icon_StarTransaction_Anonymous"
-    case iconStarTransactionPreviewAndroid = "Icon_StarTransaction_Preview_Android"
-    case iconStarTransactionPreviewAppStore = "Icon_StarTransaction_Preview_AppStore"
-    case iconStarTransactionPreviewFragment = "Icon_StarTransaction_Preview_Fragment"
-    case iconStarTransactionPreviewPremiumBot = "Icon_StarTransaction_Preview_PremiumBot"
-    case iconStarTransactionPreviewUnknown = "Icon_StarTransaction_Preview_Unknown"
-    case iconStarTransactionRowAndroid = "Icon_StarTransaction_Row_Android"
     case iconStarTransactionRowFragment = "Icon_StarTransaction_Row_Fragment"
-    case iconStarTransactionRowPaidBroadcast = "Icon_StarTransaction_Row_PaidBroadcast"
-    case iconStarTransactionRowPremiumBot = "Icon_StarTransaction_Row_PremiumBot"
     case iconStarTransactionRowStars = "Icon_StarTransaction_Row_Stars"
     case iconVideoPlayerPause = "Icon_VideoPlayer_Pause"
     case iconVideoPlayerPlay = "Icon_VideoPlayer_Play"
-    case menuCalendarUp = "menu_calendar_up"
-    case menuCashUp = "menu_cash_up"
     case menuCocoon = "menu_cocoon"
-    case menuDelete = "menu_delete"
-    case menuEyeSlash = "menu_eye_slash"
-    case menuHashtagUp = "menu_hashtag_up"
-    case iconPremiumPlus = "Icon_Premium_Plus"
     case starReactionParticle = "star_reaction_particle"
     case iconPremiumBoardingAI = "Icon_PremiumBoarding_AI"
     case iconPremiumBoardingAds = "Icon_Premium_Boarding_Ads"
@@ -161,28 +120,17 @@ public enum TelegramThemeImage: String, CaseIterable {
     case iconPremiumBusinessLinks = "Icon_Premium_Business_Links"
     case iconPremiumBusinessLocation = "Icon_Premium_Business_Location"
     case iconPremiumBusinessQuickReply = "Icon_Premium_Business_QuickReply"
-    case iconPremiumIphone = "Icon_Premium_Iphone"
     case iconPremiumLimitAccounts = "Icon_Premium_Limit_Accounts"
-    case iconPremiumLimitChats = "Icon_Premium_Limit_Chats"
     case iconPremiumLimitFile = "Icon_Premium_Limit_File"
     case iconPremiumLimitFolders = "Icon_Premium_Limit_Folders"
     case iconPremiumLimitGIF = "Icon_Premium_Limit_GIF"
-    case iconPremiumLimitLink = "Icon_Premium_Limit_Link"
     case iconPremiumLimitPin = "Icon_Premium_Limit_Pin"
     case iconPremiumLimitSticker = "Icon_Premium_Limit_Sticker"
     case iconPremiumPeerColors = "Icon_Premium_Peer_Colors"
     case iconPremiumStories = "Icon_Premium_Stories"
     case iconPremiumWallpapers = "Icon_Premium_Wallpapers"
-    case iconBotAffiliateShield = "Icon_BotAffiliate_Shield"
-    case iconBotAffiliateEye = "Icon_BotAffiliate_Eye"
-    case iconBotAffiliateThumb = "Icon_BotAffiliate_Thumb"
-    case iconAffiliateExpand = "Icon_Affiliate_Expand"
     case iconAffiliateBadge = "Icon_Affiliate_Badge"
     case iconAffiliateLinkSmallBadge = "Icon_Affiliate_LinkSmall_Badge"
-    case iconAffiliatePersonSmall = "Icon_Affiliate_PersonSmall"
-    case iconBotAffiliateChannel = "Icon_BotAffiliate_Channel"
-    case iconBotAffiliateLink = "Icon_BotAffiliate_Link"
-    case iconBotAffiliateStar = "Icon_BotAffiliate_Star"
     case iconAgeVerification = "Icon_AgeVerification"
     case iconChannelGift = "Icon_Channel_Gift"
     case iconDataUsageAudio = "Icon_DataUsage_Audio"
@@ -191,7 +139,6 @@ public enum TelegramThemeImage: String, CaseIterable {
     case iconDataUsagePhotos = "Icon_DataUsage_Photos"
     case iconDataUsageVideos = "Icon_DataUsage_Videos"
     case iconLocationPin = "Icon_LocationPin"
-    case iconGiftStars = "Icon_Gift_Stars"
     case iconLiteModeBlur = "Icon_LiteMode_Blur"
     case iconLiteModeEffects = "Icon_LiteMode_Effects"
     case iconLiteModeEmoji = "Icon_LiteMode_Emoji"
@@ -200,47 +147,24 @@ public enum TelegramThemeImage: String, CaseIterable {
     case iconLiteModeMenu = "Icon_LiteMode_Menu"
     case iconLiteModeStickers = "Icon_LiteMode_Stickers"
     case iconLiteModeVideos = "Icon_LiteMode_Videos"
-    case iconRatingAlert = "Icon_Rating_Alert"
     case iconRatingCrown = "Icon_Rating_Crown"
     case iconStarRefund = "Icon_Star_Refund"
     case iconStorageClearedCheck = "Icon_StorageCleared_Check"
-    case iconStoryStealthMode = "Icon_Story_StealthMode"
-    case iconStoryStealthModeRewind25 = "Icon_Story_StealthMode_Rewind_25"
-    case iconStoryStealthModeRewind5 = "Icon_Story_StealthMode_Rewind_5"
     case iconSvgParticleFiles = "Icon_Svg_Particle_Files"
     case iconSvgParticleMusic = "Icon_Svg_Particle_Music"
     case iconSvgParticleOther = "Icon_Svg_Particle_Other"
     case iconSvgParticlePhotos = "Icon_Svg_Particle_Photos"
     case iconSvgParticleVideos = "Icon_Svg_Particle_Videos"
-    case iconUserTag = "Icon_UserTag"
-    case iconUserTagMessageBubble = "Icon_UserTag_MessageBubble"
-    case iconUserTagMessageContent = "Icon_UserTag_MessageContent"
-    case iconCallStar = "Icon_CallStar"
-    case iconCallStarHighlighted = "Icon_CallStar_Highlighted"
     case iconChatSearchCancel = "Icon_ChatSearchCancel"
     case iconCreatePhoneCall = "Icon_CreatePhoneCall"
     case iconEmptySearchResults = "Icon_EmptySearchResults"
-    case iconGroupCallInviteLarge = "Icon_GroupCall_Invite_Large"
     case iconInviteViaLink = "Icon_InviteViaLink"
-    case iconJoinGroupCall = "Icon_JoinGroupCall"
     case iconNetworkUsage = "Icon_NetworkUsage"
-    case iconPasskeySettings = "Icon_Passkey_Settings"
-    case iconPrivacySettingsEmail = "Icon_PrivacySettings_Email"
     case iconShareStickerPack = "Icon_ShareStickerPack"
     case iconStorageUsage = "Icon_StorageUsage"
-    case iconStoryShare = "Icon_StoryShare"
-    case iconThemeBubble = "Icon_ThemeBubble"
-    case iconThemePreviewDino = "Icon_ThemePreview_Dino"
-    case iconThemePreviewDuck = "Icon_ThemePreview_Duck"
     case iconAccountAddAccount = "Icon_Account_Add_Account"
     case iconAttachPhoto = "Icon_AttachPhoto"
-    case iconEditorDelete = "Icon_Editor_Delete"
-    case iconGroupBlockBoost = "Icon_GroupBlock_Boost"
     case iconMediaSensitiveContent = "Icon_Media_SensitiveContent"
-    case iconPeerStorySomeUsers = "Icon_PeerStory_SomeUsers"
-    case iconPeerStoryContacts = "Icon_PeerStory_Contacts"
-    case iconPeerStoryCloseFriends = "Icon_PeerStory_CloseFriends"
-    case iconPeerStoryPinned = "Icon_PeerStory_Pinned"
     case iconColoredGroup = "Icon_Colored_Group"
     case iconColoredChannel = "Icon_Colored_Channel"
     case iconColoredPrivate = "Icon_Colored_Private"
@@ -260,33 +184,20 @@ public enum TelegramThemeImage: String, CaseIterable {
     case iconChatPremiumRequired = "Icon_Chat_PremiumRequired"
     case iconManageBotCode = "Icon_ManageBot_Code"
     case iconManageBotPattern = "Icon_ManageBot_Pattern"
-    case iconNewThreadLarge = "Icon_NewThread_Large"
     case iconPollSelected = "Icon_PollSelected"
     case iconReactionTagBackground = "Icon_ReactionTagBackground"
     case iconTodoOtherCheck = "Icon_Todo_Other_Check"
     case iconUnsupportedBackground = "Icon_Unsupported_Background"
     case iconUnsupportedForeground = "Icon_Unsupported_Foreground"
     case menuAdd = "menu_add"
-    case menuLock = "menu_lock"
-    case iconExpandRichText = "Icon_ExpandRichText"
     case iconMessageActionPanelDelete = "Icon_MessageActionPanelDelete"
     case iconMessageActionPanelForward = "Icon_MessageActionPanelForward"
-    case iconAiRichComposer = "Icon_Ai_RichComposer"
     case iconMenuStar = "Icon_Menu_Star"
-    case iconMenuStarOutline = "Icon_Menu_Star_Outline"
     case iconRichEditorLatex = "Icon_RichEditor_Latex"
-    case iconRichEditorLock = "Icon_RichEditor_Lock"
     case iconRichMediaGrid = "Icon_Rich_Media_Grid"
     case iconRichMediaMore = "Icon_Rich_Media_More"
     case iconRichMediaPlus = "Icon_Rich_Media_Plus"
     case iconRichMediaStack = "Icon_Rich_Media_Stack"
-    case iconRichTextAttach = "Icon_RichText_Attach"
-    case iconRichTextEmoji = "Icon_RichText_Emoji"
-    case iconRichTextFormat = "Icon_RichText_Format"
-    case iconRichTextLink = "Icon_RichText_Link"
-    case iconRichTextList = "Icon_RichText_List"
-    case iconRichTextQuote = "Icon_RichText_Quote"
-    case iconRichTextTable = "Icon_RichText_Table"
     case iconSendMessageLarge = "Icon_SendMessage_Large"
     case menuAddAbove = "menu_add_above"
     case menuAddBelow = "menu_add_below"
@@ -301,7 +212,6 @@ public enum TelegramThemeImage: String, CaseIterable {
     case menuCenterHorizontal = "menu_center_horizontal"
     case menuChecklist = "menu_checklist"
     case menuCode = "menu_code"
-    case menuCopy = "menu_copy"
     case menuCut = "menu_cut"
     case menuDeleteCell = "menu_delete_cell"
     case menuFormula = "menu_formula"
@@ -321,7 +231,6 @@ public enum TelegramThemeImage: String, CaseIterable {
     case menuOutdent = "menu_outdent"
     case menuPaste = "menu_paste"
     case menuPullquote = "menu_pullquote"
-    case menuQuote = "menu_quote"
     case menuRemoveHighlight = "menu_remove_highlight"
     case menuSelectAll = "menu_select_all"
     case menuSpoiler = "menu_spoiler"
@@ -331,80 +240,38 @@ public enum TelegramThemeImage: String, CaseIterable {
     case menuUnderline = "menu_underline"
     case iconSavedMessagesPremiumTag = "Icon_SavedMessages_Premium_Tag"
     case iconSearchInputTag = "Icon_SearchInputTag"
-    case iconCopyLink = "Icon_CopyLink"
     case iconEmojiTabRecent = "Icon_EmojiTabRecent"
     case groupCallShareScreen = "group_call_share_screen"
     case groupCallShareVideo = "group_call_share_video"
     case groupCallStopShareScreen = "group_call_stop_share_screen"
     case groupCallStopShareVideo = "group_call_stop_share_video"
     case iconEntertainments = "Icon_Entertainments"
-    case iconGroupCallDecline = "Icon_GroupCall_Decline"
-    case iconGroupCallInvite = "Icon_GroupCall_Invite"
-    case iconGroupCallInvited = "Icon_GroupCall_Invited"
-    case iconGroupCallMessage = "Icon_GroupCall_Message"
-    case iconGroupCallPin = "Icon_GroupCall_Pin"
-    case iconGroupCallRaiseHandSmall = "Icon_GroupCall_RaiseHand_Small"
-    case iconGroupCallRecordAvatar1 = "Icon_GroupCall_Record_Avatar1"
-    case iconGroupCallSettings = "Icon_GroupCall_Settings"
-    case iconGroupCallSettingsSmall = "Icon_GroupCall_SettingsSmall"
-    case iconGroupCallSmallMuted = "Icon_GroupCall_Small_Muted"
-    case iconGroupCallSmallUnmuted = "Icon_GroupCall_Small_Unmuted"
-    case iconGroupCallStatusMuted = "Icon_GroupCall_Status_Muted"
-    case iconGroupCallStatusScreencast = "Icon_GroupCall_Status_Screencast"
     case iconGroupCallStatusUnmuted = "Icon_GroupCall_Status_Unmuted"
-    case iconGroupCallStatusVideo = "Icon_GroupCall_Status_Video"
-    case iconGroupCallUnpin = "Icon_GroupCall_Unpin"
-    case iconGroupCallVideoBoxMuted = "Icon_GroupCall_VideoBox_Muted"
-    case iconGroupCallVideoBoxUnmuted = "Icon_GroupCall_VideoBox_Unmuted"
-    case iconPeerAudioCall = "Icon_Peer_AudioCall"
-    case iconPeerVideoCall = "Icon_Peer_VideoCall"
     case iconVoiceChatHidePeers = "Icon_VoiceChat_HidePeers"
     case iconVoiceChatInviteListener = "Icon_VoiceChat_InviteListener"
     case iconVoiceChatInviteSpeaker = "Icon_VoiceChat_InviteSpeaker"
-    case iconVoiceChatPausedVideo = "Icon_VoiceChat_PausedVideo"
-    case iconVoiceChatPinVideo = "Icon_VoiceChat_PinVideo"
-    case iconVoiceChatTooltipClose = "Icon_VoiceChat_Tooltip_Close"
-    case iconVoiceChatUnpinVideo = "Icon_VoiceChat_UnpinVideo"
-    case iconVoiceChatVideoLimit = "Icon_VoiceChat_VideoLimit"
-    case iconTouchBarSearch = "Icon_TouchBar_Search"
     case iconFilterArchive = "Icon_FilterArchive"
-    case iconPeerMusicChevron = "Icon_Peer_Music_Chevron"
     case iconCommunityAvatarDropdown = "Icon_Community_AvatarDropdown"
-    case iconRecentLogs = "Icon_RecentLogs"
     case iconChannelPromoInfo = "Icon_ChannelPromoInfo"
     case iconCalendar = "Icon_Calendar"
-    case iconPersonalChannelOff = "Icon_PersonalChannel_Off"
-    case iconChatActionClose = "Icon_ChatAction_Close"
     case iconChatEntertainmentSticker = "Icon_ChatEntertainmentSticker"
     case iconInputSuggestPost = "Icon_Input_Suggest_Post"
     case iconLiveStreamMessageConceal = "Icon_LiveStream_Message_Conceal"
     case iconLiveStreamMessageReveal = "Icon_LiveStream_Message_Reveal"
     case iconLiveStreamTopCrown = "Icon_LiveStream_TopCrown"
-    case iconPeerMusicWaveform = "Icon_Peer_Music_Waveform"
     case iconRecordVideoMessage = "Icon_RecordVideoMessage"
     case iconRecordVoice = "Icon_RecordVoice"
-    case iconSendMessageSmall = "Icon_SendMessage_Small"
-    case iconStoryChevron = "Icon_StoryChevron"
     case iconStoryClose = "Icon_StoryClose"
-    case iconStoryCloseFriends = "Icon_StoryCloseFriends"
-    case iconStoryContacts = "Icon_Story_Contacts"
     case iconStoryDelete = "Icon_StoryDelete"
     case iconStoryForwarded = "Icon_Story_Forwarded"
     case iconStoryInlineReaction = "Icon_Story_InlineReaction"
     case iconStoryInlineReactionShadow = "Icon_Story_InlineReaction_Shadow"
     case iconStoryLike = "Icon_StoryLike"
     case iconStoryLikeCount = "Icon_StoryLike_Count"
-    case iconStoryMore = "Icon_StoryMore"
-    case iconStoryMute = "Icon_StoryMute"
     case iconStoryRepostFrom = "Icon_StoryRepostFrom"
-    case iconStorySelectedContacts = "Icon_Story_Selected_Contacts"
-    case iconStoryUnmute = "Icon_StoryUnmute"
     case iconStoryViewers = "Icon_Story_Viewers"
-    case iconStoryViewersFilter = "Icon_StoryViewers_Filter"
-    case iconStoryViewRepost = "Icon_StoryView_Repost"
     case iconChannelFeatureCover = "Icon_ChannelFeature_CoverColor"
     case iconSettingsBotCap = "Icon_Settings_BotCap"
-    case iconDoubleChevron = "Icon_Double_Chevron"
     case iconAccountChangeStatus = "Icon_Account_Change_Status"
     case iconAccountSetStatus = "Icon_Account_Set_Status"
     case iconAddFeaturedStickers = "Icon_AddFeaturedStickers"
@@ -412,20 +279,13 @@ public enum TelegramThemeImage: String, CaseIterable {
     case iconAppearanceAddTheme = "Icon_AppearanceAddTheme"
     case iconAppearanceSettings = "Icon_AppearanceSettings"
     case iconAppUpdate = "Icon_AppUpdate"
-    case iconArchiveAvatar = "Icon_ArchiveAvatar"
     case iconAttachCamera = "Icon_AttachCamera"
     case iconAttachLocation = "Icon_AttachLocation"
-    case iconAudioPlayerList = "Icon_AudioPlayer_List"
     case iconAuthorHidden = "Icon_AuthorHidden"
-    case iconBoostBoost = "Icon_Boost_Boost"
-    case iconBoostGift = "Icon_Boost_Gift"
-    case iconBoostInfo = "Icon_Boost_Info"
-    case iconBoostPrepaid = "Icon_Boost_Prepaid"
     case iconBoostTranslation = "Icon_Boost_Translation"
     case iconBotManagerSettings = "Icon_BotManager_Settings"
     case iconBrowserClose = "Icon_Browser_Close"
     case iconCallDeclineInline = "Icon_CallDecline_Inline"
-    case iconCallDeviceSettings = "Icon_CallDeviceSettings"
     case iconCallMuteInline = "Icon_CallMute_Inline"
     case iconCallNavigationHeader = "Icon_callNavigationHeader"
     case iconCallOutgoing = "Icon_CallOutgoing"
@@ -443,10 +303,8 @@ public enum TelegramThemeImage: String, CaseIterable {
     case iconChannelFeatureStatus = "Icon_ChannelFeature_Status"
     case iconChannelFeatureStories = "Icon_ChannelFeature_Stories"
     case iconChannelFeatureVoiceToText = "Icon_ChannelFeature_VoiceToText"
-    case iconChannelIntro = "Icon_ChannelIntro"
     case iconChannelStatsLikes = "Icon_ChannelStats_Likes"
     case iconChannelStatsShares = "Icon_ChannelStats_Shares"
-    case iconChatBanned = "Icon_ChatBanned"
     case iconChatDoneCheckbox = "Icon_Chat_Done_Checkbox"
     case iconChatGoMessage = "Icon_ChatGoMessage"
     case iconChatInputMessageSuggestion = "Icon_ChatInput_MessageSuggestion"
@@ -462,12 +320,10 @@ public enum TelegramThemeImage: String, CaseIterable {
     case iconChatMusicPause = "Icon_ChatMusicPause"
     case iconChatMusicPlay = "Icon_ChatMusicPlay"
     case iconChatOverlayRecordingSend = "Icon_ChatOverlayRecordingSend"
-    case iconChatPermissions = "Icon_ChatPermissions"
     case iconChatPinnedList = "Icon_ChatPinnedList"
     case iconChatSearchFrom = "Icon_ChatSearchFrom"
     case iconChatStateSending = "Icon_ChatStateSending"
     case iconChatSwipingDelete = "Icon_ChatSwipingDelete"
-    case iconChatSwipingPin = "Icon_ChatSwipingPin"
     case iconChatTranslate = "Icon_Chat_Translate"
     case iconClearChat = "Icon_ClearChat"
     case iconCompactStreamingFetchingCancel = "Icon_CompactStreamingFetchingCancel"
@@ -478,8 +334,6 @@ public enum TelegramThemeImage: String, CaseIterable {
     case iconDialogMute = "Icon_DialogMute"
     case iconDialogSendingError = "Icon_DialogSendingError"
     case iconDropdownArrow = "Icon_DropdownArrow"
-    case iconEditorCrop = "Icon_Editor_Crop"
-    case iconEditorPaint = "Icon_Editor_Paint"
     case iconEmojiTabCar = "Icon_EmojiTabCar"
     case iconEmojiTabFlag = "Icon_EmojiTabFlag"
     case iconEmojiTabFood = "Icon_EmojiTabFood"
@@ -503,17 +357,13 @@ public enum TelegramThemeImage: String, CaseIterable {
     case iconFaveStickers = "Icon_FaveStickers"
     case iconFilterAdd = "Icon_FilterAdd"
     case iconFilterChannels = "Icon_FilterChannels"
-    case iconFilterCustom = "Icon_FilterCustom"
     case iconFilterExistingChats = "Icon_Filter_ExistingChats"
-    case iconFilterGroups = "Icon_FilterGroups"
     case iconFilterLargeGroups = "Icon_FilterLargeGroups"
     case iconFilterMuted = "Icon_FilterMuted"
     case iconFilterNewChats = "Icon_Filter_NewChats"
     case iconFilterNonContacts = "Icon_FilterNonContacts"
     case iconFilterPrivateChats = "Icon_FilterPrivateChats"
     case iconFilterRead = "Icon_FilterRead"
-    case iconFilterUnmuted = "Icon_FilterUnmuted"
-    case iconFilterUnread = "Icon_FilterUnread"
     case iconForumClosedTopic = "Icon_Forum_ClosedTopic"
     case iconFragmentNoAds = "Icon_Fragment_NoAds"
     case iconGalleryFastSave = "Icon_Gallery_FastSave"
@@ -528,14 +378,8 @@ public enum TelegramThemeImage: String, CaseIterable {
     case iconGigagroupInfo = "Icon_GigagroupInfo"
     case iconGradientAdd = "Icon_GradientAdd"
     case iconGradientClose = "Icon_GradientClose"
-    case iconGradientRotate = "Icon_GradientRotate"
     case iconGroupInfoAddMember = "Icon_GroupInfoAddMember"
     case iconGroupStickerNotFound = "Icon_GroupStickerNotFound"
-    case iconInlinePlayerNext = "Icon_InlinePlayerNext"
-    case iconInlinePlayerRepeat = "Icon_InlinePlayer_Repeat"
-    case iconInlinePlayerRepeatOne = "Icon_InlinePlayer_RepeatOne"
-    case iconInlinePlayerVolumeOff = "Icon_InlinePlayer_VolumeOff"
-    case iconInlinePlayerVolumeOn = "Icon_InlinePlayer_VolumeOn"
     case iconInlineResultCancel = "Icon_InlineResultCancel"
     case iconInputChannelMute = "Icon_InputChannelMute"
     case iconInputChannelUnmute = "Icon_InputChannelUnmute"
@@ -565,16 +409,7 @@ public enum TelegramThemeImage: String, CaseIterable {
     case iconNewMessage = "Icon_NewMessage"
     case iconNotificationAdd = "Icon_Notification_Add"
     case iconPasscodeLogin = "Icon_PasscodeLogin"
-    case iconPassportDriverLicense = "Icon_PassportDriverLicense"
-    case iconPassportIdCard = "Icon_PassportIdCard"
-    case iconPassportIdCardReverse = "Icon_PassportIdCardReverse"
-    case iconPassportPassport = "Icon_PassportPassport"
-    case iconPassportSelfie = "Icon_PassportSelfie"
-    case iconPassportSettings = "Icon_PassportSettings"
     case iconPeerInfoBalance = "Icon_PeerInfo_Balance"
-    case iconPeerInfoBotUsername = "Icon_PeerInfo_Bot_Username"
-    case iconPeerInfoChannel = "Icon_PeerInfo_ChannelColor"
-    case iconPeerInfoReactions = "Icon_PeerInfo_Reactions"
     case iconPeerInfoStarsBalance = "Icon_PeerInfo_StarsBalance"
     case iconPeerInfoTonBalance = "Icon_PeerInfo_TonBalance"
     case iconPhotoCameraPlus = "Icon_PhotoCameraPlus"
@@ -593,7 +428,6 @@ public enum TelegramThemeImage: String, CaseIterable {
     case iconPollSelectedIncorrect = "Icon_PollSelectedIncorrect"
     case iconPremiumRequiredForward = "Icon_PremiumRequired_Forward"
     case iconPremiumSettings = "Icon_Premium_Settings"
-    case iconPreviewSenderDelete = "Icon_PreviewSenderDelete"
     case iconPrivacySettingsActiveSessions = "Icon_PrivacySettings_ActiveSessions"
     case iconPrivacySettingsAutoDelete = "Icon_PrivacySettings_AutoDelete"
     case iconPrivacySettingsBlocked = "Icon_PrivacySettings_Blocked"
@@ -604,26 +438,19 @@ public enum TelegramThemeImage: String, CaseIterable {
     case iconProfileBoost = "Icon_Profile_Boost"
     case iconProfileCallNew = "Icon_Profile_Call_New"
     case iconProfileChannelStats = "Icon_Profile_Channel_Stats"
-    case iconProfileChannelType = "Icon_Profile_ChannelType"
-    case iconProfileDestruct = "Icon_Profile_Destruct"
-    case iconProfileDiscussion = "Icon_Profile_Discussion"
     case iconProfileEditPhoto = "Icon_Profile_EditPhoto"
-    case iconProfileGroupType = "Icon_Profile_GroupType"
     case iconProfileJoinChannel = "Icon_Profile_JoinChannel"
     case iconProfileLeave = "Icon_Profile_Leave"
-    case iconProfileLinks = "Icon_Profile_Links"
     case iconProfileMessage = "Icon_Profile_Message"
     case iconProfileMore = "Icon_Profile_More"
     case iconProfileMute = "Icon_Profile_Mute"
     case iconProfileRecentLog = "Icon_Profile_RecentLog"
     case iconProfileRemoved = "Icon_Profile_Removed"
     case iconProfileReport = "Icon_Profile_Report"
-    case iconProfileRequests = "Icon_Profile_Requests"
     case iconProfileSearch = "Icon_Profile_Search"
     case iconProfileSecretChat = "Icon_Profile_SecretChat"
     case iconProfileShare = "Icon_Profile_Share"
     case iconProfileStats = "Icon_Profile_Stats"
-    case iconProfileTopics = "Icon_Profile_Topics"
     case iconProfileTranslate = "Icon_Profile_Translate"
     case iconProfileUnblock = "Icon_Profile_Unblock"
     case iconProfileUnmute = "Icon_Profile_Unmute"
@@ -636,6 +463,7 @@ public enum TelegramThemeImage: String, CaseIterable {
     case iconQuizExplanation = "Icon_QuizExplanation"
     case iconReactionBadge = "Icon_ReactionBadge"
     case iconReactionButton = "Icon_ReactionButton"
+    case iconReactionsShowMore = "Icon_Reactions_ShowMore"
     case iconRecordingVoice = "Icon_RecordingVoice"
     case iconRepliesChat = "Icon_RepliesChat"
     case iconReplyMarkupButton = "Icon_ReplyMarkupButton"
@@ -649,17 +477,13 @@ public enum TelegramThemeImage: String, CaseIterable {
     case iconSecretAutoremoveMedia = "Icon_SecretAutoremoveMedia"
     case iconSecretChatLock = "Icon_SecretChatLock"
     case iconSecretTimer = "Icon_SecretTimer"
-    case iconSecureIdAuth = "Icon_SecureIdAuth"
     case iconSettingsAddPassword = "Icon_Settings_AddPassword"
     case iconSettingsAskQuestion = "Icon_SettingsAskQuestion"
-    case iconSettingsBio = "Icon_SettingsBio"
     case iconSettingsBusiness = "Icon_SettingsBusiness"
     case iconSettingsFaq = "Icon_SettingsFaq"
     case iconSettingsFilters = "Icon_SettingsFilters"
     case iconSettingsGeneral = "Icon_SettingsGeneral"
-    case iconSettingsGiftPremium = "Icon_Settings_GiftPremium"
     case iconSettingsLanguage = "Icon_SettingsLanguage"
-    case iconSettingsLogout = "Icon_SettingsLogout"
     case iconSettingsNotifications = "Icon_SettingsNotifications"
     case iconSettingsNotifyChannels = "Icon_SettingsNotifyChannels"
     case iconSettingsNotifyGroupChats = "Icon_SettingsNotifyGroupChats"
@@ -683,11 +507,11 @@ public enum TelegramThemeImage: String, CaseIterable {
     case iconStreamingDownload = "Icon_StreamingDownload"
     case iconTabChatList = "Icon_TabChatList"
     case iconTabContacts = "Icon_TabContacts"
+    case iconTabNews = "Icon_TabNews"
     case iconTabRecentCalls = "Icon_TabRecentCalls"
     case iconTabSettings = "Icon_TabSettings"
     case iconTonBalanceFilled = "Icon_Ton_Balance_Filled"
     case iconTouchId = "Icon_TouchId"
-    case iconTwoStepVerificationCreate = "Icon_TwoStepVerification_Create"
     case iconVerifiedTelegram = "Icon_Verified_Telegram"
     case iconVerifyDialog = "Icon_VerifyDialog"
     case iconVideoCompactFetching = "Icon_VideoCompactFetching"
@@ -728,94 +552,26 @@ public enum TelegramThemeImage: String, CaseIterable {
     case msgEmojiWork = "msg_emoji_work"
     case premiumBoardingFeatureNext = "Premium_Boarding_Feature_Next"
     case statusIcon = "StatusIcon"
-    case iconSharedFolder = "Icon_SharedFolder"
-    case tabsselectTopGray = "tabsselect_top_gray"
-    case tabsselectTopSystemcol = "tabsselect_top_systemcol"
-    case tabsselectLeftGray = "tabsselect_left_gray"
-    case tabsselectLeftSystemcol = "tabsselect_left_systemcol"
-    case iconForumTabs = "Icon_Forum_Tabs"
-    case iconForumList = "Icon_Forum_List"
-    case iconFragmentAdsLogo = "Icon_Fragment_AdsLogo"
-    case iconBoosterMultiplier = "Icon_Booster_Multiplier"
     case iconGiveawayStars = "Icon_Giveaway_Stars"
-    case iconGiveawayRandom = "Icon_Giveaway_Random"
-    case iconBoostGiveaway = "Icon_Boost_Giveaway"
     case iconGiftBirthday = "Icon_Gift_Birthday"
-    case iconEyeOn = "Icon_Eye_On"
-    case iconEyeOff = "Icon_Eye_Off"
     case iconBotAffiliate = "Icon_BotAffiliate"
-    case iconPeerInfoVerifyAccounts = "Icon_PeerInfo_VerifyAccounts"
     case iconPeerInfoBotStatus = "Icon_PeerInfo_BotStatus"
     case iconPeerInfoBotLocation = "Icon_PeerInfo_BotLocation"
-    case iconPeerInfoBotIntro = "Icon_PeerInfo_BotIntro"
-    case iconPeerInfoBotCommands = "Icon_PeerInfo_BotCommands"
-    case iconPeerInfoBotSettings = "Icon_PeerInfo_BotSettings"
-    case iconPeerInfoPostSuggestion = "Icon_PeerInfo_PostSuggestion"
-    case iconAutoTranslate = "Icon_AutoTranslate"
-    case iconContactPhotoChevron = "Icon_ContactPhoto_Chevron"
     case iconBirthdaySuggest = "Icon_BirthdaySuggest"
-    case cocoon120 = "cocoon_120"
-    case hand120 = "hand_120"
     case iconOptionLock = "Icon_Option_Lock"
-    case iconOptionStatistics = "Icon_Option_Statistics"
-    case iconOptionGift = "Icon_Option_Gift"
-    case iconOptionNoScreenshots = "Icon_Option_No_Screenshots"
-    case iconOptionNoForwarding = "Icon_Option_No_Forwarding"
-    case iconOptionNoSaving = "Icon_Option_No_Saving"
-    case iconOptionTelegram = "Icon_Option_Telegram"
-    case iconOptionCash = "Icon_Option_Cash"
-    case iconOptionGram = "Icon_Option_Gram"
     case iconLivePhotoBadge = "Icon_LivePhotoBadge"
     case iconGalleryLivePhotoPlay = "Icon_GalleryLivePhotoPlay"
     case iconGalleryLivePhotoPlaying = "Icon_GalleryLivePhotoPlaying"
 }
 
-public struct TelegramThemeHooks {
-    public let image: (TelegramThemeImage) -> NSImage
-    public let icons: (ColorPalette, Bool) -> TelegramIconsTheme
-    public let chatGroupToggleSelected: (NSColor, NSColor) -> CGImage
-    public let chatGroupToggleUnselected: (NSColor, NSColor) -> CGImage
-    public let setDefaultTheme: (Window?) -> Void
-    public let liteMode: () -> LiteMode
-    public let darkAppearance: () -> TelegramPresentationTheme
-    public let liveStreamBadgeColor: () -> NSColor
-
-    public init(image: @escaping (TelegramThemeImage) -> NSImage,
-                icons: @escaping (ColorPalette, Bool) -> TelegramIconsTheme,
-                chatGroupToggleSelected: @escaping (NSColor, NSColor) -> CGImage,
-                chatGroupToggleUnselected: @escaping (NSColor, NSColor) -> CGImage,
-                setDefaultTheme: @escaping (Window?) -> Void,
-                liteMode: @escaping () -> LiteMode,
-                darkAppearance: @escaping () -> TelegramPresentationTheme,
-                liveStreamBadgeColor: @escaping () -> NSColor) {
-        self.image = { name in
-            return TelegramThemeContentImages.resolve(name, image)
-        }
-        self.icons = icons
-        self.chatGroupToggleSelected = chatGroupToggleSelected
-        self.chatGroupToggleUnselected = chatGroupToggleUnselected
-        self.setDefaultTheme = setDefaultTheme
-        self.liteMode = liteMode
-        self.darkAppearance = darkAppearance
-        self.liveStreamBadgeColor = liveStreamBadgeColor
-    }
-
-    private static var _shared: TelegramThemeHooks?
-
-    public static var themeTransition: ((Window, CGImage, Bool, Bool?) -> Bool)?
-    public static var cancelThemeTransition: ((Window) -> Bool)?
-
-    public static var shared: TelegramThemeHooks {
-        guard let value = _shared else {
-            fatalError("TelegramThemeHooks.install must be called before the theme is used")
-        }
-        return value
-    }
-
-    public static func install(_ hooks: TelegramThemeHooks) {
-        _shared = hooks
+public enum TelegramThemeHooks {
+    public static var prepareChange: ((PlatformWindow, _ animated: Bool, _ dark: Bool, _ bubbled: Bool?) -> (() -> Void)?)?
+    public static var platformImage: (LoomImage) -> PlatformImage = { image in
+        image.pixels.flatMap { PlatformImage(width: $0.width, height: $0.height, scale: $0.scale, pixels: PlatformPixels(premultipliedRGBA: $0.premultipliedRGBA)) } ?? .empty
     }
 }
+
+public func themeImage(_ name: TelegramThemeImage) -> LoomImage { TelegramThemeContentImages.resolve(name) }
 
 enum TelegramThemeContentImages {
     static let names: Set<TelegramThemeImage> = [
@@ -835,17 +591,33 @@ enum TelegramThemeContentImages {
         let name: TelegramThemeImage
         let filter: ContentFilter
         let scale: CGFloat
+        let icons: Int
+    }
+
+    private static var iconSet: Int {
+        #if SHARE
+        return 0
+        #else
+        return TelegramVectorIcons.activeSkin?.identity ?? 0
+        #endif
     }
 
     private static let lock = NSLock()
-    private static var cache: [Key: NSImage] = [:]
+    private static var cache: [Key: LoomImage] = [:]
 
-    static func resolve(_ name: TelegramThemeImage, _ load: (TelegramThemeImage) -> NSImage) -> NSImage {
+    private static func load(_ name: TelegramThemeImage) -> LoomImage {
+        #if !SHARE
+        if let image = TelegramVectorIcons.image(named: name.rawValue) { return image }
+        #endif
+        return defaultPresentationImage(LoomImageNames.named(name.rawValue))
+    }
+
+    static func resolve(_ name: TelegramThemeImage) -> LoomImage {
         let filter = presentation.contentFilter
         guard !filter.isIdentity, names.contains(name) else {
             return load(name)
         }
-        let key = Key(name: name, filter: filter, scale: System.backingScale)
+        let key = Key(name: name, filter: filter, scale: System.backingScale, icons: iconSet)
         lock.lock()
         if let image = cache[key] {
             lock.unlock()
@@ -863,22 +635,14 @@ enum TelegramThemeContentImages {
         return filtered
     }
 
-    private static func apply(_ filter: ContentFilter, to image: NSImage, scale: CGFloat) -> NSImage? {
+    private static func apply(_ filter: ContentFilter, to image: LoomImage, scale: CGFloat) -> LoomImage? {
         let size = image.size
         let width = Int(ceil(size.width * scale))
         let height = Int(ceil(size.height * scale))
-        guard width > 0, height > 0, let space = CGColorSpace(name: CGColorSpace.sRGB), let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue), let data = context.data else {
-            return nil
-        }
-        var rect = CGRect(x: 0, y: 0, width: width, height: height)
-        guard let source = image.cgImage(forProposedRect: &rect, context: nil, hints: [.ctm: AffineTransform(scale: scale)]) else {
-            return nil
-        }
-        context.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
-        filter.applyBGRA(data, width: width, height: height, bytesPerRow: context.bytesPerRow)
-        guard let result = context.makeImage() else {
-            return nil
-        }
-        return NSImage(cgImage: result, size: size)
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        guard width > 0, height > 0, let source = image.cgImage(scale: scale, size: bounds.size) else { return nil }
+        var drawing = LoomPictureDrawing(size: bounds.size, space: LoomRasterSpace.sRGB)
+        drawing.draw(source, in: bounds)
+        return drawing.image(adjusting: filter.applyBGRA).map { LoomImage($0, size: size) }
     }
 }

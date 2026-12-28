@@ -15,7 +15,7 @@ final class DocumentRelayArchiveTests: XCTestCase {
         XCTAssertNil(request.value(forHTTPHeaderField: "X-Device-Token"))
         let query = try XCTUnwrap(URLComponents(url: XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems)
         XCTAssertEqual(Dictionary(uniqueKeysWithValues: query.map { ($0.name, $0.value ?? "") }), [
-            "peer": "-1000000000173", "tg_user_id": "42", "deleted_only": "1", "limit": "50", "offset": "100",
+            "peer": "-1000000000173", "tg_user_id": "42", "deleted_only": "1", "limit": "50", "offset": "100", "media_revisions": "1",
         ])
     }
 

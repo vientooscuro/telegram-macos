@@ -3,10 +3,6 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-void ImageDecodeTraceFrameworkLoads(void);
-NSArray<NSString *> *ImageDecodeLoadedFrameworks(void);
-NSArray<NSString *> *ImageDecodeAppKitLoadBacktrace(void);
-
 @interface ImageDecodeWebP : NSObject
 @property (nonatomic, readonly) NSUInteger width;
 @property (nonatomic, readonly) NSUInteger height;

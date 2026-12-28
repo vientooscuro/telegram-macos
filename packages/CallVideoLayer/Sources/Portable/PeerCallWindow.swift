@@ -1,0 +1,121 @@
+import CallVideoCore
+import Foundation
+import LoomCore
+import LoomCoreAnimation
+import LoomNavigation
+import LoomSignalBridge
+import LoomUI
+import PlatformServices
+import SwiftSignalKit
+
+class PortableCallWindow: PortableWindow, PeerCallWindow {
+    var isPinned: Bool { get { staysOnTop } set { staysOnTop = newValue } }
+    private let full = ValuePromise<Bool>(false, ignoreRepeated: true)
+    private var exitedFullScreen: (() -> Void)?
+    private var unzoomed: CGRect?
+
+    fileprivate convenience init(_ rect: CGRect, minimum: CGSize) {
+        self.init(size: rect.size)
+        orderOut(nil)
+        setFrame(rect, display: false)
+        (minSize, root.background) = (minimum, PlatformColor.black.cgColor)
+    }
+
+    var fullScreen: Signal<Bool, NoError> { full.get() }
+    var unoccluded: Signal<Bool, NoError> { exposure }
+
+    override func fullScreenChanged(_ isFull: Bool) {
+        full.set(isFull)
+        guard !isFull else { return }
+        let action = exitedFullScreen
+        exitedFullScreen = nil
+        action?()
+    }
+
+    func performZoom(_ sender: Any?) {
+        guard let next = unzoomed ?? visibleScreenFrame else { return }
+        unzoomed = unzoomed == nil ? frame : nil
+        setFrame(next, display: true)
+    }
+
+    func styleForCall() { isPinned = false }
+
+    func hostCall(_ page: LoomScreenHost) -> LoomNavigationHost {
+        let navigation = LoomNavigationHost(LoomScreenHost.self, page, self)
+        navigation._frameRect = CGRect(origin: .zero, size: frame.size)
+        navigation.alwaysAnimate = true
+        navigation.viewWillAppear(false)
+        if isVisible { attachCall(navigation) }
+        return navigation
+    }
+
+    private func attachCall(_ content: LoomScreenHost) {
+        content.view.alphaValue = 1
+        fill(with: content.view)
+    }
+
+    func detachCall() { root.subviews.forEach { $0.removeFromSuperview() } }
+
+    func contentPoint(of event: PlatformInputEvent) -> CGPoint? {
+        root.subviews.first.map { $0.convert(event.locationInWindow, from: nil) }
+    }
+
+    func afterFullScreen(_ action: @escaping () -> Void) {
+        exitedFullScreen = action
+        toggleFullScreen(nil)
+    }
+
+    func presentCall<Flight: LoomWindowFlight>(_ flight: Flight.Type, _ content: LoomScreenHost, source: (any WindowSource)?, completion: @escaping () -> Void) -> Flight? {
+        arrive(flight, content.view, attach: { [weak self] in self?.attachCall(content) }, completion: completion)
+    }
+
+    func dismissCall<Flight: LoomWindowFlight>(_ flight: Flight.Type, _ content: LoomScreenHost, source: (any WindowSource)?, completion: @escaping () -> Void) {
+        leave(completion)
+    }
+
+    func comeForward() {
+        makeKeyAndOrderFront(nil)
+        orderFrontRegardless()
+    }
+
+    func open(_ content: LoomHost, source: WindowSource?, attach: @escaping () -> Void, completion: @escaping () -> Void) -> CallWindowTransition? {
+        guard let view = Self.view(of: content) else { return nil }
+        return arrive(CallWindowTransition.self, view, attach: attach, completion: completion)
+    }
+
+    func fold(_ content: LoomHost, source: WindowSource?, completion: @escaping () -> Void) {
+        leave(completion)
+    }
+
+    private func arrive<Flight: LoomWindowFlight>(_ flight: Flight.Type, _ view: LoomHostView, attach: @escaping () -> Void, completion: @escaping () -> Void) -> Flight? {
+        if view.window === self {
+            comeForward()
+            completion()
+            return nil
+        }
+        view.removeFromSuperview()
+        attach()
+        comeForward()
+        return flight.begin(animate: { done in
+            view.fade(from: 0, to: 1, LoomAnimationTiming(kind: .timing("easeOut"), duration: 0.2, delay: 0)) { _ in done() }
+        }, cancel: {
+            view.alphaValue = 1
+        }, completion: completion)
+    }
+
+    private func leave(_ completion: () -> Void) {
+        orderOut(nil)
+        completion()
+    }
+}
+
+public func screenCallWindow(_ rect: CGRect, minimum: CGSize, name: String, appearance: PlatformAppearance) -> CallWindow {
+    let window = PortableCallWindow(rect, minimum: minimum)
+    window.name = name
+    return window
+}
+
+public func peerCallWindow(_ size: CGSize) -> PeerCallWindow {
+    let visible = (Platform.current.screens.main ?? Platform.current.screens.primary)?.visibleFrame ?? CGRect(origin: .zero, size: size)
+    return PortableCallWindow(CallWindowGeometry.centred(size, in: visible) { $0.rounded(.down) }, minimum: size)
+}

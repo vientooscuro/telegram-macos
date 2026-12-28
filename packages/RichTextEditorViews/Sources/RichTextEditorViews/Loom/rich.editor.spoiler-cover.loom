@@ -1,0 +1,28 @@
+meta background = "clear"
+meta acceptsFocus = false
+meta pixelSnap = false
+meta structuralAnimation = 0
+meta keepsTimers = true
+
+state cover = []
+state revealed = false
+
+on updateCover(lines, words) { cover = revealed ? [] : count(words) > 0 ? words : lines }
+on dissolve() {
+    if !revealed {
+        revealed = true
+        after(0.3) { emit("dissolved") }
+    }
+}
+
+component Cover(rect, index) {
+    EditorSpoilerCover(x: rect.x, y: rect.y, width: rect.width, height: rect.height)
+        .hitThrough().accessibility(role: "none").id("spoiler-cover-\(index)")
+}
+
+ZStack(alignment: .topLeading) {
+    for rect, index in cover key index {
+        Cover(rect: rect, index: index)
+    }
+}.fillWidth().fillHeight().layoutDirection(.leftToRight).clip()
+    .opacity(revealed ? 0 : 1).animation(duration: revealed ? 0.3 : 0, curve: "cubic-bezier(0.25, 0.1, 0.25, 1)").id("spoiler-cover")

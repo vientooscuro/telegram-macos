@@ -1,0 +1,349 @@
+import Foundation
+import ChatInputPanel
+import HostedRows
+import LoomCore
+import LoomUI
+import Postbox
+import SwiftSignalKit
+import TelegramContext
+import TelegramCore
+import TelegramTheme
+import InputDataUI
+
+final class ChatLoomHistoryList {
+    typealias RowPositions = LoomReversedListIndex
+    let root: LoomView
+    let isAttached: Bool
+    let drawnRows: ChatLoomDrawnRows
+    let interaction = ChatLoomDrawnRowInteraction()
+    let delivery = PublicationState()
+    let resources = ResourceState()
+    var drawnWidth: DrawnWidth?
+    var keys = ChatLoomHistoryStableMap<Int>()
+    var positions = RowPositions()
+    var order: [Int] = []
+    var rows: [Value] = []
+    var lastList: [HostedRowItem] = []
+    var messageWaits: [MessageId: Int] = [:]
+    var republishMeasured: (() -> Bool)?
+    var onScroll: (() -> Void)?
+    var opened = false
+    private(set) var isBound = false
+    private var observers: [Int] = []
+    let surfaceMenu = MetaDisposable()
+    typealias Reference = (presentation: TelegramPresentationTheme, identity: Int, filterID: AnyHashable?)
+    private(set) var drawnTheme: Reference? { didSet { drawnAssistantTheme = nil } }
+    private var drawnAssistantTheme: Reference??
+    var view: LoomView { root }
+    var loomView: LoomView? { root }
+    var scrollElement: Element? { root.firstScroll() }
+    private var screen: LoomEmbeddedScreen?
+    private var nextKey = 0
+    private var itemRowState: [Int: [String: Value]] = [:]
+    private var stripRowState: [Int: [String: Value]] = [:]
+    private var scheduledRowState = false
+    private var attachedImagesIdentity: Int?
+    private var chainingAttachedImages = false
+    private(set) var floatingSeparators = Set<Int>()
+    private var rowState: [String: Value] = [:]
+    private var prefetching = false
+    private var insets: (top: CGFloat, bottom: CGFloat) = (0, 0)
+    private(set) var pendingInvalidations = Set<Int>()
+
+    init(attaching root: LoomView, presentation: TelegramPresentationTheme, owner: ChatLoomDrawnRows, context: (any AccountContextProtocol)?, embedded: Bool = true) {
+        self.root = root
+        isAttached = embedded
+        drawnRows = owner
+        drawnTheme = (presentation, root.theme.identity, root.theme.hostTextContentFilter?.id)
+        if embedded { chainAttachedImages(); installDrawn(owner, context: context) }
+    }
+
+    convenience init?(context: any AccountContextProtocol, environment: LoomUIEnvironment? = nil, frame: NSRect = .zero, bubbleShape: ChatLoomBubbleShape, drawnOptions: ChatLoomDrawnRows.Options = .init()) {
+        guard let environment = environment ?? (context as? LoomUIContextProviding)?.loomUI else { return nil }
+        let owner = ChatLoomDrawnRows(textOffset: 0, shape: bubbleShape, options: drawnOptions)
+        guard let screen = LoomEmbeddedScreen(.bundled(id: "chat.history.list.drawn", bundle: .module), environment: environment, account: context,
+                                              frame: ChatHistoryPublicationPolicy.sizing.bounds(frame.size), libraries: LoomLibraries.rowData(owner),
+                                              automaticallyUpdatesAppearance: false, prefetchImages: false, rendersInitially: false,
+                                              hostTextRegistry: owner.registry) else { return nil }
+        self.init(attaching: screen.view, presentation: theme, owner: owner, context: context, embedded: false)
+        self.screen = screen
+        root.media = { [weak self] element, _ in self?.mediaControl(element) }
+        root.onScroll = { [weak self] _ in self?.rootScrolled() }
+        root.renderMargins = (0, 0)
+        root.mediaFollowsScroll = Self.mediaFollowsScroll
+        screen.bindLazyRowResources = { [weak self] view in
+            guard let self else { return }
+            _ = self.bindDrawnRows(to: view, owner: owner)
+            self.attachedImagesIdentity = nil
+            if let drawnTheme = self.drawnTheme { self.updateAttachedReference(drawnTheme.presentation) }
+            view.configureTable(from: view.runtime.document, margin: Self.lazyMarginOverride, keep: Self.lazyKeepOverride)
+        }
+        root.configureTable(from: screen.document, margin: Self.lazyMarginOverride, keep: Self.lazyKeepOverride)
+        chainAttachedImages()
+        guard bindAttached() else { return nil }
+        installDrawn(owner, context: context)
+    }
+
+    deinit {
+        observers.forEach { root.removeScrollObserver($0) }
+        surfaceMenu.dispose()
+    }
+
+    private var drawnAssistantReference: Reference? {
+        if let drawnAssistantTheme { return drawnAssistantTheme }
+        let value = drawnTheme.map { (presentation: $0.presentation.assistantChatPresentation(), identity: $0.identity, filterID: $0.filterID) }
+        drawnAssistantTheme = .some(value)
+        return value
+    }
+    static var themeContext: (TelegramPresentationTheme) -> LoomUIContext? = { InputDataUIHooks.loomEnvironment($0)?.context }
+
+    func drawnReference(for row: HostedRowItem?) -> Reference? {
+        let message = row as? ChatHistoryMessageRow
+        let activity = row as? ChatCompactActivityItem
+        let widget = row as? ChatCompactAssistantWidgetItem
+        guard (message?.chatInteraction ?? activity?.chatInteraction ?? widget?.chatInteraction)?.assistantLayout == true else { return drawnTheme }
+        if let drawnTheme, let presentation = message?.presentation ?? activity?.presentation ?? widget?.presentation,
+           presentation.fontSize == drawnTheme.presentation.fontSize, presentation.colors == drawnTheme.presentation.colors {
+            return drawnTheme
+        }
+        return drawnAssistantReference
+    }
+    static func chainImages(_ theme: inout LoomTheme, owner: ChatLoomDrawnRows) {
+        let images = owner.images
+        let fallback = theme.images
+        theme.images = { [weak images] name in images?.image(name) ?? ChatLoomDrawnGeneratedImages.image(name) ?? fallback?(name) }
+    }
+
+    func updateTheme(_ presentation: TelegramPresentationTheme) {
+        guard let current = drawnTheme, current.presentation !== presentation,
+              var context = Self.themeContext(presentation) else { return }
+        Self.chainImages(&context.theme, owner: drawnRows)
+        drawnTheme = (presentation, context.theme.identity, context.theme.hostTextContentFilter?.id)
+        root.update(theme: context)
+        republish(forced: [])
+    }
+
+    func bindAttached() -> Bool {
+        if isBound { return true }
+        guard bindDrawnRows(to: root, owner: drawnRows) else { return false }
+        isBound = true
+        return true
+    }
+
+    func chainAttachedImages() {
+        guard !chainingAttachedImages, attachedImagesIdentity != root.theme.identity else { return }
+        chainingAttachedImages = true
+        defer { chainingAttachedImages = false }
+        var theme = root.theme
+        Self.chainImages(&theme, owner: drawnRows)
+        root.replaceTheme(theme)
+        attachedImagesIdentity = root.theme.identity
+    }
+
+    func installDrawn(_ drawnRows: ChatLoomDrawnRows, context: (any AccountContextProtocol)?) {
+        if isAttached {
+            observers.append(root.addScrollObserver { [weak self] _ in self?.rootScrolled() })
+        }
+        observers.append(root.addScrollObserver(strips: true) { [weak self] scroll in
+            if scroll.kind == .hscroll { self?.stripScrolled(scroll) }
+        })
+        drawnRows.installHostedLayers(on: root)
+        drawnRows.capacityAvailable = { [weak self] in self?.scheduleDrawnCapacityRetry() }
+        drawnRows.rowItem = { [weak self] in self?.item(for: $0) }
+        drawnRows.visual.attach { [weak self] in self?.republish(forced: $0) }
+        drawnRows.visual.displayView = root
+        if let context {
+            ChatLoomDrawnAudioLive.install(on: root, owner: drawnRows, context: context)
+            root.images = drawnRows.imageChain(context: context, base: ChatLoomDrawnRichImages(account: context.account, fallback: (context as? LoomUIContextProviding)?.loomImages))
+        }
+        ChatLoomDrawnRichTextRefresh.register(self) { [weak self] item in
+            guard let self, let key = self.keys[item.stableId] else { return }
+            if self.isOnScreen(key) {
+                self.republish(forced: [key])
+            } else {
+                self.pendingInvalidations.insert(key)
+            }
+        }
+        ChatLoomDrawnRowState.register(self) { [weak self] values in self?.applyRowState(values) }
+        bindInteraction()
+    }
+
+    private func isOnScreen(_ key: Int) -> Bool {
+        Self.isOnScreen(positioned: positions[key] != nil, realised: drawnRows.token(for: key) != nil)
+    }
+
+    static func isOnScreen(positioned: Bool, realised: Bool) -> Bool {
+        positioned && realised
+    }
+
+    private func applyRowState(_ values: [(item: HostedRowItem, values: [String: Value])]) {
+        var next: [Int: [String: Value]] = [:]
+        var visibleChanged = false
+        for value in values {
+            guard let key = keys[value.item.stableId], item(for: key) === value.item else { continue }
+            if !visibleChanged, itemRowState[key] != value.values, isOnScreen(key) { visibleChanged = true }
+            next[key] = value.values
+        }
+        itemRowState = next
+        publishRowState(update: visibleChanged)
+        flushPendingInvalidations()
+    }
+
+    var rowStateKeys: Set<String> { Set(rowState.keys) }
+
+    func flushPendingInvalidations() {
+        guard !pendingInvalidations.isEmpty else { return }
+        let ready = pendingInvalidations.filter { isOnScreen($0) }
+        guard !ready.isEmpty else { return }
+        pendingInvalidations.subtract(ready)
+        republish(forced: ready)
+    }
+
+    private func publishRowState(update: Bool = true) {
+        var next: [String: Value] = [:]
+        for key in Set(itemRowState.keys).union(stripRowState.keys) {
+            let values = (itemRowState[key] ?? [:]).merging(stripRowState[key] ?? [:]) { _, strip in strip }
+            next["\(key)"] = .record(LoomRecord(values))
+        }
+        guard next != rowState else { return }
+        rowState = next
+        root.runtime.set(ChatLoomDrawnRowState.stateName, .record(LoomRecord(next)))
+        if update { root.updateNow() }
+    }
+
+    private func scheduleRowState() {
+        guard !scheduledRowState else { return }
+        scheduledRowState = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.scheduledRowState = false
+            self.publishRowState()
+        }
+    }
+
+    private func stripScrolled(_ strip: Element) {
+        let id = strip.style.id
+        guard id.hasPrefix("rt"), let key = Self.drawnRowKey(containing: strip) else { return }
+        let range = strip.contentSize.width - strip.frame.width
+        let progress = Value.double(range > 0 ? Double(min(1, max(0, strip.scrollOffset.x / range))) : 0)
+        let thumb = ChatLoomDrawnRichTextContent.scrollerThumbId(id)
+        guard stripRowState[key]?[thumb] != progress else { return }
+        stripRowState[key, default: [:]][thumb] = progress
+        scheduleRowState()
+    }
+
+    private func forgetStrips(_ key: Int) {
+        guard stripRowState.removeValue(forKey: key) != nil else { return }
+        scheduleRowState()
+    }
+
+    private static func drawnRowKey(containing element: Element) -> Int? {
+        var current = element.parent
+        while let ancestor = current {
+            let id = ancestor.style.id
+            if id.hasPrefix("m"), let key = Int(id.dropFirst()) { return key }
+            current = ancestor.parent
+        }
+        return nil
+    }
+
+    func updateAttachedReference(_ presentation: TelegramPresentationTheme) {
+        chainAttachedImages()
+        let identity = root.theme.identity
+        let filterID = root.theme.hostTextContentFilter?.id
+        guard let current = drawnTheme, current.presentation !== presentation || current.identity != identity || current.filterID != filterID else { return }
+        drawnTheme = (presentation, identity, filterID)
+        republish(forced: [])
+    }
+
+    func mediaControl(_ element: Element) -> LoomNativeControl? {
+        if let control = drawnRows.mediaControl(source: element.style.image, size: element.frame.size) { return control }
+        let source = element.style.image
+        guard source.hasPrefix(ChatSurfaceControl.sourcePrefix),
+              let key = source.dropFirst(ChatSurfaceControl.sourcePrefix.count).split(separator: ":").first.flatMap({ Int($0) }) else { return nil }
+        return (item(for: key) as? ChatSurfaceRow)?.surfaceControl(for: element, key: key, in: root)
+    }
+
+    func rootScrolled() {
+        if opened, !isAttached { startPrefetching() }
+        interaction.removeTooltip()
+        interaction.cancelLongHover()
+        interaction.native?.historyScrolled()
+        drawnRows.pointerMoved()
+        flushPendingInvalidations()
+        onScroll?()
+    }
+
+    func bindDrawnRows(to view: LoomView, owner: ChatLoomDrawnRows) -> Bool {
+        let lists = view.runtime.lazyForEaches
+        guard lists.count == 1, let list = lists.first else { return false }
+        return view.bindLazyRowResources(to: list, prepare: { [weak self] lifetime, value in
+            guard let self, let row = LoomTableRow.identity(value), lifetime.key == .int(row.key),
+                  let palette = self.drawnPalette else { return }
+            let item = self.item(for: row.key)
+            owner.begin(lifetime, key: row.key, revision: row.revision, palette: palette,
+                        candidate: self.drawnCandidate(for: row.key, item: item))
+        }, retire: { [weak self] lifetime in
+            owner.end(lifetime)
+            if case let .int(key) = lifetime.key { self?.forgetStrips(key) }
+        })
+    }
+
+    static func warmDocument() {
+        #if !DEBUG
+        _ = try? LoomScreenSource.bundled(id: "chat.history.list.drawn", bundle: .module).bundledDocument()
+        #endif
+    }
+
+    private static func env(_ name: String) -> CGFloat? {
+        ProcessInfo.processInfo.environment[name].flatMap(Double.init).map { CGFloat($0) }
+    }
+
+    static let lazyMarginOverride = env("TG_CHAT_HISTORY_LAZY_MARGIN")
+    static let lazyKeepOverride = env("TG_CHAT_HISTORY_LAZY_KEEP")
+    private static let createMarginOverride = env("TG_CHAT_HISTORY_CREATE")
+    private static let keepMarginOverride = env("TG_CHAT_HISTORY_KEEP")
+    static let mediaFollowsScroll = ProcessInfo.processInfo.environment["TG_CHAT_HISTORY_FOLLOW"] != "0"
+    func item(for key: Int) -> HostedRowItem? {
+        positions[key].map { lastList[$0] }
+    }
+
+    func orderIndex(of item: HostedRowItem) -> Int? {
+        guard let key = keys[item.stableId], let position = positions[key] else { return nil }
+        return order.count - 1 - position
+    }
+
+    func key(for item: HostedRowItem) -> Int {
+        let stableId = item.stableId
+        if let key = keys[stableId] { return key }
+        nextKey += 1
+        keys[stableId] = nextKey
+        return nextKey
+    }
+
+    static func height(_ item: HostedRowItem) -> CGFloat {
+        ChatHistoryPublicationPolicy.sizing.height(item.height)
+    }
+
+    func hideSeparators(_ floating: Set<Int>) {
+        let changed = floatingSeparators.symmetricDifference(floating)
+        guard !changed.isEmpty else { return }
+        floatingSeparators = floating
+        let drawn = changed.intersection(drawnRows.realizedKeyView)
+        if !drawn.isEmpty { republishDrawn(keys: drawn) }
+    }
+
+    private func startPrefetching() {
+        guard !prefetching else { return }
+        prefetching = true
+        root.renderMargins = (Self.createMarginOverride ?? ChatHistoryPublicationPolicy.createMargin, Self.keepMarginOverride ?? ChatHistoryPublicationPolicy.keepMargin)
+    }
+
+    @discardableResult
+    func setInsets(top: CGFloat, bottom: CGFloat) -> Bool {
+        guard insets.top != top || insets.bottom != bottom else { return false }
+        insets = (top, bottom)
+        root.setScrollInsets(top: top, bottom: bottom)
+        return true
+    }
+}

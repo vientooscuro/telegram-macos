@@ -1,11 +1,18 @@
+import InputDataUI
 import InAppSettings
 import LoomCore
 import LoomTelegram
 import SwiftSignalKit
 
-enum MessageFiltersLoomLibrary {
+final class MessageFiltersLoomLibrary: LoomBoundLibrary {
+    private let libraries: LoomLibraries
+    init?(_ arguments: LoomScreenArguments) {
+        libraries = Self.make()
+    }
+    func bind(_ screen: inout LoomScreenConfiguration) { screen.libraries = screen.libraries?.merged(with: libraries) ?? libraries }
+
     static func make() -> LoomLibraries {
-        let libraries = LoomLibraries([LoomTelegramLibraries.messageFilters])
+        let libraries = LoomLibraries([LoomTelegramLibraries.library("messageFilters")])
         let invalid = ValuePromise(false, ignoreRepeated: true)
         libraries.implementSource("messageFilters.state") { _, _, update in
             let disposable = (combineLatest(LocalMessageFilterPreferences.changed, invalid.get())

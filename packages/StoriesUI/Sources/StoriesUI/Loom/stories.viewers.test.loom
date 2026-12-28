@@ -1,0 +1,59 @@
+test "the first searchable viewer count reserves space for the field" {
+    set(story: [...story, "channel": false, "views": ["seen": 14]], isPremium: true)
+    expect(!showSearch() && bodyHeight() == 450)
+    set(story: [...story, "views": ["seen": 15]])
+    expect(showSearch() && bodyHeight() == 410)
+}
+
+test "a viewer search waits for the server before it says nothing was found" {
+    scenario("search")
+    set(query: "harbour", page: ["rows": [], "loaded": 0, "total": 0, "pending": true])
+    expect(element("emptySearch").exists && !contains(element("emptySearch").text, "No Results"))
+    set(page: ["rows": [], "loaded": 0, "total": 0, "pending": false])
+    expect(contains(element("emptySearch").text, "No Results Found") && contains(element("emptySearch").text, "\"harbour\""))
+}
+
+test "the viewer list loads before it says that nobody is in it" {
+    set(story: [...story, "channel": false, "timestamp": 86400, "expiresAt": 86401, "views": ["seen": 12]], page: ["rows": [], "loaded": 0, "total": 12, "pending": true])
+    expect(element("loading").exists && !element("empty").exists)
+    set(page: ["rows": [], "loaded": 0, "total": 0, "pending": false])
+    expect(!element("loading").exists && contains(element("empty").text, "Nobody has viewed"))
+    set(story: [...story, "expiresAt": 0])
+    expect(contains(element("empty").text, "becomes unavailable"))
+}
+
+test "a Premium change updates the expired viewer list" {
+    set(story: [...story, "timestamp": 86401, "expiresAt": 0], isPremium: false)
+    expect(expired())
+    set(isPremium: true)
+    expect(!expired())
+}
+
+test "a view from the story's day reads today at its time, an older one its full date" {
+    set(story: [...story, "timestamp": 1765800000])
+    expect(viewDate(1765800000) == "today at " + formatDate(1765800000, "time"))
+    expect(viewDate(1765540800) == formatDate(1765540800, "mediumDateTime"))
+}
+
+test "a viewer menu action stays on the active list" {
+    handle("viewerMenuPicked", args: [["peerId": "42", "action": "hide"]])
+    expectCall("stories.updateViewer", args: ["42", "hide"], count: 1)
+}
+
+test "a delayed completion does not hide another viewer's spinner" {
+    handle("openStory", args: ["view-42"])
+    handle("storyOpened", args: ["view-1"])
+    expect(opening == "view-42")
+    handle("storyOpened", args: ["view-42"])
+    expect(opening == "")
+}
+
+test "escape clears the viewer search before the window closes" {
+    scenario("search")
+    set(query: "harbour")
+    handle("key", args: ["escape"])
+    expect(query == "")
+    expectCall("ui.pass", count: 0)
+    handle("key", args: ["escape"])
+    expectCall("ui.pass", count: 1)
+}

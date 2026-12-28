@@ -1,0 +1,381 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import re
+import sys
+from bisect import bisect_left
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+from l10n_source import Token, _tokenize
+
+ROOT = Path(__file__).resolve().parent.parent
+CATALOG = ROOT / "packages/LoomTelegram/Sources/LoomTelegram/Resources/TelegramLibraries.json"
+HEAD = re.compile(r"(?P<receiver>\b[A-Za-z_]\w*)\.implement(?P<kind>Action|Source|Async)?\(\"(?P<name>[A-Za-z_]\w*\.[A-Za-z_]\w*)\"\)\s*\{(?P<capture>\s*\[[^\]\n]*\])?\s*(?P<params>[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s+in\b")
+KIND = {"Action": "action", "Source": "source", "Async": "async", None: "pure"}
+LOCAL_START = r"(?<![\w.])"
+SPELLINGS = [
+    (r"Int64\(args\[(\d)\]\.text\)", "int64?", ""),
+    (r"Int32\(args\[(\d)\]\.text\)", "int32?", ""),
+    (r"Int\(args\[(\d)\]\.text\)", "int?", ""),
+    (r"args\[(\d)\]\.text", "string", ""),
+    (r"args\[(\d)\]\.isTruthy", "bool", ""),
+    (r"args\[(\d)\]\.asInt", "int?", ""),
+    (r"args\[(\d)\]\.asDouble", "number?", ""),
+    (r"args\[(\d)\]\.asFiniteDouble", "number?", ""),
+    (r"args\[(\d)\]\.asString", "string?", ""),
+    (r"args\[(\d)\]\.asList", "[any]?", ""),
+    (r"args\[(\d)\](?![\w.\[])", "any", ""),
+]
+GUARDS = [
+    re.compile(r"^[ \t]*guard args\.count\s*(?:==|>=)\s*\d+ else \{ return(?: call\.reply\(\))?(?: \{\})? \}\n", re.M),
+    re.compile(r"guard args\.count\s*(?:==|>=)\s*\d+\s*,\s*"),
+    re.compile(LOCAL_START + r"args\.count\s*(?:==|>=)\s*\d+\s*,\s*"),
+]
+
+
+def load_catalog():
+    functions = {}
+    for library in json.loads(CATALOG.read_text(encoding="utf-8")):
+        for function in library["functions"]:
+            name = function["name"] if function["name"].startswith(library["name"] + ".") else library["name"] + "." + function["name"]
+            functions[(name, function.get("kind", "pure"))] = (library["name"], function)
+    return functions
+
+
+def normalize(body):
+    body = re.sub(LOCAL_START + r"args\.first\?\.(text|isTruthy)\s*\?\?\s*(\"\"|false)", r"args[0].\1", body)
+    body = re.sub(r"\(args\.first\?\.text\s*\?\?\s*\"\"\)", "args[0].text", body)
+    body = re.sub(LOCAL_START + r"args\.first\?\.(asInt|asDouble|asString|asList|asFiniteDouble)\b", r"args[0].\1", body)
+    body = re.sub(LOCAL_START + r"args\.count\s*>\s*(\d)\s*&&\s*args\[\1\]\.isTruthy", r"args[\1].isTruthy", body)
+    body = re.sub(LOCAL_START + r"args\.count\s*>\s*(\d)\s*\?\s*args\[\1\]\.(asInt|asDouble|asString)\s*:\s*nil", r"args[\1].\2", body)
+    body = GUARDS[0].sub("", body)
+    body = GUARDS[1].sub("guard ", body)
+    return body
+
+
+def binding_code_tokens(text):
+    def walk(tokens):
+        for token in tokens:
+            if token.kind in ("word", "symbol"):
+                yield token
+            elif token.kind == "interpolated" and text.startswith("/", token.start):
+                yield Token("/", token.start, token.start + 1, "symbol")
+            for expression in token.interpolation:
+                yield from walk(expression)
+
+    return walk(_tokenize(text)[0])
+
+
+def implementation_ranges(text):
+    starts = set()
+    ends = {}
+    braces = []
+    possible_regex = []
+    for token in binding_code_tokens(text):
+        if token.kind == "word":
+            starts.add(token.start)
+        elif token.text == "/" and not text[token.end:token.end + 1].isspace():
+            possible_regex.append(token.start)
+        elif token.text == "{":
+            braces.append(token.start)
+        elif token.text == "}" and braces:
+            ends[braces.pop()] = token.start
+    for match in HEAD.finditer(text):
+        if match.start() in starts:
+            end = ends.get(text.index("{", match.start(), match.end()))
+            first = bisect_left(possible_regex, text.rfind("\n", 0, match.start()) + 1)
+            if end is not None and (first == len(possible_regex) or possible_regex[first] > end):
+                yield match, end
+
+
+def protect_swift_text(text):
+    marker = "\0"
+    while marker in text:
+        marker += "\0"
+    saved = []
+    parts = []
+
+    def gap(value):
+        for line in value.splitlines(keepends=True):
+            literal = line.strip()
+            if literal and literal != '""':
+                line = line.replace(literal, f"{marker}{len(saved)}{marker}", 1)
+                saved.append(literal)
+            parts.append(line)
+
+    offset = 0
+    for token in binding_code_tokens(text):
+        gap(text[offset:token.start])
+        parts.append(text[token.start:token.end])
+        offset = token.end
+    gap(text[offset:])
+
+    def restore(value):
+        return re.sub(marker + r"(\d+)" + marker, lambda match: saved[int(match[1])], value)
+
+    return "".join(parts), restore
+
+
+def convert(text, catalog, types_out):
+    out = []
+    cursor = 0
+    converted = 0
+    for match, end in implementation_ranges(text):
+        if match.start() < cursor:
+            continue
+        kind = KIND[match.group("kind")]
+        found = catalog.get((match.group("name"), kind))
+        if not found:
+            continue
+        library, function = found
+        parameters = function.get("parameters", [])
+        params = [p.strip() for p in match.group("params").split(",")]
+        expected = 3 if kind == "source" else (1 if kind == "pure" else 2)
+        if len(params) != expected:
+            continue
+        body, restore = protect_swift_text(text[match.end():end])
+        args_name = params[0]
+        if args_name not in ("args", "_"):
+            continue
+        body = normalize(body) if args_name == "args" else body
+        types = {}
+        replacements = []
+        ok = True
+        if args_name == "args":
+            work = body
+            for pattern, declared, _ in SPELLINGS:
+                pattern = LOCAL_START + pattern + r"(?!\w)"
+                for m in re.finditer(pattern, work):
+                    index = int(m.group(1))
+                    if index >= len(parameters):
+                        ok = False
+                        break
+                    previous = types.get(index)
+                    if previous and previous != declared:
+                        ok = False
+                        break
+                    types[index] = declared
+                    replacements.append((m.start(), m.end(), index, declared))
+                if not ok:
+                    break
+                work = re.sub(pattern, lambda m: " " * len(m.group(0)), work)
+            if ok and re.search(LOCAL_START + r"args\b", work):
+                ok = False
+        if not ok:
+            continue
+        declared_types = function.get("parameterTypes", [])
+        optional = function.get("optional", 0)
+        if declared_types and any(index < len(declared_types) and declared_types[index] != t for index, t in types.items()):
+            continue
+        names = []
+        for index, parameter in enumerate(parameters):
+            if index not in types:
+                if index >= len(parameters) - optional or not re.fullmatch(r"[A-Za-z_]\w*", parameter):
+                    names.append("_")
+                    types[index] = "any"
+                    continue
+                names.append("_")
+                types[index] = "any"
+                continue
+            candidate = parameter if re.fullmatch(r"[A-Za-z_]\w*", parameter) else f"p{index}"
+            while re.search(r"(?<![\w.])%s\b(?!:)" % re.escape(candidate), text[match.start():end]) or candidate in names:
+                candidate += "Arg"
+            names.append(candidate)
+        for index, t in list(types.items()):
+            if index >= len(parameters) - optional and not t.endswith("?") and t not in ("any", "bool", "string"):
+                types[index] = t + "?"
+        new_body = body
+        for start, stop, index, declared in sorted(replacements, key=lambda r: -r[0]):
+            value = names[index]
+            if index >= len(parameters) - optional and declared in ("string", "bool"):
+                value = "(%s ?? %s)" % (value, '""' if declared == "string" else "false")
+            new_body = new_body[:start] + value + new_body[stop:]
+        for index, name in enumerate(names):
+            if not name.endswith("Arg"):
+                continue
+            base = name[:-3]
+            alias = re.compile(r"^[ \t]*let %s = %s\n" % (base, name), re.M)
+            if len(alias.findall(new_body)) == 1 and len(re.findall(r"\b%s\b" % name, new_body)) == 1:
+                new_body = alias.sub("", new_body, count=1)
+                names[index] = base
+        for index, name in enumerate(names):
+            if types.get(index) not in ("int64?", "int32?", "int?") or not name.endswith("Arg"):
+                continue
+            base = name[:-3]
+            whole = re.compile(r"^[ \t]*guard let %s = %s else \{ return(?: call\.reply\(\))? \}\n" % (base, name), re.M)
+            head = "guard let %s = %s, " % (base, name)
+            if whole.search(new_body):
+                new_body = whole.sub("", new_body, count=1)
+            elif head in new_body:
+                new_body = new_body.replace(head, "guard ", 1)
+            else:
+                continue
+            names[index] = base
+            types[index] = types[index][:-1]
+            uses = re.findall(r"(?:PeerId\()?\b%s\b\)?" % base, new_body)
+            if types[index] == "int64" and uses and all(u.startswith("PeerId(") and u.endswith(")") for u in uses):
+                new_body = re.sub(r"PeerId\(%s\)" % base, base, new_body)
+                types[index] = "peerId"
+        tail = []
+        if kind == "source":
+            call_name, update_name = params[1], params[2]
+            if call_name != "_":
+                new_body = re.sub(r"(?<![\w.])%s\b(?!:)" % re.escape(call_name), "emit.call", new_body)
+            if update_name != "_":
+                new_body = re.sub(r"(?<![\w.])%s\(" % re.escape(update_name), "emit(", new_body)
+                new_body = re.sub(r"(?<![\w.])%s\b(?![(:])" % re.escape(update_name), "emit.update", new_body)
+            tail = ["emit"]
+        elif kind in ("action", "async"):
+            tail = [params[1]]
+        if len(parameters) > {"action": 6, "async": 6, "source": 4, "pure": 3}[kind]:
+            continue
+        header_params = ", ".join(names + tail)
+        if kind == "pure":
+            header_params = (header_params or "()") + " -> Value"
+        receiver = match.group("receiver")
+        short = match.group("name").split(".", 1)[1]
+        twins = {f.get("kind") for (n, k), (_, f) in catalog.items() if n == match.group("name")}
+        if kind == "async" and len(twins) > 1:
+            short += "Async"
+        capture = match.group("capture") or ""
+        prefix = f"{receiver}.bind.{library}.{short} {{{capture} {header_params} in" if header_params else f"{receiver}.bind.{library}.{short} {{{capture}"
+        if not header_params:
+            prefix = f"{receiver}.bind.{library}.{short} {{{capture} in" if capture else f"{receiver}.bind.{library}.{short} {{"
+        out.append(text[cursor:match.start()])
+        new_body = restore(new_body)
+        statements = [line.strip() for line in new_body.split("\n") if line.strip()]
+        line_start = text.rfind("\n", 0, match.start()) + 1
+        indent = len(text[line_start:match.start()])
+        if len(statements) == 1 and statements[0] and "//" not in statements[0] and indent + len(prefix) + len(statements[0]) + 3 <= 160:
+            out.append(prefix + " " + statements[0] + " ")
+        else:
+            out.append(prefix)
+            out.append(new_body)
+        cursor = end
+        converted += 1
+        types_out[match.group("name"), kind] = [types[i] for i in range(len(parameters))]
+    out.append(text[cursor:])
+    return "".join(out), converted
+
+
+FOLLOW = re.compile(r"(?P<indent>[ \t]*)let disposable = \((?P<signal>[^\n]+?) \|> deliverOnMainQueue\)\.start\(next: \{ (?P<params>[^\n]*?) in\n(?P<body>(?:.*\n)*?)(?P=indent)\}\)\n[ \t]*return \{ disposable\.dispose\(\) \}\n")
+SINGLE = re.compile(r"^\s*emit\((?P<value>.*)\)\s*$")
+
+
+def follow(text):
+    if "disposable.dispose()" not in text:
+        return text
+    text, restore = protect_swift_text(text)
+
+    def rewrite(match):
+        start = text.rfind("emit in", 0, match.start())
+        if start < 0 or text.count("\n", start, match.start()) > 25 or "disposable" in match.group("body") or re.search(r"^\s*\}, \w+:", match.group("body"), re.M):
+            return match.group(0)
+        if re.search(r"/\S", text[text.rfind("\n", 0, start) + 1:match.end()]):
+            return match.group(0)
+        indent = match.group("indent")
+        lines = [line for line in match.group("body").split("\n") if line.strip()]
+        single = SINGLE.match(lines[0]) if len(lines) == 1 else None
+        if single and single.group("value").count("(") == single.group("value").count(")"):
+            return f"{indent}return emit.observe({match.group('signal')}) {{ {match.group('params')} in {single.group('value')} }}\n"
+        return f"{indent}return emit.follow({match.group('signal')}) {{ {match.group('params')} in\n{match.group('body')}{indent}}}\n"
+    return restore(FOLLOW.sub(rewrite, text))
+
+
+def write_types(types):
+    raw = CATALOG.read_text(encoding="utf-8")
+    libraries = json.loads(raw)
+    owners = {}
+    for library in libraries:
+        for function in library["functions"]:
+            full = function["name"] if function["name"].startswith(library["name"] + ".") else library["name"] + "." + function["name"]
+            owners[(full, function.get("kind", "pure"))] = (library["name"], function)
+    edits = []
+    lib_pattern = re.compile(r'"name"\s*:\s*"([^"]+)"\s*,\s*"functions"\s*:\s*\[')
+    for lib_match in lib_pattern.finditer(raw):
+        current = lib_match.group(1)
+        pos = lib_match.end()
+        depth = 1
+        while pos < len(raw) and depth > 0:
+            ch = raw[pos]
+            if ch == '"':
+                pos += 1
+                while pos < len(raw) and raw[pos] != '"':
+                    pos += 2 if raw[pos] == "\\" else 1
+                pos += 1
+                continue
+            if ch == "[":
+                depth += 1
+            elif ch == "]":
+                depth -= 1
+            elif ch == "{" and depth == 1:
+                obj_start = pos
+                obj_depth = 1
+                pos += 1
+                while pos < len(raw) and obj_depth > 0:
+                    och = raw[pos]
+                    if och == '"':
+                        pos += 1
+                        while pos < len(raw) and raw[pos] != '"':
+                            pos += 2 if raw[pos] == "\\" else 1
+                        pos += 1
+                        continue
+                    if och == "{":
+                        obj_depth += 1
+                    elif och == "}":
+                        obj_depth -= 1
+                    pos += 1
+                obj_text = raw[obj_start:pos]
+                if '"parameterTypes"' in obj_text:
+                    continue
+                fm = re.search(r'"name"\s*:\s*"([^"]+)"', obj_text)
+                if not fm:
+                    continue
+                km = re.search(r'"kind"\s*:\s*"([^"]+)"', obj_text)
+                kind = km.group(1) if km else "pure"
+                full = fm.group(1) if fm.group(1).startswith(current + ".") else current + "." + fm.group(1)
+                declared = types.get((full, kind))
+                if not declared or all(t == "any" for t in declared):
+                    continue
+                pm = re.search(r'("parameters"\s*:\s*\[[^\]]*\])', obj_text)
+                if not pm:
+                    continue
+                encoded = "[" + ",".join(json.dumps(t) for t in declared) + "]"
+                insert_at = obj_start + pm.end()
+                edits.append((insert_at, ',"parameterTypes":' + encoded))
+                continue
+            pos += 1
+    text = raw
+    for insert_at, insertion in sorted(edits, reverse=True):
+        text = text[:insert_at] + insertion + text[insert_at:]
+    json.loads(text)
+    with open(CATALOG, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Rewrite implement*(\"lib.fn\") { args, call in ... } into typed libraries.bind.lib.fn { ... } and record the inferred parameterTypes.")
+    parser.add_argument("files", nargs="+")
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+    catalog = load_catalog()
+    types = {}
+    total = 0
+    for name in args.files:
+        path = Path(name)
+        text = path.read_text(encoding="utf-8")
+        new, count = convert(text, catalog, types)
+        new = follow(new)
+        total += count
+        print(f"{count:3d} {name}")
+        if not args.dry_run and new != text:
+            with open(path, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(new)
+    if not args.dry_run and types:
+        write_types(types)
+    print(total, "implementations")
+
+
+if __name__ == "__main__":
+    main()

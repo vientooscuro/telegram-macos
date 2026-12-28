@@ -40,6 +40,41 @@ variables:
         value: "0"
         description: "Deploy: 1 copies each archive to the update host as a hidden file as soon as it is packed and publishes it after every variant is verified"
 
+skins:
+    stage: verify
+    resource_group: telegram-mac-build
+    tags:
+        - beta
+    before_script: []
+    after_script: []
+    variables:
+        GIT_SUBMODULE_STRATEGY: normal
+        GIT_SUBMODULE_PATHS: packages/Loom
+    rules:
+        - if: '$CI_COMMIT_BRANCH'
+          changes:
+              - 'skins/**/*'
+              - packages/Loom
+              - 'packages/LoomTelegram/**/*'
+              - 'packages/LoomTelegramCLI/**/*'
+              - 'packages/LoomCompilerXPC/**/*'
+              - 'packages/*/Sources/*/Loom/**/*.loom'
+              - 'packages/*/Sources/*/Loom/*.loom'
+              - 'packages/InputDataUI/Sources/InputDataUI/LoomSkinHost.swift'
+              - 'packages/SettingsUI/Sources/SettingsUI/Skin*.swift'
+              - 'packages/LoomNative/Sources/LoomNative/Loom/*.loom'
+              - 'tools/skins/*'
+              - 'tools/lint-loom-check*'
+              - .gitlab-ci.yml
+    script:
+        - tools/loom/loom --print-bin-path
+        - python3 -B tools/tests/test_lint_loom_check.py
+        - python3 -B tools/lint-loom-check --ci
+        - python3 -B skins/pack.py --official --check
+        - python3 -B skins/check.py .ci-build-logs/skins
+        - tools/skins/verify --out .ci-build-logs/skins/verify
+        - tools/loom/loom contracts > .ci-build-logs/skins/contracts.json
+
 localization:
     stage: verify
     resource_group: telegram-mac-build
@@ -78,8 +113,9 @@ package-deps:
     variables:
         GIT_SUBMODULE_STRATEGY: normal
         GIT_SUBMODULE_PATHS: packages/Loom tools/agent-harness
+        GIT_DEPTH: "0"
     rules:
-        - if: '$CI_COMMIT_BRANCH'
+        - if: '$CI_COMMIT_BRANCH || $CI_PIPELINE_SOURCE == "merge_request_event"'
           changes:
               - 'packages/**/*.swift'
               - 'packages/**/*.loom'
@@ -89,11 +125,66 @@ package-deps:
               - Telegram.xcodeproj/project.pbxproj
               - 'tools/lint-deps*'
               - 'tools/lint_deps*.py'
+              - 'tools/lint_common.py'
               - 'tools/tests/test_lint_deps.py'
+              - 'tools/tests/test_app_data_hooks.py'
+              - 'tools/tests/test_update_delta_rules.py'
+              - 'tools/tests/test_line_endings.py'
+              - '.gitattributes'
+              - 'buildbox/swift-optimization.xcconfig'
+              - 'buildbox/archive-release.sh'
+              - 'Telegram-Mac/**/*.swift'
+              - 'Telegram-Mac/Assets.xcassets/**/*'
+              - 'TelegramShare/**/*.swift'
+              - 'TelegramShare/Assets.xcassets/**/*'
+              - 'tools/share-assets/*'
+              - '**/*.loom'
+              - 'tools/lint-modal-progress*'
+              - 'tools/lint-native-ui*'
+              - 'tools/lint-libraries*'
+              - 'tools/tests/test_lint_native_ui.py'
+              - 'tools/lint-platform*'
+              - 'tools/tests/test_lint_platform.py'
+              - 'tools/tests/test_lint_platform_gates.py'
+              - 'tools/lint-portable*'
+              - 'tools/lint-screen-registrations*'
+              - 'tools/tests/test_lint_screen_registrations.py'
+              - 'tools/tests/test_lint_portable.py'
+              - 'tools/lint-skin-branches*'
+              - 'tools/lint-skin-coverage*'
+              - 'tools/tests/test_lint_skin_coverage.py'
+              - 'tools/tguikit-imports'
+              - 'tools/tests/test_tguikit_imports.py'
+              - 'packages/LoomTelegram/Sources/LoomTelegram/Resources/*'
+              - 'tools/loom-bindings*'
+              - 'tools/tests/test_loom_bindings.py'
               - .gitlab-ci.yml
     script:
+        - bash ./buildbox/ci-log.sh python3 -B -m unittest discover -s tools/tests -p 'test_loom_bindings*.py'
+        - bash ./buildbox/ci-log.sh python3 -B ./tools/loom-bindings --check
         - bash ./buildbox/ci-log.sh python3 -B -m unittest discover -s tools/tests -p 'test_lint_deps*.py'
         - bash ./buildbox/ci-log.sh python3 -B ./tools/lint-deps --ci
+        - bash ./buildbox/ci-log.sh python3 -B -m unittest discover -s tools/tests -p 'test_app_data_hooks*.py'
+        - bash ./buildbox/ci-log.sh python3 -B -m unittest discover -s tools/tests -p 'test_update_delta_rules*.py'
+        - bash ./buildbox/ci-log.sh python3 -B -m unittest discover -s tools/tests -p 'test_line_endings*.py'
+        - bash ./buildbox/ci-log.sh python3 -B ./tools/lint-modal-progress --ci
+        - bash ./buildbox/ci-log.sh python3 -B -m unittest discover -s tools/tests -p 'test_lint_native_ui*.py'
+        - bash ./buildbox/ci-log.sh python3 -B ./tools/lint-native-ui --ci
+        - bash ./buildbox/ci-log.sh python3 -B ./tools/lint-libraries --ci
+        - bash ./buildbox/ci-log.sh python3 -B ./tools/lint-swift-size --ci
+        - bash ./buildbox/ci-log.sh python3 -B -m unittest discover -s tools/tests -p 'test_lint_platform*.py'
+        - bash ./buildbox/ci-log.sh python3 -B ./tools/lint-platform --ci
+        - bash ./buildbox/ci-log.sh python3 -B ./tools/lint-platform-gates --ci
+        - bash ./buildbox/ci-log.sh python3 -B -m unittest discover -s tools/tests -p 'test_lint_portable*.py'
+        - bash ./buildbox/ci-log.sh python3 -B ./tools/lint-portable --ci
+        - bash ./buildbox/ci-log.sh python3 -B -m unittest discover -s tools/tests -p 'test_lint_screen_registrations*.py'
+        - bash ./buildbox/ci-log.sh python3 -B ./tools/lint-screen-registrations --ci
+        - bash ./buildbox/ci-log.sh python3 -B ./tools/lint-skin-branches --ci
+        - bash ./buildbox/ci-log.sh python3 -B -m unittest discover -s tools/tests -p 'test_lint_skin_coverage*.py'
+        - bash ./buildbox/ci-log.sh python3 -B ./tools/lint-skin-coverage --ci
+        - bash ./buildbox/ci-log.sh python3 -B -m unittest discover -s tools/tests -p 'test_tguikit_imports*.py'
+        - bash ./buildbox/ci-log.sh python3 -B ./tools/tguikit-imports --check
+        - bash ./buildbox/ci-log.sh python3 -B ./tools/share-assets/share_assets.py check
 
 
 beta:
@@ -107,6 +198,8 @@ beta:
         - tags
     variables:
         SHIP_GATE: telegram
+        TELEGRAM_NOTARIZE_ONCE: x86_64
+        TELEGRAM_STAGE_UPLOADS: "1"
     script:
         - bash ./buildbox/ci-log.sh bash ./buildbox/internal.sh Beta
     artifacts:

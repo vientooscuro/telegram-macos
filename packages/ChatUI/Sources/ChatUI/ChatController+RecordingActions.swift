@@ -1,40 +1,29 @@
 import FeatureNavigation
 import ChatPermissions
-import Cocoa
-import TGUIKit
+import PlatformServices
 import TelegramCore
 import SwiftSignalKit
 import InAppSettings
-import AlertsUI
 import MediaRecorder
-import MessageTextUtils
-import SystemPermissions
+import ChatModeTypes
+import TelegramCallsCore
 import TelegramContext
 import TelegramUtils
 import AppAnalytics
+import InputDataUI
 
 extension ChatController {
     func installRecordingActions() {
         let context = self.context
         let chatInteraction = self.chatInteraction
         let customChatContents = chatInteraction.mode.customChatContents
-        chatInteraction.startRecording = { [weak self] hold, view in
-            self?.chatInteraction.startRecordingWithAnalytics?(hold, view, nil)
-        }
-
-        chatInteraction.startDictation = { [weak self] in
-            self?.pendingDictation = true
-            self?.chatInteraction.startRecordingWithAnalytics?(true, nil, nil)
-        }
-
-        chatInteraction.startRecordingWithAnalytics = { [weak self] hold, view, via in
+        chatInteraction.onRecordingStart = { [weak self] hold, dictationRequested, via in
             guard let chatInteraction = self?.chatInteraction else {return}
             let analyticsContext = chatInteraction.captureAnalyticsContext()
-            let prefersDictation = customChatContents?.prefersDictation == true && ChatVoiceTranscription.isLiveDictationSupported && chatInteraction.voiceTranscription != nil && chatInteraction.richTextDraft == nil
-            let dictate = (self?.pendingDictation ?? false) || prefersDictation
-            self?.pendingDictation = false
+            let prefersDictation = customChatContents?.prefersDictation == true && ChatVoiceTranscription.isLiveDictationEnabled && chatInteraction.voiceTranscription != nil && chatInteraction.richTextDraft == nil
+            let dictate = dictationRequested || prefersDictation
             let recordingMode: RecordingStateSettings = dictate ? .voice : chatInteraction.recordingMode
-            if hasModals(context.window) || hasPopover(context.window) {
+            if LoomModals.hasDialog(in: context.window) || LoomPopovers.has(in: context.window) {
                 return
             }
             let journey: AnalyticsRecordingJourney?
@@ -47,43 +36,34 @@ extension ChatController {
                 if let last = slowMode.sendingIds.last {
                     chatInteraction.focusMessageId(nil, .init(messageId: last, string: nil), .CenterEmpty)
                 }
-                if let view = self?.genericView.inputView.currentActionView {
+                if let anchor = self?.genericView.inputView.currentActionRegion {
                     journey?.fail(.slowMode)
-                    showSlowModeTimeoutTooltip(slowMode, for: view)
+                    showSlowModeTimeoutTooltip(slowMode, at: anchor)
                     return
                 }
             }
             
-            if !dictate, let cachedData = chatInteraction.presentation.cachedData as? CachedUserData, let peer = chatInteraction.presentation.mainPeer {
-                if !cachedData.voiceMessagesAvailable {
-                    journey?.fail(.chatPermission)
-                    if let view = self?.genericView.inputView.currentActionView {
-                        tooltip(for: view, text: L.chat.sendVoicePrivacyError(peer.compactDisplayTitle))
-                    }
-                    return
+            if !dictate, let cachedData = chatInteraction.presentation.cachedData as? CachedUserData, !cachedData.voiceMessagesAvailable, let peer = chatInteraction.presentation.mainPeer {
+                journey?.fail(.chatPermission)
+                if let text = ChatSendPresentation.output("recordingPrivacy", fields: ["peer": .string(peer.compactDisplayTitle)])?.asString {
+                    self?.genericView.inputView.showActionTooltip(text)
                 }
+                return
             }
             
             if chatInteraction.presentation.recordingState != nil || chatInteraction.presentation.state != .normal {
-                NSSound.beep()
+                Platform.current.sounds.beep()
                 return
             }
             if let peer = chatInteraction.presentation.peer {
-                let flags: TelegramChatBannedRightsFlags
-                switch recordingMode {
-                case .video:
-                    flags = .banSendInstantVideos
-                case .voice:
-                    flags = dictate ? .banSendText : .banSendVoice
-                }
+                let flags: TelegramChatBannedRightsFlags = recordingMode == .video ? .banSendInstantVideos : dictate ? .banSendText : .banSendVoice
                 if let permissionText = permissionText(from: peer, for: flags, cachedData: chatInteraction.presentation.cachedData) {
                     journey?.fail(.chatPermission)
-                    showModalText(for: context.window, text: permissionText)
+                    LoomAppUI.toast(permissionText, for: context.window)
                     return
                 }
                 
                 let recordingLocation = chatInteraction.chatLocation
-                let requiresHeldButton = !hold && view != nil
                 let invoke:()->Void = { [weak self, weak chatInteraction] in
                     guard let self, let chatInteraction else {
                         return
@@ -91,7 +71,7 @@ extension ChatController {
                     guard chatInteraction.chatLocation == recordingLocation,
                           chatInteraction.presentation.recordingState == nil,
                           chatInteraction.presentation.state == .normal,
-                          !requiresHeldButton || NSEvent.pressedMouseButtons & 1 != 0 else {
+                          hold || Platform.current.input.pressedMouseButtons & 1 != 0 else {
                         journey?.discard()
                         return
                     }
@@ -107,7 +87,7 @@ extension ChatController {
                         let state = ChatRecordingVideoState(context: chatInteraction.interactionContext, liveUpload: chatInteraction.peerId.namespace != Namespaces.Peer.SecretChat, autohold: hold)
                         state.inheritAnalyticsContext(analyticsContext)
                         state.analyticsRecordingJourney = journey
-                        guard let recorder = VideoRecorderPresentationHooks.shared.makeModal(context, state, { [weak chatInteraction] medias in
+                        guard let recorder = VideoRecorderModal.present(context, state, { [weak chatInteraction] medias in
                             chatInteraction?.sendMediaObserved(medias, journey: nil, analyticsContext: analyticsContext)
                         }, { [weak chatInteraction] medias, request in
                             guard let chatInteraction else {
@@ -119,122 +99,48 @@ extension ChatController {
                             chatInteraction?.update { $0.withoutRecordingState() }
                         }) else { return }
                         self.videoRecorderModal = recorder
-                        showModal(with: recorder, for: context.window)
 
                         chatInteraction.update({$0.withRecordingState(state)})
                     }
                 }
                 
                 let checkStars:()->Void = { [weak chatInteraction] in
-                    guard let chatInteraction else {
-                        return
-                    }
-                    if dictate {
-                        invoke()
-                        return
-                    }
-                    
-                    let presentation = chatInteraction.presentation
-                    let messagesCount = 1
-                    
-                    if let payStars = presentation.sendPaidMessageStars, let peer = presentation.peer, let starsState = presentation.starsState {
-                        let starsPrice = Int(payStars.value * Int64(messagesCount))
-                        let amount = L.star.listItemCount(starsPrice)
-                        
-                        if !presentation.alwaysPaidMessage {
-                            
-                            let messageCountText = L.chat.payStarsConfirmMessages(messagesCount)
-                            let analyticsPresentation = analyticsContext.beginPresentation()
-                            journey?.step(.openConfirmation)
-                            
-                            verifyAlert(for: chatInteraction.interactionContext.window, header: L.chat.payStarsConfirmTitle, information: L.chat.payStarsConfirmText(peer.displayTitle, L.star.listItemCount(Int(payStars.value)), amount, messageCountText), ok: L.chat.payStarsConfirmPay(messagesCount), option: L.chat.payStarsConfirmCheckbox, optionIsSelected: false, successHandler: { [weak chatInteraction] result in
-                                guard let chatInteraction = chatInteraction else { return }
-                                guard chatPaidMessagePriceIsCurrent(chatInteraction, payStars) else { return }
-                                if starsState.balance.value >= starsPrice {
-                                    chatInteraction.update({ current in
-                                        return current
-                                            .withUpdatedAlwaysPaidMessage(result == .thrid)
-                                    })
-                                    invoke()
-                                    if result == .thrid {
-                                        FastSettings.toggleCofirmPaid(peer.id, price: Int(payStars.value))
-                                    }
-                                } else {
-                                    journey?.discard()
-                                    AppActions.perform(.featureShowStarsPurchase, context, (context.window, .stars, nil, Int64(starsPrice), analyticsContext))
-                                }
-                            }, cancelHandler: {
-                                journey?.step(.cancelConfirmation)
-                                journey?.cancel()
-                            }, onDeinit: {
-                                analyticsPresentation.end()
-                            })
-                            
-                        } else {
-                            if starsState.balance.value >= starsPrice {
-                                invoke()
-                            } else {
-                                journey?.discard()
-                                AppActions.perform(.featureShowStarsPurchase, context, (context.window, .stars, nil, Int64(starsPrice), analyticsContext))
-                            }
-                        }
-                    } else {
-                        invoke()
-                    }
-
+                    guard let chatInteraction, !dictate else { return invoke() }
+                    ChatSendPresentation.confirmSingleMessagePayment(chatInteraction, analyticsContext: analyticsContext, saveAfterSending: true, opened: {
+                        journey?.step(.openConfirmation)
+                    }, cancel: {
+                        journey?.step(.cancelConfirmation)
+                        journey?.cancel()
+                    }, purchase: { price in
+                        journey?.discard()
+                        context.showStars(.buy(amount: price), analyticsContext: analyticsContext)
+                    }, send: invoke)
                 }
                 
-                /*
-                 
-
-                 */
-                
                 if chatInteraction.presentation.effectiveInput.inputText.isEmpty || dictate {
-                    switch recordingMode {
-                    case .voice:
-                        let permission: Signal<Bool, NoError> = analyticsContext.preservingPresentation(requestMediaPermission(.audio) |> deliverOnMainQueue)
-                       _ = permission.start(next: { access in
-                            journey?.permissionResolved(granted: access)
-                            if access {
-                                checkStars()
-                            } else {
-                                journey?.fail(.permission)
-                                let analyticsPresentation = analyticsContext.beginPresentation()
-                                verifyAlert_button(for: context.window, information: L.requestAcces.errorHaveNotAccessVoiceMessages, ok: L.modal.ok, cancel: "", option: L.requestAcces.errorConirmSettings, successHandler: { result in
-                                   switch result {
-                                   case .thrid:
-                                       openSystemSettings(.none)
-                                   default:
-                                       break
-                                   }
-                               }, onDeinit: {
-                                   analyticsPresentation.end()
-                               })
+                    let camera = recordingMode == .video ? requestMediaPermission(.video) : .single(true)
+                    let request = combineLatest(camera, requestMediaPermission(.audio)) |> map { $0 && $1 }
+                    let permission: Signal<Bool, NoError> = analyticsContext.preservingPresentation(request |> deliverOnMainQueue)
+                    _ = permission.start(next: { access in
+                        journey?.permissionResolved(granted: access)
+                        if access {
+                            checkStars()
+                        } else {
+                            journey?.fail(.permission)
+                            let analyticsPresentation = analyticsContext.beginPresentation()
+                            guard let spec = ChatSendPresentation.output("recordingPermission", fields: ["needsCamera": .bool(recordingMode == .video)]),
+                                  case .record = spec else {
+                                analyticsPresentation.end()
+                                return
                             }
-                        })
-                    case .video:
-                        let permission: Signal<Bool, NoError> = analyticsContext.preservingPresentation(combineLatest(requestMediaPermission(.video), requestMediaPermission(.audio)) |> map { $0 && $1 } |> deliverOnMainQueue)
-                        _ = permission.start(next: { access in
-                            journey?.permissionResolved(granted: access)
-                            if access {
-                                checkStars()
-                            } else {
-                                journey?.fail(.permission)
-                                let analyticsPresentation = analyticsContext.beginPresentation()
-                                verifyAlert_button(for: context.window, information: L.requestAcces.errorHaveNotAccessVideoMessages, ok: L.modal.ok, cancel: "", option: L.requestAcces.errorConirmSettings, successHandler: { result in
-                                    switch result {
-                                    case .thrid:
-                                        openSystemSettings(.none)
-                                    default:
-                                        break
-                                    }
-                                }, onDeinit: {
-                                    analyticsPresentation.end()
-                                })
+                            LoomAsk.present(for: context.window, spec: spec, appName: appName, images: nil) { answer in
+                                defer { analyticsPresentation.end() }
+                                if case let .record(result) = answer, result["button"] == .string("third") {
+                                    Platform.current.workspace.openSettings(Platform.current.capturePermissions.settingsPage(refused: recordingMode == .video ? [.video, .audio] : [.audio]))
+                                }
                             }
-                           
-                        })
-                    }
+                        }
+                    })
                 }
             }
         }

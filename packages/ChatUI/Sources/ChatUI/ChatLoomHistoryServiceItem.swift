@@ -1,36 +1,31 @@
-import Cocoa
+import PlatformServices
+import ChatCore
+import LoomCore
 import ChatHistoryModel
-import CoreText
-import HTMLBubbles
+import ChatMessageContent
 import LoomUI
-import MessageUtils
+import ChatModeTypes
 import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
 import TelegramMediaResources
-import TelegramMediaUtils
+import TelegramMedia
 import TelegramTheme
 import TelegramUtils
 import HostedRows
 import InlineStickerLayer
+import InputTextView
 import LocalAnimations
-import TGUIKit
-import Quartz.ImageKit
+import Foundation; import FoundationUtils; import Colors
 
-protocol ChatHistoryServiceRow: ChatHistoryMessageRow {
-    var serviceText: ChatHostSelectableText { get }
-    var serviceBlockImage: CGImage? { get }
-    var shouldBlurService: Bool { get }
-}
-
-final class ChatLoomHistoryServiceItem: HostedRowItem, ChatHistoryServiceRow, ChatServiceCardRow, ChatReactionsRow {
+final class ChatLoomHistoryServiceItem: HostedRowItem, ChatCompactActionRow, ChatServiceCardRow, ChatReactionsRow, ChatHistoryServiceEntryRow {
     private static let preparationQueue = DispatchQueue(label: "chat.history.service.text", qos: .userInitiated)
 
     private struct PreparedText {
         let layout: LoomHostTextLayout
-        let block: CGImage?
-        let blursBlock: Bool
+        let contours: Value
+        let singleLineMinWidth: CGFloat?
     }
 
     let entry: ChatHistoryEntry
@@ -44,51 +39,67 @@ final class ChatLoomHistoryServiceItem: HostedRowItem, ChatHistoryServiceRow, Ch
     let hasBubble = false
     let canHasFloatingPhoto = false
     let itemType: ChatItemType = .Full(rank: nil, rankType: .none, header: .normal)
-    var draftLiftAnchor: HostedRowResizeAnchor?
 
     override func resizeAnchor(previous: HostedRowItem) -> HostedRowResizeAnchor? {
         historyResizeAnchor(previous: previous)
     }
 
-    private let attributedText: NSAttributedString
-    private let action: TelegramMediaActionType?
-    private let widthInset: CGFloat
+    private let text: ChatTextSpans
+    private let constraints: Value
+    private var measurement: (width: CGFloat, layout: LoomRecord)?
     private var prepared: PreparedText
     fileprivate var preparedWidth: CGFloat
     private var pendingWidth: CGFloat?
     private var selectableText: ChatHostSelectableText?
     private(set) lazy var reactionsLayout: ChatReactionsLayout? = {
-        guard walletTransferData != nil, let message else { return nil }
+        guard case .gramTransfer? = Self.action(in: entry)?.action, let message else { return nil }
         return ChatCompactReactions.layout(message, entry: entry, interaction: chatInteraction, presentation: presentation,
-                                           isIncoming: message.isIncoming(context.account, renderType == .bubble), isList: renderType == .list,
-                                           stateOverlayTextColor: presentation.colors.grayText) { [weak self] in
+                                           isIncoming: message.isIncoming(context.account, renderType == .bubble), isList: renderType == .list) { [weak self] in
             guard let self else { return false }
             return ChatHistoryRowActions.reactionIsEligible(for: message, entry: self.entry, isPeerSavedMessages: self.chatInteraction.isPeerSavedMessages)
         }
     }()
 
-    var message: Message? { firstMessage }
-    var lastMessage: Message? { firstMessage }
-    var messages: [Message] { firstMessage.map { [$0] } ?? [] }
-    var context: any AccountContextProtocol { chatInteraction.interactionContext }
-    var renderType: ChatItemRenderType { entry.renderType }
-    var isBubbled: Bool { renderType == .bubble && presentation.wallpaper.wallpaper != .none }
-    var isSelectedMessage: Bool {
-        guard let message else { return false }
-        return chatInteraction.presentation.isSelectedMessageId(message.id)
+    var isBubbled: Bool { renderType == .bubble && presentation.showsServicePill }
+
+    private static let geometry = ChatPresentationDocument("chat.history.separator.layout", bundle: .module)
+
+    private static func plan(_ handler: String, _ arguments: [Value]) -> LoomRecord {
+        guard case let .record(result)? = geometry.value(handler, arguments + [ChatHistoryMetrics.current.service], slot: "layout") else {
+            preconditionFailure("Missing service layout")
+        }
+        return result
+    }
+
+    private static func dimensions(_ size: CGSize) -> Value {
+        .record(["w": .double(size.width), "h": .double(size.height)])
+    }
+
+    private func measure(width: CGFloat, textSize: CGSize) -> LoomRecord {
+        Self.plan("service", [.record([
+            "w": .double(width), "text": Self.dimensions(textSize), "measured": .double(prepared.layout.size.height),
+            "bubbled": .bool(isBubbled), "vertical": .bool(entry.additionalData.monoforumState == .vertical),
+            "wallet": walletTransferData.map { Self.dimensions(CGSize(width: $0.width, height: $0.height)) } ?? .null,
+            "reactions": Self.dimensions(reactionsLayout?.size ?? .zero)
+        ])])
+    }
+
+    func serviceLayout(width: CGFloat, textSize: CGSize) -> LoomRecord {
+        if let measurement, measurement.width == width, textSize == prepared.layout.size { return measurement.layout }
+        return measure(width: width, textSize: textSize)
+    }
+
+    private func updateMeasurement() {
+        measurement = (oldWidth, measure(width: oldWidth, textSize: prepared.layout.size))
     }
 
     override var height: CGFloat {
-        let textHeight = prepared.layout.size.height + (isBubbled ? 0 : 12)
-        guard let walletTransferData else { return textHeight }
-        return textHeight + walletTransferData.height + walletTransferSpacing + (isBubbled ? 9 : 0) + (reactionsLayout?.size.height ?? 0)
+        serviceLayout(width: oldWidth, textSize: prepared.layout.size).dimension("height")
     }
 
-    var walletTransferSpacing: CGFloat { (isBubbled ? 0 : 6) - ChatServicePayloads.WalletTransferData.textOverlap }
-
-    override var backdorColor: NSColor { .clear }
-    override var accessibilityLabel: String? { TGUIKitAccessibility.spokenText(attributedText) }
-    override var accessibilityRole: NSAccessibility.Role? { .staticText }
+    override var backdorColor: PlatformColor { .clear }
+    override var accessibilityLabel: String? { text.spoken }
+    override var accessibilityRole: PlatformAccessibilityRole? { .staticText }
     override var accessibilityIsSelected: Bool {
         firstMessage.map { chatInteraction.presentation.isSelectedMessageId($0.id) } ?? false
     }
@@ -100,51 +111,32 @@ final class ChatLoomHistoryServiceItem: HostedRowItem, ChatHistoryServiceRow, Ch
         return true
     }
 
-    var shouldBlurService: Bool { !context.isLite(.blur) && presentation.shouldBlurService && !isSelectedService }
-
-    var serviceBackgroundColor: NSColor {
-        Self.serviceBackgroundColor(presentation, walletTransfer: walletTransferData != nil)
-    }
-
-    private static func serviceBackgroundColor(_ presentation: TelegramPresentationTheme, walletTransfer: Bool) -> NSColor {
-        guard walletTransfer else { return presentation.chatServiceItemColor }
-        let color: NSColor
+    var servicePill: Value {
+        let base: PlatformColor?
         switch presentation.controllerBackgroundMode {
-        case .plain:
-            color = presentation.colors.chatBackground
-        case let .color(background):
-            color = background
-        default:
-            return presentation.chatServiceItemColor
+        case .plain: base = presentation.colors.chatBackground
+        case let .color(background): base = PlatformColor(background)
+        default: base = nil
         }
-        return color.blended(withFraction: 0.12, of: color.brightnessAdjustedColor) ?? presentation.chatServiceItemColor
+        let selected = selectedVersion
+        return .record(["contours": selected?.prepared.contours ?? prepared.contours,
+            "wallet": .bool(walletTransferData != nil), "selected": .bool(selected != nil), "selecting": .bool(isSelectedService),
+            "base": base.map { .string(ChatLoomTextBubble.color($0)) } ?? .null,
+            "lightness": base.map { .double(($0.sRGB).lightness) } ?? .null,
+            "accent": .string(ChatLoomTextBubble.color(presentation.colors.accent)),
+            "background": .string(ChatLoomTextBubble.color(presentation.chatServiceItemColor)),
+            "tint": .string(ChatLoomTextBubble.color(presentation.blurServiceColor)),
+            "blur": .bool(presentation.shouldBlurService), "lite": .bool(context.isLite(.blur))])
     }
 
     static func action(in entry: ChatHistoryEntry) -> TelegramMediaAction? {
-        guard case let .MessageEntry(message, _, _, _, _, _, _) = entry,
-              message.media.count == 1, let media = message.media.first as? TelegramMediaAction else { return nil }
-        switch media.action {
-        case .addedMembers, .removedMembers, .joinedByLink, .joinedByRequest, .joinedChannel, .peerJoined,
-             .joinedViaCommunity, .communityChanged(nil), .groupCreatorChange, .groupCreated, .photoUpdated(nil), .titleUpdated,
-             .customText, .pinnedMessageUpdated, .channelMigratedFromGroup, .groupMigratedToChannel,
-             .messageAutoremoveTimeoutUpdated, .historyScreenshot, .geoProximityReached, .setChatTheme,
-             .setSameChatWallpaper, .copyProtectionToggle, .botDomainAccessGranted, .botAppAccessGranted,
-             .botSentSecureValues, .attachMenuBotAllowed, .requestedPeer, .webViewData, .gameScore,
-             .botInvite, .managedBotCreated, .topicCreated, .topicEdited, .todoCompletions, .todoAppendTasks,
-             .pollOptionAppended, .pollOptionDeleted, .boostsApplied, .giveawayLaunched, .giveawayResults,
-             .suggestedPostSuccess, .suggestedPostRefund, .paymentSent, .paymentRefunded, .gramTransfer:
-            return media
-        default:
-            return nil
-        }
+        guard case let .MessageEntry(message, _, _, _, _, _, _) = entry, message.media.count == 1 else { return nil }
+        return message.media.first as? TelegramMediaAction
     }
 
     static func lifetimeMessage(in entry: ChatHistoryEntry) -> Message? {
         guard case let .MessageEntry(message, _, _, _, _, _, _) = entry, message.media.count == 1, let media = message.media.first else { return nil }
-        if media is TelegramMediaExpiredContent { return message }
-        guard message.id.peerId.namespace == Namespaces.Peer.CloudUser, message.autoclearTimeout != nil,
-              media is TelegramMediaImage || (media.isVideoFile && !media.isInstantVideo) else { return nil }
-        return message
+        return media is TelegramMediaExpiredContent || message.hasVanishingMedia ? message : nil
     }
 
     static func storyMentionMessage(in entry: ChatHistoryEntry) -> Message? {
@@ -153,38 +145,8 @@ final class ChatLoomHistoryServiceItem: HostedRowItem, ChatHistoryServiceRow, Ch
         return message
     }
 
-    static func handles(_ entry: ChatHistoryEntry) -> Bool {
-        action(in: entry) != nil || lifetimeMessage(in: entry) != nil || storyMentionMessage(in: entry) != nil
-    }
-
-    static func storyMentionText(_ message: Message, isIncoming: Bool, isLoading: Bool) -> String {
-        let name = message.peers[message.id.peerId]?.compactDisplayTitle ?? ""
-        if message.isExpiredStory && !isLoading {
-            return isIncoming ? L.chat.serviceStoryExpiredMentionTextIncoming : L.chat.serviceStoryExpiredMentionTextOutgoing(name)
-        }
-        return isIncoming ? L.chat.serviceStoryMentioned(name) : L.chat.serviceStoryMentionedYou(name)
-    }
-
-    static func lifetimeText(_ message: Message, accountPeerId: PeerId) -> String? {
-        if let expired = message.media.first as? TelegramMediaExpiredContent {
-            switch expired.data {
-            case .image: return L.serviceMessage.expiredPhoto
-            case .file: return L.serviceMessage.expiredVideo
-            case .voiceMessage: return L.serviceMessage.expiredVoiceMessage
-            case .videoMessage: return L.serviceMessage.expiredVideoMessage
-            }
-        }
-        guard let author = message.author else { return nil }
-        let name = author.displayTitle
-        let isPhoto = message.anyMedia is TelegramMediaImage
-        if author.id == accountPeerId {
-            return isPhoto ? L.serviceMessage.desturctingPhotoYou(name) : L.serviceMessage.desturctingVideoYou(name)
-        }
-        return isPhoto ? L.serviceMessage.desturctingPhoto(name) : L.serviceMessage.desturctingVideo(name)
-    }
-
-    static func make(_ size: NSSize, entry: ChatHistoryEntry, interaction: ChatInteraction, presentation: TelegramPresentationTheme, channelCommentButton: Bool? = nil, anyAction: Bool = false) -> ChatLoomHistoryServiceItem? {
-        let actionMedia = action(in: entry) ?? (anyAction ? entry.message.flatMap { $0.media.count == 1 ? $0.media.first as? TelegramMediaAction : nil } : nil)
+    static func make(_ size: CGSize, entry: ChatHistoryEntry, interaction: ChatInteraction, presentation: TelegramPresentationTheme, channelCommentButton: Bool? = nil, anyAction: Bool = false) -> ChatLoomHistoryServiceItem? {
+        let actionMedia = action(in: entry)
         let lifetime = actionMedia == nil ? lifetimeMessage(in: entry) : nil
         let storyMention = actionMedia == nil && lifetime == nil ? storyMentionMessage(in: entry) : nil
         guard anyAction || !Thread.isMainThread, actionMedia != nil || lifetime != nil || storyMention != nil,
@@ -211,53 +173,50 @@ final class ChatLoomHistoryServiceItem: HostedRowItem, ChatHistoryServiceRow, Ch
               }) && !interaction.isLogInteraction && interaction.mode.customChatContents == nil) else { return nil }
 
         let context = interaction.interactionContext
-        let text = NSMutableAttributedString()
+        let text = ChatTextComposer()
         var walletTransferData: ChatServicePayloads.WalletTransferData?
         if let media = actionMedia {
             guard let content = ChatServiceContent.make(message: message, media: media, interaction: interaction, context: context, entry: entry, theme: presentation, text: text),
-                  content.suggestChannelsData == nil, content.suggestPostHeader == nil, content.setThemeData == nil,
                   text.length > 0 else { return nil }
-            if #available(macOS 10.15, *) {
-                walletTransferData = content.walletTransferData
+            if #available(macOS 10.15, *), let transfer = content.walletTransferData, transfer.isIncoming || ChatHistoryUIHooks.wallet != nil {
+                walletTransferData = transfer
             }
             ChatServiceContent.applyBoldMarkup(to: text)
         } else if storyMention != nil, let story = message.media.first as? TelegramMediaStory {
             let loading = message.associatedStories[story.storyId] == nil && context.account.viewTracker.pendingMessageReferences.hasLoadingReferences(messageId: message.id)
-            let line = storyMentionText(message, isIncoming: message.isIncoming(context.account, renderType == .bubble), isLoading: loading)
+            let line = ChatCompactServiceTexts.storyMention(message, isIncoming: message.isIncoming(context.account, renderType == .bubble), isLoading: loading)
             _ = text.append(string: line, color: presentation.chatServiceItemTextColor, font: .normal(presentation.fontSize))
             if message.isExpiredStory && !loading {
                 insertExpiredStoryIcon(into: text, color: presentation.chatServiceItemTextColor, font: .normal(presentation.fontSize))
             }
         } else {
-            guard let line = lifetimeText(message, accountPeerId: context.peerId) else { return nil }
+            guard let line = ChatCompactServiceTexts.lifetime(message, accountPeerId: context.peerId) else { return nil }
             _ = text.append(string: line, color: presentation.chatServiceItemTextColor, font: .normal(presentation.fontSize))
         }
         if LockdownContentPolicy.restricts(message) {
             removeRemoteEmbeddings(from: text)
         }
-        guard anyAction || supported(text) else { return nil }
 
-        let bubbled = renderType == .bubble && presentation.wallpaper.wallpaper != .none
         let sharable = isSharable(message, interaction: interaction)
-        let vertical = entry.additionalData.monoforumState == .vertical
-        let inset = textInset(message, interaction: interaction, bubbled: bubbled, vertical: vertical, sharable: sharable)
-        let width = textWidth(size.width, bubbled: bubbled, vertical: vertical, inset: inset)
-        let string = NSAttributedString(attributedString: text)
-        let blur = !context.isLite(.blur) && presentation.shouldBlurService
-        let blockColor = bubbled || walletTransferData != nil ? serviceBackgroundColor(presentation, walletTransfer: walletTransferData != nil) : nil
-        guard let prepared = Self.prepare(string, width: width, blockColor: blockColor, blur: blur) else { return nil }
+        let constraints: Value = .record([
+            "listWidth": .double(ChatCompactRowGeometry.listColumnWidth(size.width)),
+            "bubbled": .bool(renderType == .bubble && presentation.showsServicePill), "wallet": .bool(walletTransferData != nil), "vertical": .bool(entry.additionalData.monoforumState == .vertical),
+            "photo": .bool(hasPhoto(message, interaction: interaction)), "sharable": .bool(sharable),
+            "pinned": .bool(interaction.mode == .pinned), "assistant": .bool(interaction.assistantLayout)
+        ])
+        let sizing = plan("serviceWidthPlan", [.double(size.width), constraints])
+        let width = sizing.dimension("text")
+        let spans = text.spans(color: presentation.chatServiceItemTextColor)
+        guard Self.shape(spans, width: width)?.selectionText != nil,
+              let prepared = Self.prepare(spans, width: width, pill: sizing["pill"] == .bool(true)) else { return nil }
         return ChatLoomHistoryServiceItem(size, entry: entry, interaction: interaction, presentation: presentation, message: message,
-                                         sharable: sharable, action: actionMedia?.action,
+                                         sharable: sharable,
                                          channelCommentButton: channelCommentButton, walletTransferData: walletTransferData,
-                                         attributedText: string, inset: inset, width: width, prepared: prepared)
+                                         text: spans, constraints: constraints, sizing: sizing, prepared: prepared)
     }
 
-    static func removeRemoteEmbeddings(from text: NSMutableAttributedString) {
-        for sticker in embeddedStickers(in: text).reversed() where !isLocal(sticker.item) {
-            var attributes = text.attributes(at: sticker.range.location, effectiveRange: nil)
-            attributes.removeValue(forKey: TextInputAttributes.embedded)
-            text.replaceCharacters(in: sticker.range, with: NSAttributedString(string: originalText(of: sticker.item), attributes: attributes))
-        }
+    static func removeRemoteEmbeddings(from text: ChatTextComposer) {
+        text.unembed { isLocal($0) ? nil : originalText(of: $0) }
     }
 
     private static func originalText(of item: InlineStickerItem) -> String {
@@ -271,32 +230,9 @@ final class ChatLoomHistoryServiceItem: HostedRowItem, ChatHistoryServiceRow, Ch
         return resource is LocalBundleResource || resource is ForumTopicIconResource
     }
 
-    static func insertExpiredStoryIcon(into text: NSMutableAttributedString, color: NSColor, font: NSFont) {
+    static func insertExpiredStoryIcon(into text: ChatTextComposer, color: PlatformColor, font: LoomFont) {
         let file = LocalAnimatedSticker.expired_story.monochromeFile
-        text.insert(.initialize(string: clown, color: color, font: font), at: 0)
-        text.addAttribute(TextInputAttributes.embedded, value: InlineStickerItem(source: .attribute(.init(fileId: file.fileId.id, file: file, emoji: clown))),
-                          range: NSRange(location: 0, length: clown.utf16.count))
-    }
-
-    private static let attributes = ChatLoomTextBubble.AttributeKeys.base.union(ChatLoomTextBubble.AttributeKeys.links)
-
-    private static func embeddedStickers(in text: NSAttributedString) -> [(range: NSRange, item: InlineStickerItem)] {
-        var result: [(range: NSRange, item: InlineStickerItem)] = []
-        text.enumerateAttribute(TextInputAttributes.embedded, in: NSRange(location: 0, length: text.length), options: .longestEffectiveRangeNotRequired) { value, range, _ in
-            if let item = value as? InlineStickerItem { result.append((range, item)) }
-        }
-        return result
-    }
-
-    static func supported(_ text: NSAttributedString) -> Bool {
-        var supported = true
-        text.enumerateAttributes(in: NSRange(location: 0, length: text.length), options: .longestEffectiveRangeNotRequired) { attributes, _, stop in
-            if attributes.contains(where: { !Self.attributes.contains($0.key.rawValue) && !($0.key == TextInputAttributes.embedded && $0.value is InlineStickerItem) }) {
-                supported = false
-                stop.pointee = true
-            }
-        }
-        return supported
+        text.insert(.sticker(InlineStickerItem(source: .attribute(.init(fileId: file.fileId.id, file: file, emoji: clown))), color: color, font: font), at: 0)
     }
 
     private static func isSharable(_ message: Message, interaction: ChatInteraction) -> Bool {
@@ -318,111 +254,102 @@ final class ChatLoomHistoryServiceItem: HostedRowItem, ChatHistoryServiceRow, Ch
         return interaction.isGlobalSearchMessage
     }
 
-    private static func textInset(_ message: Message, interaction: ChatInteraction, bubbled: Bool, vertical: Bool, sharable: Bool) -> CGFloat {
-        if bubbled {
-            let avatarInset: CGFloat = hasPhoto(message, interaction: interaction) ? 36 : 0
-            let actionInset: CGFloat = sharable || interaction.mode == .pinned ? 35 : 0
-            return 13 + 84 + avatarInset + actionInset
-        }
-        let avatarAndDateInset: CGFloat = interaction.assistantLayout ? 0 : 46 + 20
-        return 13 + 44 + avatarAndDateInset + (vertical ? 89 : 0)
+    private static func shape(_ text: ChatTextSpans, width: CGFloat) -> LoomCoreTextLayout? {
+        text.layout(width: width, alignment: .center, mode: .standard)
     }
 
-    private static func textWidth(_ width: CGFloat, bubbled: Bool, vertical: Bool, inset: CGFloat) -> CGFloat {
-        let available = bubbled ? min(450, width - inset) : ChatCompactRowGeometry.listColumnWidth(width) - inset
-        return max(1, available - (vertical ? 80 : 0))
-    }
-
-    private static func prepare(_ text: NSAttributedString, width: CGFloat, blockColor: NSColor?, blur: Bool) -> PreparedText? {
-        let range = NSRange(location: 0, length: text.length)
-        var hasLinks = false
-        text.enumerateAttribute(.link, in: range, options: .longestEffectiveRangeNotRequired) { value, _, stop in
-            if value != nil {
-                hasLinks = true
-                stop.pointee = true
-            }
-        }
-        let stickers = embeddedStickers(in: text)
-        let shapingText: NSAttributedString
-        if hasLinks || !stickers.isEmpty {
-            let stripped = NSMutableAttributedString(attributedString: text)
-            if hasLinks { stripped.removeAttribute(.link, range: range) }
-            for sticker in stickers {
-                stripped.removeAttribute(TextInputAttributes.embedded, range: sticker.range)
-                stripped.addAttribute(.foregroundColor, value: NSColor.clear, range: sticker.range)
-            }
-            shapingText = stripped
-        } else {
-            shapingText = text
-        }
+    private static func prepare(_ text: ChatTextSpans, width: CGFloat, pill: Bool) -> PreparedText? {
+        guard let core = shape(text, width: width), let shapingText = core.selectionText else { return nil }
+        let shaped = core.host
+        guard shaped.size.width > 0, !shaped.origins.isEmpty else { return nil }
         func withStickers(_ layout: LoomHostTextLayout) -> LoomHostTextLayout {
-            guard !stickers.isEmpty else { return layout }
-            let emojis: [(range: NSRange, id: String, rect: CGRect)] = stickers.compactMap { sticker in
-                let color = text.attribute(.foregroundColor, at: sticker.range.location, effectiveRange: nil) as? NSColor ?? .white
-                guard let rect = layout.embeddedRect(for: sticker.range), rect.width > 10,
-                      let id = ChatLoomDrawnInlineEmoji.register(sticker.item, textColor: color) else { return nil }
-                return (sticker.range, id, rect)
+            guard !text.emojis.isEmpty else { return layout }
+            let emojis: [(range: NSRange, id: String, rect: CGRect)] = text.emojis.compactMap { emoji in
+                guard let rect = layout.embeddedRect(for: emoji.range), rect.width > 10,
+                      let id = ChatLoomDrawnInlineEmoji.register(emoji.sticker, textColor: text.ink(at: emoji.range.location)) else { return nil }
+                return (emoji.range, id, rect)
             }
             guard !emojis.isEmpty else { return layout }
             return LoomHostTextLayout(lines: layout.lines, origins: layout.origins, size: layout.size, lineHeight: layout.lineHeight,
                                       string: shapingText, paletteIdentity: 0, supported: true, emojis: emojis) ?? layout
         }
-        guard let layout = TextSystem.prepareParagraph(shapingText, maxWidth: width, centered: true),
-              layout.size.width > 0, let last = layout.origins.last else { return nil }
-        guard let blockColor else { return PreparedText(layout: withStickers(layout), block: nil, blursBlock: blur) }
-        let size = CGSize(width: layout.size.width + 20, height: last.y + layout.lineHeight + 2)
+        guard let layout = LoomHostTextLayout(lines: shaped.lines, origins: shaped.origins, size: shaped.size, lineHeight: shaped.lineHeight,
+                                              string: shapingText, paletteIdentity: 0, supported: true) else { return nil }
+        let singleLineMinWidth: CGFloat?
+        if layout.lines.count == 1, let line = layout.lines.first {
+            let lineRange = line.stringRange
+            if lineRange.location == 0 && lineRange.length == shapingText.length {
+                let typographic = line.width
+                singleLineMinWidth = ceil(max(layout.size.width, typographic)) + 1
+            } else {
+                singleLineMinWidth = nil
+            }
+        } else {
+            singleLineMinWidth = nil
+        }
+        guard pill else { return PreparedText(layout: withStickers(layout), contours: .list([]), singleLineMinWidth: singleLineMinWidth) }
+        let lines: Value = .list(layout.lines.enumerated().map { index, line in
+            .record(["w": .double(ceil(line.trimmedWidth)), "h": .double(layout.lineHeight), "y": .double(layout.origins[index].y)])
+        })
+        guard let shape = ChatEmptyPeerItem.connectedPill(lines: lines, width: layout.size.width),
+              let contours = shape["contours"] else { return nil }
+        let size = CGSize(width: shape.dimension("w"), height: shape.dimension("h"))
+        let top = shape.dimension("textY")
         let origins = layout.lines.enumerated().map { index, line -> CGPoint in
-            let x = CGFloat(CTLineGetPenOffsetForFlush(line, 0.5, Double(size.width)))
-            return CGPoint(x: x, y: layout.origins[index].y + 2)
+            let x = line.penOffset(flush: 0.5, width: size.width)
+            return CGPoint(x: x, y: layout.origins[index].y + top)
         }
         guard let pillLayout = LoomHostTextLayout(lines: layout.lines, origins: origins, size: size, lineHeight: layout.lineHeight,
                                                   string: shapingText, paletteIdentity: 0, supported: true) else { return nil }
-        let stickered = withStickers(pillLayout)
-        let block = Self.blockImage(for: stickered, color: blockColor, blur: blur)
-        return PreparedText(layout: stickered, block: block, blursBlock: blur)
+        return PreparedText(layout: withStickers(pillLayout), contours: contours, singleLineMinWidth: singleLineMinWidth)
     }
 
-    private init(_ size: NSSize, entry: ChatHistoryEntry, interaction: ChatInteraction, presentation: TelegramPresentationTheme,
-                 message: Message, sharable: Bool, action: TelegramMediaActionType?,
+    private init(_ size: CGSize, entry: ChatHistoryEntry, interaction: ChatInteraction, presentation: TelegramPresentationTheme,
+                 message: Message, sharable: Bool,
                  channelCommentButton: Bool?, walletTransferData: ChatServicePayloads.WalletTransferData?,
-                 attributedText: NSAttributedString, inset: CGFloat, width: CGFloat, prepared: PreparedText) {
+                 text: ChatTextSpans, constraints: Value, sizing: LoomRecord, prepared: PreparedText) {
         self.entry = entry
         self.chatInteraction = interaction
         self.presentation = presentation
         self.firstMessage = message
         self.isSharable = sharable
-        self.action = action
         self.historyChannelCommentButton = channelCommentButton
         self.walletTransferData = walletTransferData
-        self.attributedText = attributedText
-        self.widthInset = inset
-        self.preparedWidth = width
+        self.text = text
+        self.constraints = constraints
+        self.preparedWidth = sizing.dimension("text")
         self.prepared = prepared
         super.init(size, stableId: entry.stableId)
         self.oldWidth = size.width
-        reactionsLayout?.measure(for: min(320, width))
+        reactionsLayout?.measure(for: sizing.dimension("reactions"))
+        updateMeasurement()
     }
 
     override func makeSize(_ width: CGFloat, oldWidth: CGFloat) -> Bool {
         _ = super.makeSize(width, oldWidth: oldWidth)
-        let bubbled = isBubbled
-        let width = Self.textWidth(width, bubbled: bubbled, vertical: entry.additionalData.monoforumState == .vertical, inset: widthInset)
-        reactionsLayout?.measure(for: min(320, width))
+        let sizing = Self.plan("serviceWidthPlan", [.double(width), constraints])
+        let width = sizing.dimension("text")
+        reactionsLayout?.measure(for: sizing.dimension("reactions"))
+        updateMeasurement()
         guard width != preparedWidth else {
             pendingWidth = nil
             return true
         }
-        let blockColor = bubbled || walletTransferData != nil ? serviceBackgroundColor : nil
-        let blur = shouldBlurService
+        if let minWidth = prepared.singleLineMinWidth, width >= minWidth {
+            pendingWidth = nil
+            preparedWidth = width
+            return true
+        }
+        let pill = sizing["pill"] == .bool(true)
         if !Thread.isMainThread {
-            if let prepared = Self.prepare(attributedText, width: width, blockColor: blockColor, blur: blur) {
+            if let prepared = Self.prepare(text, width: width, pill: pill) {
                 apply(prepared, width: width)
             }
         } else if width != pendingWidth {
             pendingWidth = width
-            let text = attributedText
+            let text = self.text
             Self.preparationQueue.async { [weak self] in
-                let prepared = Self.prepare(text, width: width, blockColor: blockColor, blur: blur)
+                let prepared = Self.prepare(text, width: width, pill: pill)
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.pendingWidth == width else { return }
                     self.pendingWidth = nil
@@ -441,6 +368,7 @@ final class ChatLoomHistoryServiceItem: HostedRowItem, ChatHistoryServiceRow, Ch
         self.prepared = prepared
         self.preparedWidth = width
         self.selectableText = nil
+        updateMeasurement()
     }
 
     private var selectedPrepared: (width: CGFloat, prepared: PreparedText, text: ChatHostSelectableText)?
@@ -452,12 +380,13 @@ final class ChatLoomHistoryServiceItem: HostedRowItem, ChatHistoryServiceRow, Ch
 
     private var selectedVersion: (prepared: PreparedText, text: ChatHostSelectableText)? {
         guard isSelectedService else { return nil }
-        if let cached = selectedPrepared, cached.width == preparedWidth { return (cached.prepared, cached.text) }
-        let recolored = NSMutableAttributedString(attributedString: attributedText)
-        recolored.addAttribute(.foregroundColor, value: presentation.colors.underSelectedColor, range: NSRange(location: 0, length: recolored.length))
-        guard let prepared = Self.prepare(recolored, width: preparedWidth, blockColor: presentation.colors.accent, blur: false),
+        if let cached = selectedPrepared,
+           cached.width == preparedWidth || cached.prepared.singleLineMinWidth.map({ preparedWidth >= $0 }) == true {
+            return (cached.prepared, cached.text)
+        }
+        guard let prepared = Self.prepare(text.recolored(presentation.colors.underSelectedColor), width: preparedWidth, pill: true),
               !isBubbled || prepared.layout.size == self.prepared.layout.size else { return nil }
-        let text = ChatHostSelectableText(host: prepared.layout, string: attributedText, interactions: LinkHooks.shared.globalLinkExecutor(), mayItems: false, disableTooltips: true)
+        let text = ChatHostSelectableText(host: prepared.layout, value: self.text, interactions: LinkHooks.globalLinkExecutor(), mayItems: false)
         selectedPrepared = (preparedWidth, prepared, text)
         return (prepared, text)
     }
@@ -465,152 +394,33 @@ final class ChatLoomHistoryServiceItem: HostedRowItem, ChatHistoryServiceRow, Ch
     var serviceText: ChatHostSelectableText {
         if let selected = selectedVersion { return selected.text }
         if let selectableText { return selectableText }
-        let text = ChatHostSelectableText(host: prepared.layout, string: attributedText, interactions: LinkHooks.shared.globalLinkExecutor(), mayItems: false, disableTooltips: true)
+        let text = ChatHostSelectableText(host: prepared.layout, value: self.text, interactions: LinkHooks.globalLinkExecutor(), mayItems: false)
         selectableText = text
         return text
     }
 
-    var serviceBlockImage: CGImage? {
-        if let selected = selectedVersion { return selected.prepared.block }
-        guard isBubbled || walletTransferData != nil else { return nil }
-        let blur = shouldBlurService
-        if prepared.blursBlock == blur { return prepared.block }
-        return Self.blockImage(for: prepared.layout, color: serviceBackgroundColor, blur: blur)
-    }
-
-    private static func blockImage(for layout: LoomHostTextLayout, color: NSColor, blur: Bool) -> CGImage? {
-        let lineHeight = layout.lineHeight
-        var widths = layout.lines.map(\.chatTrimmedWidth)
-        for index in widths.indices.sorted(by: { widths[$0] > widths[$1] }) {
-            for neighbor in [index - 1, index + 1] where widths.indices.contains(neighbor) && abs(widths[neighbor] - widths[index]) < 40 {
-                widths[neighbor] = max(widths[neighbor], widths[index])
-            }
-        }
-        let rects = widths.indices.map { index -> CGRect in
-            let width = widths[index]
-            return CGRect(x: floor((layout.size.width - 20 - width) / 2), y: layout.origins[index].y - 5,
-                          width: width + 20, height: lineHeight + 5)
-        }
-        let drawnColor = blur ? color.withAlphaComponent(1) : color
-        let radius = rects.count == 1 ? (lineHeight + 5) / 2 : 10
-        return generateTextBlockImage(color: drawnColor, rects: rects, outerRadius: radius, innerRadius: .cornerRadius)
-    }
-
     func drawnBubbleFrame(rowWidth: CGFloat) -> CGRect {
-        ChatLoomDrawnService.serviceTextFrame(size: prepared.layout.size, width: rowWidth, entry: entry)
+        serviceLayout(width: rowWidth, textSize: prepared.layout.size).frame("text")
     }
 
-    func textRowLayout(width: CGFloat, textOffset: CGFloat) -> ChatHistoryTextRowLayout? { nil }
+    func allowsForward(_ message: Message) -> Bool { !chatInteraction.presentation.isSelecting }
 
-    func toggleSelect() {
-        guard let message, isSelectable else { return }
-        chatInteraction.withToggledSelectedMessage { $0.withToggledSelectedMessage(message.id) }
-    }
-
-    private func reply() -> Bool {
-        guard let message, isSelectable, chatInteraction.presentation.canReplyInRestrictedMode else { return false }
-        chatInteraction.setupReplyMessage(message, .init(messageId: message.id, quote: nil, innerSubject: nil))
-        return true
-    }
-
-    private func edit() -> Bool {
-        guard let message, isSelectable, chatInteraction.presentation.state == .normal || chatInteraction.presentation.state == .editing,
-              canEditMessage(message, chatInteraction: chatInteraction, context: context) else { return false }
-        chatInteraction.beginEditingMessage(message)
-        return true
-    }
-
-    private func forward() -> Bool {
-        guard let message, !chatInteraction.presentation.isSelecting, canForwardMessage(message, chatInteraction: chatInteraction) else { return false }
-        chatInteraction.forwardMessagesObserved([message], analyticsContext: chatInteraction.captureAnalyticsContext(sourcePeerId: message.id.peerId), entry: .rowAction)
-        return true
-    }
-
-    private func react() -> Bool {
-        guard let message else { return false }
-        return ChatHistoryRowActions.performQuickReaction(for: message, entry: entry, interaction: chatInteraction)
-    }
-
-    override var menuAdditionView: Signal<Window?, NoError> {
+    override var menuAdditionView: Signal<PlatformWindow?, NoError> {
         guard let message else { return .single(nil) }
         return ChatHistoryRowActions.reactionMenu(for: message, entry: entry, interaction: chatInteraction)
     }
 
-    override var menuSideView: Signal<Window?, NoError> {
+    override var menuSideView: Signal<PlatformWindow?, NoError> {
         guard let message else { return .single(nil) }
         return ChatHistoryRowActions.shortcutsMenu(for: message, interaction: chatInteraction)
     }
 
-    override func menuItems(in location: NSPoint) -> Signal<[ContextMenuItem], NoError> {
+    override func menuItems(in location: CGPoint) -> Signal<[ContextMenuItem], NoError> {
         guard let message, !context.isFrozen else { return .single([]) }
         return chatMenuItems(for: message, entry: entry, textLayout: nil, chatInteraction: chatInteraction)
     }
 
     var historyRowActions: ChatHistoryRowActions {
-        ChatHistoryRowActions(stableId: stableId, timeDifference: context.timeDifference, isSelectable: isSelectable, sending: false, isFailed: false,
-                              resendFailed: { _ in }, reply: { [weak self] in self?.reply() ?? false }, edit: { [weak self] in self?.edit() ?? false },
-                              forward: { [weak self] in self?.forward() ?? false }, react: { [weak self] in self?.react() ?? false },
-                              menuItems: { [weak self] _, point in self?.menuItems(in: point) ?? .single([]) },
-                              menuAdditionView: { [weak self] in self?.menuAdditionView ?? .single(nil) },
-                              menuSideView: { [weak self] in self?.menuSideView ?? .single(nil) }, menuPresentation: menuPresentation)
-    }
-
-    override func viewClass() -> AnyClass { ChatLoomHistoryServiceFallbackView.self }
-}
-
-private final class ChatLoomHistoryServiceFallbackView: HostedRowView {
-    private let label = TextView(frame: .zero)
-    private weak var displayedText: ChatHostSelectableText?
-
-    required init(frame: NSRect) {
-        super.init(frame: frame)
-        label.isSelectable = false
-        label.disableBackgroundDrawing = true
-        addSubview(label)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:)") }
-
-    override func set(item: HostedRowItem, animated: Bool) {
-        super.set(item: item, animated: animated)
-        updateLabel(width: frame.width)
-    }
-
-    override func updateLayout(size: NSSize, transition: ContainedViewLayoutTransition) {
-        super.updateLayout(size: size, transition: transition)
-        updateLabel(width: size.width)
-    }
-
-    private func updateLabel(width: CGFloat) {
-        guard let item = item as? ChatLoomHistoryServiceItem else { return }
-        let text = item.serviceText
-        if displayedText !== text {
-            displayedText = text
-            let layout = TextViewLayout(text.attributedString, alignment: .center)
-            layout.mayItems = false
-            layout.interactions = text.interactions
-            layout.measure(width: item.preparedWidth)
-            if item.isBubbled {
-                let color = item.presentation.chatServiceItemColor
-                layout.generateAutoBlock(backgroundColor: item.shouldBlurService ? color.withAlphaComponent(1) : color)
-            }
-            label.blurBackground = item.shouldBlurService ? item.presentation.blurServiceColor : nil
-            label.update(layout)
-        }
-        label.frame = item.drawnBubbleFrame(rowWidth: width)
-    }
-
-    override func doubleClick(in location: NSPoint) {
-        if let item = item as? ChatLoomHistoryServiceItem, item.chatInteraction.presentation.state == .normal {
-            _ = item.historyRowActions.reply()
-        }
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        if let item = item as? ChatLoomHistoryServiceItem, item.chatInteraction.presentation.isSelecting {
-            item.toggleSelect()
-            return
-        }
-        super.mouseUp(with: event)
+        compactActions(sending: false, isFailed: false, resend: { _ in })
     }
 }

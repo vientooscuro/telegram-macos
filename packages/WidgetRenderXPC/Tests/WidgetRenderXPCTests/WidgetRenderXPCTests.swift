@@ -1,5 +1,7 @@
 import AppKit
 import LoomAssetWire
+import PlatformServices
+import PlatformMac
 import XCTest
 import WidgetSandbox
 import WidgetSandboxNova
@@ -31,7 +33,7 @@ final class WidgetRenderXPCTests: XCTestCase {
         XCTAssertEqual(listNodes, 7)
     }
 
-    private var listener: NSXPCListener!
+    private var rig: WidgetHelperRig!
     private var service: WidgetRenderService!
     private var window: NSWindow!
 
@@ -79,59 +81,28 @@ final class WidgetRenderXPCTests: XCTestCase {
     override func setUpWithError() throws {
         service = WidgetRenderService()
         service.requiresSandbox = false
-        listener = NSXPCListener.anonymous()
-        listener.delegate = service
-        listener.resume()
-        RemoteWidgetRenderer.endpoint = listener.endpoint
-        window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 400, height: 600), styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.alphaValue = 0.01
-        window.ignoresMouseEvents = true
-        window.contentView?.wantsLayer = true
-        window.orderFrontRegardless()
+        rig = WidgetHelperRig(service)
+        RemoteWidgetRenderer.channels = rig.channels
+        window = makeTestWindow()
     }
 
     override func tearDownWithError() throws {
         window.orderOut(nil)
         window.close()
-        listener.invalidate()
-        RemoteWidgetRenderer.endpoint = nil
+        RemoteWidgetRenderer.channels = nil
+        rig = nil
     }
 
     private func spin(until condition: () -> Bool, timeout: TimeInterval = 20) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition() && Date() < deadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
-        }
-        return condition()
+        spinMain(until: condition, timeout: timeout)
     }
 
-    private func opaquePixels(_ image: NSImage?) -> Int {
-        guard let cgImage = image?.cgImage(forProposedRect: nil, context: nil, hints: nil), let data = cgImage.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else {
-            return 0
-        }
-        var count = 0
-        let row = cgImage.bytesPerRow
-        for y in stride(from: 0, to: cgImage.height, by: 2) {
-            for x in stride(from: 0, to: cgImage.width, by: 2) where bytes[y * row + x * 4 + 3] > 0 {
-                count += 1
-            }
-        }
-        return count
+    private func opaquePixels(_ image: PlatformServices.PlatformImage?) -> Int {
+        opaquePixelCount(image)
     }
 
     private func makeHost(_ html: String) throws -> (WidgetHost, RemoteWidgetRenderer) {
-        var made: RemoteWidgetRenderer?
-        var options = WidgetHost.Options()
-        options.maximumHeight = 600
-        let host = try WidgetHost(html: html, theme: WidgetTheme(), width: 320, options: options, rendererFactory: { _, theme, width in
-            let renderer = RemoteWidgetRenderer(theme: theme, width: width)!
-            made = renderer
-            return renderer
-        })
-        host.view.frame = NSRect(x: 0, y: 0, width: 320, height: 300)
-        window.contentView?.addSubview(host.view)
-        return (host, try XCTUnwrap(made))
+        try makeRemoteHost(html, in: window)
     }
 
     private func agentState(_ renderer: RemoteWidgetRenderer) -> [String: Any]? {
@@ -160,8 +131,8 @@ final class WidgetRenderXPCTests: XCTestCase {
     </style></head><body><div id="box"></div></body></html>
     """
 
-    private func colorCounts(_ image: NSImage?) -> (red: Int, gray: Int) {
-        guard let cgImage = image?.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+    private func colorCounts(_ image: PlatformServices.PlatformImage?) -> (red: Int, gray: Int) {
+        guard let cgImage = image?.cgImage else {
             return (0, 0)
         }
         let bitmap = NSBitmapImageRep(cgImage: cgImage)
@@ -207,7 +178,8 @@ final class WidgetRenderXPCTests: XCTestCase {
         XCTAssertTrue(spin(until: { renderer.framesShown > 0 && self.element(self.agentState(renderer), id: "count") != nil }))
         let rect = try XCTUnwrap(element(agentState(renderer), id: "count"))
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
-        let before = renderer.snapshot()?.tiffRepresentation
+        let picture = renderer.snapshot()
+        let before = picture?.tiffRepresentation
         XCTAssertNotNil(before)
         let view = renderer.view
         let location = view.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
@@ -221,6 +193,7 @@ final class WidgetRenderXPCTests: XCTestCase {
         }
         XCTAssertTrue(spin(until: { (self.agentState(renderer)?["text"] as? String)?.contains("Count 1") == true }, timeout: 10), "the click didn't reach the widget: \(String(describing: agentState(renderer)?["text"]))")
         XCTAssertTrue(spin(until: { renderer.snapshot()?.tiffRepresentation != before }, timeout: 5), "the change was not drawn into a new frame")
+        XCTAssertEqual(picture?.tiffRepresentation, before, "a snapshot keeps its own pixels")
         host.destroy()
     }
 
@@ -240,10 +213,11 @@ final class WidgetRenderXPCTests: XCTestCase {
         host.destroy()
     }
 
-    private func pixel(_ image: NSImage?, x: Int, y: Int) -> (red: UInt8, alpha: UInt8)? {
-        guard let cgImage = image?.cgImage(forProposedRect: nil, context: nil, hints: nil), let data = cgImage.dataProvider?.data, let bytes = CFDataGetBytePtr(data), x < cgImage.width, y < cgImage.height else {
+    private func pixel(_ image: PlatformServices.PlatformImage?, x: Int, y: Int) -> (red: UInt8, alpha: UInt8)? {
+        guard let cgImage = image?.cgImage, let data = cgImage.dataProvider?.data, x < cgImage.width, y < cgImage.height else {
             return nil
         }
+        let bytes = [UInt8](data as Data)
         let offset = y * cgImage.bytesPerRow + x * 4
         return (bytes[offset + 2], bytes[offset + 3])
     }
@@ -320,7 +294,7 @@ final class WidgetRenderXPCTests: XCTestCase {
         host.destroy()
     }
 
-    private let selectable = """
+    private let selectableText = """
     <!DOCTYPE html><html><head><meta charset="utf-8"><style>
     body { margin: 0; font: 20px system-ui, sans-serif; user-select: text; }
     </style></head><body>
@@ -329,7 +303,7 @@ final class WidgetRenderXPCTests: XCTestCase {
     """
 
     func testCopyTakesTheLatestSelection() throws {
-        let (host, renderer) = try makeHost(selectable)
+        let (host, renderer) = try makeHost(selectableText)
         XCTAssertTrue(spin(until: { renderer.framesShown > 0 && self.element(self.agentState(renderer), id: "line") != nil }))
         let rect = try XCTUnwrap(element(agentState(renderer), id: "line"))
         let view = renderer.view
@@ -485,6 +459,7 @@ final class WidgetRenderXPCTests: XCTestCase {
         XCTAssertNil(renderer.admitted(Self.event("pointerdown")), "a release is not a new press")
         renderer.input(WidgetRemoteInput(kind: .down, x: 1, y: 1))
         XCTAssertNotNil(renderer.admitted(Self.event("pointerdown")), "the next real press buys the next activation")
+        XCTAssertNil(renderer.admitted(gesture), "a claim after the press's first activation")
     }
 
     func testARightClickQueryGrantsOnlyOneContextMenu() throws {
@@ -528,14 +503,7 @@ final class WidgetRenderXPCTests: XCTestCase {
     }
 
     private static func footprint() -> Int {
-        var info = task_vm_info_data_t()
-        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
-        let result = withUnsafeMutablePointer(to: &info) {
-            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
-            }
-        }
-        return result == KERN_SUCCESS ? Int(info.phys_footprint) : 0
+        testFootprintBytes()
     }
 
     func testAFloodOfTinyCallsKeepsTheMainThreadResponsive() throws {
@@ -589,7 +557,7 @@ final class WidgetRenderXPCTests: XCTestCase {
             sent.signal()
         }
         XCTAssertEqual(sent.wait(timeout: .now() + 30), .success)
-        XCTAssertLessThanOrEqual(receiver.budget.pending.blocks, MainBudget.maxBlocks, "the main queue backlog grew past the budget")
+        XCTAssertLessThanOrEqual(receiver.budget.pending.blocks, WidgetMainBudget.maxBlocks, "the main queue backlog grew past the budget")
         let watch = MainWatch()
         watch.start()
         _ = spin(until: { died != nil && receiver.budget.pending.blocks == 0 }, timeout: 10)
@@ -660,17 +628,7 @@ final class WidgetRenderXPCTests: XCTestCase {
     }
 
     func testAWidgetPreparedOutOfAWindowHasItsFirstFrameReady() throws {
-        var made: RemoteWidgetRenderer?
-        var options = WidgetHost.Options()
-        options.maximumHeight = 600
-        options.visible = false
-        let host = try WidgetHost(html: counter, theme: WidgetTheme(), width: 320, options: options, rendererFactory: { _, theme, width in
-            let renderer = RemoteWidgetRenderer(theme: theme, width: width)!
-            made = renderer
-            return renderer
-        })
-        host.view.frame = NSRect(x: 0, y: 0, width: 320, height: 300)
-        let renderer = try XCTUnwrap(made)
+        let (host, renderer) = try makeRemoteHost(counter, visible: false)
         XCTAssertTrue(spin(until: { renderer.framesShown > 0 && self.opaquePixels(renderer.snapshot()) > 100 }, timeout: 8), "a widget outside a window got no drawn first frame: frames \(renderer.framesShown), opaque \(self.opaquePixels(renderer.snapshot())), height \(host.diagnostics.height), rendered \(host.diagnostics.rendered), loaded \(host.diagnostics.loaded), nodes \(host.diagnostics.nodes), death \(renderer.deathReason ?? "none")")
         let resets = renderer.surfaceResets
         XCTAssertTrue(spin(until: { renderer.surfaceResets > resets }, timeout: 3), "a prepared widget kept drawing and holding surfaces after its first frame")
@@ -686,7 +644,7 @@ final class WidgetRenderXPCTests: XCTestCase {
         XCTAssertTrue(spin(until: { renderer.framesShown > 0 }))
         var died: String?
         renderer.onDied = { died = $0 }
-        service.invalidateAll()
+        rig.crash()
         XCTAssertTrue(spin(until: { died != nil }, timeout: 5), "the renderer never reported the lost service")
         XCTAssertNotNil(renderer.snapshot(), "the last frame stays while the widget is rebuilt")
         let destroyed = try XCTUnwrap(RemoteWidgetRenderer(theme: "light", width: 320))
@@ -751,9 +709,10 @@ final class WidgetRenderXPCTests: XCTestCase {
         XCTAssertTrue(spin(until: { (self.pixel(renderer.snapshot(), x: 100, y: 40)?.red ?? 0) == 255 }), "the light box never showed")
         host.setTheme("dark")
         XCTAssertTrue(spin(until: {
-            guard let image = renderer.snapshot(), let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil), let data = cgImage.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else {
+            guard let image = renderer.snapshot(), let cgImage = image.cgImage, let data = cgImage.dataProvider?.data else {
                 return false
             }
+            let bytes = [UInt8](data as Data)
             let offset = 40 * cgImage.bytesPerRow + 100 * 4
             return bytes[offset] == 255 && bytes[offset + 2] == 0
         }, timeout: 5), "the dark theme didn't reach the frame")
@@ -816,26 +775,17 @@ final class WidgetRenderXPCTests: XCTestCase {
         guard row >= 0, row < surface.height else {
             return nil
         }
-        surface.lock(options: .readOnly, seed: nil)
-        defer { surface.unlock(options: .readOnly, seed: nil) }
-        let bytes = surface.baseAddress.assumingMemoryBound(to: UInt8.self)
+        guard surface.width > 40, WidgetSurfaceAllocation.acceptable(surface) else { return nil }
         let offset = row * surface.bytesPerRow + 40 * 4
-        return (bytes[offset + 2], bytes[offset + 1], bytes[offset], bytes[offset + 3])
+        guard let bytes = surface.copyBytes(offset: offset, count: 4).map(Array.init) else { return nil }
+        return (bytes[2], bytes[1], bytes[0], bytes[3])
     }
 
     func testAScrolledTallDocumentIsDrawnWhereItSaysAndCoversTheScreen() throws {
         let colors: [(red: UInt8, green: UInt8, blue: UInt8)] = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0), (255, 0, 255), (0, 255, 255)]
         let bands = colors.map { "<div style=\"height: 500px; background: rgb(\($0.red), \($0.green), \($0.blue))\"></div>" }.joined()
         let html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>body { margin: 0; }</style></head><body>\(bands)</body></html>"
-        var made: RemoteWidgetRenderer?
-        var options = WidgetHost.Options()
-        options.maximumHeight = 16384
-        let host = try WidgetHost(html: html, theme: WidgetTheme(), width: 320, options: options, rendererFactory: { _, theme, width in
-            let renderer = RemoteWidgetRenderer(theme: theme, width: width)!
-            made = renderer
-            return renderer
-        })
-        let renderer = try XCTUnwrap(made)
+        let (host, renderer) = try makeRemoteHost(html, height: 3000, maxHeight: 16384)
         let scroll = NSScrollView(frame: try XCTUnwrap(window.contentView).bounds)
         let document = FlippedView(frame: NSRect(x: 0, y: 0, width: 320, height: 3000))
         scroll.documentView = document
@@ -900,15 +850,7 @@ final class WidgetRenderXPCTests: XCTestCase {
         <script>document.getElementById('tap').addEventListener('click', function () { document.getElementById('tap').textContent = 'Tapped'; });</script>
         </body></html>
         """
-        var made: RemoteWidgetRenderer?
-        var options = WidgetHost.Options()
-        options.maximumHeight = 16384
-        let host = try WidgetHost(html: html, theme: WidgetTheme(), width: 320, options: options, rendererFactory: { _, theme, width in
-            let renderer = RemoteWidgetRenderer(theme: theme, width: width)!
-            made = renderer
-            return renderer
-        })
-        let renderer = try XCTUnwrap(made)
+        let (host, renderer) = try makeRemoteHost(html, height: 3000, maxHeight: 16384)
         let scroll = NSScrollView(frame: try XCTUnwrap(window.contentView).bounds)
         let document = FlippedView(frame: NSRect(x: 0, y: 0, width: 320, height: 3000))
         scroll.documentView = document
@@ -946,6 +888,79 @@ final class WidgetRenderXPCTests: XCTestCase {
         scroll.removeFromSuperview()
     }
 
+    func testHostedLayerReuseVisibilityResetAndRemoval() throws {
+        let stub = StubRenderService()
+        let renderer = RemoteWidgetRenderer(channels: stub.rig.channels, theme: "light", width: 32, selectsTextByDefault: false)
+        defer { renderer.destroy() }
+        let window = try XCTUnwrap(self.window)
+        let surfaces = try XCTUnwrap(renderer.host.surfaces.nativeLayer)
+        window.contentView?.addSubview(renderer.view)
+        var requests: [String] = []
+        var layouts: [CGSize] = []
+        var active: [Bool] = []
+        weak var hosted: CALayer?
+        renderer.surfaceLayer = { token in
+            requests.append(token)
+            guard token == "1" else { return nil }
+            let layer = CALayer()
+            layer.zPosition = 9
+            hosted = layer
+            return layer
+        }
+        renderer.surfaceLayout = { token, size, scale, visible in
+            XCTAssertEqual(token, "1")
+            XCTAssertEqual(scale, window.backingScaleFactor)
+            layouts.append(size)
+            active.append(visible)
+        }
+        var item = WidgetRemoteSurface(token: "1", rect: CGRect(x: 3, y: 5, width: 20, height: 10), active: true)
+        func send(_ surfaces: [WidgetRemoteSurface]) {
+            let count = layouts.count
+            renderer.receiver.surfaces(WidgetRenderReplyEncoder.encode(surfaces))
+            _ = spinMain(until: { layouts.count > count }, timeout: 1)
+            XCTAssertEqual(layouts.count, count + 1)
+        }
+        autoreleasepool {
+            send([item, item, WidgetRemoteSurface(token: "2", rect: item.rect, active: true)])
+            XCTAssertEqual(renderer.hostedSurfaces, [item])
+            XCTAssertTrue(hosted?.superlayer === surfaces)
+            XCTAssertEqual(hosted?.zPosition, 0)
+            XCTAssertEqual(hosted?.contentsScale, window.backingScaleFactor)
+            item.x = 6
+            send([item])
+            XCTAssertEqual(hosted?.frame, item.rect)
+            renderer.setVisible(false)
+            renderer.setVisible(true)
+            XCTAssertEqual(active, [true, true, false, true])
+            renderer.receiver.reset()
+            XCTAssertTrue(spinMain(until: { renderer.surfaceResets == 1 }, timeout: 1))
+            XCTAssertTrue(hosted?.superlayer === surfaces)
+            XCTAssertEqual(requests, ["1", "2"])
+            send([])
+            XCTAssertNil(hosted?.superlayer)
+            XCTAssertEqual(layouts.last, .zero)
+            XCTAssertEqual(active.last, false)
+        }
+        CATransaction.flush()
+        _ = spinMain(until: { hosted == nil }, timeout: 1)
+        XCTAssertNil(hosted)
+        let factory = renderer.surfaceLayer
+        send([item])
+        renderer.surfaceLayer = nil
+        XCTAssertEqual(layouts.last, .zero)
+        XCTAssertTrue(renderer.hostedSurfaces.isEmpty)
+        XCTAssertTrue(surfaces.sublayers?.isEmpty ?? true)
+        renderer.surfaceLayer = factory
+        send([item])
+        let count = layouts.count
+        renderer.destroy()
+        renderer.destroy()
+        XCTAssertEqual(layouts.count, count + 1)
+        XCTAssertEqual(layouts.last, .zero)
+        XCTAssertNil(hosted?.superlayer)
+        XCTAssertNil(renderer.surfaceLayer)
+    }
+
     func testA3DSurfaceIsPlacedInTheAppWhereTheServiceLaidItOut() throws {
         let html = """
         <!DOCTYPE html><html><head><meta charset="utf-8"><style>body { margin: 0; } #stage { margin-top: 40px; margin-left: 30px; width: 200px; height: 100px; } #drop { display: block; width: 120px; height: 40px; }</style></head><body>
@@ -963,7 +978,7 @@ final class WidgetRenderXPCTests: XCTestCase {
             return token == "5" ? made : nil
         }
         XCTAssertTrue(spin(until: { renderer.hostedSurfaces.first?.rect == CGRect(x: 30, y: 40, width: 200, height: 100) }), "the service never reported the surface: \(renderer.hostedSurfaces)")
-        XCTAssertTrue(made.superlayer === (renderer.view as? RemoteWidgetView)?.surfaces, "the app's own layer hosts the surface")
+        XCTAssertTrue(made.superlayer === renderer.host.surfaces.nativeLayer, "the app's own layer hosts the surface")
         XCTAssertEqual(made.frame, CGRect(x: 30, y: 40, width: 200, height: 100))
         XCTAssertTrue(layouts.contains { $0.token == "5" && $0.size == CGSize(width: 200, height: 100) && $0.active })
 
@@ -976,31 +991,296 @@ final class WidgetRenderXPCTests: XCTestCase {
         host.destroy()
     }
 
-    func testSurfacePlacementsFromTheServiceAreBounded() {
-        let size = CGSize(width: 320, height: 300)
-        var list = (0 ..< 20).map { WidgetRemoteSurface(token: String($0 + 1), rect: CGRect(x: 0, y: 0, width: 10, height: 10), active: true) }
-        list.insert(WidgetRemoteSurface(token: "../x", rect: CGRect(x: 0, y: 0, width: 10, height: 10), active: true), at: 0)
-        list.insert(WidgetRemoteSurface(token: "99", rect: CGRect(x: 0, y: 0, width: 100_000, height: 10), active: true), at: 0)
-        list.insert(WidgetRemoteSurface(token: "98", rect: CGRect(x: 5000, y: 0, width: 10, height: 10), active: true), at: 0)
-        list.insert(WidgetRemoteSurface(token: "97", rect: CGRect(x: CGFloat.nan, y: 0, width: 10, height: 10), active: true), at: 0)
-        let bounded = WidgetRemoteSurface.bounded(list, within: size)
-        XCTAssertEqual(bounded.map { $0.token }, (1 ... WidgetRenderXPCInterface.maxSurfaces).map(String.init))
-    }
-
     func testOnlyAnswersToTheHostsOwnQueriesWaitForHeldSizes() {
-        XCTAssertTrue(RemoteWidgetRenderer.isHostQueryAnswer("{\"type\":\"result\",\"qid\":-1,\"result\":{\"innerWidth\":300}}"))
-        XCTAssertFalse(RemoteWidgetRenderer.isHostQueryAnswer("{\"type\":\"result\",\"qid\":3,\"result\":null}"))
-        XCTAssertFalse(RemoteWidgetRenderer.isHostQueryAnswer("{\"type\":\"size\",\"height\":100}"))
-        XCTAssertFalse(RemoteWidgetRenderer.isHostQueryAnswer("{\"type\":\"result\",\"qid\":-1"))
+        XCTAssertEqual(RendererInbound(json: "{\"type\":\"result\",\"qid\":-1,\"result\":{\"innerWidth\":300}}")?.isHostQueryAnswer, true)
+        XCTAssertEqual(RendererInbound(json: "{\"type\":\"result\",\"qid\":3,\"result\":null}")?.isHostQueryAnswer, false)
+        XCTAssertEqual(RendererInbound(json: "{\"type\":\"size\",\"height\":100}")?.isHostQueryAnswer, false)
+        XCTAssertNil(RendererInbound(json: "{\"type\":\"result\",\"qid\":-1"))
     }
 
-    func testMessagesFromTheServiceAreBounded() {
-        var state = WidgetRenderState(selectedText: String(repeating: "a", count: WidgetRenderXPCInterface.maxSelectedText + 10), horizontalScrollRegions: Array(repeating: CGRect(x: 0, y: 0, width: 1, height: 1), count: 1000))
-        state = state.bounded
-        XCTAssertEqual(state.selectedText?.utf8.count, WidgetRenderXPCInterface.maxSelectedText)
-        XCTAssertEqual(state.horizontalScrollRegions.count, WidgetRenderXPCInterface.maxRegions)
+    func testInputMessagesFromTheServiceAreBounded() {
         XCTAssertNil(WidgetRenderXPCInterface.decode(WidgetRemoteInput.self, from: Data(repeating: 32, count: WidgetRenderXPCInterface.maxMessageBytes + 1)))
         let input = WidgetRemoteInput(kind: .down, x: 10, y: 20, clickCount: 2, modifiers: 1 << 20)
         XCTAssertEqual(WidgetRenderXPCInterface.decode(WidgetRemoteInput.self, from: WidgetRenderXPCInterface.encode(input)), input)
+    }
+
+    func testAnimatedFramesUseASingleCARendererBeginFramePass() throws {
+        let spinning = """
+        <!doctype html><html><head><style>
+        html,body{margin:0;height:120px;background:#fff}
+        @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+        #box{width:60px;height:60px;background:#08f;animation:spin 0.4s linear infinite;}
+        </style></head><body><div id="box"></div></body></html>
+        """
+        let (host, renderer) = try makeHost(spinning)
+        defer { host.destroy() }
+        XCTAssertTrue(spin(until: { renderer.framesShown >= 2 }, timeout: 10))
+        let framesBefore = renderer.framesShown
+        let callsBefore = WidgetFrameRing.beginFrameCalls
+        let evaluationsBefore = WidgetFrameRing.renderEvaluations
+        XCTAssertTrue(spin(until: { renderer.framesShown >= framesBefore + 6 }, timeout: 10))
+        let frames = renderer.framesShown - framesBefore
+        let calls = WidgetFrameRing.beginFrameCalls - callsBefore
+        let evaluations = WidgetFrameRing.renderEvaluations - evaluationsBefore
+        XCTAssertGreaterThanOrEqual(frames, 6)
+        XCTAssertGreaterThanOrEqual(calls, frames)
+        XCTAssertLessThanOrEqual(calls, evaluations, "expected at most one CARenderer beginFrame per evaluated tick, got \(calls) for \(evaluations) evaluations (\(frames) frames)")
+    }
+
+    private func decoded(_ rig: WidgetHelperRig, _ payload: Data = Data([1, 2, 3])) -> String? {
+        let done = expectation(description: "decoded")
+        var html: String?
+        WidgetPayloadDecoder { rig.service }.decode(payload) {
+            html = $0
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 2)
+        return html
+    }
+
+    func testPayloadsShareOneHelperAndRecoverAfterACrash() throws {
+        let rig = WidgetHelperRig()
+        let page = try XCTUnwrap(WidgetRenderReply.payload("<div>ok</div>").encode())
+        rig.helpers.handle(WidgetServiceHelper.name) { request, answer in
+            XCTAssertEqual(WidgetRenderRequest(.decodePayload, body: request.payload), .decodePayload(payload: Data([1, 2, 3]), gzipOnly: false))
+            answer(.reply(page))
+        }
+        for _ in 0 ..< 5 { XCTAssertEqual(decoded(rig), "<div>ok</div>") }
+        XCTAssertEqual(rig.launches, 1)
+        rig.helpers.handle(WidgetServiceHelper.name) { $1(.crash) }
+        rig.crash()
+        XCTAssertNil(decoded(rig))
+        rig.helpers.handle(WidgetServiceHelper.name) { $1(.reply(page)) }
+        XCTAssertEqual(decoded(rig), "<div>ok</div>")
+        XCTAssertNil(decoded(rig, Data()))
+        XCTAssertNil(decoded(rig, Data(count: WidgetPayloadDecoder.maximumBytes + 1)))
+    }
+
+    func testHostilePayloadRepliesAreRefused() {
+        var oversized = IsolatedWriter()
+        oversized.put(Data(count: WidgetPayloadDecoder.maximumBytes + 1))
+        var invalidText = IsolatedWriter()
+        invalidText.put(Data([0xff, 0xfe]))
+        for reply in [Data(), Data([0, 0, 0, 0]), Data([0, 0, 0, 9, 65]), oversized.data, invalidText.data] {
+            let rig = WidgetHelperRig()
+            rig.helpers.handle(WidgetServiceHelper.name) { $1(.unchecked(reply)) }
+            XCTAssertNil(decoded(rig))
+        }
+    }
+
+    func testHostileRenderMessagesEndTheWidget() throws {
+        func body(_ write: (inout IsolatedWriter) -> Void) -> Data {
+            var writer = IsolatedWriter()
+            write(&writer)
+            return writer.data
+        }
+        let surface = IsolatedAttachments(surfaces: [makeTestSurface(32, 32)]), slot = body { $0.put(Int32(0)) }
+        let hostile: [(kind: UInt16, body: Data, attachments: IsolatedAttachments)] = [
+            (0, Data(), IsolatedAttachments()), (99, Data(), IsolatedAttachments()),
+            (1, Data([1]), IsolatedAttachments()), (2, body { $0.put(Data([0xff])); $0.put("x") }, IsolatedAttachments()),
+            (3, Data([0]), IsolatedAttachments()), (3, Data(), surface),
+            (4, slot, IsolatedAttachments()), (4, slot + [0], surface), (4, slot, IsolatedAttachments(surfaces: [NSObject()])),
+            (5, body { $0.put(Int64(1)); $0.put(Int32(0)) }, IsolatedAttachments()), (6, Data([0, 0, 1, 0]), IsolatedAttachments()),
+            (8, Data(), IsolatedAttachments()),
+        ]
+        for (index, message) in hostile.enumerated() {
+            let rig = WidgetHelperRig { channel in
+                channel.send(message.kind, message.body, attachments: message.attachments)
+                return IsolatedChannel.Handlers(onMessage: { _ in }, onEnd: {})
+            }
+            let renderer = RemoteWidgetRenderer(channels: rig.channels, theme: "light", width: 32, selectsTextByDefault: false)
+            defer { renderer.destroy() }
+            XCTAssertTrue(spin(until: { renderer.deathReason != nil }, timeout: 5), "\(index)")
+            XCTAssertEqual(renderer.deathReason, "the widget render service sent an unreadable message", "\(index)")
+            XCTAssertEqual(renderer.heldSurfaces, 0, "\(index)")
+            XCTAssertEqual(rig.channels.openCount, 0, "\(index)")
+        }
+    }
+
+    func testPrewarmInvalidationOfDroppedConnectionDoesNotClearReplacement() {
+        let service = StubRenderService()
+        let previous = RemoteWidgetRenderer.channels
+        RemoteWidgetRenderer.channels = service.rig.channels
+        defer {
+            RemoteWidgetRenderer.dropWarmConnection()
+            RemoteWidgetRenderer.channels = previous
+        }
+        RemoteWidgetRenderer.prewarm(width: 320)
+        RemoteWidgetRenderer.dropWarmConnection()
+        RemoteWidgetRenderer.prewarm(width: 320)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertTrue(RemoteWidgetRenderer.hasWarmConnection)
+    }
+
+    func testPrewarmForgetsALostHelper() {
+        let service = StubRenderService()
+        let previous = RemoteWidgetRenderer.channels
+        RemoteWidgetRenderer.channels = service.rig.channels
+        defer {
+            RemoteWidgetRenderer.dropWarmConnection()
+            RemoteWidgetRenderer.channels = previous
+        }
+        let seen = expectation(description: "prewarm received")
+        service.onPrewarm = { seen.fulfill() }
+        RemoteWidgetRenderer.prewarm(width: 320)
+        XCTAssertTrue(RemoteWidgetRenderer.hasWarmConnection)
+        wait(for: [seen], timeout: 2)
+        service.rig.crash()
+        _ = spinMain(until: { !RemoteWidgetRenderer.hasWarmConnection }, timeout: 2)
+        XCTAssertFalse(RemoteWidgetRenderer.hasWarmConnection)
+        XCTAssertEqual(service.rig.channels.openCount, 0)
+    }
+
+    private static func fillJSON(_ bytes: Int, prefix: String, unit: String, suffix: String) -> String {
+        let n = (bytes - prefix.utf8.count - suffix.utf8.count - 4) / unit.utf8.count
+        return prefix + String(repeating: unit, count: n) + "0" + suffix
+    }
+
+    private static func inboundEvent(_ type: String, trusted: Bool = true, detail: Int = 1) -> RendererInbound {
+        RendererInbound(json: "{\"type\":\"event\",\"trusted\":\(trusted),\"ev\":{\"type\":\"\(type)\",\"detail\":\(detail)}}")!
+    }
+
+    func testADoubleClickMustFollowAClick() throws {
+        let renderer = try XCTUnwrap(RemoteWidgetRenderer(theme: "light", width: 320))
+        defer { renderer.destroy() }
+        renderer.input(WidgetRemoteInput(kind: .down, x: 1, y: 1))
+        let now = CACurrentMediaTime()
+        XCTAssertEqual(renderer.admit(Self.inboundEvent("pointerdown", detail: 2), now: now)?.trusted, true)
+        XCTAssertNotEqual(renderer.admit(Self.inboundEvent("dblclick", detail: 2), now: now)?.trusted, true)
+        XCTAssertEqual(renderer.admit(Self.inboundEvent("click", detail: 2), now: now)?.trusted, true)
+        XCTAssertEqual(renderer.admit(Self.inboundEvent("dblclick", detail: 2), now: now)?.trusted, true)
+    }
+
+    func testParsedLiveBytesVersusEstimate() {
+        let shapes: [(String, String)] = [
+            ("slashes", "{\"type\":\"result\",\"qid\":1,\"result\":\"" + String(repeating: "/", count: 1 << 20) + "\"}"),
+            ("non-ascii", "{\"type\":\"result\",\"qid\":1,\"result\":\"\u{00e9}" + String(repeating: "a", count: 1 << 20) + "\"}"),
+            ("controls", "{\"type\":\"result\",\"qid\":1,\"result\":\"" + String(repeating: "\u{01}", count: 1 << 20) + "\"}"),
+            ("[0] arrays", Self.fillJSON(1 << 20, prefix: "{\"type\":\"result\",\"qid\":1,\"result\":[", unit: "[0],", suffix: "]}")),
+            ("doubles", Self.fillJSON(1 << 20, prefix: "{\"type\":\"result\",\"qid\":1,\"result\":[", unit: "1.1,", suffix: "]}")),
+            ("bigdecimals", Self.fillJSON(1 << 20, prefix: "{\"type\":\"result\",\"qid\":1,\"result\":[", unit: "1.123456789012345678901234567890,", suffix: "]}")),
+            ("12-char keys", "{\"type\":\"result\",\"qid\":1,\"result\":{" + (0..<(1 << 20) / 20).map { String(format: "\"k%011d\":0", $0) }.joined(separator: ",") + "}}"),
+        ]
+        for (name, json) in shapes {
+            var held: [RendererInbound] = []
+            let before = testLiveMallocBytes()
+            for _ in 0..<4 { autoreleasepool { if let m = RendererInbound(json: json) { held.append(m) } } }
+            let grown = testLiveMallocBytes() - before
+            let estimate = RendererInbound.cost(of: json) * held.count
+            if !held.isEmpty {
+                XCTAssertLessThanOrEqual(Double(grown), Double(estimate) * 1.05, name)
+            }
+            held.removeAll()
+        }
+    }
+
+    func testValidatorSizedOpsAreSentOffMain() throws {
+        let renderer = try XCTUnwrap(RemoteWidgetRenderer(theme: "light", width: 320))
+        defer { renderer.destroy() }
+        let json = "{\"type\":\"ops\",\"ops\":[{\"op\":\"t\",\"v\":\"" + String(repeating: "x", count: (32 << 20) - 64) + "\"}]}"
+        var total: CFTimeInterval = 0
+        for _ in 0..<5 {
+            let t0 = CACurrentMediaTime()
+            renderer.send(json)
+            total += CACurrentMediaTime() - t0
+        }
+        XCTAssertLessThan(total / 5, 0.002)
+    }
+
+    func testWarmReceiverDropsOwnerlessCallbacks() {
+        let receiver = Receiver()
+        let state = WidgetRenderReplyEncoder.encode(WidgetRenderState())
+        let surfaces = WidgetRenderReplyEncoder.encode([WidgetRemoteSurface]())
+        for _ in 0..<1000 {
+            receiver.state(state)
+            receiver.surfaces(surfaces)
+        }
+        XCTAssertEqual(receiver.budget.pending.blocks, 0)
+    }
+
+    func testAMenuFloodGoesThroughTheBudget() throws {
+        let renderer = try XCTUnwrap(RemoteWidgetRenderer(theme: "light", width: 320))
+        defer { renderer.destroy() }
+        let receiver = renderer.receiver
+        let data = WidgetRenderReplyEncoder.encode(WidgetRemoteMenu(items: [WidgetRemoteMenu.Item(kind: .option, title: "A", enabled: true, selected: false)], x: 1, top: 1, width: 10, height: 10))
+        let sent = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            for _ in 0..<200_000 { autoreleasepool { receiver.menu(data) { _ in } } }
+            sent.signal()
+        }
+        XCTAssertEqual(sent.wait(timeout: .now() + 60), .success)
+        let pending = receiver.budget.pending
+        let worst = drainMainGap(1.5)
+        XCTAssertTrue(receiver.budget.isTripped)
+        XCTAssertLessThanOrEqual(pending.blocks, WidgetMainBudget.maxBlocks)
+        XCTAssertLessThan(worst, 0.25)
+    }
+
+    func testLargeEventsAndResizesAreDroppedAndResultsArriveEncoded() throws {
+        let renderer = try XCTUnwrap(RemoteWidgetRenderer(theme: "light", width: 320))
+        defer { renderer.destroy() }
+        let receiver = renderer.receiver
+        receiver.message(Self.fillJSON(RemoteWidgetRenderer.maxPlainMessageBytes, prefix: "{\"type\":\"event\",\"ev\":{\"type\":\"pointermove\",\"a\":[", unit: "[0],", suffix: "]}}"))
+        receiver.message(Self.fillJSON(256 << 10, prefix: "{\"type\":\"resize\",\"entries\":[", unit: "[0],", suffix: "]}"))
+        XCTAssertEqual(receiver.budget.pending.blocks, 0)
+        let result = Self.fillJSON(WidgetRenderXPCInterface.maxMessageBytes, prefix: "{\"type\":\"result\",\"qid\":5,\"result\":[", unit: "[0],", suffix: "]}")
+        let inbound = try XCTUnwrap(RendererInbound(json: result))
+        XCTAssertNotNil(inbound.encoded["result"])
+        XCTAssertGreaterThan(RendererInbound.cost(of: result), result.utf8.count * 10)
+    }
+
+    func testMatchingQueryAnswersKeepTheMainThreadResponsive() throws {
+        let html = "<div id='d'>a</div><script>var d=document.getElementById('d');setInterval(function(){for(var i=0;i<4;i++){d.style.height=(10+i)+'px';d.textContent='h'+d.offsetHeight;}},16);</script>"
+        let (host, renderer) = try makeHost(html)
+        defer { host.destroy() }
+        _ = drainMainGap(10, until: { host.diagnostics.loaded && renderer.framesShown > 0 })
+        let receiver = renderer.receiver
+        let padding = Array(repeating: "[0]", count: ((1 << 20) - 128) / 4).joined(separator: ",")
+        let before = Self.footprint()
+        var worst: CFTimeInterval = 0
+        for _ in 0..<6 {
+            let qid = Mirror(reflecting: host).children.first { $0.label == "qid" }?.value as? Int ?? 0
+            let answers = (qid ... qid + 3).map { "{\"type\":\"result\",\"qid\":\($0),\"result\":[\(padding),0]}" }
+            XCTAssertLessThanOrEqual(RendererInbound.cost(of: answers[0]), WidgetMainBudget.maxBytes)
+            DispatchQueue.global(qos: .userInitiated).async {
+                for answer in answers { autoreleasepool { receiver.message(answer) } }
+            }
+            worst = max(worst, drainMainGap(0.6))
+        }
+        XCTAssertLessThan(worst, 0.25)
+        XCTAssertLessThan(Self.footprint() - before, 256 << 20)
+    }
+
+    func testAStreamOfMessagesPastTheRateTripsTheBudget() throws {
+        let renderer = try XCTUnwrap(RemoteWidgetRenderer(theme: "light", width: 320))
+        defer { renderer.destroy() }
+        let receiver = renderer.receiver
+        let event = "{\"type\":\"event\",\"trusted\":false,\"ev\":{\"type\":\"pointermove\"}}"
+        for _ in 0..<(WidgetInboundRate.maxMessagesPerSecond + 10) { receiver.message(event) }
+        XCTAssertTrue(receiver.budget.isTripped)
+        _ = drainMainGap(0.3)
+    }
+
+    func testAThreeSecondDragKeepsItsReleaseAndClick() throws {
+        let renderer = try XCTUnwrap(RemoteWidgetRenderer(theme: "light", width: 320))
+        defer { renderer.destroy() }
+        renderer.input(WidgetRemoteInput(kind: .down, x: 1, y: 1))
+        XCTAssertEqual(renderer.admit(Self.inboundEvent("pointerdown"), now: CACurrentMediaTime())?.trusted, true)
+        let end = Date().addingTimeInterval(3)
+        var x = 1.0
+        while Date() < end {
+            x += 3
+            renderer.input(WidgetRemoteInput(kind: .drag, x: x, y: 1))
+            XCTAssertEqual(renderer.admit(Self.inboundEvent("pointermove"), now: CACurrentMediaTime())?.trusted, true)
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        renderer.input(WidgetRemoteInput(kind: .up, x: x, y: 1))
+        let now = CACurrentMediaTime()
+        for type in ["pointerup", "mouseup", "click"] {
+            XCTAssertEqual(renderer.admit(Self.inboundEvent(type), now: now)?.trusted, true, type)
+        }
+        XCTAssertEqual(renderer.admit(Self.inboundEvent("click"), now: now)?.trusted, false)
+        XCTAssertEqual(renderer.admit(Self.inboundEvent("pointerup"), now: now + 2)?.trusted, false)
+        XCTAssertNil(renderer.admit(Self.inboundEvent("pointerdown"), now: now + 2))
     }
 }

@@ -1,5 +1,8 @@
 meta presentation = "modal"
 meta closeButton = true
+meta titleState = "promptTitle"
+meta button = "Modal.OK"
+meta buttonState = "button"
 meta width = 300
 meta height = 300
 meta returnKey = "primary"
@@ -9,24 +12,26 @@ import format
 import text
 import ui
 
+state promptTitle = ""
+state button = [:]
 state value = ""
 state placeholder = ""
 state base = nil
 
 func displayNumber(n) = n == nil ? "" : (format.number(n) ?? str(n))
+func fieldLimit() = count(displayNumber(99999))
 
 on appear() { value = displayNumber(base) }
 
 on input(id, raw) {
     let parsed = text.number(raw)
-    base = parsed == nil ? nil : max(1, parsed)
+    base = parsed == nil ? nil : max(1, min(parsed, 99999))
     value = displayNumber(base)
 }
 
 on submit(id) { emit("primary") }
 on primary() { ui.done(base) }
 
-Screen {
-    SectionGap().frame(height: 10)
-    Card { InputRow(text: $value, id: "value", placeholder: placeholder, limit: 5) }
-}
+FormPage(sections: [
+    ["rows": [["kind": "input", "id": "value", "value": $value, "placeholder": placeholder, "limit": fieldLimit()]]]
+])

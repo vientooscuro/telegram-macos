@@ -1,4 +1,5 @@
 import Foundation
+import PlatformServices
 import SwiftSignalKit
 
 public enum StickerSizePreference {
@@ -6,7 +7,7 @@ public enum StickerSizePreference {
     private static let value = ValuePromise<Int>(load(), ignoreRepeated: true)
 
     private static func load() -> Int {
-        let stored = UserDefaults.standard.object(forKey: key) as? Int ?? 100
+        let stored = UserDefaults.settings.object(forKey: key) as? Int ?? 100
         return min(150, max(50, stored))
     }
 
@@ -15,7 +16,7 @@ public enum StickerSizePreference {
 
     public static func update(_ percent: Int) {
         let percent = min(150, max(50, percent))
-        UserDefaults.standard.set(percent, forKey: key)
+        UserDefaults.settings.set(percent, forKey: key)
         value.set(percent)
     }
 }

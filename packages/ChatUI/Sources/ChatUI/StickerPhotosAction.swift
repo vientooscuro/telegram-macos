@@ -1,21 +1,24 @@
-import AppKit
+import InputDataUI
+import LoomUI
+import PlatformServices
 import Foundation
+#if canImport(Photos)
 import Photos
+#endif
 import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
 import TelegramMedia
-import TelegramMediaUtils
-import TGUIKit
 
 enum StickerPhotosAction {
     static func save(file: TelegramMediaFile, message: Message, context: any AccountContextProtocol) {
+        #if canImport(Photos)
         if #available(macOS 11, *) {
             PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
                 DispatchQueue.main.async {
                     guard status == .authorized else {
-                        showModalText(for: context.window, text: L.stickerExport.failed)
+                        LoomAppUI.infoAbove(L.stickerExport.failed, for: context.window)
                         return
                     }
                     export(file: file, message: message, context: context) { output in
@@ -23,10 +26,11 @@ enum StickerPhotosAction {
                     }
                 }
             }
-        } else {
-            export(file: file, message: message, context: context) { output in
-                saveToFile(output, context: context)
-            }
+            return
+        }
+        #endif
+        export(file: file, message: message, context: context) { output in
+            saveToFile(output, context: context)
         }
     }
 
@@ -60,17 +64,18 @@ enum StickerPhotosAction {
             return StickerImageExport.create(from: data, file: file)
         }
 
-        _ = showModalProgress(signal: source, for: context.window).startStandalone(next: { output in
+        _ = withLoomSpinner(source, progress: LoomSpinnerBinding.current, window: context.window).startStandalone(next: { output in
             DispatchQueue.main.async {
                 if let output {
                     completion(output)
                 } else {
-                    showModalText(for: context.window, text: L.stickerExport.failed)
+                    LoomAppUI.infoAbove(L.stickerExport.failed, for: context.window)
                 }
             }
         })
     }
 
+    #if canImport(Photos)
     @available(macOS 11, *)
     private static func importIntoPhotos(_ output: StickerImageExport, context: any AccountContextProtocol) {
         PHPhotoLibrary.shared().performChanges({
@@ -81,18 +86,17 @@ enum StickerPhotosAction {
         }, completionHandler: { success, _ in
             withExtendedLifetime(output) {
                 DispatchQueue.main.async {
-                    showModalText(for: context.window, text: success ? L.stickerExport.saved : L.stickerExport.failed)
+                    LoomAppUI.infoAbove(success ? L.stickerExport.saved : L.stickerExport.failed, for: context.window)
                 }
             }
         })
     }
+    #endif
 
     private static func saveToFile(_ output: StickerImageExport, context: any AccountContextProtocol) {
-        let panel = NSSavePanel()
-        panel.allowedFileTypes = [output.url.pathExtension]
-        panel.nameFieldStringValue = "Sticker.\(output.url.pathExtension)"
-        panel.begin { response in
-            guard response == .OK, let destination = panel.url else { return }
+        let panel = PlatformSavePanelRequest(nameFieldStringValue: "Sticker.\(output.url.pathExtension)", allowedFileExtensions: [output.url.pathExtension])
+        Platform.current.filePanels.save(panel, host: .sheet(window: context.window)) { response in
+            guard let destination = response.value else { return }
             DispatchQueue.global(qos: .userInitiated).async {
                 let success: Bool
                 do {
@@ -103,7 +107,7 @@ enum StickerPhotosAction {
                     success = false
                 }
                 DispatchQueue.main.async {
-                    showModalText(for: context.window, text: success ? L.stickerExport.saved : L.stickerExport.failed)
+                    LoomAppUI.infoAbove(success ? L.stickerExport.saved : L.stickerExport.failed, for: context.window)
                 }
             }
         }

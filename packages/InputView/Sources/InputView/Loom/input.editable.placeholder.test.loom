@@ -1,0 +1,70 @@
+test "only an empty TextKit draft admits a placeholder, including marked text" {
+    handle("content", args: [true, 0, true, false, false])
+    expect(visible && element("label").exists)
+    handle("content", args: [true, 1, true, false, false])
+    expect(!visible && !element("label").exists)
+    handle("content", args: [true, 0, true, false, false])
+    expect(visible && element("label").exists)
+    handle("content", args: [false, 0, true, false, false])
+    expect(!visible && !element("label").exists)
+}
+
+test "the slide mirrors in RTL and keeps its own curve while leaving" {
+    handle("content", args: [true, 0, true, false, false])
+    expect(motion == "fade/0.2/easeOut+x20|softShrink@1/0.2/easeInOut+x20")
+    handle("content", args: [true, 1, true, true, false])
+    expect(motion == "fade/0.2/easeOut+x-20|softShrink@1/0.2/easeInOut+x-20")
+}
+
+test "disabled animation and the desktop composer show and hide without motion" {
+    handle("content", args: [true, 0, false, false, false])
+    expect(visible && motion == "none")
+    handle("content", args: [true, 1, false, true, false])
+    expect(!visible && motion == "none")
+    handle("content", args: [true, 0, true, false, true])
+    expect(visible && motion == "none")
+    handle("content", args: [true, 1, true, true, true])
+    expect(!visible && motion == "none")
+}
+
+test "centers a single line in the document while multiline centering depends on viewport height" {
+    handle("place", args: [240, 48, 61, 113, 18, 1, true])
+    expect(position.x == 127 && position.y == 22)
+    handle("place", args: [240, 48, 61, 200, 48, 2, false])
+    expect(position.x == 0 && position.y == 0)
+    handle("place", args: [240, 48, 61, 200, 47, 2, false])
+    expect(position.y == 7)
+    handle("place", args: [240, 48, 60.5, 200, 63.5, 1, false])
+    expect(position.y == -2)
+}
+
+test "clamps an oversized RTL label to the document's leading edge" {
+    handle("place", args: [50, 40, 40, 61, 18, 1, true])
+    expect(position.x == 0)
+    handle("place", args: [240, 40, 40, 113.5, 18, 1, true])
+    expect(position.x == 126.5)
+    handle("place", args: [240, 40, 40, 113.5, 18, 1, false])
+    expect(position.x == 0)
+}
+
+test "reserves the original unmeasured text ink on each side" {
+    expect(ink.x == 2 && ink.y == 3)
+    handle("place", args: [240, 40, 40, 110, 14, 1, true])
+    expect(position.x == 130 && position.y == 13)
+}
+
+test "the desktop placeholder leaves the caret clear at either leading edge" {
+    handle("place", args: [240, 40, 40, 110, 18, 1, false, true])
+    expect(position.x == 1 && position.y == 11)
+    handle("place", args: [240, 40, 40, 110, 18, 1, true, true])
+    expect(position.x == 129 && position.y == 11)
+}
+
+test "a caret beside the placeholder never moves it off the line of the text" {
+    handle("place", args: [300, 40, 40, 119, 21, 1, false, true])
+    expect(position.x == 1 && position.y == 9)
+    handle("place", args: [300, 40, 40, 119, 21, 1, false, false])
+    expect(position.x == 0 && position.y == 10)
+    handle("place", args: [300, 40, 40, 127, 22, 1, false, true])
+    expect(position.x == 1 && position.y == 9)
+}

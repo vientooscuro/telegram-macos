@@ -1,0 +1,239 @@
+test "usage hides at or below 1 MiB and formats prettySized rounded above it" {
+    expect(contains(element("storage").text, "2.1 GB"))
+    expect(!contains(element("network").text, "MB"))
+
+    set(data: ["ready": true, "storage": 1048577, "network": 2560000000, "autoDownload": true, "photo": ["privateChats": true, "groups": true, "channels": true, "fileSize": nil], "video": ["privateChats": true, "groups": true, "channels": true, "fileSize": 10485760], "file": ["privateChats": false, "groups": false, "channels": false, "fileSize": nil], "resetEnabled": false, "folder": "~/Downloads", "autoplayGifs": true, "autoplayVideos": true, "proxy": "disabled", "canSensitive": false, "sensitive": false])
+    expect(contains(element("storage").text, "1.0 MB"))
+    expect(contains(element("network").text, "2.6 GB"))
+
+    set(data: ["ready": true, "storage": 12345678, "network": 1000000000000, "autoDownload": true, "photo": ["privateChats": true, "groups": true, "channels": true, "fileSize": nil], "video": ["privateChats": true, "groups": true, "channels": true, "fileSize": 10485760], "file": ["privateChats": false, "groups": false, "channels": false, "fileSize": nil], "resetEnabled": false, "folder": "~/Downloads", "autoplayGifs": true, "autoplayVideos": true, "proxy": "disabled", "canSensitive": false, "sensitive": false])
+    expect(contains(element("storage").text, "12.3 MB"))
+    expect(contains(element("network").text, "1 TB"))
+}
+
+test "autodownload limits are written like every other size, with the decimal mark of the region" {
+    expect(contains(element("video").text, "Up to 10 MB for all chats"))
+
+    set(data: ["ready": true, "storage": nil, "network": nil, "autoDownload": true, "photo": ["privateChats": true, "groups": true, "channels": true, "fileSize": 512], "video": ["privateChats": true, "groups": true, "channels": true, "fileSize": 1536], "file": ["privateChats": true, "groups": true, "channels": true, "fileSize": 1048575], "resetEnabled": false, "folder": "", "autoplayGifs": false, "autoplayVideos": false, "proxy": "disabled", "canSensitive": false, "sensitive": false])
+    expect(contains(element("photo").text, "Up to 512 B for all chats"))
+    expect(contains(element("video").text, "Up to 1" + substring(formatUnits(15, 1), 1, 2) + "5 KB for all chats"))
+    expect(contains(element("file").text, "Up to 1" + substring(formatUnits(15, 1), 1, 2) + "0 MB for all chats"))
+
+    set(data: ["ready": true, "storage": nil, "network": nil, "autoDownload": true, "photo": ["privateChats": true, "groups": true, "channels": true, "fileSize": 1048576], "video": ["privateChats": true, "groups": true, "channels": true, "fileSize": 1572864], "file": ["privateChats": true, "groups": true, "channels": true, "fileSize": 10485759], "resetEnabled": false, "folder": "", "autoplayGifs": false, "autoplayVideos": false, "proxy": "disabled", "canSensitive": false, "sensitive": false])
+    expect(contains(element("photo").text, "Up to 1 MB for all chats"))
+    expect(contains(element("video").text, "Up to 1" + substring(formatUnits(15, 1), 1, 2) + "5 MB for all chats"))
+    expect(contains(element("file").text, "Up to 10" + substring(formatUnits(15, 1), 1, 2) + "0 MB for all chats"))
+
+    set(data: ["ready": true, "storage": nil, "network": nil, "autoDownload": true, "photo": ["privateChats": true, "groups": true, "channels": true, "fileSize": 1073741824], "video": ["privateChats": true, "groups": true, "channels": true, "fileSize": 2147483647], "file": ["privateChats": true, "groups": true, "channels": true, "fileSize": 2097152000], "resetEnabled": false, "folder": "", "autoplayGifs": false, "autoplayVideos": false, "proxy": "disabled", "canSensitive": false, "sensitive": false])
+    expect(contains(element("photo").text, "Up to 1 GB for all chats"))
+    expect(contains(element("video").text, "Up to 1" + substring(formatUnits(15, 1), 1, 2) + "5 GB for all chats"))
+    expect(contains(element("file").text, "Up to 2" + substring(formatUnits(15, 1), 1, 2) + "0 GB for all chats"))
+}
+
+test "rows open their pages and write their settings" {
+    scenario("everything")
+    tap("storage")
+    expectCall("ui.open", args: ["storage.usage", [:], "push"], count: 1)
+    tap("network")
+    expectCall("ui.open", args: ["settings.network_usage", [:], "push"], count: 1)
+    tap("photo")
+    expectCall("ui.open", args: ["settings.auto_download", ["category": "photo", "heading": "DataAndStorage.AutomaticDownload.Photo"], "push"], count: 1)
+    tap("folder")
+    expectCall("ui.pickFolder", args: ["folderPicked"], count: 1)
+    tap("proxy")
+    expectCall("ui.open", args: ["proxy.list", [:], "push"], count: 1)
+    tap("export")
+    expectCall("navigate.export", count: 1)
+    scroll(to: 120)
+    tap("transcription")
+    expectCall("ui.open", args: ["settings.transcription", [:], "push"], count: 1)
+    scroll(to: 0)
+    tap("autoDownload")
+    expectCall("dataStorage.setAutoDownload", args: [false], count: 1)
+    tap("autoplayVideos")
+    expectCall("dataStorage.setAutoplayVideos", args: [true], count: 1)
+    tap("sensitive")
+    expectCall("dataStorage.setSensitive", args: [false, false], count: 1)
+}
+
+test "categories and reset do nothing while auto-download is off" {
+    scenario("off")
+    tap("video")
+    expectCall("ui.open", count: 0)
+    tap("reset")
+    expectCall("ui.confirm", count: 0)
+}
+
+test "the export row is always offered with its explanation" {
+    expect(contains(element("export").text, "Export Telegram Data"))
+}
+
+test "the export row stays when auto-download is off" {
+    scenario("off")
+    expect(contains(element("export").text, "Export Telegram Data"))
+}
+
+test "the age verification cooldown names its end in the app language" {
+    expect(verifyAgainText(["until": 1767225660, "now": 1767225600, "dates": ["h12": false, "monthFirst": false, "separator": "."]]) == "You will be able to verify yourself again today at " + padStart(str(dateParts(1767225660).hour), 2, "0") + ":" + padStart(str(dateParts(1767225660).minute), 2, "0"))
+    expect(contains(verifyAgainText(["until": 1767225600 + 86400 * 3, "now": 1767225600, "dates": ["h12": false, "monthFirst": false, "separator": "."]]), "again Jan "))
+}
+
+test "download folder shows drive paths with Windows separators and leaves Unix paths alone" {
+    set(data: [...data, "folder": "C:/Users/Lab/Downloads"])
+    expect(contains(element("folder").text, "C:\\Users\\Lab\\Downloads"))
+    expect(state("data").folder == "C:/Users/Lab/Downloads")
+    set(data: [...data, "folder": "/home/lab/Downloads"])
+    expect(contains(element("folder").text, "/home/lab/Downloads"))
+}
+
+test "the sections are as far apart as on the other pages" {
+    expect(element("autoDownload").frame.y - element("network").frame.y - element("network").frame.height > 44)
+    expect(element("autoplayGifs").frame.y - element("folder").frame.y - element("folder").frame.height > 44)
+    expect(element("proxy").frame.y - element("autoplayVideos").frame.y - element("autoplayVideos").frame.height > 44)
+}
+
+test "the proxy row follows the system choice unless a custom server is active" {
+    scenario("system")
+    expect(contains(element("proxy").text, "Use system proxy settings"))
+    set(data: [...data, "proxy": "socks5"])
+    expect(contains(element("proxy").text, "SOCKS5"))
+    set(data: [...data, "proxy": "disabled"], systemProxy: false)
+    expect(contains(element("proxy").text, "Disabled"))
+}
+
+test "switching a chat type off and on restores its previous kinds without turning on files" {
+    set(groupedDownloads: true, savedSources: [:])
+    tap("toggle.groupChats")
+    expectCall("autoDownload.toggle", args: ["photo", "groupChats"], count: 1)
+    expectCall("autoDownload.toggle", args: ["video", "groupChats"], count: 1)
+    expectCall("autoDownload.toggle", args: ["file", "groupChats"], count: 0)
+    expectCall("store.set", args: ["savedSources", ["groupChats": ["photo": true, "video": true, "file": false]]], count: 1)
+    set(data: [...data,
+        "photo": [...data.photo, "groups": false],
+        "video": [...data.video, "groups": false],
+        "file": [...data.file, "groups": false]
+    ])
+    tap("toggle.groupChats")
+    expectCall("autoDownload.toggle", args: ["photo", "groupChats"], count: 2)
+    expectCall("autoDownload.toggle", args: ["video", "groupChats"], count: 2)
+    expectCall("autoDownload.toggle", args: ["file", "groupChats"], count: 0)
+}
+
+test "switching on restores custom choices saved before leaving the page for every chat type" {
+    set(groupedDownloads: true,
+        savedSources: [
+            "privateChats": ["photo": true, "video": false, "file": true],
+            "channels": ["photo": false, "video": false, "file": true]
+        ],
+        data: [...data,
+            "photo": ["privateChats": false, "groups": false, "channels": false, "fileSize": nil],
+            "video": ["privateChats": false, "groups": false, "channels": false, "fileSize": 10485760],
+            "file": ["privateChats": false, "groups": false, "channels": false, "fileSize": 10485760]
+        ])
+    tap("toggle.privateChats")
+    expectCall("autoDownload.toggle", args: ["photo", "privateChats"], count: 1)
+    expectCall("autoDownload.toggle", args: ["video", "privateChats"], count: 0)
+    expectCall("autoDownload.toggle", args: ["file", "privateChats"], count: 1)
+    tap("toggle.channels")
+    expectCall("autoDownload.toggle", args: ["photo", "channels"], count: 0)
+    expectCall("autoDownload.toggle", args: ["video", "channels"], count: 0)
+    expectCall("autoDownload.toggle", args: ["file", "channels"], count: 1)
+}
+
+test "switching on with nothing saved uses the default photo and video choices and reset clears saved ones" {
+    set(groupedDownloads: true,
+        savedSources: ["groupChats": ["photo": false, "video": false, "file": false]],
+        data: [...data,
+            "photo": ["privateChats": false, "groups": false, "channels": false, "fileSize": nil],
+            "video": ["privateChats": false, "groups": false, "channels": false, "fileSize": 10485760],
+            "file": ["privateChats": false, "groups": false, "channels": false, "fileSize": 10485760]
+        ])
+    tap("toggle.privateChats")
+    expectCall("autoDownload.toggle", args: ["photo", "privateChats"], count: 1)
+    expectCall("autoDownload.toggle", args: ["video", "privateChats"], count: 1)
+    expectCall("autoDownload.toggle", args: ["file", "privateChats"], count: 0)
+    tap("toggle.groupChats")
+    expectCall("autoDownload.toggle", args: ["photo", "groupChats"], count: 1)
+    expectCall("autoDownload.toggle", args: ["video", "groupChats"], count: 1)
+    expectCall("autoDownload.toggle", args: ["file", "groupChats"], count: 0)
+    set(savedSources: ["channels": ["photo": false, "video": false, "file": true]])
+    handle("resetConfirmed")
+    expectCall("store.remove", args: ["savedSources"], count: 1)
+    expectCall("dataStorage.reset", count: 1)
+    expect(state("savedSources") == [:])
+}
+
+test "the usage icons are gray in a monochrome theme" {
+    set(theme: ["monochrome": false])
+    expect(usageIcon("storage") == "icon.dataStorageUsage" && usageIcon("network") == "icon.dataNetworkUsage")
+    set(theme: ["monochrome": true])
+    expect(usageIcon("storage") == "gray:icon.dataStorageUsage" && usageIcon("network") == "gray:icon.dataNetworkUsage")
+}
+
+test "enabling and disabling a kind on the detail page clears stale saved choices" {
+    set(groupedDownloads: true,
+        savedSources: [:],
+        data: [...data,
+            "photo": [...data.photo, "groups": false],
+            "video": [...data.video, "groups": false],
+            "file": [...data.file, "groups": true]
+        ])
+    handle("change", args: ["data"])
+    tap("toggle.groupChats")
+    expectCall("autoDownload.toggle", args: ["file", "groupChats"], count: 1)
+    set(data: [...data, "file": [...data.file, "groups": false]])
+    handle("change", args: ["data"])
+    set(data: [...data, "photo": [...data.photo, "groups": true]])
+    handle("change", args: ["data"])
+    set(data: [...data, "photo": [...data.photo, "groups": false]])
+    handle("change", args: ["data"])
+    tap("toggle.groupChats")
+    expectCall("autoDownload.toggle", args: ["photo", "groupChats"], count: 1)
+    expectCall("autoDownload.toggle", args: ["video", "groupChats"], count: 1)
+    expectCall("autoDownload.toggle", args: ["file", "groupChats"], count: 1)
+}
+
+test "tapping grouped switches before saved choices arrive does not lose them" {
+    set(groupedDownloads: true,
+        data: [...data,
+            "photo": ["privateChats": true, "groups": false, "channels": false, "fileSize": nil],
+            "video": ["privateChats": true, "groups": false, "channels": false, "fileSize": 10485760],
+            "file": ["privateChats": false, "groups": false, "channels": false, "fileSize": 10485760]
+        ])
+    handle("change", args: ["data"])
+    tap("toggle.privateChats")
+    tap("toggle.groupChats")
+    expectCall("autoDownload.toggle", count: 0)
+    expectCall("store.set", count: 0)
+    set(savedSources: [
+        "privateChats": ["photo": false, "video": false, "file": true],
+        "groupChats": ["photo": false, "video": false, "file": true]
+    ])
+    handle("change", args: ["savedSources"])
+    expect(state("savedSources").privateChats == nil)
+    tap("toggle.groupChats")
+    expectCall("autoDownload.toggle", args: ["file", "groupChats"], count: 1)
+    expectCall("autoDownload.toggle", args: ["photo", "groupChats"], count: 0)
+    expectCall("autoDownload.toggle", args: ["video", "groupChats"], count: 0)
+}
+
+test "two quick taps before preferences update do not turn on every kind" {
+    set(groupedDownloads: true,
+        savedSources: ["groupChats": ["photo": false, "video": false, "file": true]],
+        data: [...data,
+            "photo": [...data.photo, "groups": false],
+            "video": [...data.video, "groups": false],
+            "file": [...data.file, "groups": false]
+        ])
+    handle("change", args: ["data"])
+    tap("toggle.groupChats")
+    tap("toggle.groupChats")
+    expectCall("autoDownload.toggle", args: ["file", "groupChats"], count: 1)
+    expectCall("autoDownload.toggle", args: ["photo", "groupChats"], count: 0)
+    expectCall("autoDownload.toggle", args: ["video", "groupChats"], count: 0)
+    set(data: [...data, "file": [...data.file, "groups": true]])
+    handle("change", args: ["data"])
+    expect(state("savedSources").groupChats == nil)
+    tap("toggle.groupChats")
+    expectCall("autoDownload.toggle", args: ["file", "groupChats"], count: 2)
+}

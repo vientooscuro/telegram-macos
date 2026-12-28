@@ -1,73 +1,42 @@
-import Cocoa
-import LoomAppKit
+import Foundation
+import LoomCore
+import LoomUI
+import PlatformServices
 import Postbox
 import TelegramCore
 import SwiftSignalKit
 import TelegramContext
-import TelegramVoip
-import TgVoipWebrtc
-import AVFoundation
-import SystemPermissions
+import CallEngine
+import MediaPlayerCore
 
-public extension AppAction where Input == (any SharedAccountContextProtocol, PresentationGroupCallImpl, Window), Output == Void {
-    static var callsCorePresentUpgradedConferenceCall: Self { .init("callsCore.presentUpgradedConferenceCall") }
+public extension AppAction {
+    static var callsCorePresentUpgradedConferenceCall: AppAction<(any SharedAccountContextProtocol, PresentationGroupCall, PlatformWindow), Void> { .init("callsCore.presentUpgradedConferenceCall") }
 }
 
-public extension AppAction where Input == Void, Output == AccountGroupCallContextCacheImpl {
-    static var callsCoreCachedGroupCallContexts: Self { .init("callsCore.cachedGroupCallContexts") }
+public protocol CallHost: SharedAccountContextProtocol {
+    var devicesContext: DevicesContext { get }
+    var activeWindow: PlatformWindow? { get }
+    var currentGroupCall: (any GroupCallContextProtocol)? { get }
+    func getCrossAccountCallSession() -> PCallSession?
+    func accountContext(for id: AccountRecordId) -> (any AccountContextProtocol)?
+    func showCall(with call: PCallSession)
+    func removeCall(_ call: PCallSession)
+    func joinConference(_ context: any AccountContextProtocol, _ info: GroupCallInfo, _ reference: InternalGroupCallReference) -> Signal<any GroupCallContextProtocol, NoError>
+}
+
+public extension SharedAccountContextProtocol {
+    var callHost: any CallHost {
+        guard let host = self as? any CallHost else { preconditionFailure("calls need a CallHost") }
+        return host
+    }
 }
 
 public struct CallsCoreHooks {
-    public let presentScreenCapturePicker: (DevicesContext, Bool, (any AccountContextProtocol)?, @escaping (VideoSourceMac, Bool) -> Void) -> NSWindow?
-    public let showCall: (PCallSession) -> Void
-    public let removeCall: (PCallSession) -> Void
-    public let accountContext: (AccountRecordId) -> (any AccountContextProtocol)?
-    public let activeWindow: () -> Window?
-    public let devicesContext: (any SharedAccountContextProtocol) -> DevicesContext
-    public let alert: (Window, String) -> Void
-    public let verifyAlert: (Window, String, String, String, String?, @escaping (Bool) -> Void) -> Void
-    public let isCallVideoOptimized: () -> Bool
-    public let makeMetalVideoSource: (Signal<OngoingGroupCallContext.VideoFrameData, NoError>) -> AnyObject?
-    public let makeMetalVideoView: (AnyObject) -> PresentationCallVideoView?
+    public static var shared = CallsCoreHooks()
+    private let quitting = NotificationCenter.default.observe([Platform.current.application.notification(.willTerminate)], CallInstance.prepareToQuit)
 
-    public init(presentScreenCapturePicker: @escaping (DevicesContext, Bool, (any AccountContextProtocol)?, @escaping (VideoSourceMac, Bool) -> Void) -> NSWindow?,
-                showCall: @escaping (PCallSession) -> Void,
-                removeCall: @escaping (PCallSession) -> Void,
-                accountContext: @escaping (AccountRecordId) -> (any AccountContextProtocol)?,
-                activeWindow: @escaping () -> Window?,
-                devicesContext: @escaping (any SharedAccountContextProtocol) -> DevicesContext,
-                alert: @escaping (Window, String) -> Void,
-                verifyAlert: @escaping (Window, String, String, String, String?, @escaping (Bool) -> Void) -> Void,
-                isCallVideoOptimized: @escaping () -> Bool = { true },
-                makeMetalVideoSource: @escaping (Signal<OngoingGroupCallContext.VideoFrameData, NoError>) -> AnyObject? = { _ in nil },
-                makeMetalVideoView: @escaping (AnyObject) -> PresentationCallVideoView? = { _ in nil }) {
-        self.presentScreenCapturePicker = presentScreenCapturePicker
-        self.showCall = showCall
-        self.removeCall = removeCall
-        self.accountContext = accountContext
-        self.activeWindow = activeWindow
-        self.devicesContext = devicesContext
-        self.alert = alert
-        self.verifyAlert = verifyAlert
-        self.isCallVideoOptimized = isCallVideoOptimized
-        self.makeMetalVideoSource = makeMetalVideoSource
-        self.makeMetalVideoView = makeMetalVideoView
-    }
-
-    private static var value: CallsCoreHooks?
-
-    public static var shared: CallsCoreHooks {
-        guard let value = value else {
-            preconditionFailure("CallsCoreHooks not installed")
-        }
-        return value
-    }
-
-    public static func install(_ hooks: CallsCoreHooks) {
-        self.value = hooks
-    }
-}
-
-public func installCallsCoreHooks(_ hooks: CallsCoreHooks) {
-    CallsCoreHooks.install(hooks)
+    public var presentScreenCapturePicker: (VideoSourceMacMode, @escaping (DesktopCaptureSelection, Bool) -> Void, DevicesContext, Bool, (any AccountContextProtocol)?) -> (any DesktopCapturePicker)? = { _, _, _, _, _ in nil }
+    public var notice: (PlatformWindow, String, [String], @escaping (String?) -> Void) -> Void = { _, _, _, _ in }
+    public var makeVideoSource: (Signal<CallPicture, NoError>) -> AnyObject? = { _ in nil }
+    public var streamPlayer: (any MediaPartsPlayer.Type)?
 }

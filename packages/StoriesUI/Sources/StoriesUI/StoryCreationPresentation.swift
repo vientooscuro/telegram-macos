@@ -1,15 +1,28 @@
-import AppKit
+import InAppSettings
+import PlatformServices
+import Foundation
 import InputDataUI
+import Postbox
 import TelegramContext
-import TGUIKit
+import TelegramTheme
+import LoomUI
 
-public func showStoryCreator(context: any AccountContextProtocol, window: Window, source: NSView? = nil) {
-    let existing = activeModalControllers(for: window).contains {
-        ($0 as? LoomModalController)?.screen.screenId == "stories.creation"
+func showStoryCreator(context: any AccountContextProtocol, window: PlatformWindow, source: PlatformHost? = nil, sender: PeerId? = nil) {
+    guard ForkStoryMentionPolicy.allowsStoryCreation(disabled: ForkChatDiagnosticPreference.disableStoryCreation.isEnabled) else { return }
+    let existing = LoomModals.controllers(in: window).contains {
+        ($0 as? LoomScreenModal)?.screen.screenId == "stories.creation"
     }
-    guard !existing else { return }
-    guard let controller = StoryCreationController(context: context, availableSize: window.contentView?.frame.size) else { return }
-    showModal(with: controller, for: window, animationType: .alpha, morphSource: source.map { view in
-        return { [weak view] in view }
-    })
+    guard !existing, let environment = InputDataUIHooks.loomEnvironment(darkAppearance) else { return }
+    let bundle = StoryCreationSurface.make(context: context, initialSender: sender.map { String($0.toInt64()) } ?? "")
+    LoomModalMorphContext.withSource(host: source) {
+        guard let modal = LoomScreens.modal("stories.creation", environment: environment, account: context, state: ["session": .string(bundle.key)],
+            native: ["libraries": bundle.libraries, "media": bundle.media, "layers": bundle.layers, "images": bundle.images]) else { return }
+        modal.screen.onPublish = { [weak screen = modal.screen] in bundle.publish($0, screen?.loomView) }
+        modal.screen.onEvent = { event, values in
+            if event == "viewport", values.count == 2, let width = values[0].asDouble, let height = values[1].asDouble {
+                bundle.resizeViewport(CGSize(width: width, height: height))
+            }
+        }
+        LoomScreens.present(modal, for: window, style: .fade)
+    }
 }

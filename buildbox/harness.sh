@@ -218,6 +218,15 @@ else
     cp "$archive_path" "$ARTIFACTS/$base_app_name-harness.app.zip"
 fi
 
+keep_signing_keychain_unlocked() {
+    [ -n "${KEYCHAIN_NAME:-}" ] || return 0
+    if [ -n "${keychain_access:-}" ]; then
+        security unlock-keychain -p "$keychain_access" "$KEYCHAIN_NAME"
+    fi
+    security set-keychain-settings "$KEYCHAIN_NAME"
+}
+
+keep_signing_keychain_unlocked
 HARNESS_ZIP="$ARTIFACTS/Dictator-$HARNESS_VERSION.app.zip"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $HARNESS_VERSION" "$HARNESS_APP/Contents/Info.plist"
 for nested in agent-desktop agent-desktop-macos-helper; do
@@ -251,6 +260,7 @@ fi
 published="$CI_BUILD_LOG_DIR/dictator-published.txt"
 rm -f "$published"
 HARNESS_PUBLISHED_FILE="$published" publish_update "$HARNESS_ZIP" "$HARNESS_VERSION" "$HARNESS_APP" "$HOME/.credentials/dsa-$tag/dsa_priv.pem" "$harness_versions_channel_id" "Dictator" "${harness_versions_channel_name:-qwekfojklhr}"
+keep_signing_keychain_unlocked || echo "warning: the signing keychain could not be unlocked before the DMG is signed"
 [ -n "${HARNESS_SKIP_DMG:-}" ] && echo "Dictator $HARNESS_VERSION DMG is not uploaded: HARNESS_SKIP_DMG is set for this channel" || ssh_address="${ssh_address:-}" ssh_host="${ssh_host:-}" beta_env="${beta_env:-}" stable_env="${stable_env:-}" sh ./scripts/time-step.sh harness-dmg bash ./buildbox/harness-dmg.sh "$HARNESS_APP" "$HARNESS_VERSION" "$ARTIFACTS" "$IDENTITY" "${KEYCHAIN_NAME:-}" \
     || echo "warning: Dictator $HARNESS_VERSION is published as an update but its DMG was not made or uploaded"
 set -u

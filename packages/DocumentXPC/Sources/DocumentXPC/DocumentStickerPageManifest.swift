@@ -50,7 +50,7 @@ public enum DocumentStickerPageManifestWire {
 public extension DocumentClient {
     @discardableResult
     func parseStickerPageManifest(_ data: Data, completion: @escaping (DocumentStickerPageManifest?) -> Void) -> DocumentCancellation? {
-        parseNativeValue(data: data, kind: .stickerPageManifest, decode: { data in
+        parseNative(data: data, kind: .stickerPageManifest, decode: { data in
             guard let manifest = DocumentWire.decode(DocumentStickerPageManifest.self, data: data), manifest.isValid else { return nil }
             return manifest
         }, completion: completion)

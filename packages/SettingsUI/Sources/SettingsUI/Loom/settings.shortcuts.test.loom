@@ -1,0 +1,133 @@
+test "replacing a shared key clears both the call and main shortcuts" {
+    set(stored: ["overrides": [["id": "global_search", "key": "cmd+E"]], "custom": [], "commands": []])
+    tap("quick_search")
+    set(pressed: ["key": "cmd+E"])
+    handle("change", args: ["pressed"])
+    expectCall("ui.choose", count: 0)
+    expectCall("ui.confirm", args: ["replaceConfirmed", "Shortcut in Use", keyLabel("⌘E") + " is already used by “Toggle Camera, Global Search”. Use it for “Quick Search” instead?", "Replace", false], count: 1)
+    expectCall("app.setShortcuts", count: 0)
+    handle("replaceConfirmed")
+    expectCall("app.setShortcuts", args: [[["id": "toggle_camera", "key": ""], ["id": "global_search", "key": ""], ["id": "quick_search", "key": "cmd+E"]], []], count: 1)
+}
+
+test "an app-wide custom command replaces every overlapping shortcut and keeps unrelated keys" {
+    set(stored: [
+        "overrides": [],
+        "custom": [
+            ["command": "plugin.media", "key": "cmd+E"],
+            ["command": "plugin.wave", "key": "ctrl+W"],
+            ["command": "show_calls", "key": "ctrl+G"],
+            ["command": "show_settings", "key": "cmd+E"]
+        ],
+        "commands": stored.commands + [
+            ["id": "plugin.media", "section": "plugins", "title": "Media", "scope": "media"],
+            ["id": "plugin.wave", "section": "plugins", "title": "Wave", "scope": "app"]
+        ]
+    ])
+    tap("custom:plugin.wave")
+    set(pressed: ["key": "cmd+E"])
+    handle("change", args: ["pressed"])
+    expectCall("ui.choose", count: 0)
+    expectCall("ui.confirm", count: 1)
+    expectCall("app.setShortcuts", count: 0)
+    handle("replaceConfirmed")
+    expectCall("app.setShortcuts", args: [[["id": "toggle_camera", "key": ""]], [["command": "show_calls", "key": "ctrl+G"], ["command": "plugin.wave", "key": "cmd+E"]]], count: 1)
+}
+
+test "replace without swapping a call shortcut into an app-wide conflict" {
+    set(stored: ["overrides": [["id": "global_search", "key": "cmd+E"]], "custom": [], "commands": []])
+    tap("toggle_camera")
+    set(pressed: ["key": "cmd+K"])
+    handle("change", args: ["pressed"])
+    expectCall("ui.choose", count: 0)
+    expectCall("ui.confirm", count: 1)
+    expectCall("app.setShortcuts", count: 0)
+    handle("replaceConfirmed")
+    expectCall("app.setShortcuts", args: [[["id": "global_search", "key": "cmd+E"], ["id": "quick_search", "key": ""], ["id": "toggle_camera", "key": "cmd+K"]], []], count: 1)
+}
+
+test "an action without a shortcut can only replace an occupied key" {
+    set(stored: ["overrides": [["id": "edit_media", "key": ""]], "custom": [], "commands": []])
+    tap("edit_media")
+    set(pressed: ["key": "cmd+F"])
+    handle("change", args: ["pressed"])
+    expectCall("ui.choose", count: 0)
+    expectCall("ui.confirm", count: 1)
+    expectCall("app.setShortcuts", count: 0)
+    handle("replaceConfirmed")
+    expectCall("app.setShortcuts", args: [[["id": "search_in_chat", "key": ""], ["id": "edit_media", "key": "cmd+F"]], []], count: 1)
+}
+
+test "recording keeps the shortcut row height and restores its key" {
+    expect(element("value:edit_media").text == keyLabel("⌘R"))
+    tap("edit_media")
+    expect(recording == "edit_media")
+    expect(element("edit_media").frame.height == element("search_in_chat").frame.height)
+    expect(element("value:edit_media").text == "Press a shortcut…")
+    tap("edit_media")
+    expect(element("value:edit_media").text == keyLabel("⌘R"))
+}
+
+test "interface scale reserves both increase keys, decrease and reset" {
+    tap("edit_media")
+    set(pressed: ["key": "cmd+Equal"])
+    handle("change", args: ["pressed"])
+    expect(recording == "edit_media" && notice != "" && notice == refusal("cmd+Equal"))
+    expect(refusal("shift+cmd+Equal") != "" && refusal("cmd+Minus") != "" && refusal("cmd+Zero") != "")
+    expect(refusal("shift+cmd+Minus") == "")
+}
+
+test "reset after a swap waits for a decision before reclaiming the default" {
+    set(stored: ["overrides": [["id": "global_search", "key": "cmd+K"], ["id": "quick_search", "key": "shift+cmd+F"]], "custom": [], "commands": []])
+    tap("reset:quick_search")
+    expectCall("app.setShortcuts", count: 0)
+    expectCall("ui.choose", count: 1)
+    handle("conflictChosen", args: [1])
+    expectCall("app.setShortcuts", args: [[], []], count: 1)
+}
+
+test "reset from the menu asks before removing a custom command's shortcut" {
+    set(stored: ["overrides": [["id": "quick_search", "key": ""]], "custom": [["command": "show_settings", "key": "cmd+K"]], "commands": stored.commands])
+    handle("rowMenu", args: ["quick_search"])
+    expectCall("app.setShortcuts", count: 0)
+    expectCall("ui.confirm", count: 1)
+    handle("replaceConfirmed")
+    expectCall("app.setShortcuts", args: [[], []], count: 1)
+}
+
+test "reset leaves another scope using the same key alone" {
+    set(stored: ["overrides": [["id": "global_search", "key": "cmd+E"], ["id": "toggle_camera", "key": "ctrl+opt+V"]], "custom": [], "commands": []])
+    tap("reset:toggle_camera")
+    expectCall("ui.choose", count: 0)
+    expectCall("app.setShortcuts", args: [[["id": "global_search", "key": "cmd+E"]], []], count: 1)
+}
+
+test "return in the search for an action starts recording its shortcut" {
+    set(stored: ["overrides": [], "custom": [], "commands": [
+        ["id": "plugin.media", "section": "plugins", "title": "Media", "scope": "media"],
+        ["id": "plugin.wave", "section": "plugins", "title": "Wave", "scope": "app"]
+    ]])
+    tap("add_shortcut")
+    focus("command_search")
+    handle("key", args: ["return"])
+    type("command_search", "nothing")
+    handle("key", args: ["return"])
+    expect(picking && recordingCustom == "")
+    set(query: "")
+    type("command_search", "wav")
+    handle("key", args: ["escape"])
+    expectCall("ui.pass", count: 3)
+    expect(picking && query == "wav")
+    handle("key", args: ["return"])
+    expect(!picking && query == "" && recordingCustom == "plugin.wave")
+    expect(element("custom:plugin.wave").exists)
+    handle("key", args: ["return"])
+    expectCall("ui.pass", count: 4)
+}
+
+test "return outside the search for an action chooses nothing" {
+    set(stored: ["overrides": [], "custom": [], "commands": [["id": "plugin.wave", "section": "plugins", "title": "Wave", "scope": "app"]]], picking: true, query: "wav")
+    handle("key", args: ["return"])
+    expect(picking && recordingCustom == "")
+    expectCall("ui.pass", count: 1)
+}

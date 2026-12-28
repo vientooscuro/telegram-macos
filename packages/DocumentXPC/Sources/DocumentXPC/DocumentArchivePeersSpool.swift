@@ -1,3 +1,4 @@
+import DocumentMessages
 import Foundation
 
 public enum DocumentArchivePeersSpoolWire {
@@ -16,8 +17,8 @@ public enum DocumentArchivePeersSpoolWire {
     }
     public static func decode(_ data: Data) -> [Int64]? {
         guard data.count <= 812, data.starts(with: magic) else { return nil }
-        return try? data.withUnsafeBytes { bytes in
-            var reader = DocumentWireReader(data: data, bytes: bytes)
+        do {
+            var reader = DocumentWireReader(data: data)
             let count = try reader.integer()
             guard count <= 100 else { throw DocumentWireError.invalid }
             var peers: [Int64] = []
@@ -27,13 +28,13 @@ public enum DocumentArchivePeersSpoolWire {
             }
             guard reader.offset == data.count, encode(peers) != nil else { throw DocumentWireError.invalid }
             return peers
-        }
+        } catch { return nil }
     }
 }
 
 public extension DocumentClient {
     @discardableResult
     func parseArchivePeersSpool(data: Data, completion: @escaping ([Int64]?) -> Void) -> DocumentCancellation {
-        parseNativeValue(data: data, kind: .archivePeersSpool, decode: DocumentArchivePeersSpoolWire.decode, completion: completion)
+        parseNative(data: data, kind: .archivePeersSpool, decode: DocumentArchivePeersSpoolWire.decode, completion: completion)
     }
 }

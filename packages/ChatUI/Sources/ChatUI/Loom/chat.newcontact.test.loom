@@ -1,37 +1,52 @@
-test "name fields match the legacy card at narrow width" {
+test "name fields fit the identity card at narrow width" {
     scenario("narrow")
     set(firstName: "", lastName: "")
-    expect(element("firstName").frame.x == 109)
-    expect(element("firstName").frame.y == 16)
-    expect(element("firstName").frame.width == 160)
+    expect(contains([0, 16, 20], element("info").frame.x))
+    expect(element("phone").frame.y - element("info").frame.y - element("info").frame.height >= 8 && element("phone").frame.y - element("info").frame.y - element("info").frame.height <= 20)
+    expect(element("info").frame.width == 300 - 2 * element("info").frame.x)
+    expect(element("firstName").frame.x == element("info").frame.x + 89)
+    expect(element("firstName").frame.y == element("info").frame.y + 6)
+    expect(element("firstName").frame.width == element("info").frame.width - 100)
     expect(element("firstName").frame.height == 33)
-    expect(element("lastName").frame.x == 109)
-    expect(element("lastName").frame.y == 54)
-    expect(element("lastName").frame.width == 160)
+    expect(element("lastName").frame.x == element("info").frame.x + 89)
+    expect(element("lastName").frame.y == element("info").frame.y + 44)
+    expect(element("lastName").frame.width == element("info").frame.width - 100)
     expect(element("lastName").frame.height == 33)
 }
 
-test "name fields match the legacy card at default width" {
+test "a last name alone is enough and spaces around a name go" {
+    set(firstName: " ", lastName: " Kovalenko ")
+    handle("primary")
+    expectCall("contacts.add", args: [peerId, "Kovalenko", "", phoneNumber(), note, false, noteEntities], count: 1)
+}
+
+test "name fields fit the identity card at default width" {
     scenario("default")
-    expect(element("firstName").frame.x == 109)
-    expect(element("firstName").frame.y == 16)
-    expect(element("firstName").frame.width == 260)
+    expect(contains([0, 16, 20], element("info").frame.x))
+    expect(element("phone").frame.y - element("info").frame.y - element("info").frame.height >= 8 && element("phone").frame.y - element("info").frame.y - element("info").frame.height <= 20)
+    expect(element("info").frame.width == 400 - 2 * element("info").frame.x)
+    expect(element("firstName").frame.x == element("info").frame.x + 89)
+    expect(element("firstName").frame.y == element("info").frame.y + 6)
+    expect(element("firstName").frame.width == element("info").frame.width - 100)
     expect(element("firstName").frame.height == 33)
-    expect(element("lastName").frame.x == 109)
-    expect(element("lastName").frame.y == 54)
-    expect(element("lastName").frame.width == 260)
+    expect(element("lastName").frame.x == element("info").frame.x + 89)
+    expect(element("lastName").frame.y == element("info").frame.y + 44)
+    expect(element("lastName").frame.width == element("info").frame.width - 100)
     expect(element("lastName").frame.height == 33)
 }
 
-test "name fields match the legacy card at wide width" {
+test "name fields fit the identity card at wide width" {
     scenario("wide")
-    expect(element("firstName").frame.x == 109)
-    expect(element("firstName").frame.y == 16)
-    expect(element("firstName").frame.width == 797)
+    expect(contains([0, 16, 20], element("info").frame.x))
+    expect(element("phone").frame.y - element("info").frame.y - element("info").frame.height >= 8 && element("phone").frame.y - element("info").frame.y - element("info").frame.height <= 20)
+    expect(element("info").frame.width == 937 - 2 * element("info").frame.x)
+    expect(element("firstName").frame.x == element("info").frame.x + 89)
+    expect(element("firstName").frame.y == element("info").frame.y + 6)
+    expect(element("firstName").frame.width == element("info").frame.width - 100)
     expect(element("firstName").frame.height == 33)
-    expect(element("lastName").frame.x == 109)
-    expect(element("lastName").frame.y == 54)
-    expect(element("lastName").frame.width == 797)
+    expect(element("lastName").frame.x == element("info").frame.x + 89)
+    expect(element("lastName").frame.y == element("info").frame.y + 44)
+    expect(element("lastName").frame.width == element("info").frame.width - 100)
     expect(element("lastName").frame.height == 33)
 }
 
@@ -59,7 +74,7 @@ test "hidden phone keeps the same sharing row and empty save argument" {
     expect(element("phoneHelp").exists && element("sharePhone").exists)
     tap("sharePhone")
     handle("primary")
-    expectCall("contacts.add", args: ["contactAdded", "33", "Ada", "", "", "", true, []])
+    expectCall("contacts.add", args: ["33", "Ada", "", "", "", true, []])
 }
 
 test "visible phone uses its formatted display and raw save argument" {
@@ -69,7 +84,7 @@ test "visible phone uses its formatted display and raw save argument" {
     expect(!element("phoneHelp").exists && element("sharePhone").exists)
     tap("sharePhone")
     handle("primary")
-    expectCall("contacts.add", args: ["contactAdded", "34", "Ada", "Lovelace", "14155552671", "", true, []])
+    expectCall("contacts.add", args: ["34", "Ada", "Lovelace", "14155552671", "", true, []])
 }
 
 test "unknown phone and long right-to-left contact details pass through" {
@@ -78,5 +93,50 @@ test "unknown phone and long right-to-left contact details pass through" {
     expect(element("phone").text == "phone number unknown")
     expect(!element("phoneHelp").exists && !element("sharePhone").exists)
     handle("primary")
-    expectCall("contacts.add", args: ["contactAdded", "35", "ليلى", "LongNameLongNameLongNameLongNameLongNameLongNameLongNameLongNameLongNameLongNameLongNameLongName", "unknown", "", false, []])
+    expectCall("contacts.add", args: ["35", "ليلى", "LongNameLongNameLongNameLongNameLongNameLongNameLongNameLongNameLongNameLongNameLongNameLongName", "unknown", "", false, []])
+}
+
+test "saving spins the Done button, ignores a second submit and closes with the success check" {
+    scenario("visible")
+    handle("primary")
+    handle("primary")
+    expectCall("contacts.add", count: 1)
+    expect(state("button").loading == true)
+    expectCall("ui.success", args: [2])
+    expectCall("ui.done", count: 1)
+}
+
+test "a failed save gives the Done button back and shows the error" {
+    scenario("saveFails")
+    handle("primary")
+    expectCall("contacts.add", count: 1)
+    expect(state("button").loading == false && state("saving") == false)
+    expectCall("ui.info", count: 1)
+    expectCall("ui.done", count: 0)
+}
+
+test "a changed name or a note counts as unsaved until it is saved" {
+    set(person: ["id": "7", "kind": "user", "firstName": "Nora", "lastName": "Quinn"], initialized: false, note: "")
+    handle("change", args: ["person"])
+    expect(firstName == "Nora" && !hasDraft())
+    set(person: ["id": "7", "kind": "user", "firstName": "Anna", "lastName": "Quinn"])
+    handle("change", args: ["person"])
+    expect(!hasDraft())
+    set(note: "Met at the fair")
+    expect(hasDraft())
+    set(note: "", firstName: firstName + "x")
+    expect(hasDraft())
+    set(saving: true)
+    expect(!hasDraft())
+}
+
+test "a pending add keeps the name and note being saved" {
+    scenario("saving")
+    expect(saving)
+    type("lastName", "Later")
+    expect(lastName == "Lovelace")
+    type("firstName", "Later")
+    expect(firstName == "Ada")
+    type("note", "Late note")
+    expect(firstName == "Ada" && lastName == "Lovelace" && note == "")
 }

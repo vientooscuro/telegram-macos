@@ -1,8 +1,9 @@
 import XCTest
 import AppKit
+@testable import LoomUI
 import CoreVideo
 import SwiftSignalKit
-import TelegramVoip
+import CallEngine
 @testable import CallVideoLayer
 
 final class CallVideoSourceDemandTests: XCTestCase {
@@ -12,30 +13,34 @@ final class CallVideoSourceDemandTests: XCTestCase {
     }
 
     private func footprintMB() -> Double {
-        var info = task_vm_info_data_t()
-        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
-        let result = withUnsafeMutablePointer(to: &info) {
-            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
-            }
+        var words = [integer_t](repeating: 0, count: MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        var count = mach_msg_type_number_t(words.count)
+        let result = task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), &words, &count)
+        guard result == KERN_SUCCESS, let offset = MemoryLayout<task_vm_info_data_t>.offset(of: \task_vm_info_data_t.phys_footprint) else {
+            return 0
         }
-        return result == KERN_SUCCESS ? Double(info.phys_footprint) / 1048576.0 : 0
+        let index = offset / MemoryLayout<integer_t>.size
+        guard index + 1 < Int(count) else {
+            return 0
+        }
+        let footprint = UInt64(UInt32(bitPattern: words[index])) | UInt64(UInt32(bitPattern: words[index + 1])) << 32
+        return Double(footprint) / 1048576.0
     }
 
-    private func i420Frame(width: Int, height: Int, value: UInt8) -> OngoingGroupCallContext.VideoFrameData {
+    private func i420Frame(width: Int, height: Int, value: UInt8) -> CallPicture {
         let chromaWidth = (width + 1) / 2
         let chromaHeight = (height + 1) / 2
         let y = Data(repeating: value, count: width * height)
         let u = Data(repeating: 128, count: chromaWidth * chromaHeight)
         let v = Data(repeating: 128, count: chromaWidth * chromaHeight)
-        return OngoingGroupCallContext.VideoFrameData(i420Width: width, height: height, y: y, strideY: width, u: u, strideU: chromaWidth, v: v, strideV: chromaWidth, rotation: 0)
+        return CallPicture(pixels: .planes(.init(width: width, height: height, y: y, strideY: width, u: u, strideU: chromaWidth, v: v, strideV: chromaWidth)))
     }
 
-    private func nv12Frame(width: Int, height: Int) -> OngoingGroupCallContext.VideoFrameData {
+    private func nv12Frame(width: Int, height: Int) -> CallPicture {
         var pixelBuffer: CVPixelBuffer?
         let attributes: [String: Any] = [kCVPixelBufferIOSurfacePropertiesKey as String: [:] as NSDictionary]
         CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, attributes as CFDictionary, &pixelBuffer)
-        return OngoingGroupCallContext.VideoFrameData(pixelBuffer: pixelBuffer!, rotation: 0)
+        return CallPicture(pixels: .native(pixelBuffer!))
     }
 
     private func spin(_ seconds: Double) {
@@ -47,18 +52,20 @@ final class CallVideoSourceDemandTests: XCTestCase {
         var footprintDelta: Double
     }
 
-    private func run(frames: [OngoingGroupCallContext.VideoFrameData], views viewCount: Int, inWindow: Bool, paused: Bool, count: Int, alwaysListening: Bool = false) -> Result {
-        let pipe = ValuePipe<OngoingGroupCallContext.VideoFrameData>()
+    private func run(frames: [CallPicture], views viewCount: Int, inWindow: Bool, paused: Bool, count: Int, alwaysListening: Bool = false) -> Result {
+        let pipe = ValuePipe<CallPicture>()
         let source = MetalVideoMakeSource(videoStreamSignal: pipe.signal())
         let window = NSWindow(contentRect: NSMakeRect(0, 0, 1200, 800), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        var views: [MetalCallVideoView] = []
+        var views: [MetalCallVideo] = []
         for i in 0 ..< viewCount {
-            let view = MetalVideoMakeView(videoSource: source)
-            view.frame = i == 0 ? NSMakeRect(0, 0, 1200, 800) : NSMakeRect(0, 0, 240, 135)
+            let view = MetalVideoMakeVideo(videoSource: source)
+            let host = MetalVideoMakeView(view)
+            host.frame = i == 0 ? NSMakeRect(0, 0, 1200, 800) : NSMakeRect(0, 0, 240, 135)
+            XCTAssertEqual(view.layer.bounds.size, host.frame.size)
             view.isPaused = paused
             if inWindow {
-                window.contentView?.addSubview(view)
+                window.contentView?.addSubview(host)
             }
             views.append(view)
         }
@@ -73,12 +80,14 @@ final class CallVideoSourceDemandTests: XCTestCase {
         let delta = footprintMB() - before
         listener?.dispose()
         let updates = source.currentOutput != nil ? 1 : 0
-        views.forEach { $0.removeFromSuperview() }
+        window.contentView?.subviews.forEach { $0.removeFromSuperview() }
         window.close()
         return Result(updates: updates, footprintDelta: delta)
     }
 
     func testHiddenViewsStopConversion() {
+        LoomFrameClock.assumeVisible = true
+        defer { LoomFrameClock.assumeVisible = false }
         let frames = [i420Frame(width: 3024, height: 1964, value: 60), i420Frame(width: 3024, height: 1964, value: 120)]
         let hidden = run(frames: frames, views: 2, inWindow: false, paused: false, count: 25)
         let covered = run(frames: frames, views: 1, inWindow: true, paused: true, count: 25)

@@ -1,26 +1,16 @@
-import AppKit
-import LoomAppKit
-import LoomNative
+import PlatformServices; import ColorPalette
+import Foundation
+import LoomUI
+import TelegramTheme
 import SwiftSignalKit
-
 public protocol HostedRowOwner: AnyObject {
     var rowOwnerWidth: CGFloat { get }
-    func rowOwnerVisibleRows() -> NSRange
-    func rowOwnerRect(of item: HostedRowItem) -> NSRect
-    func rowOwnerReload(_ item: HostedRowItem, animated: Bool, options: NSTableView.AnimationOptions, presentAsNew: Bool)
+    func rowOwnerReload(_ item: HostedRowItem, animated: Bool, presentAsNew: Bool)
     func rowOwnerNoteHeight(of item: HostedRowItem, animated: Bool)
     func rowOwnerView(for item: HostedRowItem, makeIfNecessary: Bool) -> HostedRowView?
 }
 
-open class HostedRowItem: NSObject {
-
-    open override func isEqual(_ object: Any?) -> Bool {
-        if let object = object as? HostedRowItem {
-            return self.stableId == object.stableId
-        } else {
-            return false
-        }
-    }
+open class HostedRowItem {
 
     public weak var owner: HostedRowOwner? {
         didSet {
@@ -31,6 +21,8 @@ open class HostedRowItem: NSObject {
 
     open func ownerDidUpdate() {
     }
+
+    open var isSelectable: Bool { true }
 
     open var canBeAnchor: Bool {
         return true
@@ -54,15 +46,8 @@ open class HostedRowItem: NSObject {
 
     open private(set) var height: CGFloat = 60
 
-    open var backdorColor: NSColor {
+    open var backdorColor: PlatformColor {
         return presentation.colors.background
-    }
-    open var borderColor: NSColor {
-        return presentation.colors.border
-    }
-
-    public var size: NSSize {
-        return NSMakeSize(width, height)
     }
 
     public var oldWidth: CGFloat = 0
@@ -102,32 +87,13 @@ open class HostedRowItem: NSObject {
         _stableIdValue = stableId
     }
 
-    open func prepare(_ selected: Bool) {
-    }
+    public var menuPresentation: ColorPalette { presentation.colors }
 
-    open var isVisible: Bool {
-        if let owner {
-            return owner.rowOwnerVisibleRows().indexIn(index)
-        }
-        return false
-    }
-
-    open var menuPresentation: AppMenu.Presentation {
-        return .current(presentation.colors)
-    }
-
-    public var frame: NSRect {
-        if let owner {
-            return owner.rowOwnerRect(of: self)
-        }
-        return .zero
-    }
-
-    open var menuAdditionView: Signal<Window?, NoError> {
+    open var menuAdditionView: Signal<PlatformWindow?, NoError> {
         return .single(nil)
     }
 
-    open var menuSideView: Signal<Window?, NoError> {
+    open var menuSideView: Signal<PlatformWindow?, NoError> {
         return .single(nil)
     }
 
@@ -135,9 +101,9 @@ open class HostedRowItem: NSObject {
         return .single([])
     }
 
-    public func redraw(animated: Bool = false, options: NSTableView.AnimationOptions = .effectFade, presentAsNew: Bool = false) -> Void {
+    public func redraw(animated: Bool = false, presentAsNew: Bool = false) -> Void {
         if index != -1, let owner {
-            owner.rowOwnerReload(self, animated: animated, options: options, presentAsNew: presentAsNew)
+            owner.rowOwnerReload(self, animated: animated, presentAsNew: presentAsNew)
         }
     }
 
@@ -147,15 +113,8 @@ open class HostedRowItem: NSObject {
         }
     }
 
-    open func canMultiselectTextIn(_ location: NSPoint) -> Bool {
-        if let view = view {
-            return view.canMultiselectTextIn(location)
-        }
-        return false
-    }
-
-    open var identifier: String {
-        return NSStringFromClass(viewClass())
+    open func canMultiselectTextIn(_: NSPoint) -> Bool {
+        return view != nil
     }
 
     open var accessibilityLabel: String? {
@@ -166,11 +125,11 @@ open class HostedRowItem: NSObject {
         return nil
     }
 
-    open var accessibilityCustomActions: [NSAccessibilityCustomAction]? {
+    open var accessibilityCustomActions: [PlatformAccessibilityAction]? {
         return nil
     }
 
-    open var accessibilityRole: NSAccessibility.Role? {
+    open var accessibilityRole: PlatformAccessibilityRole? {
         return nil
     }
 
@@ -215,29 +174,23 @@ open class HostedRowItem: NSObject {
     }
 
     open func accessibilityPerformPress() -> Bool {
-        return view?.accessibilityPressPrimaryControl() ?? false
+        return false
     }
+
+    open var allowsBackgroundHit: Bool { true }
 
     open func viewClass() -> AnyClass {
         return HostedRowView.self
     }
 
-    open var layoutSize: NSSize {
-        return NSZeroSize
+    public var hostsRowView: Bool {
+        ObjectIdentifier(viewClass()) == ObjectIdentifier(HostedRowView.self)
     }
 
     open var view: HostedRowView? {
-        assertOnMainThread()
+        assert(Thread.isMainThread)
         if let owner {
             return owner.rowOwnerView(for: self, makeIfNecessary: false)
-        }
-        return nil
-    }
-
-    open var viewNecessary: HostedRowView? {
-        assertOnMainThread()
-        if let owner {
-            return owner.rowOwnerView(for: self, makeIfNecessary: true)
         }
         return nil
     }
@@ -245,14 +198,6 @@ open class HostedRowItem: NSObject {
     @discardableResult open func makeSize(_ width: CGFloat = CGFloat.greatestFiniteMagnitude, oldWidth: CGFloat = 0) -> Bool {
         self.oldWidth = width
         return true
-    }
-
-    open func inset(for text: String) -> CGFloat {
-        return 0
-    }
-
-    open func inset(for text: String, range: NSRange?) -> CGFloat {
-        return inset(for: text)
     }
 }
 
@@ -271,12 +216,12 @@ extension HostedRowItem {
 
     public var accessibilitySpokenLabel: String? {
         guard accessibilityStateReplacesValue, let value = accessibilityValue, !value.isEmpty else {
-            return accessibilityLabel.map(TGUIKitAccessibility.trimmingTrailingChevron)
+            return accessibilityLabel.map(String.spokenLabel)
         }
         guard let label = accessibilityLabel, !label.isEmpty else {
-            return TGUIKitAccessibility.trimmingTrailingChevron(value)
+            return String.spokenLabel(value)
         }
-        return TGUIKitAccessibility.trimmingTrailingChevron("\(label), \(value)")
+        return String.spokenLabel("\(label), \(value)")
     }
 
     public var accessibilitySpokenValue: Any? {
@@ -284,10 +229,10 @@ extension HostedRowItem {
             return NSNumber(value: toggle ? 1 : 0)
         }
         if let value = accessibilityValue {
-            return TGUIKitAccessibility.trimmingTrailingChevron(value)
+            return String.spokenLabel(value)
         }
         if accessibilityRole == .staticText {
-            return accessibilityLabel.map(TGUIKitAccessibility.trimmingTrailingChevron)
+            return accessibilityLabel.map(String.spokenLabel)
         }
         if let toggle = accessibilityToggleState {
             return NSNumber(value: toggle ? 1 : 0)

@@ -1,0 +1,11 @@
+import LoomUI; import Foundation
+import TelegramCore
+
+public protocol InstantPageInlineSurface: AnyObject {
+    var view: LoomView { get }
+    func update(page: InstantPage, theme: InstantPageTheme, width: CGFloat) -> CGFloat?
+}
+
+public enum InstantPageInlineHooks {
+    public static var makeSurface: (AnyObject?) -> (any InstantPageInlineSurface)? = { _ in nil }
+}

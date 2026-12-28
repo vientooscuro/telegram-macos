@@ -1,61 +1,45 @@
-import AppKit
 import InputDataUI
+import LoomCore
 import LoomUI
 import XCTest
 @testable import ChatListUI
 
-final class MainConnectingStatusChromeTests: XCTestCase {
-    func testSpinnerAnimatesInsideThePillWheneverItIsShown() throws {
-        UITestBootstrap.install()
-        let environment = LoomUIEnvironment {
-            LoomUIContext(theme: .light, localize: { $0 })
+final class MainConnectionPillTests: XCTestCase {
+    private final class Account: TestAccountContext, LoomUIContextProviding {
+        let loomUI = LoomUIEnvironment { LoomUIContext(theme: .light, localize: { $0 }) }
+    }
+
+    func testTheConnectionPillAsksForItsPlaceBeforeItIsDrawnAndPausesWhileAnotherWindowHasFocus() throws {
+        TestTheme.scaledOnce
+        let overlay = try XCTUnwrap(MainShellOverlay(context: Account(), id: "main.connecting", hitTarget: "connecting"))
+        let view = try XCTUnwrap(overlay.view.subviews.compactMap { $0 as? LoomView }.first)
+        XCTAssertTrue(view.pausesWhenInactive)
+        view.performPresentationUpdate {
+            view.publish("status", .record(["state": "connecting"]))
+            view.handle("change", ["status"])
+            XCTAssertTrue(overlay.metrics.isTruthy)
         }
-        let chrome = try XCTUnwrap(MainConnectingStatusChrome(context: nil, environment: environment, initial: nil))
-        XCTAssertTrue(chrome.isHidden)
-        XCTAssertTrue(chrome.subviews.isEmpty)
+    }
 
-        let frame = NSRect(x: 0, y: 0, width: 340, height: 80)
-        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        let root = NSView(frame: frame)
-        window.contentView = root
-        defer { window.contentView = nil }
-
-        root.addSubview(chrome)
-        let view = try XCTUnwrap(chrome.subviews.first as? LoomView)
+    func testTheProgressStaysMountedWhileTheConnectionChanges() throws {
+        TestTheme.scaledOnce
+        let frame = CGRect(x: 0, y: 0, width: 340, height: 80)
+        let chrome = try XCTUnwrap(LoomEmbeddedScreen(.bundled(id: "main.connecting", bundle: Bundle.module), environment: Account().loomUI, account: nil, frame: frame))
+        let view = chrome.view, window = TestWindow.hosting(view)
+        defer { window.close() }
+        func progress(_ state: String?) -> Element? {
+            view.publish("status", state.map { .record(["state": .string($0)]) } ?? .null)
+            view.updateNow()
+            return view.element(id: "progress")
+        }
         XCTAssertNil(view.element(id: "progress"))
         XCTAssertNil(view.element(id: "connecting"))
-        XCTAssertTrue(chrome.isHidden)
-
-        chrome.update(status: MainConnectingStatus(text: "Connecting...", progress: true))
-        view.updateNow()
-        XCTAssertFalse(chrome.isHidden)
+        let first = try XCTUnwrap(progress("connecting"))
         let pill = try XCTUnwrap(view.element(id: "connecting"))
-        let progress = try XCTUnwrap(view.element(id: "progress", within: pill))
-        XCTAssertEqual(progress.style.opacity, 1)
-        let layer = try XCTUnwrap(progress.renderObject as? CALayer)
-        let indicator = try XCTUnwrap(layer.sublayers?.compactMap { $0 as? CAShapeLayer }.first)
-        let rotation = try XCTUnwrap(indicator.animation(forKey: "progressRotation"))
-        let pulse = try XCTUnwrap(indicator.animation(forKey: "progressIndefinite"))
-
-        chrome.update(status: MainConnectingStatus(text: "Updating...", progress: true))
-        view.updateNow()
-        XCTAssertTrue(view.element(id: "progress") === progress)
-        XCTAssertEqual(indicator.animation(forKey: "progressRotation")?.beginTime, rotation.beginTime)
-        XCTAssertEqual(indicator.animation(forKey: "progressIndefinite")?.beginTime, pulse.beginTime)
-
-        chrome.update(status: nil)
-        view.updateNow()
-        XCTAssertTrue(chrome.isHidden)
-        XCTAssertNil(view.element(id: "progress"))
-
-        chrome.update(status: MainConnectingStatus(text: "Connecting...", progress: true))
-        view.updateNow()
-        XCTAssertFalse(chrome.isHidden)
-        let shownAgain = try XCTUnwrap(view.element(id: "progress"))
-        let shownLayer = try XCTUnwrap(shownAgain.renderObject as? CALayer)
-        let shownIndicator = try XCTUnwrap(shownLayer.sublayers?.compactMap { $0 as? CAShapeLayer }.first)
-        XCTAssertNotNil(shownIndicator.animation(forKey: "progressRotation"))
-        XCTAssertNotNil(shownIndicator.animation(forKey: "progressIndefinite"))
+        XCTAssertTrue(view.element(id: "progress", within: pill) === first)
+        XCTAssertEqual(first.style.opacity, 1)
+        XCTAssertTrue(progress("updating") === first)
+        XCTAssertNil(progress(nil))
+        XCTAssertNotNil(progress("connecting"))
     }
 }

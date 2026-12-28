@@ -1,5 +1,7 @@
-import Cocoa
+import Foundation
+#if canImport(Darwin)
 import Darwin
+#endif
 
 public final class ApiEnvironment {
     public enum ProfileBootstrapStatus: Equatable {
@@ -10,27 +12,23 @@ public final class ApiEnvironment {
     }
 
     public static var apiId:Int32 {
-        return 9
+        return Int32(ProcessInfo.processInfo.environment["TELEGRAM_API_ID"] ?? "") ?? 9
     }
     public static var apiHash:String {
-        return "3975f648bb682ee889f35483bc618d1c"
+        return ProcessInfo.processInfo.environment["TELEGRAM_API_HASH"] ?? "3975f648bb682ee889f35483bc618d1c"
     }
-    
+
     public static var bundleId: String {
         return "com.vientooscuro.telegrammac"
     }
     public static var teamId: String {
         return "XTPJK8U436"
     }
-    
-    
-    
+
+    public static var ownFolder: URL?
+
     public static var containerURL: URL? {
-        if profileBootstrapStatus == .invalid { return nil }
-        let appGroupName = ApiEnvironment.group
-        guard let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName) else {
-            return nil
-        }
+        guard profileBootstrapStatus != .invalid, let groupURL = legacyContainerURL else { return nil }
         if case let .pinned(profile) = profileBootstrapStatus {
             return pinnedContainerURL(groupURL: groupURL, profile: profile)
         }
@@ -38,7 +36,9 @@ public final class ApiEnvironment {
         try? FileManager.default.createDirectory(at: containerUrl, withIntermediateDirectories: true, attributes: nil)
         return containerUrl
     }
-    
+    public static var logsURL: URL? { (ownFolder ?? legacyContainerURL?.appendingPathComponent(prefix)).map { Self.logsURL(in: $0) } }
+    public static func logsURL(in folder: URL) -> URL { folder.appendingPathComponent("logs") }
+
     public static func migrate() {
         if profileBootstrapStatus == .invalid || isolatedTestProfile != nil {
             return
@@ -63,26 +63,35 @@ public final class ApiEnvironment {
             }
         }
     }
-    
+
     public static var legacyContainerURL: URL? {
-        let appGroupName = ApiEnvironment.group
-        let containerUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)
-        return containerUrl
+        if let ownFolder { return ownFolder }
+        return groupContainerQueue.sync {
+            if let resolvedGroupContainer { return resolvedGroupContainer }
+            #if canImport(Darwin)
+            resolvedGroupContainer = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
+            #else
+            resolvedGroupContainer = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent(group, isDirectory: true)
+            #endif
+            return resolvedGroupContainer
+        }
     }
-    
+
+    private static let groupContainerQueue = DispatchQueue(label: "org.telegram.group-container")
+    private static var resolvedGroupContainer: URL?
+
     public static var group: String {
         return teamId + "." + bundleId
     }
-    
-    public static var appData: Data {
-        let apiData = evaluateApiData() ?? ""
-        let dict:[String: String] = ["bundleId": bundleId, "data": apiData]
+
+    public static func appData(certificateDigest: String?) -> Data {
+        let dict:[String: String] = ["bundleId": bundleId, "data": certificateDigest ?? ""]
         return try! JSONSerialization.data(withJSONObject: dict, options: [])
     }
     public static var language: String {
         return "macos"
     }
-    
+
     private static func validProfile(_ value: String) -> Bool {
         guard !value.isEmpty, value.count <= 32 else {
             return false
@@ -92,6 +101,7 @@ public final class ApiEnvironment {
     }
 
     static func pinnedContainerURL(groupURL: URL, profile: String) -> URL? {
+        #if canImport(Darwin)
         guard validProfile(profile) else { return nil }
         let root = groupURL.appendingPathComponent("debug-" + profile, isDirectory: true)
         func validDirectory(_ url: URL) -> Bool {
@@ -101,6 +111,9 @@ public final class ApiEnvironment {
         }
         guard validDirectory(groupURL), validDirectory(root) else { return nil }
         return root
+        #else
+        return nil
+        #endif
     }
 
     public static var reusesExistingProfile: Bool {
@@ -153,6 +166,16 @@ public final class ApiEnvironment {
         return profile
     }
 
+    public static func removeFreshLoginFolders() {
+        guard profileBootstrapStatus == .unconfigured, let legacy = legacyContainerURL else {
+            return
+        }
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: legacy.path)) ?? []
+        for name in names where name.hasPrefix("debug-fresh") {
+            try? FileManager.default.removeItem(at: legacy.appendingPathComponent(name))
+        }
+    }
+
     public static var keychainScope: String? {
         if profileBootstrapStatus == .invalid { return "!invalid-bootstrap-profile!" }
         let prefix = ApiEnvironment.prefix
@@ -162,37 +185,21 @@ public final class ApiEnvironment {
     public static var prefixList:[String] {
         return ["debug", "stable", "appstore", "beta"]
     }
-    
+
     public static var prefix: String {
         if profileBootstrapStatus == .invalid { return "!invalid-bootstrap-profile!" }
         if Configuration.value(for: .source) == "STABLE", case let .pinned(profile) = profileBootstrapStatus { return "debug-" + profile }
-        var prefix: String = ""
         switch Configuration.value(for: .source) {
-        case "DEBUG":
-            if let profile = isolatedTestProfile {
-                prefix = "debug-" + profile
-            } else {
-                prefix = "debug"
-            }
-        case "STABLE":
-            prefix = "stable"
-        case "APP_STORE":
-            prefix = "appstore"
-        default:
-            prefix = "beta"
+        case "DEBUG": return isolatedTestProfile.map { "debug-" + $0 } ?? "debug"
+        case "STABLE": return "stable"
+        case "APP_STORE": return "appstore"
+        default: return "beta"
         }
-        return prefix
     }
-    
+
     public static var version: String {
-        var suffix: String = ""
-        
-        suffix = Configuration.value(for: .source) ?? "DEBUG"
+        let suffix = Configuration.value(for: .source) ?? "DEBUG"
         let shortVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] ?? ""
         return "\(shortVersion) \(suffix)"
     }
-    
 }
-
-
-

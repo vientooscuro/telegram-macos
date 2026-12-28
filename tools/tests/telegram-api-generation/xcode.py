@@ -1,13 +1,18 @@
 from pathlib import Path
-import json
 import plistlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
 
 repository = Path(__file__).resolve().parents[3]
+tools = Path(__file__).resolve().parents[2]
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(tools))
+
+from xcode_project import load as load_xcode_project
 root = Path(tempfile.mkdtemp(prefix="telegram-api-xcode-"))
 print("Integration fixture: " + str(root), flush=True)
 (root / "Probe.xcodeproj/xcshareddata/xcschemes").mkdir(parents=True)
@@ -16,7 +21,7 @@ shutil.copy(repository / "scripts/prepare-telegram-api.py", root / "scripts/prep
 for relative in ["submodules/telegram-ios/submodules/TelegramApi", "submodules/telegram-ios/build-system/SwiftTL"]:
     shutil.copytree(repository / relative, root / relative, ignore=shutil.ignore_patterns(".build", ".swiftpm", "SwiftPMGenerated"))
 (root / "main.swift").write_text('import TelegramApi\nprint(Api.Peer.peerUser(.init(userId: 42)))\n')
-project = json.loads(subprocess.check_output(["plutil", "-convert", "json", "-o", "-", str(repository / "Telegram.xcodeproj/project.pbxproj")]))
+project = load_xcode_project(repository / "Telegram.xcodeproj/project.pbxproj")
 check_id = "CE4D72C9B2A34D84A52D6A02"
 check_phase = project["objects"][check_id]
 ids={s:f'{i:024X}' for i,s in enumerate(['project','group','products','main','product','target','sources','frameworks','mainbuild','pkgbuild','pkg','pkgproduct','projectconfigs','targetconfigs','projectconfig','targetconfig'],1)}
@@ -69,12 +74,15 @@ run(build, "incremental-build")
 assert output.stat().st_mtime_ns == modified
 schema = api / "swift_scheme.tl"
 schema.write_text(schema.read_text() + "\n")
+run(build, "stale-schema-build", success=False)
+run(prepare, "schema-update-prepare")
 run(build, "schema-update-build")
 run(prepare + ["--check"], "updated-check")
 script = api / "generate-swiftpm.sh"
 script.write_text(script.read_text() + "\nexit 37\n")
-run(build, "failed-generator-build", success=False)
-log = (root / "failed-generator-build.log").read_text()
+run(prepare, "failed-generator-prepare", success=False)
+log = (root / "failed-generator-prepare.log").read_text()
 assert "error: TelegramApi generation:" in log
+run(build, "failed-generator-build", success=False)
 assert subprocess.check_output([str(product)], text=True).strip() == "peerUser"
 print("All Xcode integration checks passed; logs: " + str(root), flush=True)

@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(Security)
 import Security
+#endif
 
 public struct RelayArchiveConfiguration: Codable {
     public let origin: URL
@@ -17,7 +19,7 @@ public enum RelayArchiveKeychain {
         case invalidToken
         case unavailable
         case unreadable
-        case keychain(OSStatus)
+        case keychain(Int32)
     }
 
     public static func canonicalOrigin(_ text: String) -> URL? {
@@ -46,6 +48,7 @@ public enum RelayArchiveKeychain {
             token.utf8.allSatisfy { (0x21 ... 0x7e).contains($0) }
     }
 
+    #if canImport(Security)
     public static func containsConfiguration(recordID: Int64, userID: Int64) throws -> Bool {
         let query = try key(recordID: recordID, userID: userID)
         let status = SecItemCopyMatching(query as CFDictionary, nil)
@@ -110,4 +113,10 @@ public enum RelayArchiveKeychain {
             kSecUseDataProtectionKeychain as String: true,
         ]
     }
+    #else
+    public static func containsConfiguration(recordID: Int64, userID: Int64) throws -> Bool { throw Failure.unavailable }
+    public static func configuration(recordID: Int64, userID: Int64) throws -> RelayArchiveConfiguration? { throw Failure.unavailable }
+    public static func save(recordID: Int64, userID: Int64, originText: String, token: String) throws { throw Failure.unavailable }
+    public static func remove(recordID: Int64, userID: Int64) throws { throw Failure.unavailable }
+    #endif
 }

@@ -1,14 +1,23 @@
-import Cocoa
+import InputDataUI
+import Foundation
+import PlatformServices
 import DocumentXPC
 import LoomCore
 import LoomTelegram
 import SwiftSignalKit
 import TelegramContext
 
-enum SettingsBackupLoomLibrary {
+final class SettingsBackupLoomLibrary: LoomBoundLibrary {
+    private let libraries: LoomLibraries
+    init?(_ arguments: LoomScreenArguments) {
+        guard let context = arguments.context else { return nil }
+        libraries = Self.make(context: context)
+    }
+    func bind(_ screen: inout LoomScreenConfiguration) { screen.libraries = screen.libraries?.merged(with: libraries) ?? libraries }
+
     static func make(context: any AccountContextProtocol) -> LoomLibraries {
         let session = Session(context: context)
-        let libraries = LoomLibraries([LoomTelegramLibraries.settingsBackup])
+        let libraries = LoomLibraries([LoomTelegramLibraries.library("settingsBackup")])
         libraries.implementSource("settingsBackup.state") { _, _, update in
             let subscription = session.state.get().start(next: update)
             return { subscription.dispose() }
@@ -49,14 +58,12 @@ enum SettingsBackupLoomLibrary {
 
         func exportSettings() {
             guard let context, canUseSettings, !busy else { return }
-            let panel = NSSavePanel()
-            panel.allowedFileTypes = ["json"]
-            panel.nameFieldStringValue = "BananaGram-Settings.json"
+            let panel = PlatformSavePanelRequest(nameFieldStringValue: "BananaGram-Settings.json", allowedFileExtensions: ["json"])
             busy = true
             publish("idle")
-            panel.beginSheetModal(for: context.window) { [weak self] response in
+            Platform.current.filePanels.save(panel, host: .sheet(window: context.window)) { [weak self] response in
                 guard let self else { return }
-                guard self.canUseSettings, response == .OK, let url = panel.url else {
+                guard self.canUseSettings, let url = response.value else {
                     self.finish("idle")
                     return
                 }
@@ -64,8 +71,10 @@ enum SettingsBackupLoomLibrary {
                 let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
                 let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
                 DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                    #if os(macOS)
                     let hasAccess = url.startAccessingSecurityScopedResource()
                     defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
+                    #endif
                     let status: String
                     do {
                         let data = try DocumentSettingsBackup.exportData(values, version: version, build: build)
@@ -81,15 +90,12 @@ enum SettingsBackupLoomLibrary {
 
         func importSettings() {
             guard let context, canUseSettings, !busy else { return }
-            let panel = NSOpenPanel()
-            panel.allowedFileTypes = ["json"]
-            panel.canChooseDirectories = false
-            panel.allowsMultipleSelection = false
+            let panel = PlatformOpenPanelRequest(allowedFileExtensions: ["json"])
             busy = true
             publish("idle")
-            panel.beginSheetModal(for: context.window) { [weak self] response in
+            Platform.current.filePanels.open(panel, host: .sheet(window: context.window)) { [weak self] response in
                 guard let self else { return }
-                guard self.canUseSettings, response == .OK, let url = panel.url else {
+                guard self.canUseSettings, let url = response.value?.first else {
                     self.finish("idle")
                     return
                 }
@@ -167,8 +173,10 @@ enum SettingsBackupLoomLibrary {
         }
 
         private static func read(_ url: URL) -> Data? {
+            #if os(macOS)
             let hasAccess = url.startAccessingSecurityScopedResource()
             defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
+            #endif
             guard let properties = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
                   properties.isRegularFile == true, let size = properties.fileSize,
                   size > 0, size <= DocumentSettingsBackup.maximumInputBytes,

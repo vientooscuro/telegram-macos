@@ -1,116 +1,88 @@
-import Cocoa
 import Foundation
-import SwiftSignalKit
-import TGUIKit
-import ColorPalette
+import InputDataUI
 import Localization
+import LoomCore
+@_spi(LoomTools) import LoomUI
+import PlatformServices
 import TelegramContext
 import TelegramTheme
 
-private let statusAnimationStepCount = 12
+final class GroupCallStatusBar: LoomRuntimeDelegate {
+    private static let document: Document = {
+        let source = LoomScreenSource.bundled(id: "calls.groupcall.statusbar", bundle: .module)
+        guard let document = try? source.bundledDocument() else {
+            preconditionFailure("Missing group call status bar document")
+        }
+        return document
+    }()
 
-private let statusAnimationFrames: [NSImage] = {
-    let forward = (0 ..< statusAnimationStepCount).map { step -> NSImage in
-        let progress = CGFloat(step) / CGFloat(statusAnimationStepCount - 1)
-        return generateStatus(alpha: 0.3 + 0.7 * progress)
-    }
-    return forward + forward.reversed()
-}()
+    private static let pulseFrames: [LoomPixelImage?] = {
+        var theme = LoomTheme.dark
+        theme.colors["background"] = PlatformColor.clear.cgColor
+        let atlas = LoomView(document: document, theme: theme, initialState: ["drawAtlas": .bool(true)],
+                             trust: .app, startsSources: false, rendersInitially: false)
+        guard let width = atlas.runtime.value(of: "frameWidth")?.asDouble,
+              let height = atlas.runtime.value(of: "frameHeight")?.asDouble,
+              let count = atlas.runtime.value(of: "frameCount")?.asInt, count > 0 else { return [] }
+        atlas.frame = NSRect(x: 0, y: 0, width: width * Double(count), height: height)
+        atlas.updateNow()
+        guard let image = atlas.snapshotImage(scale: System.backingScale), image.width.isMultiple(of: count) else { return [] }
+        let frameWidth = image.width / count
+        return (0..<count).map { index in
+            let rect = CGRect(x: index * frameWidth, y: 0, width: frameWidth, height: image.height)
+            return image.cropping(to: rect)
+        }
+    }()
 
-private func generateStatus(alpha: CGFloat) -> NSImage {
-    let image = generateImage(NSMakeSize(24, 20), rotatedContext: { size, ctx in
-        ctx.clear(size.bounds)
-        ctx.setFillColor(darkPalette.redUI.withAlphaComponent(alpha).cgColor)
-        ctx.fillEllipse(in: NSMakeRect(6, 5, 10, 10))
-    })
-    return NSImage(cgImage: image!, size: image!.systemSize)
-}
-
-public final class GroupCallStatusBar {
-    private let disposable = MetaDisposable()
     private let sharedContext: any SharedAccountContextProtocol
-    
-    private var animator: SwiftSignalKit.Timer? = nil {
-        didSet {
-            oldValue?.invalidate()
-        }
-    }
-    private let arguments: GroupCallUIArguments
-    public init(_ signal: Signal<GroupCallUIState, NoError>, arguments: GroupCallUIArguments, sharedContext: any SharedAccountContextProtocol) {
-        self.sharedContext = sharedContext
-        self.arguments = arguments
-        disposable.set(signal.start(next: { [weak self] state in
-            self?.updateState(state)
-        }))
-    }
-    private var previous: Bool? = nil
-    private func updateState(_ state: GroupCallUIState) {
-        let hasShare = state.hasScreencast || state.hasVideo
-        
-        var items:[ContextMenuItem] = []
-        if state.hasScreencast {
-            items.append(.init(L.groupCall.statusBarStopScreen, handler: { [weak self] in
-                self?.arguments.cancelShareScreencast()
-            }, image: TelegramThemeHooks.shared.image(.groupCallStopShareScreen)))
-        } else if !state.cantRunVideo {
-            items.append(.init(L.groupCall.statusBarStartScreen, handler: { [weak self] in
-                self?.arguments.shareSource(.screencast, true)
-            }, image: TelegramThemeHooks.shared.image(.groupCallShareScreen)))
-        }
-        if state.hasVideo {
-            items.append(.init(L.groupCall.statusBarStopVideo, handler: { [weak self] in
-                self?.arguments.cancelShareVideo()
-            }, image: TelegramThemeHooks.shared.image(.groupCallStopShareVideo)))
-        } else if !state.cantRunVideo {
-            items.append(.init(L.groupCall.statusBarStartVideo, handler: { [weak self] in
-                self?.arguments.shareSource(.video, true)
-            }, image: TelegramThemeHooks.shared.image(.groupCallShareVideo)))
-        }
-        
-        if !items.isEmpty {
-            self.sharedContext.callStatusBarMenuItems = {
-                return items
-            }
-        } else {
-            self.sharedContext.callStatusBarMenuItems = nil
-        }
-        
-        
-        if hasShare != previous {
-            if hasShare {
-                self.runAnimator()
-            } else {
-                GroupCallScreenUIHooks.shared.forceUpdateStatusBarIconByDockTile(sharedContext)
-                self.animator = nil
-            }
-        }
-        self.previous = hasShare
-    }
-    
-    private func clear() {
-        GroupCallScreenUIHooks.shared.forceUpdateStatusBarIconByDockTile(sharedContext)
-        self.animator = nil
-        self.sharedContext.callStatusBarMenuItems = nil
-    }
-    
+    private let runtime: LoomRuntime
+    private let pick: (String) -> Void
 
-    private var frameIndex: Int = 0
-    private func runAnimator() {
-        let frames = statusAnimationFrames
-        frameIndex = 0
-        let timer = SwiftSignalKit.Timer(timeout: 1.5 / Double(statusAnimationStepCount), repeat: true, completion: { [weak self] in
-            guard let self else {
-                return
-            }
-            self.sharedContext.updateStatusBarImage(frames[self.frameIndex % frames.count])
-            self.frameIndex += 1
-        }, queue: .mainQueue())
-        self.animator = timer
-        timer.start()
+    init(sharedContext: any SharedAccountContextProtocol, pick: @escaping (String) -> Void) {
+        self.sharedContext = sharedContext
+        self.pick = pick
+        runtime = LoomRuntime(document: Self.document, environment: LoomStrings.shared, initialState: ["steady": .bool(PlatformTray.isUsed)], trust: .app)
+        runtime.delegate = self
     }
-    
+
+    func update(_ sharing: [Value]) { runtime.handle("updateSharing", sharing) }
+
     deinit {
-        disposable.dispose()
-        clear()
+        runtime.cancelScheduledActions()
+        restoreStatusIcon()
+        sharedContext.callStatusBarMenuItems = nil
+    }
+
+    func loomRuntimeNeedsFlush(_ runtime: LoomRuntime) {}
+
+    func loomRuntime(_ runtime: LoomRuntime, emitted name: String, args: [Value]) {
+        switch name {
+        case "statusMenu":
+            setMenu(args.first?.asList ?? [])
+        case "prepareStatusIcon":
+            _ = Self.pulseFrames
+        case "statusIconFrame":
+            guard let index = args.first?.asInt, Self.pulseFrames.indices.contains(index),
+                  let image = Self.pulseFrames[index] else { return }
+            sharedContext.updateStatusBarImage(image, isTemplate: false)
+        case "restoreStatusIcon":
+            restoreStatusIcon()
+        default:
+            break
+        }
+    }
+
+    private func setMenu(_ rows: [Value]) {
+        let items: [ContextMenuItem] = rows.compactMap { value in
+            guard case let .record(row) = value, let title = row["title"]?.asString, let id = row["id"]?.asString,
+                  let icon = (row["icon"]?.asString).flatMap(TelegramThemeImage.init) else { return nil }
+            return ContextMenuItem(title, handler: { [weak self] in self?.pick(id) }, image: themeImage(icon))
+        }
+        sharedContext.callStatusBarMenuItems = items.isEmpty ? nil : { items }
+    }
+
+    private func restoreStatusIcon() {
+        if PlatformTray.isUsed { sharedContext.updateStatusBarImage(nil, isTemplate: false) }
+        GroupCallScreenUIHooks.forceUpdateStatusBarIconByDockTile(sharedContext)
     }
 }

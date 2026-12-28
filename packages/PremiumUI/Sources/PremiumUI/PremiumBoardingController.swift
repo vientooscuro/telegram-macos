@@ -1,14 +1,256 @@
+import Foundation
 import AppAnalytics
-import Cocoa
+import ChatModeTypes
+import InAppSettings
+import FeatureNavigation
 import InputDataUI
+import LoomCore
+import PlatformServices; import Colors
+import LoomTelegram
 import LoomUI
+import Postbox
+import SceneEffects
+import SwiftSignalKit
 import TelegramContext
+import TelegramCore
+import TelegramMedia
 import TelegramTheme
-import TGUIKit
+import TelegramUtils
 
-public func PremiumBoardingController(context: any AccountContextProtocol, source: PremiumLogEventsSource = .settings, openFeatures: Bool = false, presentation: TelegramPresentationTheme = theme, focusOnItemTag: PremiumBoardingEntryTag? = nil, analyticsContext: AnalyticsContext? = nil) -> ViewController? {
-    guard let environment = (context as? LoomUIContextProviding)?.loomUI else { return nil }
-    let screen = PremiumBoardingLoomLibrary.make(context: context, environment: environment, source: source, openFeatures: openFeatures, presentation: presentation, focus: focusOnItemTag, analyticsContext: analyticsContext)
-    //TODOLOOM(E-159) pass presentation: to LoomScreens.make for a non-default theme (stories open this page with darkAppearance)
-    return LoomScreens.make(.bundled(id: "premium.boarding", bundle: .module), environment: screen.environment, account: context, title: screen.title, state: screen.state, libraries: screen.libraries, media: screen.media, layers: screen.layers, images: screen.images, modal: screen.modal, meta: screen.meta)
+public final class PremiumBoardingSession: LoomBoundLibrary {
+    private let environment: LoomUIEnvironment?, focus: PremiumBoardingEntryTag?
+    let context: any AccountContextProtocol
+    let source: PremiumLogEventsSource
+    let openFeatures: Bool
+    let presentation: TelegramPresentationTheme
+    let analyticsContext: AnalyticsContext
+    private let presented: AnalyticsPresentation?
+    private let canMakePayment: Bool
+    private var premiumConfiguration = PremiumPromoConfiguration.defaultValue
+    private var stickers: [TelegramMediaFile] = []
+    private var storeProducts: [InAppPurchaseProduct] = []
+    private var preloadedVideos = false
+    private weak var screen: LoomScreenController?
+    private let disposables = DisposableSet()
+    private var openedChat = false
+    private var closeScreen: (() -> Void)?
+    var feature: (value: PremiumValue, months: Int?, animated: Bool, back: () -> Void)?
+    private var pageController: LoomScreenHost?
+
+    public func bind(_ screen: inout LoomScreenConfiguration) {
+        screen.environment = environment.map { Self.periodEnvironment($0, presentation: presentation) }
+        screen.state.merge([
+            "hostStyle": hostStyleRecord(),
+            "focus": .string(focus == .toggleAds ? "toggle_ads" : ""),
+            "openInitialFeature": .bool(openFeatures),
+        ]) { $1 }
+        screen.meta["analytics"] = .string(Self.analytics(source).rawValue)
+        if source == .business_standalone {
+            screen.meta["presentation"] = "push"
+            screen.title = L.premiumBoarding.businessTelegramBusiness
+        }
+        if case let .limitedGift(gift) = source { screen.stickers = [gift.file] }
+        screen.libraries = LoomTelegramLibraries.requests { [self] in handle($0, args: $1, call: $2) }
+        screen.media = { [weak self] element, _ in self?.media(element) }
+    }
+
+    private static func periodEnvironment(_ base: LoomUIEnvironment, presentation: TelegramPresentationTheme) -> LoomUIEnvironment {
+        let selected = generateChatGroupToggleSelected(foregroundColor: presentation.colors.premium, backgroundColor: presentation.colors.underSelectedColor)
+        let unselected = generateChatGroupToggleUnselected(foregroundColor: presentation.colors.grayIcon.withAlphaComponent(0.6), backgroundColor: PlatformColor.black.withAlphaComponent(0.05))
+        return base.derived {
+            var ctx = base.refresh()
+            let fallback = ctx.theme.images
+            ctx.theme.images = { name in
+                name == "premium-boarding:radio-on" ? selected : name == "premium-boarding:radio-off" ? unselected : fallback?(name)
+            }
+            return ctx
+        }
+    }
+
+    static func analytics(_ source: PremiumLogEventsSource) -> AnalyticsScreen {
+        switch source {
+        case .business_standalone: return .settingsBusiness
+        case .business: return .premiumBusiness
+        default: return .premiumPromo
+        }
+    }
+
+    public init?(_ arguments: LoomScreenArguments) {
+        guard let context = arguments.context else { return nil }
+        self.context = context
+        environment = arguments.environment
+        source = arguments.native("source") ?? PremiumLogEventsSource(loomName: arguments.state["sourceName"]?.text ?? "settings")
+        openFeatures = arguments.state["openFeatures"] == .bool(true)
+        presentation = arguments.native("theme") ?? theme
+        focus = arguments.native("focus")
+        let analytics: AnalyticsContext? = arguments.native("analytics")
+        analyticsContext = analytics ?? Analytics.shared.unresolvedContext()
+        presented = analytics?.beginPresentation()
+        #if APP_STORE || DEBUG
+        canMakePayment = context.inAppPurchaseManager.canMakePayments
+        #else
+        canMakePayment = true
+        #endif
+    }
+
+    deinit {
+        disposables.dispose()
+        retirePage(animated: false)
+        presented?.end()
+    }
+
+    private func hostStyleRecord() -> Value {
+        let colors = presentation.colors
+        return .record([
+            "canPay": .bool(canMakePayment),
+            "premiumColor": .string(LoomColorHex.clampedSRGB(colors.premium)),
+            "monochrome": .bool(colors.parent.isMonochrome),
+            "dim": .string(LoomColorHex.clampedSRGB(colors.blackTransparent)),
+        ])
+    }
+
+    public func attach(_ screen: LoomScreenController) {
+        if screen.hostModal != nil { screen.adoptAnalytics(analyticsContext) }
+        self.screen = screen
+        disposables.add((appearanceSignal |> deliverOnMainQueue).start(next: { [weak self] _ in
+            guard let self else { return }
+            self.screen?.set("hostStyle", self.hostStyleRecord())
+        }))
+    }
+
+    func receive(_ promo: PremiumPromoConfiguration, _ stickers: [TelegramMediaFile], _ products: [InAppPurchaseProduct]) {
+        (premiumConfiguration, self.stickers, storeProducts) = (promo, stickers, products)
+        guard !preloadedVideos else { return }
+        preloadedVideos = true
+        var delayValue: Double = 0
+        for (_, video) in promo.videos {
+            disposables.add((preloadVideoPrefix(postbox: context.account.postbox, userLocation: .other, userContentType: .init(file: video), resourceReference: .standalone(resource: video.resource), duration: 3) |> delay(delayValue, queue: .concurrentBackgroundQueue())).start())
+            if openFeatures { delayValue += 1 }
+        }
+    }
+
+    private func handle(_ command: String, args: [Value], call: LoomCall) {
+        switch command {
+        case "appeared":
+            if args.count >= 2, let event = args[0].asString, let closeEvent = args[1].asString {
+                closeScreen = { call.send(closeEvent, []) }
+                DispatchQueue.main.async { call.send(event, []) }
+            }
+            call.reply(.null)
+        case "openFeature":
+            if args.count >= 3, let id = args[0].asString, let value = PremiumValue(rawValue: id) {
+                feature = (value, args[1].asInt, args[2].isTruthy, { call.send("featureBack", []) })
+            }
+            call.reply(.null)
+        case "closeFeature":
+            retirePage(animated: true)
+            call.reply(.null)
+        case "accept":
+            guard args.count >= 2, let event = args[0].asString else { return call.reply(.null) }
+            accept(months: args[1].asInt, call: call) { call.send(event, []) }
+        case "link":
+            if args.count >= 2, let event = args[0].asString, let target = args[1].asString, openLink(target) {
+                call.send(event, [])
+            }
+            call.reply(.null)
+        case "restore":
+            premiumStoreRestore(context: context, analyticsContext: analyticsContext)
+            call.reply(.null)
+        default:
+            call.reply(.null)
+        }
+    }
+
+    private func openInfo(_ peerId: PeerId, _ action: ChatInitialAction?) {
+        var updated = action
+        if case let .start(parameter, _) = action { updated = .start(parameter: parameter, behavior: .automatic) }
+        PremiumAppActions.openChatObserved(context, peerId, updated, analyticsContext: analyticsContext)
+        openedChat = true
+    }
+
+    private func openLink(_ target: String) -> Bool {
+        guard target.hasPrefix("status:"), let offset = Int(target.dropFirst(7)),
+              let link = context.link(in: premiumConfiguration.status, premiumConfiguration.statusEntities.filter { $0.range.lowerBound == offset }, at: offset, openPeer: { [weak self] peerId, _, _, action in
+                  self?.openInfo(peerId, action)
+              }) else { return false }
+        openedChat = false
+        LinkHooks.openLink(link)
+        return openedChat
+    }
+
+    func page(_ element: Element) -> LoomNativeControl? {
+        guard let feature, pageController == nil else { return nil }
+        let presentationScope = analyticsContext.beginPresentation()
+        defer { presentationScope.end() }
+        let accept: (LoomCall) -> Void = { [weak self] call in
+            guard let self else { return call.reply(.null) }
+            if case let .gift(_, toId, _, slug?, true) = self.source, toId == self.context.peerId, !slug.isEmpty {
+                self.screen?.handle("buy")
+                return call.reply(.null)
+            }
+            guard self.canMakePayment else { return call.reply(.null) }
+            self.accept(months: feature.months, call: call) { [weak self] in self?.closeScreen?() }
+        }
+        guard let controller = LoomScreens.controller("premium.features", context: context,
+            state: ["feature": .string(feature.value.rawValue), "offerButton": element.style.embedState],
+            native: ["theme": presentation, "stickers": stickers, "configuration": premiumConfiguration, "size": element.frame.size, "back": feature.back, "accept": accept]) as? LoomScreenController else { return nil }
+        controller.analyticsContext = analyticsContext
+        pageController = controller
+        DispatchQueue.main.async { [weak self, weak controller] in
+            if self?.pageController === controller { controller?.viewDidAppear(feature.animated) }
+        }
+        return LoomViewSlot(controller.view)
+    }
+
+    func retirePage(animated: Bool) {
+        feature = nil
+        guard let controller = pageController else { return }
+        pageController = nil
+        controller.viewWillDisappear(animated)
+        (controller.hostWindow as? HandlerWindow)?.removeAllHandlers(for: controller)
+    }
+
+    private func option(for months: Int?) -> PremiumPromoConfiguration.PremiumProductOption? {
+        let supported = premiumConfiguration.premiumProductOptions.filter { Self.supportedMonths.contains($0.months) }
+        return supported.first { Int($0.months) == months } ?? supported.first
+    }
+
+    func accept(months: Int?, call: LoomCall, close: @escaping () -> Void) {
+        var answered = false
+        defer { if !answered { call.reply(.null) } }
+        let context = self.context, analyticsContext = self.analyticsContext
+        let openInfo: (PeerId, Bool, MessageId?, ChatInitialAction?) -> Void = { [weak self] peerId, _, _, action in
+            self?.openInfo(peerId, action); close()
+        }
+        if source == .grace_period {
+            #if APP_STORE
+            let fallback = "https://apps.apple.com/account/subscriptions"
+            #else
+            let fallback = "https://t.me/premiumbot?start=status"
+            #endif
+            let url = context.appConfiguration.getStringValue("premium_manage_subscription_url", orElse: fallback)
+            PremiumAppActions.openLinkObserved(context, url, openInfo, analyticsContext: analyticsContext)
+            close()
+            return
+        }
+        let selected = option(for: months)
+        #if APP_STORE
+        if let productId = selected?.storeProductId, let product = storeProducts.first(where: { $0.id == productId }) {
+            premiumStorePurchase(context: context, product: product, analyticsContext: analyticsContext, paid: close)
+            return
+        }
+        #endif
+        if let slug = PremiumBuyConfig(appConfiguration: context.appConfiguration).invoiceSlug {
+            answered = true
+            premiumInvoiceCheckout(context: context, slug: slug, analyticsContext: analyticsContext, call: call, paid: close)
+        } else if let url = selected?.botUrl {
+            PremiumAppActions.openLinkObserved(context, url, openInfo, analyticsContext: analyticsContext)
+            close()
+        }
+    }
+
+    func media(_ element: Element) -> LoomNativeControl? {
+        guard element.kind == .media, !element.frame.isEmpty else { return nil }
+        return element.style.image == "premiumBoarding:page" ? page(element) : nil
+    }
 }

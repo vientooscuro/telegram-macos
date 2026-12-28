@@ -1,0 +1,117 @@
+import Foundation
+import PlatformServices
+import Postbox
+import SwiftSignalKit
+import TelegramContext
+import TelegramCore
+
+public enum NotificationOpening: Equatable {
+    case assistant(account: Int64, conversation: Int32)
+    case story(AccountRecordId, PeerId)
+    case message(AccountRecordId, MessageId, source: MessageId?, thread: MessageId?)
+
+    public init?(_ userInfo: [String: Any]) {
+        guard let account = userInfo["accountId"] as? Int64 else { return nil }
+        let accountId = AccountRecordId(rawValue: account)
+        if let conversation = userInfo["ai.conversation"] as? Int {
+            self = .assistant(account: account, conversation: Int32(conversation))
+        } else if let id = userInfo["story.peer.id"] as? Int64, let namespace = userInfo["story.peer.namespace"] as? Int32 {
+            self = .story(accountId, PeerId(namespace: PeerId.Namespace._internalFromInt32Value(namespace), id: PeerId.Id._internalFromInt64Value(id)))
+        } else if let messageId = getNotificationMessageId(userInfo: userInfo, for: "reply") {
+            let thread = userInfo["is_thread"] as? Bool == true ? getNotificationMessageId(userInfo: userInfo, for: "thread") : nil
+            self = .message(accountId, messageId, source: getNotificationMessageId(userInfo: userInfo, for: "source"), thread: thread)
+        } else {
+            return nil
+        }
+    }
+
+    public static func launch(_ userInfo: [String: Any]) -> (account: AccountRecordId, action: LaunchNavigation)? {
+        switch NotificationOpening(userInfo) {
+        case let .story(account, peerId)?:
+            return (account, .story(peerId))
+        case let .message(account, _, source, thread?)?:
+            return (account, .thread(thread, source, (userInfo["thread_data"] as? Data).flatMap { CodableEntry(data: $0).get(MessageHistoryThreadData.self) }, necessary: true))
+        case let .message(account, messageId, _, nil)?:
+            return (account, .chat(messageId.peerId, necessary: true))
+        case .assistant?, nil:
+            return nil
+        }
+    }
+}
+
+public enum DeliveredNotifications {
+    static let queue = Queue(name: "org.telegram.notifies")
+    private static let lockCount = Atomic(value: 0)
+    static var locks: Int { lockCount.with { $0 } }
+
+    public static func lock() {
+        _ = lockCount.modify { $0 + 1 }
+        remove { $0.userInfo["accountId"] != nil }
+    }
+
+    public static func clear(_ peerId: PeerId, maxId: MessageId, accountId: AccountRecordId) {
+        remove { notification in
+            guard getNotificationMessageId(userInfo: notification.userInfo, for: "reply") != nil else { return false }
+            let timestamp = notification.userInfo["timestamp"] as? Int32 ?? 0
+            return notificationIsRead(notification.userInfo, in: peerId, upTo: maxId, accountId: accountId) || timestamp == 0 || timestamp + 24 * 60 * 60 < Int32(Date().timeIntervalSince1970)
+        }
+    }
+
+    static func clear(_ messageIds: [MessageId], accountId: AccountRecordId) {
+        remove { $0.userInfo["accountId"] as? Int64 == accountId.int64 && getNotificationMessageId(userInfo: $0.userInfo, for: "reply").map(messageIds.contains) ?? false }
+    }
+
+    static func clear(hiddenAccounts: Set<Int64>) {
+        guard !hiddenAccounts.isEmpty else { return }
+        remove { notification in
+            let value = notification.userInfo["accountId"]
+            let id = (value as? Int64) ?? (value as? String).flatMap(Int64.init)
+            return id.map(hiddenAccounts.contains) ?? true
+        }
+    }
+
+    static func clear(accountId: AccountRecordId) {
+        remove { $0.userInfo["accountId"] as? Int64 == accountId.int64 }
+    }
+
+    static func clearRead(of account: Account) -> Disposable {
+        let subscriptions = DisposableSet(), id = account.id, postbox = account.postbox
+        subscriptions.add(account.stateManager.appliedIncomingReadMessages.start(next: { clear($0, accountId: id) }))
+        subscriptions.add(account.stateManager.deletedMessages.start(next: { _ in clearRead(accountId: id, postbox: postbox) }))
+        subscriptions.add(postbox.combinedView(keys: [.unreadCounts(items: [.total(nil), .totalInGroup(Namespaces.PeerGroup.archive)])]).start(next: { _ in clearRead(accountId: id, postbox: postbox) }))
+        let reactions = DisposableDict<MessageId>(), follow = { (messageId: MessageId) -> Void in
+            let seen = postbox.messageView(messageId) |> filter { $0.message?.reactionsAttribute?.hasUnseen != true } |> take(1)
+            reactions.set(seen.start(next: { _ in clearRead(accountId: id, postbox: postbox) }), forKey: messageId)
+        }
+        subscriptions.add(reactions)
+        subscriptions.add(account.stateManager.reactionNotifications.start(next: { $0.map(\.message.id).forEach(follow) }))
+        queue.async { Platform.current.notifications.delivered { shown in
+            let marked = shown.map(\.userInfo).filter { $0["accountId"] as? Int64 == id.int64 && $0["reaction"] != nil }
+            marked.compactMap { getNotificationMessageId(userInfo: $0, for: "reply") }.forEach(follow)
+        } }
+        return subscriptions
+    }
+
+    private static func clearRead(accountId: AccountRecordId, postbox: Postbox) {
+        queue.async {
+            Platform.current.notifications.delivered { notifications in
+                let read = postbox.transaction { readNotifications(notifications, accountId: accountId, transaction: $0) }
+                _ = read.start(next: { read in if !read.isEmpty { remove { shown in read.contains { $0.identifier == shown.identifier && $0.userInfo["reaction"] as? String == shown.userInfo["reaction"] as? String } } } })
+            }
+        }
+    }
+
+    public static func clear(peerIds: Set<PeerId>, accountId: AccountRecordId) {
+        if !peerIds.isEmpty { remove { notificationBelongs($0.userInfo, to: peerIds, accountId: accountId) } }
+    }
+
+    private static func remove(where matches: @escaping (PlatformDeliveredNotification) -> Bool) {
+        let notifications = Platform.current.notifications
+        queue.async { notifications.pending { waiting in notifications.delivered { shown in
+            let identifiers = (waiting + shown).filter(matches).map(\.identifier)
+            guard !identifiers.isEmpty else { return }
+            notifications.removePending(identifiers: identifiers)
+            notifications.removeDelivered(identifiers: identifiers)
+        } } }
+    }
+}

@@ -5,9 +5,8 @@ struct ContactTokenLink: Equatable {
     let freeToken: String?
 }
 
-func parseContactTokenLink(_ link: String) -> ContactTokenLink? {
-    let value = link.contains("://") ? link : "https://" + link
-    guard let components = URLComponents(string: value), components.user == nil, components.password == nil, components.port == nil else {
+func parseContactTokenLink(_ components: URLComponents) -> ContactTokenLink? {
+    guard components.user == nil, components.password == nil, components.port == nil else {
         return nil
     }
     let token: String
@@ -19,7 +18,7 @@ func parseContactTokenLink(_ link: String) -> ContactTokenLink? {
         }
         token = value
     case "http", "https":
-        guard let host = components.host?.lowercased(), ["t.me", "telegram.me", "telegram.dog"].contains(host), components.path.hasPrefix("/contact/") else {
+        guard isTelegramWebHost(components.host), components.path.hasPrefix("/contact/") else {
             return nil
         }
         token = String(components.path.dropFirst("/contact/".count))

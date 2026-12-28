@@ -7,7 +7,9 @@ meta buttonHeight = 70
 meta buttonInset = 10
 meta buttonEnabled = "canSubmit"
 meta returnKey = "primary"
+requires account
 
+import amounts from "telegram:amounts"
 import text
 import ui
 
@@ -27,10 +29,11 @@ func priceInput(raw, maximum) = raw == "" || maximum <= 0 || maximum > 214748364
     ? nil : boundedPrice(raw, maximum)
 
 on input(id, raw) {
-    if text.digits(raw) != raw {
+    let typed = amounts.latinDigits(raw)
+    if text.digits(typed) != typed {
         price = validInput
     } else {
-        let amount = priceInput(raw, maximum)
+        let amount = priceInput(typed, maximum)
         if amount > maximum {
             price = str(maximum)
             ui.shake("price")
@@ -54,14 +57,13 @@ on primary() {
     }
 }
 
-Screen {
-    SectionGap().frame(height: 10)
-    Header(text: l10n("Star.Nft.Sell.Header"))
-    Card {
+FormPage(sections: [
+    ["header": l10n("Star.Nft.Sell.Header"), "footer": l10n("Star.Nft.Sell.Info", str(commission / 10) + "%"), "rows": [["kind": "price", "id": "price"]]]
+]) {
+    slot row(r) {
         HStack(spacing: 0) {
-            Image("icon.messagePriceStar").padding(leading: 14).padding(trailing: -6).accessibility(role: "none")
+            Icon(name: "icon.messagePriceStar").padding(leading: 14).padding(trailing: -6).accessibility(role: "none")
             InputRow(text: $price, id: "price", placeholder: l10n("MessagesPrivacy.Controller.PriceForEachMessage"), limit: 10000)
         }.pixelCenter("round")
     }
-    Footer(text: l10n("Star.Nft.Sell.Info", str(commission / 10) + "%"))
 }

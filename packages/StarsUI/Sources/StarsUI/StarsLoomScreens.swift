@@ -1,102 +1,112 @@
-import AppAnalytics
-import Foundation
+import TelegramMediaImages
 import FeatureNavigation
+import Foundation
 import InputDataUI
 import LoomCore
+import LoomUI
 import Postbox
 import TelegramContext
 import TelegramCore
-import TGUIKit
+import TelegramTheme
+import SwiftSignalKit
+import TelegramMedia
+import UniqueGiftBackground
 
 public enum StarsLoomScreens {
     public static func register() {
-        LoomScreenRegistry.register("stars.app_examples", bundle: .module)
-        LoomScreenRegistry.register("stars.gift_offer", bundle: .module) { context, arguments in
-            guard let peer = arguments.native("peer", as: EnginePeer.self),
-                  let gift = arguments.native("gift", as: StarGift.UniqueGift.self) else {
-                return nil
-            }
-            let resultToken = arguments.native("resultToken", as: String.self) ?? UUID().uuidString
-            return StarGiftOfferLoomLibrary.make(context: context, peer: peer, gift: gift, resultToken: resultToken)
-        }
-        LoomScreenRegistry.register("stars.fragment_price", bundle: .module) { context, arguments in
-            let token = arguments.native("token", as: String.self) ?? UUID().uuidString
-            let initialAmount = arguments.native("initialAmount", as: Int64.self)
-            let limits = FragmentGiftPriceLoomLibrary.limits(context)
-            return FragmentGiftPriceLoomLibrary.make(minimum: limits.minimum, maximum: limits.maximum, initialAmount: initialAmount, token: token)
-        }
-        LoomScreenRegistry.register("stars.onchain_offer", bundle: .module) { context, arguments in
-            guard let gift = arguments.native("gift", as: StarGift.UniqueGift.self),
-                  let submit = arguments.native("submit", as: ((Int64, Int32, StarGiftOnchainOfferFundingForm?) -> Void).self) else {
-                return nil
-            }
-            let window = arguments.native("window", as: Window.self) ?? context.window
-            let initialAmount = arguments.native("initialAmount", as: String.self) ?? arguments.state["amountText"]?.asString ?? ""
-            let initialDuration = arguments.native("initialDuration", as: Int32.self)
-                ?? arguments.state["duration"]?.asInt.flatMap(Int32.init(exactly:))
-                ?? 172800
-            return StarGiftOnchainOfferLoomLibrary.make(
-                context: context,
-                window: window,
-                gift: gift,
-                initialAmount: initialAmount,
-                initialDuration: initialDuration,
-                submit: submit
-            )
-        }
-        LoomScreenRegistry.register("stars.auction.list", bundle: .module) { context, arguments in
-            guard let activeState = arguments.native("activeState", as: [GiftAuctionContext.State].self) else {
-                return nil
-            }
-            return StarAuctionListLoomLibrary.make(context: context, items: StarAuctionListLoomLibrary.items(activeState))
-        }
-        LoomScreenRegistry.register("stars.nft_value", bundle: .module) { context, arguments in
-            guard let gift = arguments.native("gift", as: StarGift.Gift.self),
-                  let uniqueGift = arguments.native("uniqueGift", as: StarGift.UniqueGift.self),
-                  let valueInfo = arguments.native("valueInfo", as: StarGift.UniqueGift.ValueInfo.self) else {
-                return nil
-            }
-            return StarGiftNftValueLoomLibrary.make(context: context, gift: gift, uniqueGift: uniqueGift, valueInfo: .init(valueInfo))
-        }
-        AppActions.register(.featureMakeStarReactionsModal) { context, message in
-            Star_ReactionsController(context: context, source: .message(.init(message)))
-        }
-        AppActions.register(.featureMakeGiftingModal) { context, input in
-            GiftingController(context: context, peerId: input.0, isBirthday: input.1)
-        }
-        AppActions.register(.featureMakeStarPurchasePaidMediaModal) { context, input in
-            Star_PurschaseInApp(
-                context: context,
-                invoice: input.0,
-                source: .message(input.1),
-                type: .paidMedia(input.2, .init(photoCount: input.3, videoCount: input.4)),
-                analyticsContext: input.5
-            )
-        }
-        AppActions.register(.featureMakeStarPurchaseMessageModal) { context, input in
-            Star_PurschaseInApp(
-                context: context,
-                invoice: input.0,
-                source: .message(input.1),
-                analyticsContext: input.2
-            )
-        }
-        AppActions.register(.featureMakeStarTransactionModal) { context, input in
-            Star_TransactionScreen(
-                context: context,
-                fromPeerId: input.0,
-                peer: input.1,
-                transaction: input.2
-            )
-        }
-        AppActions.register(.featureMakeStarAuctionBidModal) { context, input in
-            Star_AuctionBidController(context: context, peerId: input.0, gift: input.1, auctionContext: input.2, hideName: true, text: "", entities: [])
-        }
         AppActions.register(.featureShowMultigift) { context, input in
             multigift(context: context, selected: input.0, morphSource: input.1)
         }
-        AppActions.register(.featureShowStarsProlongSubscriptionTopup) { context, input in
-            showStarsTopup(context: context, source: .prolongSubscription(input.1, input.2), for: input.0)
+    }
+}
+
+public final class GiftModelBuilder: LoomBoundLibrary {
+    private let context: any AccountContextProtocol, gift: StarGift, images: UniqueGiftLoomImages
+    private let fetches = MetaDisposable(), models = LoomStickerFiles()
+
+    public init?(_ arguments: LoomScreenArguments) {
+        guard let context = arguments.context, let gift: StarGift = arguments.native("gift") else { return nil }
+        (self.context, self.gift) = (context, gift)
+        images = UniqueGiftLoomImages(context: context, fallback: (context as? LoomUIContextProviding)?.loomImages)
+    }
+
+    public func bind(_ screen: inout LoomScreenConfiguration) {
+        var options: [String: Value] = ["title": .string(gift.title), "initialSection": screen.state["sectionName"] ?? .null,
+                                        "onlyCraftedModels": screen.state["onlyCrafted"] ?? false, "seed": .int(Int.random(in: 1...0x3fffffff))]
+        if case let .unique(unique) = gift {
+            options["preset"] = .list(unique.attributes.map {
+                ["kind": .string($0.tableHeading?.id ?? "originalInfo"), "name": .string($0.name)]
+            })
+        }
+        screen.state.merge(["giftId": .int(Int(gift.giftId)), "options": .record(options)]) { $1 }
+        screen.images = images
+        screen.layers = { [account = context.account, models] element in
+            let name = element.style.image
+            guard name.hasPrefix("giftHeroSticker:"), let id = Int64(name.dropFirst("giftHeroSticker:".count)) else { return nil }
+            return GiftStickerHost(account: account, reportsLoaded: true) { models.file(id: id) }
         }
     }
+
+    public func attach(_ screen: LoomScreenController) {
+        images.onHeaderReady = { [weak screen] name in _ = screen?.handle("backdropReady", [.string(name)]) }
+        _ = screen.hostObject("page") {
+            GiftUpgradePreview(id: gift.giftId) { [self, files = screen.stickerFiles] attributes in
+                let jobs = DisposableSet()
+                fetches.set(jobs)
+                for attribute in attributes {
+                    guard let file = attribute.file else { continue }
+                    files.register(file)
+                    if case .model = attribute { models.register(file) }
+                    if case .pattern = attribute { images.registerPattern(.file(file)) }
+                    jobs.add(freeMediaFileInteractiveFetched(context: context, fileReference: .standalone(media: file)).startStandalone())
+                }
+                return true
+            }
+        }
+    }
+
+    public func close() { fetches.dispose() }
+}
+
+public final class GiftValue: LoomBoundLibrary {
+    private let gift: StarGift.Gift, uniqueGift: StarGift.UniqueGift, valueInfo: StarGift.UniqueGift.ValueInfo
+
+    public init?(_ arguments: LoomScreenArguments) {
+        guard let gift: StarGift.Gift = arguments.native("gift"), let uniqueGift: StarGift.UniqueGift = arguments.native("uniqueGift"),
+              let valueInfo: StarGift.UniqueGift.ValueInfo = arguments.native("valueInfo") else { return nil }
+        (self.gift, self.uniqueGift, self.valueInfo) = (gift, uniqueGift, valueInfo)
+    }
+
+    public func bind(_ screen: inout LoomScreenConfiguration) {
+        screen.state["detailWidth"] = .int(LoomSkinHost.token("giftDetailWidth", screen: "stars.nft_value") ?? 0)
+        screen.state["data"] = nftValueRecord(gift: gift, uniqueGift: uniqueGift, valueInfo: valueInfo)
+        screen.stickers = [gift.file] + (uniqueGift.file.map { [$0] } ?? [])
+    }
+}
+
+private func nftValueRecord(gift: StarGift.Gift, uniqueGift: StarGift.UniqueGift, valueInfo: StarGift.UniqueGift.ValueInfo) -> Value {
+    let amount: (Int64) -> Value = { .int(Int($0)) }
+    return .record([
+        "ready": .bool(true),
+        "giftId": .string(String(gift.id)),
+        "title": .string(uniqueGift.title),
+        "number": .int(Int(uniqueGift.number)),
+        "valueIsAverage": .bool(valueInfo.valueIsAverage),
+        "isLastSaleOnFragment": .bool(valueInfo.isLastSaleOnFragment),
+        "value": amount(valueInfo.value),
+        "currency": .string(valueInfo.currency),
+        "initialSaleDate": .int(Int(valueInfo.initialSaleDate)),
+        "initialSaleStars": amount(valueInfo.initialSaleStars),
+        "initialSalePrice": amount(valueInfo.initialSalePrice),
+        "lastSaleDate": valueInfo.lastSaleDate.map { .int(Int($0)) } ?? .null,
+        "lastSalePrice": valueInfo.lastSalePrice.map(amount) ?? .null,
+        "averagePrice": valueInfo.averagePrice.map(amount) ?? .null,
+        "floorPrice": valueInfo.floorPrice.map(amount) ?? .null,
+        "listedCount": valueInfo.listedCount.map { .int(Int($0)) } ?? .null,
+        "restrictGiftResaleToStars": .bool(StarGift.UniqueGift.resaleOnlyForStars),
+        "fragmentListedCount": valueInfo.fragmentListedCount.map { .int(Int($0)) } ?? .null,
+        "fragmentListedUrl": valueInfo.fragmentListedUrl.map(Value.string) ?? .null,
+        "baseSticker": .string(LoomStickerFiles.name(gift.file)),
+        "modelSticker": uniqueGift.file.map { .string(LoomStickerFiles.name($0)) } ?? .null,
+    ])
 }

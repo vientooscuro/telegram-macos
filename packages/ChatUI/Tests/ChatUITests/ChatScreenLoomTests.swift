@@ -1,259 +1,164 @@
-import AppKit
+import ChatModeTypes
+import Foundation
+import InputDataUI
 import XCTest
+import ChatCore
 import LoomCore
+import LoomCompiler
+import LoomSignalBridge
 import LoomUI
-import TGUIKit
+import PlatformServices
+import Colors; import FoundationUtils
+@testable import ChatInputPanel
 @testable import ChatUI
 
 final class ChatScreenLoomTests: XCTestCase {
-    private func field(_ value: Value, _ key: String) -> Value? {
-        guard case let .record(record) = value else { return nil }
-        return record[key]
-    }
+    private func field(_ value: Value, _ key: String) -> Value? { if case let .record(record) = value { record[key] } else { nil } }
+    private let white = PlatformColor(red: 1, green: 1, blue: 1, alpha: 1), red = PlatformColor(red: 1, green: 0, blue: 0, alpha: 0.5), blue = PlatformColor(red: 0, green: 0, blue: 1, alpha: 1)
 
-    private let white = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
-    private let red = NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 0.5)
-    private let blue = NSColor(srgbRed: 0, green: 0, blue: 1, alpha: 1)
-
-    func testColorHexFormatting() {
-        XCTAssertEqual(NSColor(srgbRed: 1, green: 0, blue: 0.5, alpha: 0.8).loomSRGBHex, "#FF0080CC")
-        XCTAssertEqual(NSColor(srgbRed: -0.2, green: 1.5, blue: 0, alpha: 1).loomSRGBHex, "#00FF00FF")
-        XCTAssertEqual(NSColor.white.loomSRGBHex, "#FFFFFFFF")
-        XCTAssertEqual(NSColor.black.loomSRGBHex, "#000000FF")
-        XCTAssertEqual(NSColor.clear.loomSRGBHex, "#00000000")
-        XCTAssertEqual(ChatHeaderPanelContent.hex(NSColor(srgbRed: 0.2, green: 0.4, blue: 0.6, alpha: 1)), "#336699FF")
-
-        let pattern = NSColor(patternImage: NSImage(size: NSSize(width: 2, height: 2)))
-        XCTAssertEqual(ChatLoomTextBubble.color(NSColor(srgbRed: 1, green: 0, blue: 0.5, alpha: 0.8)), "#ff0080cc")
-        XCTAssertEqual(ChatLoomTextBubble.color(NSColor(srgbRed: -0.2, green: 1.5, blue: 0, alpha: 1.2)), "#00ff00ff")
-        XCTAssertEqual(ChatLoomTextBubble.color(.white), "#ffffffff")
-        XCTAssertEqual(ChatLoomTextBubble.color(.black), "#000000ff")
-        XCTAssertEqual(ChatLoomTextBubble.color(.clear), "#00000000")
-        XCTAssertEqual(ChatLoomTextBubble.color(pattern), "text")
-
-        let deviceColor = NSColor(deviceRed: 0.2, green: 0.4, blue: 0.6, alpha: 0.5)
-        XCTAssertEqual(ChatInputAccessoryLoomContent.color(deviceColor), "#33669980")
-        XCTAssertEqual(ChatInputAccessoryLoomContent.color(NSColor(deviceRed: -0.1, green: 1.4, blue: 0, alpha: 1)), "#00ff00ff")
-        XCTAssertEqual(ChatInputAccessoryLoomContent.color(.white), "#ffffffff")
-        XCTAssertEqual(ChatInputAccessoryLoomContent.color(.black), "#000000ff")
-        XCTAssertEqual(ChatInputAccessoryLoomContent.color(.clear), "#00000000")
-        XCTAssertEqual(ChatInputAccessoryLoomContent.color(pattern), "text")
-
-        XCTAssertEqual(ChatInputKeyboardLoomLibrary.color(deviceColor, token: "track", global: deviceColor), "track")
-        XCTAssertEqual(ChatInputKeyboardLoomLibrary.color(deviceColor, token: "track", global: .black), "#33669980")
-        XCTAssertEqual(ChatInputKeyboardLoomLibrary.color(deviceColor, token: "track", global: nil), "#33669980")
-        XCTAssertEqual(ChatInputKeyboardLoomLibrary.color(pattern, token: "accent", global: nil), "accent")
-    }
-
-    func testSwitchHonoursTheOverride() {
-        let saved = ChatScreenLoom.screenOverride
-        defer { ChatScreenLoom.screenOverride = saved }
-        ChatScreenLoom.screenOverride = false
-        XCTAssertFalse(ChatScreenLoom.isEnabled)
-        ChatScreenLoom.screenOverride = true
-        XCTAssertTrue(ChatScreenLoom.isEnabled)
-    }
-
-    func testSlotsKeepLegacyZOrder() {
-        XCTAssertEqual(ChatScreenSlot.allCases, [.history, .chrome, .monoforum, .input, .header, .overlay])
-        XCTAssertEqual(ChatScreenSlot.allCases.map(\.media), ["screen:history", "screen:chrome", "screen:monoforum", "screen:input", "screen:header", "screen:overlay"])
-    }
-
-    func testPlainAndTiledDrawTheThemeBackground() {
-        for mode in [TableBackgroundMode.plain, .tiled(image: NSImage(size: NSSize(width: 4, height: 4)))] {
-            let wallpaper = ChatScreenWallpaper.make(mode, background: white, isDark: false, pattern: { _ in XCTFail(); return "" })
-            XCTAssertEqual(wallpaper.colors, [white.loomSRGBHex])
-            XCTAssertEqual(wallpaper.pattern, "")
-            XCTAssertNil(wallpaper.patternSize)
+    func testColorHexAndWallpaperModesValuesAndImages() {
+        for (c, hex) in [(PlatformColor(red: 1, green: 0, blue: 0.5, alpha: 0.8), "#FF0080CC"), (PlatformColor(red: -0.2, green: 1.5, blue: 0, alpha: 1), "#00FF00FF"), (.white, "#FFFFFFFF"), (.black, "#000000FF"), (.clear, "#00000000"), (PlatformColor(red: 0.2, green: 0.4, blue: 0.6, alpha: 1), "#336699FF")] {
+            XCTAssertEqual(c.loomSRGBHex, hex); XCTAssertEqual(ChatLoomTextBubble.color(c), hex.lowercased())
         }
-    }
-
-    func testColorAndGradientAreOpaque() {
-        let color = ChatScreenWallpaper.make(.color(color: red), background: white, isDark: false, pattern: { _ in "" })
-        XCTAssertEqual(color.colors, [red.withAlphaComponent(1).loomSRGBHex])
-        let gradient = ChatScreenWallpaper.make(.gradient(colors: [red, blue], rotation: 90), background: white, isDark: true, pattern: { _ in "" })
-        XCTAssertEqual(gradient.colors, [red.withAlphaComponent(1).loomSRGBHex, blue.loomSRGBHex])
-        XCTAssertEqual(gradient.rotation, 90)
-        XCTAssertTrue(gradient.invert)
-    }
-
-    func testPatternWallpaperFollowsBackgroundView() {
-        let image = NSImage(size: NSSize(width: 480, height: 640))
-        var requested: NSImage?
-        let tiled = ChatScreenWallpaper.make(.background(image: image, intensity: -40, colors: [red, blue, white], rotation: 30, metadata: nil), background: white, isDark: false, pattern: { requested = $0; return "chatScreenWallpaper:7" })
-        XCTAssertTrue(requested === image)
-        XCTAssertEqual(tiled.pattern, "chatScreenWallpaper:7")
-        XCTAssertEqual(tiled.patternSize, NSSize(width: 480, height: 640))
-        XCTAssertEqual(tiled.intensity, 40)
-        XCTAssertEqual(tiled.rotation, 30)
-        XCTAssertFalse(tiled.invert)
-        let single = ChatScreenWallpaper.make(.background(image: image, intensity: nil, colors: [red], rotation: nil, metadata: nil), background: white, isDark: false, pattern: { _ in "p" })
-        XCTAssertTrue(single.invert)
-        XCTAssertEqual(single.intensity, 50)
-        let photo = ChatScreenWallpaper.make(.background(image: image, intensity: nil, colors: nil, rotation: nil, metadata: nil), background: white, isDark: false, pattern: { _ in "p" })
-        XCTAssertEqual(photo.colors, [])
-        XCTAssertFalse(photo.invert)
-    }
-
-    func testWallpaperValueCarriesGeometryAndPatternSize() {
-        let plain = ChatScreenWallpaper.make(.plain, background: white, isDark: false, pattern: { _ in "" })
-        let value = plain.value(NSRect(x: -280, y: -60, width: 1080, height: 760))
-        XCTAssertEqual(field(value, "x")?.asDouble, -280)
-        XCTAssertEqual(field(value, "y")?.asDouble, -60)
-        XCTAssertEqual(field(value, "w")?.asDouble, 1080)
-        XCTAssertEqual(field(value, "h")?.asDouble, 760)
-        XCTAssertEqual(field(value, "patternSize"), .null)
-        let image = NSImage(size: NSSize(width: 100, height: 200))
-        let patterned = ChatScreenWallpaper.make(.background(image: image, intensity: 50, colors: [red, blue], rotation: nil, metadata: nil), background: white, isDark: false, pattern: { _ in "p" })
-        XCTAssertEqual(field(patterned.value(.zero), "patternSize"), .list([.double(100), .double(200)]))
-    }
-
-    func testWallpaperImagesNameEachImageOnce() {
-        let images = ChatScreenWallpaperImages()
-        let first = NSImage(size: NSSize(width: 2, height: 2))
-        let name = images.name(for: first)
-        XCTAssertTrue(images.handles(name))
-        XCTAssertEqual(images.name(for: first), name)
-        XCTAssertNotEqual(images.name(for: NSImage(size: NSSize(width: 2, height: 2))), name)
-        XCTAssertFalse(images.handles("chatHeaderCluster:1"))
-    }
-
-    func testRootGeometryCoversScreenAndWallpaper() {
-        let geometry = ChatScreenLoomHost.Geometry(screen: NSRect(x: 0, y: 0, width: 800, height: 700), wallpaper: NSRect(x: -280, y: -60, width: 1080, height: 760))
-        XCTAssertEqual(geometry.root, NSRect(x: -280, y: -60, width: 1080, height: 760))
-        let value = ChatScreenLoomHost.layoutValue(geometry)
-        XCTAssertEqual(field(value, "x")?.asDouble, 280)
-        XCTAssertEqual(field(value, "y")?.asDouble, 60)
-        XCTAssertEqual(field(value, "sw")?.asDouble, 800)
-        XCTAssertEqual(field(value, "sh")?.asDouble, 700)
-    }
-
-    func testSlotViewPassesEmptyPointsThrough() {
-        let root = ChatScreenLoomRootView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
-        let slot = ChatScreenSlotView(slot: .overlay)
-        slot.frame = NSRect(x: 0, y: 0, width: 200, height: 200)
-        root.addSubview(slot)
-        XCTAssertFalse(slot.layer?.masksToBounds ?? true)
-        XCTAssertNil(slot.hitTest(NSPoint(x: 50, y: 50)))
-        let child = NSView(frame: NSRect(x: 10, y: 10, width: 40, height: 40))
-        slot.addSubview(child)
-        XCTAssertTrue(slot.hitTest(NSPoint(x: 20, y: 20)) === child)
-        XCTAssertNil(slot.hitTest(NSPoint(x: 150, y: 150)))
-    }
-
-    func testChromeMountsDirectlyAndKeepsItsResponderAndPaintOrder() {
-        let owner = View(frame: NSMakeRect(0, 0, 200, 200))
-        let root = ChatScreenLoomRootView(frame: owner.bounds)
-        let loom = NSView(frame: root.bounds)
-        let chrome = ChatScreenChromeView()
-        let slots = ChatScreenSlots(chrome: chrome)
-        owner.addSubview(root)
-        root.addSubview(loom)
-
-        slots.ensure(in: loom, rect: loom.bounds)
-
-        XCTAssertTrue(chrome.superview === loom)
-        XCTAssertTrue(chrome.nextResponder === owner)
-        XCTAssertTrue(loom.subviews[1] === chrome)
-        XCTAssertTrue(loom.subviews[0] === slots.view(.history))
-        XCTAssertTrue(loom.subviews[2] === slots.view(.monoforum))
-        XCTAssertNil(chrome.hitTest(NSMakePoint(45, 45)))
-    }
-
-    func testLayoutRuntimeMatchesLegacyFormulas() throws {
-        let layout = try XCTUnwrap(ChatScreenLoomLayout())
-        let input = ChatScreenLoomLayout.Input(width: 800, height: 700, tolerance: 0, inputHeight: 52, themeSelector: false, overflow: 0, barHeight: 62, headerHeight: 44, inset: 0, windowHeight: 760, shadowX: -280, shadowWidth: 1080, selection: 0, navInputHeight: 52, scrollerHidden: false, scrollerBadge: true, mentions: .init(on: true, badge: false), reactions: .init(on: false, badge: false), pollVotes: .init(on: false, badge: false), progress: true, progressDx: 0)
-        let frames = try XCTUnwrap(layout.frames(input))
-        XCTAssertEqual(frames.history, NSRect(x: 0, y: 0, width: 800, height: 700))
-        XCTAssertEqual(frames.input, NSRect(x: 0, y: 648, width: 800, height: 52))
-        XCTAssertEqual(frames.wallpaper, NSRect(x: -280, y: -60, width: 1080, height: 760))
-        XCTAssertEqual(frames.scroller, NSRect(x: 736, y: 578, width: 64, height: 64))
-        XCTAssertEqual(frames.mentions, NSRect(x: 736, y: 522, width: 64, height: 64))
-        XCTAssertNil(frames.reactions)
-        XCTAssertEqual(frames.progress, NSRect(x: 385, y: 309, width: 30, height: 30))
-        XCTAssertEqual(frames.edgeTop, NSRect(x: -280, y: -100, width: 1080, height: 62 + 44 + 24 + 100))
-        XCTAssertEqual(frames.edgeBottom, NSRect(x: -280, y: 624, width: 1080, height: 960))
-    }
-
-    func testScreenLayoutCachesRepeatedInputAndUpdatesOnChange() throws {
-        let layout = try XCTUnwrap(ChatScreenLoomLayout())
-        let base = ChatScreenLoomLayout.Input(width: 800, height: 700, tolerance: 0, inputHeight: 52, themeSelector: false, overflow: 0, barHeight: 62, headerHeight: 44, inset: 0, windowHeight: 760, shadowX: -280, shadowWidth: 1080, selection: 0, navInputHeight: 52, scrollerHidden: false, scrollerBadge: true, mentions: .init(on: true, badge: false), reactions: .init(on: false, badge: false), pollVotes: .init(on: false, badge: false), progress: true, progressDx: 0)
-        guard case let .record(record) = base.value else {
-            return XCTFail("Expected a LoomRecord")
+        XCTAssertEqual(ChatLoomTextBubble.color(PlatformColor(red: -0.2, green: 1.5, blue: 0, alpha: 1.2)), "#00ff00ff")
+        for (c, hex) in [(PlatformColor(red: 0.2, green: 0.4, blue: 0.6, alpha: 0.5), "#33669980"), (PlatformColor(red: -0.1, green: 1.4, blue: 0, alpha: 1), "#00ff00ff"), (.white, "#ffffffff"), (.black, "#000000ff"), (.clear, "#00000000")] {
+            XCTAssertEqual(ChatTextSpans.loomColor(c), hex)
         }
-        XCTAssertEqual(record.count, 24)
-        XCTAssertEqual(record["w"], .double(800))
-        XCTAssertEqual(record["h"], .double(700))
-        XCTAssertEqual(record["mentions"], .bool(true))
-        XCTAssertEqual(record["reactions"], .bool(false))
-        XCTAssertEqual(record["progress"], .bool(true))
 
-        let first = try XCTUnwrap(layout.frames(base))
-        let cached = try XCTUnwrap(layout.frames(base))
-        XCTAssertEqual(first, cached)
+        for mode in [TableBackgroundMode.plain, .tiled(image: LoomImage(size: NSSize(width: 4, height: 4)))] {
+            let wp = ChatScreenWallpaper.make(mode, background: white, isDark: false, pattern: { _ in XCTFail(); return "" })
+            XCTAssertTrue(wp.colors == [white.loomSRGBHex] && wp.pattern == "" && wp.patternSize == nil)
+        }
+        XCTAssertEqual(ChatScreenWallpaper.make(.color(color: red.cgColor), background: white, isDark: false, pattern: { _ in "" }).colors, [red.withAlphaComponent(1).loomSRGBHex])
+        let grad = ChatScreenWallpaper.make(.gradient(colors: [red, blue].map(\.cgColor), rotation: 90), background: white, isDark: true, pattern: { _ in "" })
+        XCTAssertTrue(grad.colors == [red.withAlphaComponent(1).loomSRGBHex, blue.loomSRGBHex] && grad.rotation == 90 && grad.invert)
 
-        var updated = base
-        updated.width = 920
-        updated.reactions = .init(on: true, badge: true)
-        updated.pollVotes = .init(on: true, badge: false)
-        updated.progress = false
-        let next = try XCTUnwrap(layout.frames(updated))
-        XCTAssertNotEqual(first, next)
-        XCTAssertEqual(next.history.width, 920)
-        XCTAssertNotNil(next.reactions)
-        XCTAssertNotNil(next.pollVotes)
-        XCTAssertNil(next.progress)
-        XCTAssertEqual(next, try XCTUnwrap(layout.frames(updated)))
+        let img = LoomImage(size: NSSize(width: 480, height: 640)); var requested: LoomImage?
+        let tiled = ChatScreenWallpaper.make(.background(image: img, intensity: -40, colors: [red, blue, white].map(\.cgColor), rotation: 30), background: white, isDark: false, pattern: { requested = $0; return "chatScreenWallpaper:7" })
+        XCTAssertTrue(requested == img && tiled.pattern == "chatScreenWallpaper:7" && tiled.patternSize == NSSize(width: 480, height: 640) && tiled.intensity == 40 && tiled.rotation == 30 && !tiled.invert)
+        let single = ChatScreenWallpaper.make(.background(image: img, intensity: nil, colors: [red].map(\.cgColor), rotation: nil), background: white, isDark: false, pattern: { _ in "p" })
+        XCTAssertTrue(single.invert && single.intensity == 50)
+        let photo = ChatScreenWallpaper.make(.background(image: img, intensity: nil, colors: nil, rotation: nil), background: white, isDark: false, pattern: { _ in "p" })
+        XCTAssertTrue(photo.colors.isEmpty && !photo.invert)
+
+        let plainVal = ChatScreenWallpaper.make(.plain, background: white, isDark: false, pattern: { _ in "" }).value(NSRect(x: -280, y: -60, width: 1080, height: 760))
+        XCTAssertEqual(["x", "y", "w", "h"].map { field(plainVal, $0)?.asDouble }, [-280, -60, 1080, 760])
+        XCTAssertEqual(field(plainVal, "patternSize"), .null)
+        let pat = ChatScreenWallpaper.make(.background(image: LoomImage(size: NSSize(width: 100, height: 200)), intensity: 50, colors: [red, blue].map(\.cgColor), rotation: nil), background: white, isDark: false, pattern: { _ in "p" })
+        XCTAssertEqual(field(pat.value(.zero), "patternSize"), .list([.double(100), .double(200)]))
+
+        let images = ChatScreenWallpaperImages(), first = LoomImage(size: NSSize(width: 2, height: 2)), name = images.name(for: first)
+        XCTAssertTrue(images.handles(name) && images.name(for: first) == name && images.name(for: LoomImage(size: NSSize(width: 2, height: 2))) != name && !images.handles("chatHeaderCluster:1"))
     }
 
-    func testEdgeGradientMatchesEdgeEffectView() {
-        let rect = NSRect(x: -10, y: -100, width: 820, height: 230)
-        let blur = EdgeEffectView.Blur(rect: NSRect(x: -10, y: -100, width: 820, height: 216), edgeSize: 80)
-        let edge = ChatScreenEdge.make(id: "top", color: white, alpha: 0.6, edge: .bottom, edgeSize: 60, rect: rect, blur: blur, horizontalFade: 0)
-        XCTAssertEqual(edge.colors.count, 33)
-        XCTAssertEqual(edge.stops.count, 33)
-        XCTAssertEqual(edge.stops.first ?? -1, 0, accuracy: 0.0001)
-        XCTAssertEqual(edge.stops.last ?? 0, 1, accuracy: 0.0001)
-        XCTAssertEqual(edge.fadeHeight, 60, accuracy: 0.0001)
-        XCTAssertEqual(edge.solid, white.withAlphaComponent(0.6).loomSRGBHex)
-        XCTAssertEqual(edge.colors[0], white.withAlphaComponent(0.6).loomSRGBHex)
-        XCTAssertEqual(edge.colors.last, white.withAlphaComponent(0).loomSRGBHex)
-        let short = ChatScreenEdge.make(id: "top", color: white, alpha: 0.6, edge: .bottom, edgeSize: 60, rect: NSRect(x: 0, y: 0, width: 100, height: 40), blur: nil, horizontalFade: 0)
-        XCTAssertEqual(short.fadeHeight, 40, accuracy: 0.0001)
-        XCTAssertTrue(edge.fadesDown)
-        XCTAssertEqual(edge.blur, NSRect(x: 0, y: 0, width: 820, height: 216))
-        XCTAssertEqual(edge.blurEdgeSize, 80)
-        XCTAssertEqual(edge.blurRadius, 1)
-        XCTAssertNil(edge.horizontal)
-        let bottom = ChatScreenEdge.make(id: "bottom", color: white, alpha: 0.6, edge: .top, edgeSize: 60, rect: rect, blur: nil, horizontalFade: 60 / 820)
-        XCTAssertFalse(bottom.fadesDown)
-        XCTAssertNil(bottom.blur)
-        XCTAssertEqual(bottom.horizontal?.colors.count, 27)
-        XCTAssertEqual(bottom.horizontal?.stops[13] ?? 0, Double(1 - 60.0 / 820.0), accuracy: 0.0001)
-        let value = bottom.value(motion: .immediate)
-        XCTAssertEqual(field(value, "sy")?.asDouble, 1)
-        XCTAssertEqual(field(value, "ey")?.asDouble, 0)
-        XCTAssertEqual(field(value, "fade")?.asString, "top")
+    func testSlotsMountOrderHitTestingAccessibilityAndViewportTracking() throws {
+        let owner = LoomHostView(frame: NSMakeRect(0, 0, 470, 430))
+        let tapDoc = try LoomCompiler.compile("Rect().frame(width: 90, height: 100).onTap { emit(\"tap\") }.accessibility(\"Item\", role: \"button\")")
+        let slots = ChatScreenSlots(), root = try chatScreenSlotRoot(owner.bounds, slots: slots)
+        owner.addSubview(root); slots.ensure(in: root)
+
+        let historyFrame = NSMakeRect(0, 12, 470, 418), history = ChatLoomHistoryModel(); history.view.frame = historyFrame
+        let floating = LoomHostView(frame: .zero); floating.isEventLess = true
+        let avatar = LoomPlatformView(frame: NSMakeRect(12, 12, 32, 32)); floating.addSubview(avatar)
+        let inputFrame = NSMakeRect(15, 270, 90, 60), headerFrame = NSMakeRect(120, 8, 80, 60), popupFrame = NSMakeRect(220, 74, 90, 60)
+        let input = LoomView(document: tapDoc, frame: inputFrame)
+        let header = LoomView(document: tapDoc, frame: headerFrame), popup = LoomView(document: tapDoc, frame: popupFrame)
+        header.backgroundToken = "clear"; header.hitTestRegions = [NSMakeRect(0, 0, 80, 60)]; popup.backgroundToken = "clear"
+        let lower = LoomView(document: tapDoc, frame: inputFrame), upper = LoomView(document: tapDoc, frame: inputFrame)
+
+        slots.mount(LoomSplitSlot(upper), slot: .overlay)
+        slots.mount(LoomSplitSlot(lower), slot: .overlay, below: true, relativeTo: ObjectIdentifier(upper))
+        for view in [header, popup] { slots.mount(LoomSplitSlot(view), slot: .header) }
+        slots.mount(LoomSplitSlot(input), slot: .input)
+        slots.mount(LoomSplitSlot(history.view), slot: .history); slots.mount(LoomViewSlot(floating), slot: .history, placement: .fill)
+        [root, input, header, popup, lower, upper].forEach { $0.updateNow() }
+
+        let expected: [LoomPlatformView] = [history.view, floating, input, header, popup, lower, upper]
+        XCTAssertEqual(root.subviews.filter(expected.contains), expected)
+        let window = TestWindow.hosting(owner); defer { window.close() }
+        #if canImport(AppKit)
+        XCTAssertEqual((root.accessibilityChildren() ?? []).compactMap { $0 as? LoomPlatformView }, [header, popup, history.view, floating, input, lower, upper])
+        #endif
+        XCTAssertEqual(expected.map { $0.layer?.zPosition ?? 0 }, [-1, -1] + Array(repeating: 0, count: expected.count - 2))
+        XCTAssertTrue(expected.allSatisfy { $0.nextResponder === root })
+        for slot: ChatScreenSlot in [.history, .input, .header, .overlay] { XCTAssertNil(slots.control(named: slot.media)) }
+        XCTAssertTrue(history.frame == historyFrame && history.view.frame == historyFrame && floating.frame == root.bounds)
+        XCTAssertTrue(input.frame == inputFrame && header.frame == headerFrame && popup.frame == popupFrame)
+        XCTAssertTrue(slots.covers(NSPoint(x: 150, y: 40)) && !slots.covers(NSPoint(x: 30, y: 30)) && !slots.covers(NSPoint(x: 380, y: 220)))
+        let photo = LoomView(document: tapDoc, frame: NSMakeRect(340, 140, 36, 36)), onPhoto = NSPoint(x: 350, y: 150)
+        root.addSubview(photo); photo.updateNow()
+        XCTAssertTrue(slots.covers(onPhoto))
+        Hosts.current.sink(photo)
+        XCTAssertTrue(!slots.covers(onPhoto) && root.hitTest(onPhoto) === photo)
+        photo.removeFromSuperview()
+        XCTAssertTrue(root.hitTest(NSPoint(x: 300, y: 5)) == nil && root.hitTest(NSPoint(x: 30, y: 30)) === avatar)
+        XCTAssertTrue(root.hitTest(NSPoint(x: 380, y: 220)) === history.view)
+        XCTAssertTrue(root.hitTest(NSPoint(x: 150, y: 40)) === header && root.hitTest(NSPoint(x: 250, y: 100)) === popup && root.hitTest(NSPoint(x: 50, y: 300)) === upper)
+
+        root.setFrameSize(NSSize(width: 500, height: 440))
+        _ = root.handle("open", [.double(500), .double(440), .record(["colors": .list([])])]); root.updateNow()
+        XCTAssertTrue(slots.viewportFrame == NSMakeRect(0, 0, 500, 440) && floating.frame == slots.viewportFrame)
+        XCTAssertTrue(history.frame == historyFrame && header.frame == headerFrame && upper.frame == inputFrame)
+
+        popup.removeFromSuperview(); upper.removeFromSuperview()
+        XCTAssertTrue(!slots.contains(ObjectIdentifier(upper)) && root.hitTest(NSPoint(x: 50, y: 300)) === lower)
+        lower.removeFromSuperview(); XCTAssertTrue(root.hitTest(NSPoint(x: 50, y: 300)) === input)
     }
 
-    func testToastSizeFollowsChatToasterView() {
-        let text = ChatScreenText(text: "Copied", size: 13, weight: "regular", color: white, frame: NSRect(x: 0, y: 0, width: 50, height: 16), lines: 3, center: true)
-        XCTAssertEqual(ChatScreenOverlays.toastSize(text, maxWidth: 400), NSSize(width: 86, height: 36))
-        let tall = ChatScreenText(text: "Long", size: 13, weight: "regular", color: white, frame: NSRect(x: 0, y: 0, width: 500, height: 48), lines: 3, center: true)
-        XCTAssertEqual(ChatScreenOverlays.toastSize(tall, maxWidth: 400), NSSize(width: 400, height: 64))
+    func testTheDocumentPlacesTopicsAndTheThemeSelectorAndReportsTheirSizes() throws {
+        let slots = ChatScreenSlots(), bounds = NSMakeRect(0, 0, 600, 700), root = try chatScreenSlotRoot(bounds, slots: slots)
+        slots.ensure(in: root)
+        let layout = try XCTUnwrap(ChatScreenLoomLayout(view: root)), document = try LoomCompiler.compile("Rect().fillWidth().fillHeight()")
+        var facts = screenFacts; facts.w = 600
+        func place(_ duration: Double = 0) throws {
+            _ = try XCTUnwrap(layout.request("place", [facts.loomValue, .record([:]), ["duration": .double(duration), "curve": "easeOut"]])); root.updateNow()
+        }
+        func column() -> NSRect? { root.element(id: "screen.topics").map { root.rect(of: $0) } }
+        let selector = LoomViewSlot(LoomView(document: document, frame: .zero))
+        _ = layout.request("topics", [.record(["layout": "vertical"])])
+        slots.show(selector, slot: .overlay, as: .selector); try place()
+        XCTAssertEqual(column(), NSMakeRect(12, 62, 80, 628))
+        XCTAssertEqual(selector.view.frame, NSMakeRect(0, 470, 600, 230))
+        slots.show(nil, slot: .overlay, as: .selector); try place(0.2)
+        XCTAssertEqual(column(), NSMakeRect(12, 62, 80, 576))
+        _ = layout.request("topics", [.record([:])]); try place()
+        XCTAssertTrue(column() == nil && !slots.contains(ObjectIdentifier(selector.view)))
     }
 
-    func testPressTransformScalesAboutThePanelCentre() {
-        let center = CGPoint(x: 100, y: 100)
-        let anchor = CGPoint(x: 90, y: 95)
-        let t = ChatScreenChromeView.pressTransform(center: center, anchor: anchor, scale: 1.03)
-        let apply: (CGPoint) -> CGPoint = { p in CGPoint(x: p.x * t.m11 + p.y * t.m21 + t.m41, y: p.x * t.m12 + p.y * t.m22 + t.m42) }
-        let fixed = apply(CGPoint(x: center.x - anchor.x, y: center.y - anchor.y))
-        XCTAssertEqual(fixed.x, 10, accuracy: 0.0001)
-        XCTAssertEqual(fixed.y, 5, accuracy: 0.0001)
-        let origin = apply(.zero)
-        XCTAssertEqual(origin.x, 10 - 10 * 1.03, accuracy: 0.0001)
-        XCTAssertEqual(origin.y, 5 - 5 * 1.03, accuracy: 0.0001)
+    private var screenFacts: ChatScreenFacts {
+        ChatScreenFacts(w: 800, h: 700, windowHeight: 760, shadowX: -280, shadowWidth: 1080, overflow: 0, barHeight: 62, inset: 0, border: 1, panels: [], animated: false, inputHeight: 52, hasHistory: true, selecting: false, assistant: false, recording: false, blur: true, serviceBlur: false)
+    }
+
+    func testScreenPlanReplaysPanelsResizeAndCounters() throws {
+        let layout = try XCTUnwrap(ChatScreenLoomLayout())
+        var facts = screenFacts; facts.panels = [["key": "p", "kind": "pinned"]]
+        func badges(_ mentions: Int32 = 0, reactions: Int32 = 0, pollVotes: Int32 = 0) {
+            _ = layout.request("unread", [ChatUnreadCounts(mentions: mentions, reactions: reactions, pollVotes: pollVotes).loomValue])
+        }
+        badges(1)
+        func plan() throws -> LoomRecord { try XCTUnwrap(layout.request("resolve", [facts.loomValue, .record([:])])) }
+        func nav(_ plan: LoomRecord) -> [Value] { field(plan["chrome"] ?? .null, "nav")?.asList ?? [] }
+        let first = try plan()
+        XCTAssertEqual([first.number("content"), first.number("stick"), first.rect("header")?.maxY], [102, 112, 102])
+        XCTAssertEqual(field(first["chrome"] ?? .null, "area"), ["w": 800.0, "top": 102.0, "overflow": 0.0])
+        facts.w = 480; facts.panels = [["key": "p", "kind": "pinned"], ["key": "b", "kind": "botmanager"]]; badges(reactions: 2, pollVotes: 1)
+        let narrow = try plan()
+        XCTAssertEqual([narrow.number("content"), narrow.rect("input")?.width, narrow.rect("header")?.height], [142, 480, 80])
+        XCTAssertEqual(nav(narrow).map { field($0, "id") }, [.string("reactions"), .string("pollVotes")])
+        facts.w = 800; facts.panels = [["key": "p", "kind": "pinned"]]; badges(1)
+        XCTAssertEqual(try plan(), first)
+        facts.inputHeight = 112
+        XCTAssertEqual(try field(XCTUnwrap(nav(plan()).first), "y")?.asDouble, try field(XCTUnwrap(nav(first).first), "y")?.asDouble.map { $0 - 60 })
+        facts.inputHeight = 52; facts.overflow = 52; let shifted = try plan()
+        XCTAssertTrue(shifted.rect("bar")?.minY == 52 && shifted.rect("header")?.minY == 114 && shifted.number("content") == 154 && shifted.number("stick") == 164 && shifted.rect("input") == first.rect("input") && shifted.rect("wallpaper") == first.rect("wallpaper") && nav(shifted) == nav(first))
+        XCTAssertEqual(try LoomScreenSource.bundled(id: "chat.screen", bundle: ChatUIResources.bundle).bundledDocument().meta["extendsBehindNavigationHeaders"], .bool(true))
     }
 }
 
+func chatScreenSlotRoot(_ frame: NSRect, slots: ChatScreenSlots) throws -> LoomView {
+    let root = LoomView(document: try LoomScreenSource.bundled(id: "chat.screen", bundle: ChatUIResources.bundle).bundledDocument(), frame: frame)
+    root.backgroundToken = "clear"; root.passesThroughUnpainted = true
+    root.media = { [slots] element, _ in slots.control(named: element.style.image) }
+    _ = root.handle("open", [.double(frame.width), .double(frame.height), .record(["colors": .list([])])])
+    return root
+}

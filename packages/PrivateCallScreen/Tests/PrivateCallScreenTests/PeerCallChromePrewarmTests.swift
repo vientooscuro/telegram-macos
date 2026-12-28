@@ -1,4 +1,3 @@
-import AppKit
 import XCTest
 import InputDataUI
 import LoomUI
@@ -6,8 +5,8 @@ import LoomUI
 
 final class PeerCallChromePrewarmTests: XCTestCase {
     static let behaviors = [
-        "Prewarming loads the one bundled call document and renders an empty connecting call off-window through the same library update the window uses, so the document draws what the window draws first: the background and avatar group in the window's own mode (hosted Metal layers on arm64, drawn gradient and VoiceBlob elsewhere), the connecting status and the chrome, with no status tooltip, micro tooltips, actions or videos; the Media slots lay out but no hosted layer is made, so no CallBackgroundLayer, CallBlobsLayer or Metal device is created.",
-        "Prewarming releases its controller, views, library and runtime before returning.",
+        "Prewarming loads the one bundled call document and renders an empty connecting call off-window through the same media update the window uses, so the document draws what the window draws first: the background and avatar group in the window's own mode (the meshGradient MetalViews over the drawn gradient on arm64, drawn gradient and VoiceBlob elsewhere), the connecting status and the chrome, with no status tooltip, micro tooltips, actions or videos; no hosted layer or native view is made.",
+        "Prewarming releases its controller, views, media and runtime before returning.",
     ]
 
     override class func setUp() {
@@ -18,9 +17,9 @@ final class PeerCallChromePrewarmTests: XCTestCase {
     func testEmptyChromeRendersOffWindowAndIsReleased() {
         let environment = LoomUIEnvironment { LoomUIContext(theme: .light, localize: { $0 }) }
         weak var controller: LoomScreenController?
-        weak var view: NSView?
+        weak var view: AnyObject?
         weak var loomView: LoomView?
-        weak var library: PeerCallSurfaceLibrary?
+        weak var media: PeerCallMedia?
         weak var runtime: AnyObject?
         var didLoad = false
 
@@ -33,25 +32,26 @@ final class PeerCallChromePrewarmTests: XCTestCase {
             XCTAssertNil(loadedController.view.window)
             controller = loadedController
             view = loadedController.view
-            library = loadedLibrary
+            media = loadedLibrary
 
             guard let loadedLoomView = loadedController.loomView else {
                 XCTFail("The call document did not load its Loom view")
                 return
             }
             XCTAssertNil(loadedLoomView.window)
+            #if canImport(AppKit)
             XCTAssertGreaterThan(loadedLoomView.metrics.liveLayers, 0)
+            #endif
             guard case let .record(data)? = loadedLoomView.runtime.value(of: "data") else {
                 XCTFail("The call document has no data record")
                 return
             }
-            XCTAssertEqual(data["title"], .string(""))
-            XCTAssertEqual(data["statusKind"], .string("text"))
+            XCTAssertNil(data["peer"])
+            guard case let .record(callStatus) = data["callStatus"] else { return XCTFail("Missing raw call status") }
+            XCTAssertEqual(callStatus["phase"], .string("connecting"))
             XCTAssertEqual(data["metal"], .bool(PeerCallBackdropMedia.isAvailable))
-            XCTAssertEqual(data["largeVideo"], .bool(false))
-            XCTAssertEqual(data["statusTooltip"], .string(""))
-            XCTAssertEqual(data["tooltips"], .list([]))
-            XCTAssertEqual(data["actions"], .list([]))
+            XCTAssertEqual(data["mouseInside"], .bool(true))
+            XCTAssertEqual(data["remoteBatteryLow"], .bool(false))
             XCTAssertEqual(loadedLoomView.element(id: "callTitle")?.style.text, "")
             XCTAssertNil(loadedLoomView.element(id: "callDuration"))
             XCTAssertNotNil(loadedLoomView.element(id: "callStatus"))
@@ -60,14 +60,9 @@ final class PeerCallChromePrewarmTests: XCTestCase {
             XCTAssertNil(loadedLoomView.element(id: "videoHandle"))
             XCTAssertNotNil(loadedLoomView.element(id: "callChrome"))
             XCTAssertNotNil(loadedLoomView.element(id: "callBackground"))
-            XCTAssertEqual(loadedLoomView.element(id: "callBackground")?.kind == .media, PeerCallBackdropMedia.isAvailable)
-            guard case let .record(video)? = loadedLoomView.runtime.value(of: "video") else {
-                XCTFail("The call document has no video record")
-                return
-            }
-            XCTAssertEqual(video["videos"], .list([]))
-            XCTAssertFalse(loadedLibrary.createdNativeBackdrop, Self.behaviors[0])
-            XCTAssertFalse(loadedLibrary.hasNativeBlob, Self.behaviors[0])
+            XCTAssertNotEqual(loadedLoomView.element(id: "callBackground")?.kind, .media)
+            XCTAssertEqual(loadedLoomView.element(id: "callMeshGradient") != nil, PeerCallBackdropMedia.isAvailable)
+            XCTAssertEqual(data["videos"], .list([]))
             loomView = loadedLoomView
             runtime = loadedLoomView.runtime
         }
@@ -76,7 +71,7 @@ final class PeerCallChromePrewarmTests: XCTestCase {
         XCTAssertNil(controller)
         XCTAssertNil(view)
         XCTAssertNil(loomView)
-        XCTAssertNil(library)
+        XCTAssertNil(media)
         XCTAssertNil(runtime)
     }
 }

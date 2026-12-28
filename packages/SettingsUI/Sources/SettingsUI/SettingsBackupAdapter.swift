@@ -1,9 +1,8 @@
 import DocumentXPC
 import Foundation
 import InAppSettings
-import VideoPreload
+import TelegramMedia
 import TelegramCore
-import TelegramMediaUtils
 import Translate
 
 enum SettingsBackupAdapter {

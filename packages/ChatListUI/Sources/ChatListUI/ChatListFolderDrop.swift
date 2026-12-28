@@ -1,18 +1,12 @@
-import Cocoa
-import TGUIKit
-import TelegramContext
-import TelegramCore
+import TelegramContext; import Foundation; import TelegramCore
 import TelegramUtils
-import InAppSettings
 import SwiftSignalKit
 import Postbox
-import FeatureNavigation
 import InputDataUI
-import BasicAlerts
-import Localization
 import TelegramTheme
 import LoomCore
 import LoomUI
+import PlatformServices
 
 func chatListFolderDropIsEligible(_ filter: ChatListFilter, peer: Peer, state: SearchPeerFolderState) -> Bool {
     guard state.groupId != nil, peer.id.namespace != Namespaces.Peer.SecretChat,
@@ -46,94 +40,64 @@ func chatListFolderDragPeer(_ entry: UIChatListEntry, savedMessages: Bool, isFro
     return peer
 }
 
-private struct ChatListFolderDragState {
-    let peer: Peer
-    let folders: SearchPeerFolderState
-    let filters: [ChatListFilter]
-}
-
-private func chatListFolderDragState(peer: Peer, context: any AccountContextProtocol) -> Signal<ChatListFolderDragState?, NoError> {
-    let state = combineLatest(searchPeerContextMenuSnapshot(peer: peer, context: context, canPin: false), context.engine.peers.updatedChatListFilters())
-    |> deliverOnMainQueue
-    |> map { snapshot, filters -> ChatListFolderDragState? in
-        return ChatListFolderDragState(peer: snapshot.peer, folders: snapshot.folders, filters: filters)
-    }
-    return .single(nil) |> then(state)
-}
-
-final class ChatListFolderDragSource: NSObject, NSDraggingSource {
+final class ChatListFolderDragSource {
     let context: any AccountContextProtocol
     let peer: Peer
     let token = UUID().uuidString
     private(set) var isActive = true
     let validSurface: () -> Bool
-    private var membership: ChatListFolderDragState?
+    private var membership: (peer: Peer, folders: SearchPeerFolderState, filters: [ChatListFilter])?
     private let membershipDisposable = MetaDisposable()
-    private(set) var revision = 0
+    private(set) var revision = 1
     var verifiedSequence: Int?
-    var presentation: ChatListFolderDragPresentation?
+    let presentation: ChatListFolderDragPresentation
+    private var session: AnyObject?
 
-    init(context: any AccountContextProtocol, peer: Peer, validSurface: @escaping () -> Bool) {
+    init(context: any AccountContextProtocol, peer: Peer, presentation: ChatListFolderDragPresentation, validSurface: @escaping () -> Bool) {
         self.context = context
         self.peer = peer
         self.validSurface = validSurface
-        super.init()
-        membershipDisposable.set(chatListFolderDragState(peer: peer, context: context).start(next: { [weak self] state in
+        self.presentation = presentation
+        let state = combineLatest(searchPeerContextMenuSnapshot(peer: peer, context: context, canPin: false), context.engine.peers.updatedChatListFilters())
+        membershipDisposable.set((state |> deliverOnMainQueue).start(next: { [weak self] snapshot, filters in
             guard let self, self.isActive else { return }
-            self.membership = state
+            self.membership = (snapshot.peer, snapshot.folders, filters)
             self.revision += 1
         }))
     }
 
+    func begin(from view: LoomView, event: PlatformInputEvent, frame: CGRect) -> Bool {
+        session = Hosts.current.dragToken(token, ChatListFolderDrop.pasteboardType, from: view, owner: self, event: event, frame: frame, image: presentation.image, size: presentation.imageSize, moved: { [weak self] point in
+            self?.presentation.move(to: point)
+        }, ended: { [weak self] point, frame in
+            self?.stopObserving()
+            if let frame { self?.presentation.dragFrame = frame }
+            self?.presentation.ended(at: point)
+        })
+        return session != nil
+    }
+
     func isEligible(for filter: ChatListFilter) -> Bool {
         guard let membership else { return false }
-        let current: ChatListFilter
-        if filter == .allChats {
-            current = .allChats
-        } else if let filter = membership.filters.first(where: { ChatListUIHooks.shared.chatListFilterId($0) == ChatListUIHooks.shared.chatListFilterId(filter) }) {
-            current = filter
-        } else {
-            return false
-        }
+        let current: ChatListFilter? = filter == .allChats ? .allChats : membership.filters.first { $0.folderSharingId == filter.folderSharingId }
+        guard let current else { return false }
         return chatListFolderDropIsEligible(current, peer: membership.peer, state: membership.folders)
     }
 
     private func stopObserving() {
+        isActive = false
         membershipDisposable.dispose()
         membership = nil
     }
 
-    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        return context == .withinApplication ? .copy : []
-    }
-
-    func ignoreModifierKeys(for session: NSDraggingSession) -> Bool {
-        return true
-    }
-
-    func draggingSession(_ session: NSDraggingSession, movedTo screenPoint: NSPoint) {
-        presentation?.move(to: session.draggingLocation)
-    }
-
-    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
-        isActive = false
-        stopObserving()
-        session.enumerateDraggingItems(options: [], for: nil, classes: [NSPasteboardItem.self], searchOptions: [:]) { [weak self] item, _, _ in
-            self?.presentation?.dragFrame = item.draggingFrame
-        }
-        presentation?.ended(at: session.draggingLocation)
-    }
-
     func consume() {
-        isActive = false
         stopObserving()
-        presentation?.invalidate()
+        presentation.invalidate()
     }
 
-    func accept(destination: (() -> NSView?)?) {
-        isActive = false
+    func accept(destination: (() -> CGRect?)?) {
         stopObserving()
-        presentation?.accept(destination: destination)
+        presentation.accept(destination: destination)
     }
 
     deinit {
@@ -141,22 +105,22 @@ final class ChatListFolderDragSource: NSObject, NSDraggingSource {
     }
 }
 
-public enum ChatListFolderDrop {
-    public static let pasteboardType = NSPasteboard.PasteboardType("org.telegram.chat-folder-peer")
+enum ChatListFolderDrop {
+    static let pasteboardType = PlatformPasteboardType("org.telegram.chat-folder-peer")
 
-    private static func source(_ sender: NSDraggingInfo, context: any AccountContextProtocol, filter: ChatListFilter?) -> ChatListFolderDragSource? {
-        guard let source = sender.draggingSource as? ChatListFolderDragSource, source.isActive, source.validSurface(),
+    private static func source(_ drop: PlatformDrop, context: any AccountContextProtocol, filter: ChatListFilter?) -> ChatListFolderDragSource? {
+        guard let source = drop.source as? ChatListFolderDragSource, source.isActive, source.validSurface(),
               source.context.account === context.account, !context.isFrozen, !source.context.isFrozen,
-              sender.draggingSourceOperationMask.contains(.copy),
+              drop.allowsCopy,
               source.peer.id.namespace != Namespaces.Peer.SecretChat,
               source.peer is TelegramUser || source.peer is TelegramGroup || source.peer is TelegramChannel || source.peer is TelegramCommunity else {
             return nil
         }
-        if source.verifiedSequence != sender.draggingSequenceNumber {
-            guard sender.draggingPasteboard.string(forType: pasteboardType) == source.token else {
+        if source.verifiedSequence != drop.sequence {
+            guard drop.pasteboard.string(forType: pasteboardType) == source.token else {
                 return nil
             }
-            source.verifiedSequence = sender.draggingSequenceNumber
+            source.verifiedSequence = drop.sequence
         }
         if let filter, !source.isEligible(for: filter) {
             return nil
@@ -164,23 +128,23 @@ public enum ChatListFolderDrop {
         return source
     }
 
-    static func revision(_ sender: NSDraggingInfo) -> Int {
-        return (sender.draggingSource as? ChatListFolderDragSource)?.revision ?? 0
+    static func revision(_ drop: PlatformDrop) -> Int {
+        return (drop.source as? ChatListFolderDragSource)?.revision ?? 0
     }
 
-    static func canScroll(_ sender: NSDraggingInfo, context: any AccountContextProtocol) -> Bool {
-        return source(sender, context: context, filter: nil) != nil
+    static func canScroll(_ drop: PlatformDrop, context: any AccountContextProtocol) -> Bool {
+        return source(drop, context: context, filter: nil) != nil
     }
 
-    public static func validate(_ sender: NSDraggingInfo, context: any AccountContextProtocol, filter: ChatListFilter) -> NSDragOperation {
-        return source(sender, context: context, filter: filter) == nil ? [] : .copy
+    static func validate(_ drop: PlatformDrop, context: any AccountContextProtocol, filter: ChatListFilter) -> Bool {
+        return source(drop, context: context, filter: filter) != nil
     }
 
-    public static func perform(_ sender: NSDraggingInfo, context: any AccountContextProtocol, filter: ChatListFilter, destination: (() -> NSView?)? = nil, completed: @escaping (Bool) -> Void = { _ in }) -> Bool {
-        guard let source = source(sender, context: context, filter: filter) else {
+    static func perform(_ drop: PlatformDrop, context: any AccountContextProtocol, filter: ChatListFilter, destinationFrame: @escaping () -> CGRect?, completed: @escaping (Bool) -> Void) -> Bool {
+        guard let source = source(drop, context: context, filter: filter) else {
             return false
         }
-        source.accept(destination: destination)
+        source.accept(destination: destinationFrame)
         if filter == .allChats {
             _ = (searchPeerContextMenuSnapshot(peer: source.peer, context: context, canPin: false)
             |> take(1)
@@ -193,15 +157,11 @@ public enum ChatListFolderDrop {
                 |> then(.single(true))
             }
             |> deliverOnMainQueue).start(next: { changed in
-                if let presentation = source.presentation {
-                    presentation.complete(added: changed, completed: completed)
-                } else {
-                    completed(changed)
-                }
+                source.presentation.complete(added: changed, completed: completed)
             })
             return true
         }
-        let filterId = ChatListUIHooks.shared.chatListFilterId(filter)
+        let filterId = filter.folderSharingId
         _ = (searchPeerContextMenuSnapshot(peer: source.peer, context: context, canPin: false)
         |> take(1)
         |> deliverOnMainQueue
@@ -209,39 +169,18 @@ public enum ChatListFolderDrop {
             guard !context.isFrozen else {
                 return .single(.unchanged)
             }
-            let limit = context.isPremium ? context.premiumLimits.dialog_filters_chats_limit_premium : context.premiumLimits.dialog_filters_chats_limit_default
-            let result = Atomic<SearchPeerFolderUpdate>(value: .unchanged)
-            return context.engine.peers.updateChatListFiltersInteractively { list in
-                guard !context.isFrozen else { return list }
-                var list = list
-                if let index = list.firstIndex(where: { ChatListUIHooks.shared.chatListFilterId($0) == filterId }) {
-                    let update = chatListFolderDropUpdate(list[index], peer: snapshot.peer, state: snapshot.folders, limit: limit)
-                    _ = result.swap(update)
-                    if case let .updated(data) = update {
-                        list[index] = list[index].withUpdatedData(data)
-                    }
-                }
-                return list
-            } |> map { _ in result.with { $0 } }
-        }
-        |> deliverOnMainQueue).start(next: { result in
-            let added: Bool
+            let limit = context.limit(.folderChats)
+            return updateChatListFolder(context: context, filterId: { filterId }, canUpdate: { !context.isFrozen }) { filter in
+                chatListFolderDropUpdate(filter, peer: snapshot.peer, state: snapshot.folders, limit: limit)
+            } |> deliverOnMainQueue
+        }).start(next: { result in
             if case .updated = result {
-                added = true
+                source.presentation.complete(added: true, completed: completed)
             } else {
-                added = false
-            }
-            if let presentation = source.presentation {
-                presentation.complete(added: added, completed: completed)
-            } else {
-                completed(added)
+                source.presentation.complete(added: false, completed: completed)
             }
             if case .includeLimitReached = result {
-                if context.isPremium {
-                    alert(for: context.window, info: L.chatList.filterIncludeLimitReached)
-                } else {
-                    AppActions.perform(.featureShowPremiumLimit, context, (.chatInFolders, nil))
-                }
+                AppActions.perform(.featureShowPremiumLimit, context, (.chatInFolders, nil))
             }
         })
         return true
@@ -290,20 +229,17 @@ enum ChatListFolderDrag {
                 loomView?.window != nil && peer(key) != nil
             }, begin: { [weak loomView] event, candidate in
                 guard let loomView, let current = peer(key), let frame = candidate.avatar.frame,
-                      let presentation = ChatListFolderDragPresentation(origin: candidate.avatar, decorations: candidate.decorations, shadowColor: theme.colors.text.withAlphaComponent(0.25), backgroundColor: theme.colors.background.withAlphaComponent(0)) else { return nil }
-                let source = ChatListFolderDragSource(context: context, peer: current, validSurface: { [weak loomView] in
+                      let presentation = ChatListFolderDragPresentation(origin: candidate.avatar, decorations: candidate.decorations, ink: theme.colors.text.cgColor) else { return nil }
+                let source = ChatListFolderDragSource(context: context, peer: current, presentation: presentation, validSurface: { [weak loomView] in
                     guard let loomView, loomView.window != nil, !loomView.isRevealActive, !loomView.isReordering else { return false }
                     return candidate.avatar.visibleFrame != nil && candidate.eligible()
                 })
-                source.presentation = presentation
-                let pasteboard = NSPasteboardItem()
-                pasteboard.setString(source.token, forType: ChatListFolderDrop.pasteboardType)
-                let dragging = NSDraggingItem(pasteboardWriter: pasteboard)
-                let inset: CGFloat = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 8 : 11
-                dragging.setDraggingFrame(frame.insetBy(dx: -inset, dy: -inset), contents: presentation.draggingImage)
+                let pickup = ChatListFolderDragMotion.pickupFrame(anchor: frame, reduced: Platform.current.accessibility.reduceMotion)
                 presentation.lift()
-                let session = loomView.beginDraggingSession(with: [dragging], event: event, source: source)
-                session.animatesToStartingPositionsOnCancelOrFail = false
+                guard source.begin(from: loomView, event: event, frame: pickup) else {
+                    source.consume()
+                    return nil
+                }
                 return ChatListFolderLoomPointer.Session(cancel: { source.consume() }, isPresenting: { presentation.isPresenting })
             })
         }

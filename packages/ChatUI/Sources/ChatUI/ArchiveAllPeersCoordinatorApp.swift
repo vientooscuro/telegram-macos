@@ -44,7 +44,7 @@ private final class ArchiveAllPeersLifecycle {
     init(context: any AccountContextProtocol) { self.context = context }
 
     func start() {
-        let locked = ChatUIHooks.shared.appIsLocked() ?? .single(true)
+        let locked = context.sharedContext.lockStates |> map(\.isLocked) |> distinctUntilChanged
         let active = context.sharedContext.activeAccounts |> map { $0.primary?.id } |> distinctUntilChanged
         let archive = AppActions.perform(.archiveLockSession, context)
         let archiveChanges: Signal<ArchiveLockSession.State?, NoError> = archive.map { $0.changes |> map(Optional.some) } ?? .single(nil)
@@ -63,7 +63,7 @@ private final class ArchiveAllPeersLifecycle {
 
     private func allowed(_ identity: Data) -> Bool {
         guard !stopped, FastSettings.showDeletedMessages, context.isCurrent, !context.isFrozen, !context.isExternal, !context.isSupport,
-              ChatUIHooks.shared.appIsLockedValue() == false,
+              !context.sharedContext.lockState.isLocked,
               let archive = AppActions.perform(.archiveLockSession, context),
               BookmarkArchiveAccess.allows(archive.state, accountId: context.account.id),
               let config = currentConfiguration() else { return false }

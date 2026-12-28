@@ -1,9 +1,10 @@
-import Cocoa
+import Foundation
+import InputDataUI; import LoomCore; import LoomUI; import LoomSignalBridge; import PlatformServices
 import SwiftSignalKit
 import TelegramCore
-import TelegramContext
-import TGUIKit
+import Colors
 import AppAnalytics
+import PhotoEditing
 
 public final class EditImageDrawTouch: Equatable {
     public enum Action: String, Codable {
@@ -27,20 +28,16 @@ public final class EditImageDrawTouch: Equatable {
     }
 
     public private(set) var lines: [NSPoint]
-    public let color: NSColor
+    public let color: PlatformColor
     public let width: CGFloat
     public let action: Action
     public let canvasSize: NSSize
 
-    public init(action: Action, point: NSPoint, canvasSize: NSSize, color: NSColor, width: CGFloat) {
-        self.action = action
-        self.lines = [point]
-        self.color = color
-        self.width = width
-        self.canvasSize = canvasSize
+    public convenience init(action: Action, point: NSPoint, canvasSize: NSSize, color: PlatformColor, width: CGFloat) {
+        self.init(action: action, lines: [point], canvasSize: canvasSize, color: color, width: width)
     }
 
-    public init(action: Action, lines: [NSPoint], canvasSize: NSSize, color: NSColor, width: CGFloat) {
+    public init(action: Action, lines: [NSPoint], canvasSize: NSSize, color: PlatformColor, width: CGFloat) {
         self.action = action
         self.lines = lines
         self.color = color
@@ -68,13 +65,11 @@ public struct EditImageCanvasOptions {
     public var initialTool: EditImageCanvasInitialTool?
     public var embeddedInStory: Bool
     public var storyPreviewFrame: ((CGSize) -> CGRect)?
-    public var pickStoryLocation: ((Window, EditImageCanvasLocation?, @escaping (EditImageCanvasLocation) -> Void) -> Void)?
-    public var pickStoryLink: ((Window, EditImageCanvasLink?, @escaping (EditImageCanvasLink) -> Void) -> Void)?
+    public var pickStoryLocation: ((HandlerWindow, EditImageCanvasLocation?, @escaping (EditImageCanvasLocation) -> Void) -> Void)?
+    public var pickStoryLink: ((HandlerWindow, EditImageCanvasLink?, @escaping (EditImageCanvasLink) -> Void) -> Void)?
+    public var makeStoryReactionPicker: ((EditImageCanvasReaction, @escaping (EditImageCanvasReaction) -> Void) -> LoomScreenController?)?
     public var maximumStoryLinks: Int
     public var maximumStoryReactions: Int
-    public var loadStoryHeartArtwork: (() -> Signal<EditImageCanvasReaction?, NoError>)?
-    public var loadStoryWeather: (() -> Signal<EditImageCanvasWeatherResult, NoError>)?
-    public var makeStoryReactionPicker: ((MessageReaction.Reaction, @escaping (EditImageCanvasReaction) -> Void) -> ViewController?)?
     public var onCancelled: (() -> Void)?
     public var exportImage: (([EditImageDrawTouch], [EditImageCanvasEntity], @escaping () -> Bool, @escaping (Bool) -> Void) -> Disposable)?
     public var alone: Bool
@@ -84,13 +79,10 @@ public struct EditImageCanvasOptions {
         initialTool: EditImageCanvasInitialTool? = nil,
         embeddedInStory: Bool = false,
         storyPreviewFrame: ((CGSize) -> CGRect)? = nil,
-        pickStoryLocation: ((Window, EditImageCanvasLocation?, @escaping (EditImageCanvasLocation) -> Void) -> Void)? = nil,
-        pickStoryLink: ((Window, EditImageCanvasLink?, @escaping (EditImageCanvasLink) -> Void) -> Void)? = nil,
+        pickStoryLocation: ((HandlerWindow, EditImageCanvasLocation?, @escaping (EditImageCanvasLocation) -> Void) -> Void)? = nil,
+        pickStoryLink: ((HandlerWindow, EditImageCanvasLink?, @escaping (EditImageCanvasLink) -> Void) -> Void)? = nil,
         maximumStoryLinks: Int = 3,
         maximumStoryReactions: Int = 1,
-        loadStoryHeartArtwork: (() -> Signal<EditImageCanvasReaction?, NoError>)? = nil,
-        loadStoryWeather: (() -> Signal<EditImageCanvasWeatherResult, NoError>)? = nil,
-        makeStoryReactionPicker: ((MessageReaction.Reaction, @escaping (EditImageCanvasReaction) -> Void) -> ViewController?)? = nil,
         onCancelled: (() -> Void)? = nil,
         exportImage: (([EditImageDrawTouch], [EditImageCanvasEntity], @escaping () -> Bool, @escaping (Bool) -> Void) -> Disposable)? = nil,
         alone: Bool = false,
@@ -103,9 +95,6 @@ public struct EditImageCanvasOptions {
         self.pickStoryLink = pickStoryLink
         self.maximumStoryLinks = maximumStoryLinks
         self.maximumStoryReactions = maximumStoryReactions
-        self.loadStoryHeartArtwork = loadStoryHeartArtwork
-        self.loadStoryWeather = loadStoryWeather
-        self.makeStoryReactionPicker = makeStoryReactionPicker
         self.onCancelled = onCancelled
         self.exportImage = exportImage
         self.alone = alone
@@ -113,97 +102,5 @@ public struct EditImageCanvasOptions {
     }
 }
 
-enum EditImageCanvasMode {
-    case drawing
-    case sticker
-    case text
-}
-
-struct EditImageCanvasSnapshot {
-    let touches: [EditImageDrawTouch]
-    let entities: [EditImageCanvasEntity]
-}
-
-struct EditImageCanvasState {
-    var tool: EditImageCanvasTool
-    var tools: [EditImageCanvasTool: EditImageCanvasToolState]
-    var touches: [EditImageDrawTouch]
-    var entities: [EditImageCanvasEntity]
-    var selectedEntityId: Int64?
-    var editingEntityId: Int64?
-    var isStickerPickerShown = false
-    var undo: [EditImageCanvasSnapshot] = []
-    var redo: [EditImageCanvasSnapshot] = []
-
-    func entity(_ id: Int64) -> EditImageCanvasEntity? {
-        return entities.first(where: { $0.id == id })
-    }
-
-    var selectedEntity: EditImageCanvasEntity? {
-        guard let id = editingEntityId ?? selectedEntityId else {
-            return nil
-        }
-        return entity(id)
-    }
-
-    mutating func updateEntity(_ id: Int64, _ f: (inout EditImageCanvasEntity) -> Void) {
-        if let index = entities.firstIndex(where: { $0.id == id }) {
-            f(&entities[index])
-        }
-    }
-
-    var mode: EditImageCanvasMode {
-        if isStickerPickerShown {
-            return .sticker
-        }
-        guard let entity = selectedEntity else {
-            return .drawing
-        }
-        switch entity.content {
-        case .sticker, .reaction:
-            return .sticker
-        case .text:
-            return .text
-        default:
-            return .drawing
-        }
-    }
-
-    var toolState: EditImageCanvasToolState {
-        return tools[tool] ?? EditImageCanvasToolSettings.defaults()[tool]!
-    }
-
-    var drawingColor: EditImageCanvasColor {
-        if tool.hasColor {
-            return toolState.color
-        }
-        return tools[.pen]?.color ?? .white
-    }
-
-    var currentColor: EditImageCanvasColor {
-        return selectedEntity?.color ?? drawingColor
-    }
-
-    var currentSizeValue: CGFloat? {
-        if let entity = selectedEntity {
-            return entity.sizeValue
-        }
-        return toolState.size
-    }
-
-    var canUndo: Bool {
-        return !undo.isEmpty
-    }
-
-    var canRedo: Bool {
-        return !redo.isEmpty
-    }
-
-    var canClear: Bool {
-        return !touches.isEmpty || !entities.isEmpty
-    }
-
-    var snapshot: EditImageCanvasSnapshot {
-        return EditImageCanvasSnapshot(touches: touches, entities: entities)
-    }
-}
+typealias EditImageCanvasState = CanvasEditing<EditImageDrawTouch, EditImageCanvasEntity>
+typealias EditImageCanvasSnapshot = EditImageCanvasState.Snapshot

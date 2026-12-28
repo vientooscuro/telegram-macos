@@ -1,6 +1,6 @@
 import Postbox
 import TelegramCore
-import MessageUtils
+import ChatModeTypes
 
 func gallerySecretTimer(_ message: Message) -> GallerySecretTTLPolicy.Timer? {
     if let timer = message.autoclearTimeout {

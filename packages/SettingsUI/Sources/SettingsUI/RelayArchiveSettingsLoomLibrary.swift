@@ -1,3 +1,4 @@
+import InputDataUI
 import DocumentXPC
 import Foundation
 import InAppSettings
@@ -8,9 +9,16 @@ import SwiftSignalKit
 import TelegramContext
 import TelegramCore
 
-enum RelayArchiveSettingsLoomLibrary {
+final class RelayArchiveSettingsLoomLibrary: LoomBoundLibrary {
+    private let libraries: LoomLibraries
+    init?(_ arguments: LoomScreenArguments) {
+        guard let context = arguments.context else { return nil }
+        libraries = Self.make(context: context)
+    }
+    func bind(_ screen: inout LoomScreenConfiguration) { screen.libraries = screen.libraries?.merged(with: libraries) ?? libraries }
+
     static func make(context: any AccountContextProtocol) -> LoomLibraries {
-        let libraries = LoomLibraries([LoomTelegramLibraries.relayArchiveSettings])
+        let libraries = LoomLibraries([LoomTelegramLibraries.library("relayArchiveSettings")])
         let recordID = context.account.id.int64
         let userID = context.peerId.id._internalGetInt64Value()
         let origin = DocumentRelayProvisioningClient.origin.absoluteString

@@ -1,0 +1,72 @@
+import dates from "telegram:dates"
+import text
+state items = []
+state time = ""
+
+func eligible(m) {
+    let group = m.group || m.supergroup
+    let permitted = group ? m.size != nil && m.size <= (m.maxSize ?? 50) : m.user && m.privateDates == false
+    return !m.scheduled && !m.bot && (m.reactions == 0 || m.canView)
+        && ((m.reactions > 0 && group) || (permitted && (!m.incoming || m.own) && !m.action && !m.unconsumed && m.sent + (m.expiry ?? 604800) >= m.now))
+}
+
+on visibility(m) {
+    items = eligible(m) ? [["custom": "read"]] : []
+}
+
+func receiptTime(m, timestamp) = dates.relativeTimestampIn(timestamp, m.now, m.locale, m.zone)
+
+on receipt(m) {
+    time = m.timestamp == nil ? "" : receiptTime(m, m.timestamp)
+}
+
+func clipped(name, limit) = count(name) > limit ? substring(name, 0, limit - 3) + "..." : name
+func reacted(n) = l10n("Chat.Context.ReactedFast_other", n)
+func fraction(n, total) = l10n("Chat.Context.Reacted", str(n), str(total))
+func empty(m) = m.direct ? l10n("Chat.Message.ReadStats.ShowDate") : l10n("Chat.Message.ReadStats.EmptyViews")
+func seen(m, n) = m.video ? l10n("Chat.Message.ReadStats.Watched_other", n) : m.voice ? l10n("Chat.Message.ReadStats.Listened_other", n) : l10n("Chat.Message.ReadStats.Seen_other", n)
+
+func candidates(m) = m.initial > 0 ? [fraction(m.initial, 999), reacted(m.initial)]
+    : m.direct ? [empty(m), receiptTime(m, m.sent), receiptTime(m, m.now)] : [seen(m, 99), empty(m)]
+
+func summary(m) {
+    let n = count(m.readers)
+    let first = m.readers[0]
+    return m.pending ? (m.initial > 0 ? reacted(m.initial) : "")
+        : count(m.reactions) > 0 ? (n > m.total ? fraction(m.total, n) : reacted(m.total))
+        : n == 0 ? empty(m)
+        : n > 1 ? seen(m, n)
+        : m.direct && first.time != nil ? receiptTime(m, first.time) : clipped(first.shortName, 20)
+}
+
+func avatarsWidth(n) = n > 0 ? 17 * n + 1 : 0
+
+func avatars(m) = m.pending ? map(range(m.initial > 0 ? min(3, m.initial) : 3), i => "")
+    : map(unique(map(slice(count(m.reactions) > 0 ? m.reactions : m.readers, 0, 3), "peer")), id => "peer:\(id):letters:6.5")
+
+func summaryWidth(m) = max(map(candidates(m), title => text.measure(title, 13)[0])) + 2
+
+func layout(m, loading) {
+    let shown = m.direct ? [] : avatars(m)
+    let slot = avatarsWidth(count(shown))
+    let widest = m.direct ? 0 : avatarsWidth(m.initial > 0 ? min(3, m.initial) : 3)
+    let reserve = m.direct ? ["texts": candidates(m), "extra": 2] : ["width": summaryWidth(m) + widest - slot]
+    return [
+        "reserve": reserve, "loading": loading ? "secondary@0.5" : nil, "arrowSpace": !m.direct,
+        "accessory": m.direct ? nil : ["avatars": shown, "color": "secondary@0.5", "gap": 4]
+    ]
+}
+
+func packs(n) = n > 0 ? [["separator": true], ["title": l10n("Chat.Context.Message.ContainsEmoji_other", n), "icon": "menu_smile", "full": true, "height": 39, "textTop": 4, "id": "packs"]] : []
+
+on menu(m) {
+    let ids = map(m.reactions, "peer")
+    let people = m.reactions + filter(m.readers, p => !contains(ids, p.peer))
+    let nested = !m.direct && (count(people) > 1 || people[0].reacted || people[0].time != nil)
+    let title = summary(m)
+    let action = nested || m.pending ? nil : count(people) > 0 ? ["peer": people[0].peer] : m.direct && m.hasPeer ? "premium" : nil
+    items = [[...layout(m, title == ""), "title": title, "id": action, "icon": m.hasReactions ? "menu_reactions" : "menu_seen",
+        "loadMore": nested && m.more, "items": nested ? map(people, p => ["custom": "peer", "index": p.index]) + packs(m.packs) : []]]
+}
+
+Menu(items: map(items, row => [...row, "lottie": row.icon, "more": count(row.items ?? []) > 0]))

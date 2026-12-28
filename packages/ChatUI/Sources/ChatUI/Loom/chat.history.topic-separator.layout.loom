@@ -1,0 +1,22 @@
+func topicSeparatorStyle(topic) = !topic.allowsBlur ? "fill" :
+    topic.floating ? "glass" : topic.serviceBlur || (topic.bubbled && topic.wallpaper) ? "blur" : "fill"
+
+func topicFrame(x, y, w, h) = [x, y, w, h]
+
+func topicLayout(row, m) {
+    let chevron = row.chevron ?? ["w": 16, "h": 16]
+    let h = row.topic ? m.forumHeight : m.peerHeight
+    let w = m.iconSize + row.text.w + chevron.w + m.titleGap + 2 * m.chevronGap
+    let x = (row.w - w) / 2 + (row.vertical ? m.verticalOffset : 0)
+    let iconX = x + m.chevronGap + (row.topic ? m.iconOffset : 0)
+    let textX = iconX + m.iconSize + m.titleGap
+    return [
+        "style": topicSeparatorStyle(row), "material": row.dark ? "hudWindow" : "titlebar",
+        "background": topicFrame(x, (row.h - h) / 2, w, h),
+        "icon": topicFrame(iconX, round((row.h - m.iconSize) / 2), m.iconSize, m.iconSize),
+        "text": [textX, round((row.h - row.text.h) / 2)],
+        "chevron": topicFrame(textX + row.text.w + m.chevronGap,
+                       round((row.h - chevron.h) / 2) - m.chevronRise, chevron.w, chevron.h),
+        "line": topicFrame(0, (row.h - m.lineHeight) / 2, row.w, m.lineHeight)
+    ]
+}

@@ -6,6 +6,25 @@ test "empty title hides status and centers the default avatar" {
     expect(element("avatar").frame.width == 32)
 }
 
+test "missing-peer anchor stays 32 points during layout changes and avoids topic chrome" {
+    set(panel: mergeRecord(state("panel"), ["avatar": 38]))
+    expect(element("avatar").frame.x == 4)
+    expect(element("avatar").frame.y == 1)
+    expect(element("avatar").frame.width == 32)
+    set(panel: mergeRecord(state("panel"), ["topic": true]))
+    expect(!element("avatar").exists)
+}
+
+test "the place of the animated topic icon is there only while a topic shows one" {
+    expect(!element("topic-0").exists)
+    set(panel: mergeRecord(state("panel"), ["topic": true, "topicIcon": ["on": true, "image": "", "emoji": "", "fades": 0]]))
+    expect(!element("topic-0").exists)
+    set(panel: mergeRecord(state("panel"), ["topicIcon": ["on": false, "image": "", "emoji": "5", "fades": 0]]))
+    expect(element("topic-0").frame.width == 30)
+    set(panel: mergeRecord(state("panel"), ["topic": false]))
+    expect(!element("topic-0").exists)
+}
+
 test "one dot reserves three dots and one companion keeps its position" {
     set(panel: mergeRecord(state("panel"), ["title": "online", "titleX": 85, "baseX": 85, "titleY": 5,
         "status": "online", "statusColor": "#808080FF", "statusShown": true, "statusY": 22,
@@ -29,17 +48,38 @@ test "two dots keep the trailing space and companion order" {
     expect(!element("companion:9").exists)
 }
 
-test "long bidirectional title and three companions match the original layout" {
+test "long bidirectional title and three companions match the original LTR layout" {
+    set(panel: mergeRecord(state("panel"), [
+        "title": "ليلى بنت عبد الله — אביגיל Very Long Chat Name With More Words", "titleX": 85, "baseX": 85, "titleY": 5,
+        "status": "ليلى بنت عبد الله — אביגיל Very Long Chat Name With More Words", "statusColor": "#808080FF",
+        "statusShown": true, "statusY": 22, "dots": 3, "avatar": 36,
+        "av": ["mode": "drawn", "image": "chatHeaderPart:avatar:1", "size": 36, "side": 36, "inset": 0, "holeOn": true],
+        "companions": ["1", "300", "9"]]))
+    expect(element("title").text == "ليلى بنت عبد الله — אביגיל Very Long Chat Name With More Words")
+    expect(element("status").text == "ليلى بنت عبد الله — אביגיל Very Long Chat Name With More Words...")
+    expect(element("avatar.image").frame.x == 4)
+    expect(element("avatar.image").frame.y == 2)
+    expect(element("companion:1").frame.x == 21)
+    expect(element("companion:300").frame.x == 38)
+    expect(element("companion:9").frame.x == 55)
+    expect(element("companion:9").frame.y == 2)
+}
+
+test "long bidirectional title and three companions mirror the avatar frames in RTL" {
     scenario("rtl")
     set(panel: mergeRecord(state("panel"), [
         "title": "ليلى بنت عبد الله — אביגיל Very Long Chat Name With More Words", "titleX": 85, "baseX": 85, "titleY": 5,
         "status": "ليلى بنت عبد الله — אביגיל Very Long Chat Name With More Words", "statusColor": "#808080FF",
-        "statusShown": true, "statusY": 22, "dots": 3, "avatar": 36, "companions": ["1", "300", "9"]]))
+        "statusShown": true, "statusY": 22, "dots": 3, "avatar": 36,
+        "av": ["mode": "drawn", "image": "chatHeaderPart:avatar:1", "size": 36, "side": 36, "inset": 0, "holeOn": true],
+        "companions": ["1", "300", "9"]]))
     expect(element("title").text == "ليلى بنت عبد الله — אביגיל Very Long Chat Name With More Words")
     expect(element("status").text == "ليلى بنت عبد الله — אביגיל Very Long Chat Name With More Words...")
-    expect(element("companion:1").frame.x == 21)
-    expect(element("companion:300").frame.x == 38)
-    expect(element("companion:9").frame.x == 55)
+    expect(element("avatar.image").frame.x == state("width") - 36 - 4)
+    expect(element("avatar.image").frame.y == 2)
+    expect(element("companion:1").frame.x == state("width") - 36 - 21)
+    expect(element("companion:300").frame.x == state("width") - 36 - 38)
+    expect(element("companion:9").frame.x == state("width") - 36 - 55)
     expect(element("companion:9").frame.y == 2)
 }
 
@@ -50,14 +90,87 @@ test "out of range dot phases keep the original text" {
     expect(element("status").text == "offline")
 }
 
-test "story loading adds dashes only to an active ring" {
+test "only an avatar with stories has a ring, three points wider on every side" {
     set(panel: mergeRecord(state("panel"), ["storyLoading": true]))
-    expect(!element("avatar.ring.loading").exists)
-    set(panel: mergeRecord(state("panel"), ["av": ["mode": "drawn", "size": 32, "side": 26,
-        "ring": ["on": true, "loading": false, "size": 32, "passes": [], "dash": ["path": "M0 0 L12 12",
-            "lw": 2, "w": 32, "h": 32, "x": 0, "y": 0, "colors": ["#000000FF", "#FFFFFFFF"]], "count": 3, "step": 120, "dashEnd": 0.3]]]))
-    expect(element("avatar.ring.loading").exists)
+    expect(!element("avatar.ring").exists)
+    set(panel: mergeRecord(state("panel"), ["av": ["mode": "drawn", "size": 32, "side": 26, "inset": 3,
+        "ring": ["on": true, "count": 3, "unseen": 1, "active": true, "close": false, "live": false]]]))
+    expect(element("avatar.ring").frame.width == 32 && element("avatar.ring").frame.height == 32)
+    expect(element("avatar.ring").frame.x == element("avatar.image").frame.x - 3)
     set(panel: mergeRecord(state("panel"), ["storyLoading": false]))
-    expect(element("avatar.ring.passes").exists)
-    expect(!element("avatar.ring.loading").exists)
+    expect(element("avatar.ring").exists)
+}
+
+test "a drawn avatar keeps its native frame and live badge placement" {
+    set(panel: mergeRecord(state("panel"), ["av": ["mode": "drawn", "image": "chatHeaderPart:avatar:1",
+        "size": 32, "side": 32, "inset": 0, "holeOn": true,
+        "liveOn": true, "live": "chatHeaderPart:live:a", "liveW": 24, "liveH": 12]]))
+    expect(element("avatar.image").frame.x == 4)
+    expect(element("avatar.image").frame.y == 4)
+    expect(element("avatar.image").frame.width == 32)
+    expect(element("avatar.live").frame.x == 8)
+    expect(element("avatar.live").frame.y == 24)
+}
+
+test "measured title and status use the captured native positions" {
+    set(panel: mergeRecord(state("panel"), ["title": "Anna", "baseX": 44, "titleInset": 11,
+        "textHeight": 16, "layoutHeight": 40, "layoutScale": 2, "secondLine": false,
+        "lock": "secret", "lockW": 7, "lockH": 9]))
+    expect(element("title").frame.x == 55)
+    expect(element("title").frame.y == 12)
+    expect(element("lock").frame.y == 16.5)
+    set(panel: mergeRecord(state("panel"), ["secondLine": true, "status": "online", "statusShown": true]))
+    expect(element("title").frame.y == 5)
+    expect(element("status").frame.y == 22)
+    expect(element("lock").frame.y == 9.5)
+    set(panel: mergeRecord(state("panel"), ["layoutHeight": 38.5, "statusShown": false, "act": ["on": true, "kind": 1, "text": "typing", "color": "accent", "h": 16]]))
+    expect(element("title").frame.y == 4)
+    expect(element("activities").frame.y == 19)
+    expect(element("lock").frame.y == 8.5)
+    set(panel: mergeRecord(state("panel"), ["secondLine": false, "act": ["on": false, "kind": 0]]))
+    expect(element("title").frame.y == 11)
+    expect(element("lock").frame.y == 15.5)
+}
+
+test "three stories with one unseen are three arcs with a gap of three points" {
+    expect(storyRingModel(3, 1, 32, true, false, false, false, nil, 2, 1, 1, false, nil).pair)
+    expect(startsWith(storyRingModel(3, 1, 32, true, false, false, false, nil, 2, 1, 1, false, nil).seen, "M17.4975012497024"))
+    expect(count(split(storyRingModel(3, 1, 32, true, false, false, false, nil, 2, 1, 1, false, nil).seen, "M")) == 3)
+    expect(startsWith(storyRingModel(3, 1, 32, true, false, false, false, nil, 2, 1, 1, false, nil).fresh, "M2.3257661151172"))
+    expect(count(split(storyRingModel(3, 1, 32, true, false, false, false, nil, 2, 1, 1, false, nil).fresh, "M")) == 2)
+}
+
+test "the facts about a story decide the colors of its ring" {
+    expect(storyRingModel(1, 1, 36, nil, false, false, false, nil, 2, 1, 1, false, nil).whole == ["storyUnreadStart", "storyUnreadEnd"])
+    expect(storyRingModel(1, 1, 36, nil, true, false, false, nil, 2, 1, 1, false, nil).whole == ["storyCloseStart", "storyCloseEnd"])
+    expect(storyRingModel(1, 1, 36, nil, true, true, false, nil, 2, 1, 1, false, nil).whole == ["storyLiveStart", "storyLiveEnd"])
+    expect(storyRingModel(1, 0, 36, nil, true, false, false, nil, 2, 1, 1, false, nil).whole == ["storyRead"])
+    expect(storyRingModel(1, 0, 36, true, true, false, false, nil, 2, 1, 1, false, nil).whole == ["storyCloseStart", "storyCloseEnd"])
+    expect(storyRingModel(4, 0, 36, nil, false, true, false, nil, 2, 1, 1, false, nil).whole == ["storyLiveStart", "storyLiveEnd"])
+    expect(storyRingModel(4, 1, 36, nil, true, false, false, nil, 2, 1, 1, false, nil).dim == ["storyRead"])
+    expect(storyRingModel(4, 1, 36, nil, true, false, false, nil, 2, 1, 1, false, nil).shown == ["storyCloseStart", "storyCloseEnd"])
+}
+
+test "the colors of a profile replace all but the live and the seen ones" {
+    expect(storyRingModel(2, 1, 120, nil, false, false, false, ["#336699ff", "#993366ff"], 2, 1, 1, false, nil).shown == ["#336699ff", "#993366ff"])
+    expect(storyRingModel(2, 1, 120, nil, true, false, false, ["#336699ff", "#993366ff"], 2, 1, 1, false, nil).shown == ["#336699ff", "#993366ff"])
+    expect(storyRingModel(2, 1, 120, nil, true, true, false, ["#336699ff", "#993366ff"], 2, 1, 1, false, nil).shown == ["storyLiveStart", "storyLiveEnd"])
+    expect(storyRingModel(2, 0, 120, nil, false, false, false, ["#336699ff", "#993366ff"], 2, 1, 1, false, nil).whole == ["storyRead"])
+}
+
+test "a ring keeps its colors and its width while its story opens" {
+    expect(storyRingModel(2, 1, 36, nil, true, false, false, nil, 2, 1, 1, true, nil).progressColors == ["storyCloseStart", "storyCloseEnd"])
+    expect(storyRingModel(2, 1, 36, nil, false, true, false, nil, 2, 1, 1, true, nil).progressColors == ["storyLiveStart", "storyLiveEnd"])
+    expect(storyRingModel(2, 1, 36, nil, false, false, false, ["#336699ff", "#993366ff"], 2, 1, 1, true, nil).progressColors == ["#336699ff", "#993366ff"])
+    expect(storyRingModel(2, 0, 36, nil, false, false, false, nil, 2, 1, 1, true, nil).progressColors == ["storyRead", "storyRead"])
+    expect(storyRingModel(2, 1, 36, nil, false, false, false, nil, 2, 1, 1, true, nil).progressLine == 2)
+    expect(storyRingModel(2, 0, 36, nil, false, false, false, nil, 2, 1, 1, true, nil).progressLine == 1)
+}
+
+test "a live story, a forum and fifty stories have a whole ring" {
+    expect(storyRingModel(4, 2, 36, nil, false, false, false, nil, 2, 1, 1, false, nil).pair)
+    expect(!storyRingModel(4, 2, 36, nil, false, true, false, nil, 2, 1, 1, false, nil).pair)
+    expect(!storyRingModel(4, 2, 36, nil, false, false, true, nil, 2, 1, 1, false, nil).pair)
+    expect(storyRingModel(49, 2, 120, nil, false, false, false, nil, 2, 1, 1, false, nil).pair)
+    expect(!storyRingModel(50, 2, 120, nil, false, false, false, nil, 2, 1, 1, false, nil).pair)
 }

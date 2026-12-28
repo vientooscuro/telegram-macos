@@ -2,9 +2,10 @@ import Foundation
 import Postbox
 import TelegramCore
 import TelegramContext
+import TelegramEngineBackend
 
-public enum AgentServiceHooks {
-    public static var makeService: (any AccountContextProtocol, Peer) -> (any AgentService)? = { context, peer in
+extension AgentSettingsContext {
+    static func forProfile(_ context: any AccountContextProtocol, _ peer: Peer) -> AgentSettingsContext? {
         guard agentApiIsAvailable, peer.isBot, peer.id.namespace == Namespaces.Peer.CloudUser,
               let ids = context.appConfiguration.data?["agent_bot_ids"] as? [Any] else {
             return nil
@@ -18,6 +19,7 @@ public enum AgentServiceHooks {
             }
             return false
         }
-        return isAgent ? TelegramAgentService(engine: context.engine) : nil
+        guard isAgent else { return nil }
+        return (context as? any LoomAppDataAccountProviding)?.loomAppData.agentSettings ?? context.engine.agent.settingsContext()
     }
 }

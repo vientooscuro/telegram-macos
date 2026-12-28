@@ -1,0 +1,67 @@
+import searchField from "telegram:searchfield"
+import usernames from "telegram:usernames"
+import keyNames from "telegram:names"
+
+func passcodeInfo(overrides, desktop) {
+    let text = l10n("PasscodeController.Text")
+    let key = find(overrides, item => item.id == "lock_passcode")?.key
+    return desktop ? l10n("PrivacySettings.Desktop.PasscodeInfo")
+        : key == nil ? keyLabel(text)
+        : key == "" ? (split(text, "\n\n")[1] ?? "")
+        : replace(text, "⌘ + L", keyNames.shortcutLabel(key))
+}
+
+func pickerKey(name, modifiers, repeated, list, query, highlighted, height) {
+    let step = searchField.resultStep(name, query != "", height, pickerRowHeight)
+    let current = list.ready && (list.facts.request ?? list.query ?? "") == usernames.searched(query)
+    let ids = current ? unique(map(filter(list.items, item => item.kind == "peer" && item.enabled), "peerId")) : []
+    let i = indexOf(ids, highlighted)
+    return name == "escape" && query != "" && count(modifiers ?? []) == 0 ? ["clear": true]
+        : count(modifiers ?? []) > 0 || (name != "return" && step == 0) ? ["pass": true]
+        : name == "return" && repeated ? [:]
+        : name == "return" && highlighted == "" && query == "" ? ["confirm": true]
+        : count(ids) == 0 ? [:]
+        : name != "return" ? ["mark": ids[searchField.resultIndex(name == "home" || name == "end" ? -1 : i, step, count(ids))], "edge": step > 0 ? "top" : "bottom"]
+        : ["toggle": i >= 0 ? highlighted : highlighted == "" ? ids[0] : nil]
+}
+
+func featureMenuEntry(title, id, icon) = ["title": title, "id": id, "icon": icon]
+func featureMenuDanger(title, id, icon) = ["title": title, "id": id, "icon": icon, "destructive": true]
+func featureMenuSep() = ["separator": true]
+
+func featureMoved(l, from, to) = from < to
+    ? slice(l, 0, from) + slice(l, from + 1, to + 1) + [l[from]] + slice(l, to + 1, count(l))
+    : slice(l, 0, to) + [l[from]] + slice(l, to, from) + slice(l, from + 1, count(l))
+
+func featureUserTitle(user, anonymousText, deletedText) {
+    let first = user.firstName
+    let last = user.lastName
+    let name = (first ?? "") + (first != nil && last != nil ? " " : "") + (last ?? "")
+    let phone = user.phone ?? ""
+    return user.anonymous ? anonymousText
+        : first == nil && last == nil ? deletedText
+        : name != "" ? name
+        : phone != "" ? phone : " "
+}
+
+component CommunityVisibilityRow(id, title, description, selected, enabled, separator = false) {
+    ZStack {
+        Row(id: id, height: 48, enabled: enabled) {
+            Radio(selected: selected).frame(width: 22, height: 22).opacity(enabled ? 1 : 0.7)
+            Spacer().frame(width: 16)
+            VStack(spacing: 3, alignment: .leading) {
+                RowTitle(text: title, enabled: enabled).lineLimit(1)
+                Label(description).lineLimit(4).padding(bottom: 1)
+            }.justify(.spaceBetween).padding(top: 5, bottom: 4).fillHeight().grow().accessibility(title, help: description)
+            Spacer().frame(width: 2)
+        }.pixelCenter("round")
+        if separator { RowSeparator(inset: 38).fillWidth().alignSelf(.bottom) }
+    }
+}
+
+component CommunityVisibilityCard(visibleTitle, visibleInfo, hiddenTitle, hiddenInfo, selected, enabled) {
+    Card(trailing: 0) {
+        CommunityVisibilityRow(id: "visible", title: visibleTitle, description: visibleInfo, selected: selected, enabled: enabled, separator: true)
+        CommunityVisibilityRow(id: "hidden", title: hiddenTitle, description: hiddenInfo, selected: !selected, enabled: enabled)
+    }
+}

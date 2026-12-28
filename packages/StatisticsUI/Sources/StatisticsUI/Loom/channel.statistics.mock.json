@@ -1,0 +1,149 @@
+{
+  "width": 480,
+  "height": 900,
+  "libraries": {
+    "app.fullDate": {
+      "value": "Nov 20, 2026"
+    }
+  },
+  "state": {
+    "data": {
+      "ready": true,
+      "loading": false,
+      "overview": {
+        "followers": {
+          "current": 120142,
+          "previous": 115821,
+          "value": "120.1K",
+          "deltaMagnitude": "4.3K"
+        },
+        "enabledNotifications": {
+          "value": 34.5,
+          "total": 100.0
+        },
+        "viewsPerPost": {
+          "current": 950,
+          "previous": 1000,
+          "value": "950",
+          "deltaMagnitude": "50"
+        },
+        "sharesPerPost": {
+          "current": 500,
+          "previous": 500,
+          "value": "500",
+          "deltaMagnitude": "0"
+        },
+        "reactionsPerPost": {
+          "current": 12,
+          "previous": 0,
+          "value": "12",
+          "deltaMagnitude": "12"
+        }
+      },
+      "charts": {},
+      "posts": [
+        {
+          "id": "p1",
+          "title": "Hello",
+          "date": 1795262400,
+          "views": 1234,
+          "shares": 1500,
+          "likes": 2400,
+          "image": "icon.channelStatsLikes",
+          "story": false,
+          "live": false
+        },
+        {
+          "id": "p2",
+          "title": "A story",
+          "date": 1795176000,
+          "views": 99,
+          "shares": 0,
+          "likes": 3,
+          "image": "icon.channelStatsShares",
+          "story": true,
+          "live": false
+        }
+      ]
+    },
+    "peerId": "-1001"
+  },
+  "scenarios": {
+    "ready": {},
+    "failedZoom": {
+      "state": {
+        "data": {
+          "ready": true, "loading": false, "overview": {}, "posts": [],
+          "charts": {
+            "interactionsGraph": {"id": "interactionsGraph", "source": "chart:interactionsGraph#3", "state": "chart", "kind": "twoAxisStep", "x": [1795176000, 1795262400], "series": [{"id": "y0", "name": "Views", "color": "#007AFF", "values": [10, 11]}], "zoomable": true},
+            "storyInteractionsGraph": {"id": "storyInteractionsGraph", "source": "chart:storyInteractionsGraph#4", "state": "chart", "kind": "twoAxisStep", "x": [1795176000, 1795262400], "series": [{"id": "y0", "name": "Views", "color": "#007AFF", "values": [5, 6]}], "zoomable": true}
+          }
+        }
+      },
+      "libraries": {
+        "stats.chartDetail": {
+          "sequence": [
+            {"delayMs": 100, "error": "failed"},
+            {"delayMs": 25, "value": {"id": "interactionsGraph", "source": "chart:interactionsGraph#3", "state": "chart", "kind": "twoAxisStep", "x": [1795262400, 1795262700], "series": [{"id": "y0", "name": "Views", "color": "#007AFF", "values": [2, 3]}], "zoomed": true}},
+            {"delayMs": 50, "error": "failed"},
+            {"delayMs": 25, "error": "cancelled"}
+          ]
+        }
+      }
+    },
+    "overlappingZoom": {
+      "state": {
+        "data": {
+          "ready": true,
+          "loading": false,
+          "overview": {},
+          "charts": {
+            "interactionsGraph": {"id": "interactionsGraph", "state": "skeleton", "seriesCount": 2, "source": "chart:interactionsGraph#3"}
+          },
+          "posts": []
+        }
+      },
+      "libraries": {
+        "stats.chartDetail": {
+          "sequence": [
+            {"delayMs": 100, "value": {"id": "interactionsGraph", "source": "chart:interactionsGraph#3", "x": [1795176000]}},
+            {"delayMs": 25, "value": {"id": "interactionsGraph", "source": "chart:interactionsGraph#3", "x": [1795262400]}}
+          ]
+        }
+      }
+    },
+    "repeatedDayZoom": {
+      "state": {
+        "data": {
+          "ready": true,
+          "loading": false,
+          "overview": {},
+          "charts": {
+            "interactionsGraph": {"id": "interactionsGraph", "source": "chart:interactionsGraph#3", "state": "chart", "kind": "twoAxisStep", "x": [1795176000, 1795262400], "series": [{"id": "y0", "name": "Views", "color": "#007AFF", "values": [10, 20]}], "zoomable": true, "zoomed": false}
+          },
+          "posts": []
+        }
+      },
+      "libraries": {
+        "stats.chartDetail": {
+          "sequence": [
+            {"delayMs": 100, "value": {"id": "interactionsGraph", "source": "chart:interactionsGraph#3", "state": "chart", "kind": "twoAxisStep", "x": [1795176000, 1795176300], "series": [{"id": "y0", "name": "Views", "color": "#007AFF", "values": [10, 11]}], "zoomable": false, "zoomed": true}},
+            {"delayMs": 25, "value": {"id": "interactionsGraph", "source": "chart:interactionsGraph#3", "state": "chart", "kind": "twoAxisStep", "x": [1795262400, 1795262700], "series": [{"id": "y0", "name": "Views", "color": "#007AFF", "values": [20, 21]}], "zoomable": false, "zoomed": true}},
+            {"delayMs": 150, "value": {"id": "interactionsGraph", "source": "chart:interactionsGraph#3", "state": "chart", "kind": "twoAxisStep", "x": [1795176000, 1795176300], "series": [{"id": "y0", "name": "Views", "color": "#007AFF", "values": [30, 31]}], "zoomable": false, "zoomed": true}}
+          ]
+        }
+      }
+    },
+    "loading": {
+      "state": {
+        "data": {
+          "ready": true,
+          "loading": true,
+          "overview": {},
+          "charts": {},
+          "posts": []
+        }
+      }
+    }
+  }
+}

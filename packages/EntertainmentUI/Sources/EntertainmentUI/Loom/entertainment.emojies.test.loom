@@ -1,0 +1,918 @@
+test "text in the message keeps the arrows and Return until an emoji is marked" {
+    set(width: 345, data: ["mode": "emoji", "segments": [["id": 1, "glyphs": ["😀", "😃", "😄"]]]])
+    handle("messageInput", args: ["", false])
+    key("down")
+    key("right")
+    handle("messageInput", args: ["hi", false])
+    key("return")
+    key("up")
+    key("left")
+    expect(cursor == nil)
+    expectCall("ui.pass", count: 3)
+    expectCall("emojiPanel.insertEmoji", count: 0)
+    handle("messageInput", args: ["", false])
+    key("down")
+    expect(cursor.item.emoji == "😀")
+    handle("messageInput", args: ["", true])
+    expect(cursor == nil)
+}
+
+test "a second emoji follows the first one until the message changes" {
+    set(width: 345, data: ["mode": "emoji", "segments": [["id": 1, "glyphs": ["😀", "😃", "😄"]]]])
+    key("down")
+    key("return")
+    handle("messageInput", args: ["😀", false])
+    key("down")
+    key("right")
+    key("return")
+    expectCall("emojiPanel.insertEmoji", count: 2)
+    handle("messageInput", args: ["😀😃", false])
+    key("down")
+    handle("messageInput", args: ["😀😃hi", false])
+    key("return")
+    key("down")
+    expect(cursor == nil)
+    expectCall("emojiPanel.insertEmoji", count: 2)
+}
+
+test "the chat composer keeps its caret keys while the emoji panel is open" {
+    set(data: ["mode": "emoji", "segments": [["id": 1, "glyphs": ["😀", "😃"]]]])
+    handle("hostWillAppear")
+    key("down")
+    expect(cursor.item.emoji == "😀")
+    handle("key", args: ["end"])
+    handle("key", args: ["home"])
+    expectCall("ui.pass", count: 2)
+    expect(cursor.item.emoji == "😀")
+    key("right")
+    expect(cursor.item.emoji == "😃")
+    handle("hostWillDisappear")
+    expect(cursor == nil)
+}
+
+test "selecting a segment and pack scrolls to their stable targets" {
+    handle("selectSegment", args: [4])
+    expect(activeTab == "segments" && activeSegment == 4)
+    expectCall("scroll.to", args: ["seg_4", "top"])
+    handle("selectPackTab", args: ["42"])
+    expect(activeTab == "pack_42")
+    expectCall("scroll.to", args: ["set_42", "top"])
+}
+
+test "pack moves and developer actions preserve their arguments" {
+    set(data: ["packs": [["id": "10", "kind": "installed", "items": [["id": "1_1"]]], ["id": "20", "kind": "installed", "items": [["id": "1_2"]]], ["id": "30", "kind": "installed", "items": [["id": "1_3"]]]]])
+    handle("movePack", args: [1, 1])
+    expectCall("stickers.reorder", count: 0)
+    handle("movePack", args: [2, 0])
+    expectCall("stickers.reorder", args: ["emoji", ["30", "10", "20"]])
+    set(menuTarget: ["kind": "packTab", "packId": "42"])
+    handle("packTabMenuAction", args: ["devCopyThumb"])
+    expectCall("emojiPanel.exportSetAsset", args: ["copyThumb", "42"])
+    set(menuTarget: ["kind": "packTab", "packId": "42"])
+    handle("packTabMenuAction", args: ["devSaveAll"])
+    expectCall("emojiPanel.exportSetAsset", args: ["saveAll", "42"])
+}
+
+test "the emoji pack of a group is not removed or reordered with the installed packs" {
+    set(data: ["ready": true, "mode": "emoji", "packs": [["id": "7", "kind": "group", "items": [["id": "1_7"]]], ["id": "10", "kind": "installed", "items": [["id": "1_1"]]],
+        ["id": "20", "kind": "installed", "items": [["id": "1_2"]]]]])
+    expect(count(installedTabs()) == 2 && installedTabs()[0].id == "10")
+    menu("pack_7")
+    expectCall("ui.menu", count: 0)
+    menu("pack_10")
+    expectCall("ui.menu", count: 1)
+    handle("movePack", args: [1, 0])
+    expectCall("stickers.reorder", args: ["emoji", ["20", "10"]])
+}
+
+test "moving a pack keeps the place of installed packs that have no tab of their own" {
+    set(data: ["ready": true, "mode": "emoji", "packs": [["id": "7", "kind": "group", "items": [["id": "1_7"]]], ["id": "10", "kind": "installed", "items": [["id": "1_1"]]],
+        ["id": "7", "kind": "installed", "items": [["id": "1_7"]]], ["id": "15", "kind": "installed", "items": []], ["id": "20", "kind": "installed", "items": [["id": "1_2"]]]]])
+    menu("pack_7")
+    expectCall("ui.menu", count: 1)
+    handle("movePack", args: [1, 0])
+    expectCall("stickers.reorder", args: ["emoji", ["20", "10", "7", "15"]])
+}
+
+test "a status keeps the length that was chosen across unit boundaries" {
+    set(data: ["mode": "status", "expirationDate": 123456 + 59, "timestamp": 123456])
+    expect(element("statusBannerText").text == "YOUR STATUS EXPIRES IN 59 SECONDS")
+    set(data: ["mode": "status", "expirationDate": 123456 + 60, "timestamp": 123456])
+    expect(element("statusBannerText").text == "YOUR STATUS EXPIRES IN 1 MINUTE")
+    set(data: ["mode": "status", "expirationDate": 123456 + 3599, "timestamp": 123456])
+    expect(element("statusBannerText").text == "YOUR STATUS EXPIRES IN 1 HOUR")
+    set(data: ["mode": "status", "expirationDate": 123456 + 86390, "timestamp": 123456])
+    expect(element("statusBannerText").text == "YOUR STATUS EXPIRES IN 1 DAY")
+    set(data: ["mode": "status", "expirationDate": 123456 + 7200, "timestamp": 123456])
+    expect(element("statusBannerText").text == "YOUR STATUS EXPIRES IN 2 HOURS")
+    set(data: ["mode": "status", "expirationDate": 123456 + 172800, "timestamp": 123456])
+    expect(element("statusBannerText").text == "YOUR STATUS EXPIRES IN 2 DAYS")
+    set(data: ["mode": "status", "expirationDate": 123456 + 1209600, "timestamp": 123456])
+    expect(element("statusBannerText").text == "YOUR STATUS EXPIRES IN 2 WEEKS")
+    set(data: ["mode": "status", "expirationDate": 123456 + 2592000, "timestamp": 123456])
+    expect(element("statusBannerText").text == "YOUR STATUS EXPIRES IN 1 MONTH")
+    set(data: ["mode": "status", "expirationDate": 123456 + 63072000, "timestamp": 123456])
+    expect(element("statusBannerText").text == "YOUR STATUS EXPIRES IN 2 YEARS")
+    expect(statusRemaining(nil, 123456) == nil)
+    expect(statusRemaining(123456, 123456) == nil)
+    expect(statusRemaining(123455, 123456) == nil)
+    expect(statusRemaining(123457, 123456) == 1)
+}
+
+test "empty recents select the first installed pack before featured packs" {
+    set(data: ["ready": true, "mode": "status", "packs": [
+        ["id": "featured", "kind": "featured", "hasPremium": true, "items": [["id": "1_1"]]],
+        ["id": "installed", "kind": "installed", "hasPremium": true, "items": [["id": "1_2"]]],
+        ["id": "last", "kind": "installed", "hasPremium": false, "items": [["id": "1_3"]]]
+    ]])
+    handle("change", args: ["data"])
+    expect(activeTab == "pack_installed")
+    expect(count(installedTabs()) == 2 && installedTabs()[0].id == "installed" && installedTabs()[1].id == "last")
+    expect(count(filterEq(packTabs(), "isInstalled", false)) == 1 && filterEq(packTabs(), "isInstalled", false)[0].id == "featured")
+    expect(!hasRecentTab() && !hasSegmentsTab())
+
+    set(activeTab: "recent", data: ["mode": "quickReaction", "topReactions": [["kind": "builtin", "id": "👍"]], "reactions": [["kind": "builtin", "id": "👍", "enabled": true, "item": ["id": "2_1", "stickerText": "👍"]]], "packs": [["id": "featured", "kind": "featured", "items": [["id": "1_1"]]]]])
+    handle("change", args: ["data"])
+    expect(hasRecentTab() && activeTab == "recent")
+    set(data: ["mode": "status", "featuredStatus": [["id": "1_1"]]])
+    expect(hasRecentTab() && !hasSegmentsTab())
+    set(data: ["mode": "stories"])
+    expect(hasRecentTab() && hasSegmentsTab())
+    set(data: ["mode": "messageEffects"])
+    expect(!hasRecentTab() && !hasSegmentsTab())
+}
+
+test "pack metadata determines premium buttons and collapse without changing side effects" {
+    set(width: 350, data: ["mode": "emoji", "userIsPremium": false, "ignorePremium": false, "sections": [
+        ["packId": "12", "hasPremium": true, "isInstalled": false, "groupEmojiPack": false, "isStatusCap": false, "isBig": false, "totalCount": 29],
+        ["packId": "13", "hasPremium": true, "isInstalled": true, "groupEmojiPack": false],
+        ["packId": "14", "hasPremium": true, "isInstalled": true, "groupEmojiPack": true],
+        ["packId": "15", "hasPremium": false, "isInstalled": false, "groupEmojiPack": false]
+    ]])
+    expect(packTabBadge(data.sections[0]) == "lock" && packTabBadge(data.sections[1]) == "lock" && packTabBadge(data.sections[3]) == "plus")
+    expect(packAction(data.sections[0]) == "unlock" && packAction(data.sections[1]) == "restore")
+    expect(packAction(data.sections[2]) == "" && packAction(data.sections[3]) == "add")
+    expect(isCollapsed(data.sections[0]) && moreCount(data.sections[0]) == 6)
+    handle("revealMore", args: ["12"])
+    expect(!isCollapsed(data.sections[0]))
+    handle("headerAction", args: [data.sections[0]])
+    expectCall("navigate.premium", args: ["premiumEmoji"])
+    handle("headerAction", args: [data.sections[3]])
+    expectCall("stickers.install", args: [["15"]])
+    set(data: ["mode": "emoji", "userIsPremium": true, "ignorePremium": false, "sections": [["packId": "12", "hasPremium": true, "isInstalled": false], ["packId": "13", "hasPremium": true, "isInstalled": true]]])
+    expect(packAction(data.sections[0]) == "add" && packAction(data.sections[1]) == "")
+    expect(packTabBadge(data.sections[0]) == "plus" && packTabBadge(data.sections[1]) == "")
+    set(data: ["mode": "emoji", "userIsPremium": false, "ignorePremium": true, "sections": [["packId": "12", "hasPremium": true, "isInstalled": false]]])
+    expect(packAction(data.sections[0]) == "add" && packTabBadge(data.sections[0]) == "plus")
+    set(data: ["mode": "channelReactions", "userIsPremium": false, "ignorePremium": false, "sections": [["packId": "12", "hasPremium": true, "isInstalled": false]]])
+    expect(packAction(data.sections[0]) == "" && packTabBadge(data.sections[0]) == "plus")
+    set(data: ["mode": "messageEffects", "userIsPremium": false, "ignorePremium": false, "sections": [["packId": "12", "hasPremium": true, "isInstalled": false]]])
+    expect(packAction(data.sections[0]) == "" && visiblePackId(data.sections[0]) == "")
+}
+
+test "custom reactions preference hides packs and custom recents only in reaction pickers" {
+    set(data: ["mode": "reactions", "customReactions": false,
+        "topReactions": [["kind": "custom", "id": "8"], ["kind": "builtin", "id": "👍"]],
+        "recentReactions": [["kind": "custom", "id": "9"]],
+        "packs": [["id": "42", "kind": "installed", "items": [["id": "1_8"]]]]])
+    expect(visibleReactions(data.topReactions) == [["kind": "builtin", "id": "👍"]])
+    expect(visibleReactions(data.recentReactions) == [] && browsePacks() == [])
+    set(data: mergeRecord(state("data"), ["mode": "quickReaction"]))
+    expect(count(visibleReactions(data.topReactions)) == 1 && browsePacks() == [])
+    set(data: mergeRecord(state("data"), ["mode": "defaultTags"]))
+    expect(count(visibleReactions(data.topReactions)) == 2 && count(browsePacks()) == 1)
+    set(data: mergeRecord(state("data"), ["mode": "reactions", "customReactions": true]))
+    expect(count(visibleReactions(data.recentReactions)) == 1 && count(browsePacks()) == 1)
+}
+
+test "only custom reaction cells are locked for non-premium users in the reactions picker" {
+    set(data: ["mode": "reactions", "userIsPremium": false, "ignorePremium": true])
+    expect(reactionIsLocked("reactions_popular", ["placeholder": false, "stickerText": nil]))
+    expect(reactionIsLocked("reactions_recent", ["placeholder": false, "stickerText": nil]))
+    expect(!reactionIsLocked("pack_1", ["placeholder": false, "stickerText": nil]))
+    expect(!reactionIsLocked("reactions_popular", ["placeholder": false, "stickerText": "👍"]))
+    expect(!reactionIsLocked("reactions_popular", ["placeholder": true, "stickerText": nil]))
+    set(data: ["mode": "reactions", "userIsPremium": true])
+    expect(!reactionIsLocked("reactions_popular", ["placeholder": false, "stickerText": nil]))
+    set(data: ["mode": "quickReaction", "userIsPremium": false])
+    expect(!reactionIsLocked("reactions_popular", ["placeholder": false, "stickerText": nil]))
+}
+
+test "only floating picker modes ask the native window to become key for search" {
+    set(data: ["mode": "emoji"])
+    handle("key", args: ["search"])
+    expectCall("ui.focus", args: ["searchField"])
+    expectCall("emojiPanel.focusMediaSearch", count: 0)
+    set(data: ["mode": "reactions"])
+    handle("key", args: ["search"])
+    expectCall("emojiPanel.focusMediaSearch", args: [true])
+    handle("key", args: ["escape"])
+    expectCall("emojiPanel.focusMediaSearch", args: [false])
+}
+
+test "clearing the search text keeps the floating picker key until the field loses focus" {
+    set(data: ["mode": "reactions"])
+    handle("searchFocus", args: [true, true])
+    handle("queryChanged", args: ["h"])
+    handle("queryChanged", args: [""])
+    expectCall("emojiPanel.focusMediaSearch", args: [true], count: 2)
+    expectCall("emojiPanel.focusMediaSearch", args: [false], count: 0)
+    handle("searchFocus", args: [false, false])
+    expectCall("emojiPanel.focusMediaSearch", args: [false], count: 1)
+}
+
+test "message effects filter by exact emoji and keep separate animation and sticker grids" {
+    set(data: ["mode": "messageEffects", "messageEffects": [
+        ["hasAnimation": false, "item": ["id": "heart.sticker", "stickerText": "❤️", "isPremium": false]],
+        ["hasAnimation": true, "item": ["id": "fox.animation", "stickerText": "🦊", "isPremium": false]],
+        ["hasAnimation": true, "item": ["id": "heart.animation", "stickerText": "❤️", "isPremium": false]],
+        ["hasAnimation": true, "item": ["id": "smile.animation", "stickerText": "😀", "isPremium": false]]
+    ]])
+    expect(count(pickerSections()) == 3)
+    expect(pickerSections()[0].id == "set_0" && !pickerSections()[0].isBig)
+    expect(pickerSections()[0].items[0].id == "fox.animation" && pickerSections()[0].items[1].id == "heart.animation" && pickerSections()[0].items[2].id == "smile.animation")
+    expect(pickerSections()[1].id == "gap_1" && pickerSections()[1].height == 10)
+    expect(pickerSections()[2].id == "set_1" && pickerSections()[2].isBig)
+    expect(pickerSections()[2].items[0].id == "heart.sticker")
+    expect(hasResults(pickerSections()))
+
+    set(query: "x", keywords: ["query": "x", "values": ["❤️"]])
+    expect(count(pickerSections()) == 3 && pickerSections()[0].totalCount == 1)
+    expect(pickerSections()[0].items[0].id == "heart.animation" && pickerSections()[2].items[0].id == "heart.sticker")
+
+    set(query: "x", keywords: ["query": "x", "values": ["🦊"]])
+    expect(count(pickerSections()) == 1 && pickerSections()[0].id == "set_0")
+
+    set(query: "x", keywords: ["query": "x", "values": ["❤"]])
+    expect(count(pickerSections()) == 0 && !hasResults(pickerSections()))
+
+    set(query: "x", keywords: ["query": "x", "values": []])
+    expect(count(pickerSections()) == 0 && !hasResults(pickerSections()))
+    set(query: "")
+    expect(count(pickerSections()) == 3)
+}
+
+test "a sticker-only effect result keeps its stable grid id and sends without a pack" {
+    set(query: "x", keywords: ["query": "x", "values": ["❤️"]], data: ["mode": "messageEffects", "messageEffects": [
+        ["hasAnimation": false, "item": ["id": "heart.sticker", "stickerText": "❤️", "isPremium": false, "placeholder": false]],
+        ["hasAnimation": true, "item": ["id": "fox.animation", "stickerText": "🦊", "isPremium": false, "placeholder": false]]
+    ]])
+    expect(count(pickerSections()) == 1 && pickerSections()[0].id == "set_1")
+    expect(visiblePackId(pickerSections()[0]) == "")
+    tap("a.set_1.heart.sticker")
+    expectCall("emojiPanel.insertCustomEmoji", args: ["heart.sticker", "", nil, "a.set_1.heart.sticker"])
+    tap("packHeader.")
+    expectCall("emojiPanel.openEmojiSet", count: 0)
+}
+
+test "selection fixtures 1" {
+    expect(selectionKey("") == "")
+    expect(selectionKey("hello") == "hello")
+    expect(selectionKey("😀") == "😀")
+    expect(selectionKey("❤️") == "❤")
+    expect(selectionKey("❤") == "❤")
+    expect(selectionKey("❤️‍🔥") == "❤‍🔥")
+    expect(selectionKey("1️⃣") == "1⃣")
+    expect(selectionKey("#️⃣") == "#⃣")
+    expect(selectionKey("☺️") == "☺")
+    expect(selectionKey("☺︎") == "☺")
+    expect(selectionKey("👨‍👩‍👧‍👦") == "👨‍👩‍👧‍👦")
+    expect(selectionKey("🏳️‍🌈") == "🏳‍🌈")
+    expect(selectionKey("🏴‍☠️") == "🏴‍☠")
+    expect(selectionKey("👍🏻") == "👍🏻")
+    expect(selectionKey(jsonParse("\"\\ufe0f\"")) == "")
+    expect(selectionKey(jsonParse("\"\\ufe0e\"")) == "")
+    expect(selectionKey(jsonParse("\"\\ufe0f\\ufe0e\\ufe0f\"")) == "")
+    expect(selectionKey("مرحبا ❤️") == "مرحبا ❤")
+    expect(selectionKey("שלום ☺︎ ❤️") == "שלום ☺ ❤")
+    expect(selectionKey("👁️‍🗨️") == "👁‍🗨")
+    expect(selectionKey("⛹️‍♀️") == "⛹‍♀")
+    expect(selectionKey("🇺🇸") == "🇺🇸")
+    expect(selectionKey("❤️☺︎😀❤️☺︎😀❤️☺︎😀❤️☺︎😀❤️☺︎😀❤️☺︎😀❤️☺︎😀❤️☺︎😀") == "❤☺😀❤☺😀❤☺😀❤☺😀❤☺😀❤☺😀❤☺😀❤☺😀")
+    expect(itemFileId("0_0") == "0")
+    expect(itemFileId("0_12345") == "12345")
+    expect(itemFileId("-1_42") == "42")
+    expect(itemFileId("0_-99") == "-99")
+    expect(itemFileId("2147483647_9223372036854775807") == "9223372036854775807")
+    expect(itemFileId("-2147483648_-9223372036854775808") == "-9223372036854775808")
+    expect(itemFileId("0_5368324170671202286") == "5368324170671202286")
+    expect(itemFileId("ph_0") == "")
+    expect(itemFileId("") == "")
+    expect(itemFileId("12345") == "")
+    expect(itemFileId("0_") == "")
+    expect(itemFileId("_123") == "")
+    expect(itemFileId("0_1_2") == "")
+    expect(itemFileId("abc_def") == "")
+    expect(itemFileId("0_12a") == "")
+    expect(unicodeOrder("❤️", []) == nil)
+    expect(unicodeOrder("❤", []) == nil)
+    expect(unicodeOrder("😀", []) == nil)
+    expect(unicodeOrder("☺️", []) == nil)
+    expect(unicodeOrder("👍🏻", []) == nil)
+    expect(unicodeOrder("1⃣", []) == nil)
+    expect(unicodeOrder("مرحبا ❤", []) == nil)
+    expect(unicodeOrder("", []) == nil)
+    expect(unicodeOrder("🔥", []) == nil)
+    expect(unicodeOrder("❤️", [["key": "123", "kind": "custom", "order": 1, "type": "normal"]]) == nil)
+    expect(unicodeOrder("❤", [["key": "123", "kind": "custom", "order": 1, "type": "normal"]]) == nil)
+    expect(unicodeOrder("😀", [["key": "123", "kind": "custom", "order": 1, "type": "normal"]]) == nil)
+}
+
+test "selection fixtures 2" {
+    expect(unicodeOrder("☺️", [["key": "123", "kind": "custom", "order": 1, "type": "normal"]]) == nil)
+    expect(unicodeOrder("👍🏻", [["key": "123", "kind": "custom", "order": 1, "type": "normal"]]) == nil)
+    expect(unicodeOrder("1⃣", [["key": "123", "kind": "custom", "order": 1, "type": "normal"]]) == nil)
+    expect(unicodeOrder("مرحبا ❤", [["key": "123", "kind": "custom", "order": 1, "type": "normal"]]) == nil)
+    expect(unicodeOrder("", [["key": "123", "kind": "custom", "order": 1, "type": "normal"]]) == nil)
+    expect(unicodeOrder("🔥", [["key": "123", "kind": "custom", "order": 1, "type": "normal"]]) == nil)
+    expect(unicodeOrder("❤️", [["key": "❤️", "kind": "builtin", "order": nil, "type": "normal"]]) == nil)
+    expect(unicodeOrder("❤", [["key": "❤️", "kind": "builtin", "order": nil, "type": "normal"]]) == nil)
+    expect(unicodeOrder("😀", [["key": "❤️", "kind": "builtin", "order": nil, "type": "normal"]]) == nil)
+    expect(unicodeOrder("☺️", [["key": "❤️", "kind": "builtin", "order": nil, "type": "normal"]]) == nil)
+    expect(unicodeOrder("👍🏻", [["key": "❤️", "kind": "builtin", "order": nil, "type": "normal"]]) == nil)
+    expect(unicodeOrder("1⃣", [["key": "❤️", "kind": "builtin", "order": nil, "type": "normal"]]) == nil)
+    expect(unicodeOrder("مرحبا ❤", [["key": "❤️", "kind": "builtin", "order": nil, "type": "normal"]]) == nil)
+    expect(unicodeOrder("", [["key": "❤️", "kind": "builtin", "order": nil, "type": "normal"]]) == nil)
+    expect(unicodeOrder("🔥", [["key": "❤️", "kind": "builtin", "order": nil, "type": "normal"]]) == nil)
+    expect(unicodeOrder("❤️", [["key": "😀", "kind": "builtin", "order": 0, "type": "normal"]]) == nil)
+    expect(unicodeOrder("❤", [["key": "😀", "kind": "builtin", "order": 0, "type": "normal"]]) == nil)
+    expect(unicodeOrder("😀", [["key": "😀", "kind": "builtin", "order": 0, "type": "normal"]]) == 0)
+    expect(unicodeOrder("☺️", [["key": "😀", "kind": "builtin", "order": 0, "type": "normal"]]) == nil)
+    expect(unicodeOrder("👍🏻", [["key": "😀", "kind": "builtin", "order": 0, "type": "normal"]]) == nil)
+    expect(unicodeOrder("1⃣", [["key": "😀", "kind": "builtin", "order": 0, "type": "normal"]]) == nil)
+    expect(unicodeOrder("مرحبا ❤", [["key": "😀", "kind": "builtin", "order": 0, "type": "normal"]]) == nil)
+    expect(unicodeOrder("", [["key": "😀", "kind": "builtin", "order": 0, "type": "normal"]]) == nil)
+    expect(unicodeOrder("🔥", [["key": "😀", "kind": "builtin", "order": 0, "type": "normal"]]) == nil)
+    expect(unicodeOrder("❤️", [["key": "❤️", "kind": "builtin", "order": 3, "type": "transparent"]]) == 3)
+    expect(unicodeOrder("❤", [["key": "❤️", "kind": "builtin", "order": 3, "type": "transparent"]]) == 3)
+    expect(unicodeOrder("😀", [["key": "❤️", "kind": "builtin", "order": 3, "type": "transparent"]]) == nil)
+    expect(unicodeOrder("☺️", [["key": "❤️", "kind": "builtin", "order": 3, "type": "transparent"]]) == nil)
+    expect(unicodeOrder("👍🏻", [["key": "❤️", "kind": "builtin", "order": 3, "type": "transparent"]]) == nil)
+    expect(unicodeOrder("1⃣", [["key": "❤️", "kind": "builtin", "order": 3, "type": "transparent"]]) == nil)
+    expect(unicodeOrder("مرحبا ❤", [["key": "❤️", "kind": "builtin", "order": 3, "type": "transparent"]]) == nil)
+    expect(unicodeOrder("", [["key": "❤️", "kind": "builtin", "order": 3, "type": "transparent"]]) == nil)
+    expect(unicodeOrder("🔥", [["key": "❤️", "kind": "builtin", "order": 3, "type": "transparent"]]) == nil)
+    expect(unicodeOrder("❤️", [["key": "❤", "kind": "builtin", "order": 5, "type": "normal"]]) == 5)
+    expect(unicodeOrder("❤", [["key": "❤", "kind": "builtin", "order": 5, "type": "normal"]]) == 5)
+    expect(unicodeOrder("😀", [["key": "❤", "kind": "builtin", "order": 5, "type": "normal"]]) == nil)
+    expect(unicodeOrder("☺️", [["key": "❤", "kind": "builtin", "order": 5, "type": "normal"]]) == nil)
+    expect(unicodeOrder("👍🏻", [["key": "❤", "kind": "builtin", "order": 5, "type": "normal"]]) == nil)
+    expect(unicodeOrder("1⃣", [["key": "❤", "kind": "builtin", "order": 5, "type": "normal"]]) == nil)
+    expect(unicodeOrder("مرحبا ❤", [["key": "❤", "kind": "builtin", "order": 5, "type": "normal"]]) == nil)
+    expect(unicodeOrder("", [["key": "❤", "kind": "builtin", "order": 5, "type": "normal"]]) == nil)
+    expect(unicodeOrder("🔥", [["key": "❤", "kind": "builtin", "order": 5, "type": "normal"]]) == nil)
+    expect(unicodeOrder("❤️", [["key": "☺︎", "kind": "builtin", "order": 7, "type": "normal"]]) == nil)
+    expect(unicodeOrder("❤", [["key": "☺︎", "kind": "builtin", "order": 7, "type": "normal"]]) == nil)
+    expect(unicodeOrder("😀", [["key": "☺︎", "kind": "builtin", "order": 7, "type": "normal"]]) == nil)
+    expect(unicodeOrder("☺️", [["key": "☺︎", "kind": "builtin", "order": 7, "type": "normal"]]) == 7)
+    expect(unicodeOrder("👍🏻", [["key": "☺︎", "kind": "builtin", "order": 7, "type": "normal"]]) == nil)
+    expect(unicodeOrder("1⃣", [["key": "☺︎", "kind": "builtin", "order": 7, "type": "normal"]]) == nil)
+    expect(unicodeOrder("مرحبا ❤", [["key": "☺︎", "kind": "builtin", "order": 7, "type": "normal"]]) == nil)
+    expect(unicodeOrder("", [["key": "☺︎", "kind": "builtin", "order": 7, "type": "normal"]]) == nil)
+}
+
+test "selection fixtures 3" {
+    expect(unicodeOrder("🔥", [["key": "☺︎", "kind": "builtin", "order": 7, "type": "normal"]]) == nil)
+    expect(unicodeOrder("❤️", [["key": "❤️", "kind": "builtin", "order": 1, "type": "normal"], ["key": "❤", "kind": "builtin", "order": 4, "type": "transparent"]]) == 4)
+    expect(unicodeOrder("❤", [["key": "❤️", "kind": "builtin", "order": 1, "type": "normal"], ["key": "❤", "kind": "builtin", "order": 4, "type": "transparent"]]) == 4)
+    expect(unicodeOrder("😀", [["key": "❤️", "kind": "builtin", "order": 1, "type": "normal"], ["key": "❤", "kind": "builtin", "order": 4, "type": "transparent"]]) == nil)
+    expect(unicodeOrder("☺️", [["key": "❤️", "kind": "builtin", "order": 1, "type": "normal"], ["key": "❤", "kind": "builtin", "order": 4, "type": "transparent"]]) == nil)
+    expect(unicodeOrder("👍🏻", [["key": "❤️", "kind": "builtin", "order": 1, "type": "normal"], ["key": "❤", "kind": "builtin", "order": 4, "type": "transparent"]]) == nil)
+    expect(unicodeOrder("1⃣", [["key": "❤️", "kind": "builtin", "order": 1, "type": "normal"], ["key": "❤", "kind": "builtin", "order": 4, "type": "transparent"]]) == nil)
+    expect(unicodeOrder("مرحبا ❤", [["key": "❤️", "kind": "builtin", "order": 1, "type": "normal"], ["key": "❤", "kind": "builtin", "order": 4, "type": "transparent"]]) == nil)
+    expect(unicodeOrder("", [["key": "❤️", "kind": "builtin", "order": 1, "type": "normal"], ["key": "❤", "kind": "builtin", "order": 4, "type": "transparent"]]) == nil)
+    expect(unicodeOrder("🔥", [["key": "❤️", "kind": "builtin", "order": 1, "type": "normal"], ["key": "❤", "kind": "builtin", "order": 4, "type": "transparent"]]) == nil)
+    expect(unicodeOrder("❤️", [["key": "❤️", "kind": "builtin", "order": 2, "type": "normal"], ["key": "❤", "kind": "builtin", "order": nil, "type": "normal"]]) == 2)
+    expect(unicodeOrder("❤", [["key": "❤️", "kind": "builtin", "order": 2, "type": "normal"], ["key": "❤", "kind": "builtin", "order": nil, "type": "normal"]]) == 2)
+    expect(unicodeOrder("😀", [["key": "❤️", "kind": "builtin", "order": 2, "type": "normal"], ["key": "❤", "kind": "builtin", "order": nil, "type": "normal"]]) == nil)
+    expect(unicodeOrder("☺️", [["key": "❤️", "kind": "builtin", "order": 2, "type": "normal"], ["key": "❤", "kind": "builtin", "order": nil, "type": "normal"]]) == nil)
+    expect(unicodeOrder("👍🏻", [["key": "❤️", "kind": "builtin", "order": 2, "type": "normal"], ["key": "❤", "kind": "builtin", "order": nil, "type": "normal"]]) == nil)
+    expect(unicodeOrder("1⃣", [["key": "❤️", "kind": "builtin", "order": 2, "type": "normal"], ["key": "❤", "kind": "builtin", "order": nil, "type": "normal"]]) == nil)
+    expect(unicodeOrder("مرحبا ❤", [["key": "❤️", "kind": "builtin", "order": 2, "type": "normal"], ["key": "❤", "kind": "builtin", "order": nil, "type": "normal"]]) == nil)
+    expect(unicodeOrder("", [["key": "❤️", "kind": "builtin", "order": 2, "type": "normal"], ["key": "❤", "kind": "builtin", "order": nil, "type": "normal"]]) == nil)
+    expect(unicodeOrder("🔥", [["key": "❤️", "kind": "builtin", "order": 2, "type": "normal"], ["key": "❤", "kind": "builtin", "order": nil, "type": "normal"]]) == nil)
+    expect(unicodeOrder("❤️", [["key": "5368324170671202286", "kind": "custom", "order": 1, "type": "normal"], ["key": "👍🏻", "kind": "builtin", "order": 2, "type": "transparent"], ["key": "1️⃣", "kind": "builtin", "order": 999999, "type": "normal"], ["key": "مرحبا ❤️", "kind": "builtin", "order": 8, "type": "normal"], ["key": "", "kind": "builtin", "order": 0, "type": "normal"]]) == nil)
+    expect(unicodeOrder("❤", [["key": "5368324170671202286", "kind": "custom", "order": 1, "type": "normal"], ["key": "👍🏻", "kind": "builtin", "order": 2, "type": "transparent"], ["key": "1️⃣", "kind": "builtin", "order": 999999, "type": "normal"], ["key": "مرحبا ❤️", "kind": "builtin", "order": 8, "type": "normal"], ["key": "", "kind": "builtin", "order": 0, "type": "normal"]]) == nil)
+    expect(unicodeOrder("😀", [["key": "5368324170671202286", "kind": "custom", "order": 1, "type": "normal"], ["key": "👍🏻", "kind": "builtin", "order": 2, "type": "transparent"], ["key": "1️⃣", "kind": "builtin", "order": 999999, "type": "normal"], ["key": "مرحبا ❤️", "kind": "builtin", "order": 8, "type": "normal"], ["key": "", "kind": "builtin", "order": 0, "type": "normal"]]) == nil)
+    expect(unicodeOrder("☺️", [["key": "5368324170671202286", "kind": "custom", "order": 1, "type": "normal"], ["key": "👍🏻", "kind": "builtin", "order": 2, "type": "transparent"], ["key": "1️⃣", "kind": "builtin", "order": 999999, "type": "normal"], ["key": "مرحبا ❤️", "kind": "builtin", "order": 8, "type": "normal"], ["key": "", "kind": "builtin", "order": 0, "type": "normal"]]) == nil)
+    expect(unicodeOrder("👍🏻", [["key": "5368324170671202286", "kind": "custom", "order": 1, "type": "normal"], ["key": "👍🏻", "kind": "builtin", "order": 2, "type": "transparent"], ["key": "1️⃣", "kind": "builtin", "order": 999999, "type": "normal"], ["key": "مرحبا ❤️", "kind": "builtin", "order": 8, "type": "normal"], ["key": "", "kind": "builtin", "order": 0, "type": "normal"]]) == 2)
+    expect(unicodeOrder("1⃣", [["key": "5368324170671202286", "kind": "custom", "order": 1, "type": "normal"], ["key": "👍🏻", "kind": "builtin", "order": 2, "type": "transparent"], ["key": "1️⃣", "kind": "builtin", "order": 999999, "type": "normal"], ["key": "مرحبا ❤️", "kind": "builtin", "order": 8, "type": "normal"], ["key": "", "kind": "builtin", "order": 0, "type": "normal"]]) == 999999)
+    expect(unicodeOrder("مرحبا ❤", [["key": "5368324170671202286", "kind": "custom", "order": 1, "type": "normal"], ["key": "👍🏻", "kind": "builtin", "order": 2, "type": "transparent"], ["key": "1️⃣", "kind": "builtin", "order": 999999, "type": "normal"], ["key": "مرحبا ❤️", "kind": "builtin", "order": 8, "type": "normal"], ["key": "", "kind": "builtin", "order": 0, "type": "normal"]]) == 8)
+    expect(unicodeOrder("", [["key": "5368324170671202286", "kind": "custom", "order": 1, "type": "normal"], ["key": "👍🏻", "kind": "builtin", "order": 2, "type": "transparent"], ["key": "1️⃣", "kind": "builtin", "order": 999999, "type": "normal"], ["key": "مرحبا ❤️", "kind": "builtin", "order": 8, "type": "normal"], ["key": "", "kind": "builtin", "order": 0, "type": "normal"]]) == 0)
+    expect(unicodeOrder("🔥", [["key": "5368324170671202286", "kind": "custom", "order": 1, "type": "normal"], ["key": "👍🏻", "kind": "builtin", "order": 2, "type": "transparent"], ["key": "1️⃣", "kind": "builtin", "order": 999999, "type": "normal"], ["key": "مرحبا ❤️", "kind": "builtin", "order": 8, "type": "normal"], ["key": "", "kind": "builtin", "order": 0, "type": "normal"]]) == nil)
+    expect(animatedSelection(["id": "0_0", "placeholder": false, "stickerText": nil], false, []) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_5368324170671202286", "placeholder": false, "stickerText": nil], false, []) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "3_5368324170671202286", "placeholder": false, "stickerText": nil], false, []) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "-1_-42", "placeholder": false, "stickerText": nil], false, []) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_100", "placeholder": false, "stickerText": "❤️"], false, []) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_101", "placeholder": false, "stickerText": "❤"], false, []) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_102", "placeholder": false, "stickerText": ""], false, []) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_103", "placeholder": false, "stickerText": nil], false, []) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_200", "placeholder": false, "stickerText": "👍"], false, []) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_5368324170671202286", "placeholder": false, "stickerText": "❤️"], true, []) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "ph_0", "placeholder": true, "stickerText": nil], false, []) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_0", "placeholder": true, "stickerText": "❤️"], false, []) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "bad_id", "placeholder": false, "stickerText": "👍"], false, []) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_300", "placeholder": false, "stickerText": "مرحبا"], false, []) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_0", "placeholder": false, "stickerText": nil], false, [["key": "0", "kind": "custom", "order": nil, "type": "normal"]]) == ["order": nil, "selected": "normal"])
+    expect(animatedSelection(["id": "0_5368324170671202286", "placeholder": false, "stickerText": nil], false, [["key": "0", "kind": "custom", "order": nil, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "3_5368324170671202286", "placeholder": false, "stickerText": nil], false, [["key": "0", "kind": "custom", "order": nil, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "-1_-42", "placeholder": false, "stickerText": nil], false, [["key": "0", "kind": "custom", "order": nil, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_100", "placeholder": false, "stickerText": "❤️"], false, [["key": "0", "kind": "custom", "order": nil, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_101", "placeholder": false, "stickerText": "❤"], false, [["key": "0", "kind": "custom", "order": nil, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_102", "placeholder": false, "stickerText": ""], false, [["key": "0", "kind": "custom", "order": nil, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_103", "placeholder": false, "stickerText": nil], false, [["key": "0", "kind": "custom", "order": nil, "type": "normal"]]) == ["order": nil, "selected": ""])
+}
+
+test "selection fixtures 4" {
+    expect(animatedSelection(["id": "0_200", "placeholder": false, "stickerText": "👍"], false, [["key": "0", "kind": "custom", "order": nil, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_5368324170671202286", "placeholder": false, "stickerText": "❤️"], true, [["key": "0", "kind": "custom", "order": nil, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "ph_0", "placeholder": true, "stickerText": nil], false, [["key": "0", "kind": "custom", "order": nil, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_0", "placeholder": true, "stickerText": "❤️"], false, [["key": "0", "kind": "custom", "order": nil, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "bad_id", "placeholder": false, "stickerText": "👍"], false, [["key": "0", "kind": "custom", "order": nil, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_300", "placeholder": false, "stickerText": "مرحبا"], false, [["key": "0", "kind": "custom", "order": nil, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_0", "placeholder": false, "stickerText": nil], false, [["key": "5368324170671202286", "kind": "custom", "order": 2, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_5368324170671202286", "placeholder": false, "stickerText": nil], false, [["key": "5368324170671202286", "kind": "custom", "order": 2, "type": "transparent"]]) == ["order": 2, "selected": "transparent"])
+    expect(animatedSelection(["id": "3_5368324170671202286", "placeholder": false, "stickerText": nil], false, [["key": "5368324170671202286", "kind": "custom", "order": 2, "type": "transparent"]]) == ["order": 2, "selected": "transparent"])
+    expect(animatedSelection(["id": "-1_-42", "placeholder": false, "stickerText": nil], false, [["key": "5368324170671202286", "kind": "custom", "order": 2, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_100", "placeholder": false, "stickerText": "❤️"], false, [["key": "5368324170671202286", "kind": "custom", "order": 2, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_101", "placeholder": false, "stickerText": "❤"], false, [["key": "5368324170671202286", "kind": "custom", "order": 2, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_102", "placeholder": false, "stickerText": ""], false, [["key": "5368324170671202286", "kind": "custom", "order": 2, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_103", "placeholder": false, "stickerText": nil], false, [["key": "5368324170671202286", "kind": "custom", "order": 2, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_200", "placeholder": false, "stickerText": "👍"], false, [["key": "5368324170671202286", "kind": "custom", "order": 2, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_5368324170671202286", "placeholder": false, "stickerText": "❤️"], true, [["key": "5368324170671202286", "kind": "custom", "order": 2, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "ph_0", "placeholder": true, "stickerText": nil], false, [["key": "5368324170671202286", "kind": "custom", "order": 2, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_0", "placeholder": true, "stickerText": "❤️"], false, [["key": "5368324170671202286", "kind": "custom", "order": 2, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "bad_id", "placeholder": false, "stickerText": "👍"], false, [["key": "5368324170671202286", "kind": "custom", "order": 2, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_300", "placeholder": false, "stickerText": "مرحبا"], false, [["key": "5368324170671202286", "kind": "custom", "order": 2, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_0", "placeholder": false, "stickerText": nil], false, [["key": "-42", "kind": "custom", "order": 0, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_5368324170671202286", "placeholder": false, "stickerText": nil], false, [["key": "-42", "kind": "custom", "order": 0, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "3_5368324170671202286", "placeholder": false, "stickerText": nil], false, [["key": "-42", "kind": "custom", "order": 0, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "-1_-42", "placeholder": false, "stickerText": nil], false, [["key": "-42", "kind": "custom", "order": 0, "type": "normal"]]) == ["order": 0, "selected": "normal"])
+    expect(animatedSelection(["id": "0_100", "placeholder": false, "stickerText": "❤️"], false, [["key": "-42", "kind": "custom", "order": 0, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_101", "placeholder": false, "stickerText": "❤"], false, [["key": "-42", "kind": "custom", "order": 0, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_102", "placeholder": false, "stickerText": ""], false, [["key": "-42", "kind": "custom", "order": 0, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_103", "placeholder": false, "stickerText": nil], false, [["key": "-42", "kind": "custom", "order": 0, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_200", "placeholder": false, "stickerText": "👍"], false, [["key": "-42", "kind": "custom", "order": 0, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_5368324170671202286", "placeholder": false, "stickerText": "❤️"], true, [["key": "-42", "kind": "custom", "order": 0, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "ph_0", "placeholder": true, "stickerText": nil], false, [["key": "-42", "kind": "custom", "order": 0, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_0", "placeholder": true, "stickerText": "❤️"], false, [["key": "-42", "kind": "custom", "order": 0, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "bad_id", "placeholder": false, "stickerText": "👍"], false, [["key": "-42", "kind": "custom", "order": 0, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_300", "placeholder": false, "stickerText": "مرحبا"], false, [["key": "-42", "kind": "custom", "order": 0, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_0", "placeholder": false, "stickerText": nil], false, [["key": "❤️", "kind": "builtin", "order": 1, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_5368324170671202286", "placeholder": false, "stickerText": nil], false, [["key": "❤️", "kind": "builtin", "order": 1, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "3_5368324170671202286", "placeholder": false, "stickerText": nil], false, [["key": "❤️", "kind": "builtin", "order": 1, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "-1_-42", "placeholder": false, "stickerText": nil], false, [["key": "❤️", "kind": "builtin", "order": 1, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_100", "placeholder": false, "stickerText": "❤️"], false, [["key": "❤️", "kind": "builtin", "order": 1, "type": "transparent"]]) == ["order": 1, "selected": "transparent"])
+    expect(animatedSelection(["id": "0_101", "placeholder": false, "stickerText": "❤"], false, [["key": "❤️", "kind": "builtin", "order": 1, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_102", "placeholder": false, "stickerText": ""], false, [["key": "❤️", "kind": "builtin", "order": 1, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_103", "placeholder": false, "stickerText": nil], false, [["key": "❤️", "kind": "builtin", "order": 1, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_200", "placeholder": false, "stickerText": "👍"], false, [["key": "❤️", "kind": "builtin", "order": 1, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_5368324170671202286", "placeholder": false, "stickerText": "❤️"], true, [["key": "❤️", "kind": "builtin", "order": 1, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "ph_0", "placeholder": true, "stickerText": nil], false, [["key": "❤️", "kind": "builtin", "order": 1, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_0", "placeholder": true, "stickerText": "❤️"], false, [["key": "❤️", "kind": "builtin", "order": 1, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "bad_id", "placeholder": false, "stickerText": "👍"], false, [["key": "❤️", "kind": "builtin", "order": 1, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_300", "placeholder": false, "stickerText": "مرحبا"], false, [["key": "❤️", "kind": "builtin", "order": 1, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_0", "placeholder": false, "stickerText": nil], false, [["key": "", "kind": "builtin", "order": 9, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_5368324170671202286", "placeholder": false, "stickerText": nil], false, [["key": "", "kind": "builtin", "order": 9, "type": "normal"]]) == ["order": nil, "selected": ""])
+}
+
+test "selection fixtures 5" {
+    expect(animatedSelection(["id": "3_5368324170671202286", "placeholder": false, "stickerText": nil], false, [["key": "", "kind": "builtin", "order": 9, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "-1_-42", "placeholder": false, "stickerText": nil], false, [["key": "", "kind": "builtin", "order": 9, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_100", "placeholder": false, "stickerText": "❤️"], false, [["key": "", "kind": "builtin", "order": 9, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_101", "placeholder": false, "stickerText": "❤"], false, [["key": "", "kind": "builtin", "order": 9, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_102", "placeholder": false, "stickerText": ""], false, [["key": "", "kind": "builtin", "order": 9, "type": "normal"]]) == ["order": 9, "selected": "normal"])
+    expect(animatedSelection(["id": "0_103", "placeholder": false, "stickerText": nil], false, [["key": "", "kind": "builtin", "order": 9, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_200", "placeholder": false, "stickerText": "👍"], false, [["key": "", "kind": "builtin", "order": 9, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_5368324170671202286", "placeholder": false, "stickerText": "❤️"], true, [["key": "", "kind": "builtin", "order": 9, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "ph_0", "placeholder": true, "stickerText": nil], false, [["key": "", "kind": "builtin", "order": 9, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_0", "placeholder": true, "stickerText": "❤️"], false, [["key": "", "kind": "builtin", "order": 9, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "bad_id", "placeholder": false, "stickerText": "👍"], false, [["key": "", "kind": "builtin", "order": 9, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_300", "placeholder": false, "stickerText": "مرحبا"], false, [["key": "", "kind": "builtin", "order": 9, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_0", "placeholder": false, "stickerText": nil], false, [["key": "200", "kind": "custom", "order": 1, "type": "normal"], ["key": "👍", "kind": "builtin", "order": 2, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_5368324170671202286", "placeholder": false, "stickerText": nil], false, [["key": "200", "kind": "custom", "order": 1, "type": "normal"], ["key": "👍", "kind": "builtin", "order": 2, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "3_5368324170671202286", "placeholder": false, "stickerText": nil], false, [["key": "200", "kind": "custom", "order": 1, "type": "normal"], ["key": "👍", "kind": "builtin", "order": 2, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "-1_-42", "placeholder": false, "stickerText": nil], false, [["key": "200", "kind": "custom", "order": 1, "type": "normal"], ["key": "👍", "kind": "builtin", "order": 2, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_100", "placeholder": false, "stickerText": "❤️"], false, [["key": "200", "kind": "custom", "order": 1, "type": "normal"], ["key": "👍", "kind": "builtin", "order": 2, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_101", "placeholder": false, "stickerText": "❤"], false, [["key": "200", "kind": "custom", "order": 1, "type": "normal"], ["key": "👍", "kind": "builtin", "order": 2, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_102", "placeholder": false, "stickerText": ""], false, [["key": "200", "kind": "custom", "order": 1, "type": "normal"], ["key": "👍", "kind": "builtin", "order": 2, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_103", "placeholder": false, "stickerText": nil], false, [["key": "200", "kind": "custom", "order": 1, "type": "normal"], ["key": "👍", "kind": "builtin", "order": 2, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_200", "placeholder": false, "stickerText": "👍"], false, [["key": "200", "kind": "custom", "order": 1, "type": "normal"], ["key": "👍", "kind": "builtin", "order": 2, "type": "transparent"]]) == ["order": 1, "selected": "normal"])
+    expect(animatedSelection(["id": "0_5368324170671202286", "placeholder": false, "stickerText": "❤️"], true, [["key": "200", "kind": "custom", "order": 1, "type": "normal"], ["key": "👍", "kind": "builtin", "order": 2, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "ph_0", "placeholder": true, "stickerText": nil], false, [["key": "200", "kind": "custom", "order": 1, "type": "normal"], ["key": "👍", "kind": "builtin", "order": 2, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_0", "placeholder": true, "stickerText": "❤️"], false, [["key": "200", "kind": "custom", "order": 1, "type": "normal"], ["key": "👍", "kind": "builtin", "order": 2, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "bad_id", "placeholder": false, "stickerText": "👍"], false, [["key": "200", "kind": "custom", "order": 1, "type": "normal"], ["key": "👍", "kind": "builtin", "order": 2, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_300", "placeholder": false, "stickerText": "مرحبا"], false, [["key": "200", "kind": "custom", "order": 1, "type": "normal"], ["key": "👍", "kind": "builtin", "order": 2, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_0", "placeholder": false, "stickerText": nil], false, [["key": "👍", "kind": "builtin", "order": 2, "type": "transparent"], ["key": "200", "kind": "custom", "order": 1, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_5368324170671202286", "placeholder": false, "stickerText": nil], false, [["key": "👍", "kind": "builtin", "order": 2, "type": "transparent"], ["key": "200", "kind": "custom", "order": 1, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "3_5368324170671202286", "placeholder": false, "stickerText": nil], false, [["key": "👍", "kind": "builtin", "order": 2, "type": "transparent"], ["key": "200", "kind": "custom", "order": 1, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "-1_-42", "placeholder": false, "stickerText": nil], false, [["key": "👍", "kind": "builtin", "order": 2, "type": "transparent"], ["key": "200", "kind": "custom", "order": 1, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_100", "placeholder": false, "stickerText": "❤️"], false, [["key": "👍", "kind": "builtin", "order": 2, "type": "transparent"], ["key": "200", "kind": "custom", "order": 1, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_101", "placeholder": false, "stickerText": "❤"], false, [["key": "👍", "kind": "builtin", "order": 2, "type": "transparent"], ["key": "200", "kind": "custom", "order": 1, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_102", "placeholder": false, "stickerText": ""], false, [["key": "👍", "kind": "builtin", "order": 2, "type": "transparent"], ["key": "200", "kind": "custom", "order": 1, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_103", "placeholder": false, "stickerText": nil], false, [["key": "👍", "kind": "builtin", "order": 2, "type": "transparent"], ["key": "200", "kind": "custom", "order": 1, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_200", "placeholder": false, "stickerText": "👍"], false, [["key": "👍", "kind": "builtin", "order": 2, "type": "transparent"], ["key": "200", "kind": "custom", "order": 1, "type": "normal"]]) == ["order": 2, "selected": "transparent"])
+    expect(animatedSelection(["id": "0_5368324170671202286", "placeholder": false, "stickerText": "❤️"], true, [["key": "👍", "kind": "builtin", "order": 2, "type": "transparent"], ["key": "200", "kind": "custom", "order": 1, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "ph_0", "placeholder": true, "stickerText": nil], false, [["key": "👍", "kind": "builtin", "order": 2, "type": "transparent"], ["key": "200", "kind": "custom", "order": 1, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_0", "placeholder": true, "stickerText": "❤️"], false, [["key": "👍", "kind": "builtin", "order": 2, "type": "transparent"], ["key": "200", "kind": "custom", "order": 1, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "bad_id", "placeholder": false, "stickerText": "👍"], false, [["key": "👍", "kind": "builtin", "order": 2, "type": "transparent"], ["key": "200", "kind": "custom", "order": 1, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_300", "placeholder": false, "stickerText": "مرحبا"], false, [["key": "👍", "kind": "builtin", "order": 2, "type": "transparent"], ["key": "200", "kind": "custom", "order": 1, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_0", "placeholder": false, "stickerText": nil], false, [["key": "200", "kind": "custom", "order": nil, "type": "normal"], ["key": "200", "kind": "custom", "order": 5, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_5368324170671202286", "placeholder": false, "stickerText": nil], false, [["key": "200", "kind": "custom", "order": nil, "type": "normal"], ["key": "200", "kind": "custom", "order": 5, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "3_5368324170671202286", "placeholder": false, "stickerText": nil], false, [["key": "200", "kind": "custom", "order": nil, "type": "normal"], ["key": "200", "kind": "custom", "order": 5, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "-1_-42", "placeholder": false, "stickerText": nil], false, [["key": "200", "kind": "custom", "order": nil, "type": "normal"], ["key": "200", "kind": "custom", "order": 5, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_100", "placeholder": false, "stickerText": "❤️"], false, [["key": "200", "kind": "custom", "order": nil, "type": "normal"], ["key": "200", "kind": "custom", "order": 5, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_101", "placeholder": false, "stickerText": "❤"], false, [["key": "200", "kind": "custom", "order": nil, "type": "normal"], ["key": "200", "kind": "custom", "order": 5, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_102", "placeholder": false, "stickerText": ""], false, [["key": "200", "kind": "custom", "order": nil, "type": "normal"], ["key": "200", "kind": "custom", "order": 5, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_103", "placeholder": false, "stickerText": nil], false, [["key": "200", "kind": "custom", "order": nil, "type": "normal"], ["key": "200", "kind": "custom", "order": 5, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_200", "placeholder": false, "stickerText": "👍"], false, [["key": "200", "kind": "custom", "order": nil, "type": "normal"], ["key": "200", "kind": "custom", "order": 5, "type": "transparent"]]) == ["order": nil, "selected": "normal"])
+    expect(animatedSelection(["id": "0_5368324170671202286", "placeholder": false, "stickerText": "❤️"], true, [["key": "200", "kind": "custom", "order": nil, "type": "normal"], ["key": "200", "kind": "custom", "order": 5, "type": "transparent"]]) == ["order": nil, "selected": ""])
+}
+
+test "selection fixtures 6" {
+    expect(animatedSelection(["id": "ph_0", "placeholder": true, "stickerText": nil], false, [["key": "200", "kind": "custom", "order": nil, "type": "normal"], ["key": "200", "kind": "custom", "order": 5, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_0", "placeholder": true, "stickerText": "❤️"], false, [["key": "200", "kind": "custom", "order": nil, "type": "normal"], ["key": "200", "kind": "custom", "order": 5, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "bad_id", "placeholder": false, "stickerText": "👍"], false, [["key": "200", "kind": "custom", "order": nil, "type": "normal"], ["key": "200", "kind": "custom", "order": 5, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_300", "placeholder": false, "stickerText": "مرحبا"], false, [["key": "200", "kind": "custom", "order": nil, "type": "normal"], ["key": "200", "kind": "custom", "order": 5, "type": "transparent"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_0", "placeholder": false, "stickerText": nil], false, [["key": "مرحبا", "kind": "builtin", "order": 3, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_5368324170671202286", "placeholder": false, "stickerText": nil], false, [["key": "مرحبا", "kind": "builtin", "order": 3, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "3_5368324170671202286", "placeholder": false, "stickerText": nil], false, [["key": "مرحبا", "kind": "builtin", "order": 3, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "-1_-42", "placeholder": false, "stickerText": nil], false, [["key": "مرحبا", "kind": "builtin", "order": 3, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_100", "placeholder": false, "stickerText": "❤️"], false, [["key": "مرحبا", "kind": "builtin", "order": 3, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_101", "placeholder": false, "stickerText": "❤"], false, [["key": "مرحبا", "kind": "builtin", "order": 3, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_102", "placeholder": false, "stickerText": ""], false, [["key": "مرحبا", "kind": "builtin", "order": 3, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_103", "placeholder": false, "stickerText": nil], false, [["key": "مرحبا", "kind": "builtin", "order": 3, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_200", "placeholder": false, "stickerText": "👍"], false, [["key": "مرحبا", "kind": "builtin", "order": 3, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_5368324170671202286", "placeholder": false, "stickerText": "❤️"], true, [["key": "مرحبا", "kind": "builtin", "order": 3, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "ph_0", "placeholder": true, "stickerText": nil], false, [["key": "مرحبا", "kind": "builtin", "order": 3, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_0", "placeholder": true, "stickerText": "❤️"], false, [["key": "مرحبا", "kind": "builtin", "order": 3, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "bad_id", "placeholder": false, "stickerText": "👍"], false, [["key": "مرحبا", "kind": "builtin", "order": 3, "type": "normal"]]) == ["order": nil, "selected": ""])
+    expect(animatedSelection(["id": "0_300", "placeholder": false, "stickerText": "مرحبا"], false, [["key": "مرحبا", "kind": "builtin", "order": 3, "type": "normal"]]) == ["order": 3, "selected": "normal"])
+}
+
+test "installing a pack updates its tab and emoji rows in the same change" {
+    set(width: 350, data: ["ready": true, "mode": "emoji", "userIsPremium": true, "packs": [
+        ["id": "42", "kind": "installed", "title": "Cats", "count": 1, "items": [["id": "0_12", "customText": "🐱"]]]
+    ]])
+    expect(element("a.set_42.0_12").exists && !element("a.set_43.0_13").exists)
+    set(data: [...data, "packs": data.packs + [["id": "43", "kind": "installed", "title": "Dogs", "count": 1, "items": [["id": "0_13", "customText": "🐶"]]]]])
+    expect(count(installedTabs()) == 2 && element("set_43").exists)
+    expect(element("a.set_42.0_12").exists && element("a.set_43.0_13").exists)
+    tap("a.set_43.0_13")
+    expectCall("emojiPanel.insertCustomEmoji", args: ["0_13", "43", nil, "a.set_43.0_13"])
+}
+
+test "compact pack skeletons keep stable ids and do not send placeholders" {
+    set(width: 350, data: ["ready": true, "mode": "reactions", "userIsPremium": true, "previewBudget": 8000, "packs": [
+        ["id": "42", "kind": "installed", "title": "", "count": 4, "hasCover": true, "items": [["id": "1_12"]]]
+    ]])
+    expect(shownCount(pickerSections()[0]) == 4 && hasResults(pickerSections()))
+    expect(element("a.set_42.1_12").exists && element("a.set_42.ph_1").exists && element("a.set_42.ph_3").exists)
+    expect(!element("a.set_42.ph_0").exists)
+    tap("a.set_42.ph_1")
+    expectCall("emojiPanel.insertCustomEmoji", count: 0)
+    tap("a.set_42.1_12")
+    expectCall("emojiPanel.insertCustomEmoji", args: ["1_12", "42", nil, "a.set_42.1_12"])
+    set(data: ["ready": true, "mode": "reactions", "userIsPremium": true, "previewBudget": 0, "packs": [
+        ["id": "42", "kind": "installed", "title": "", "count": 4, "hasCover": true, "items": [["id": "1_12"], ["id": "1_13"], ["id": "1_14"], ["id": "1_15"]]]
+    ]])
+    expect(element("a.set_42.1_12").exists && element("a.set_42.1_15").exists && !element("a.set_42.ph_1").exists)
+}
+
+test "a preview pack shows its cover first and an empty search has its own state" {
+    set(width: 350, data: ["ready": true, "mode": "reactions", "userIsPremium": true, "previewBudget": 8000, "packs": [
+        ["id": "42", "kind": "installed", "title": "", "count": 2, "hasCover": true, "first": ["id": "1_12"], "items": []]
+    ]])
+    expect(element("a.set_42.1_12").exists && element("a.set_42.ph_1").exists)
+    set(query: "zzz", keywords: ["query": "zzz", "values": []], found: ["query": "zzz", "values": [], "loading": false, "more": false, "items": [], "local": []])
+    expect(!hasResults(pickerSections()) && element("searchEmpty").exists && !element("searchLoading").exists)
+}
+
+test "an emoji search names what was not found" {
+    set(width: 350, data: ["ready": true, "mode": "reactions", "userIsPremium": true, "previewBudget": 0, "packs": []])
+    set(query: "harbour", keywords: ["query": "harbour", "values": []], found: ["query": "harbour", "values": [], "loading": false, "more": false, "items": [], "local": []])
+    expect(contains(element("searchEmpty").text, "No Results Found") && contains(element("searchEmpty").text, "\"harbour\""))
+}
+
+test "category search hides pack tabs until Escape restores the picker" {
+    set(data: ["mode": "emoji", "segments": [], "categories": [
+        ["id": "love", "title": "Love", "identifiers": ["❤️"]]
+    ]])
+    expect(element("recent").frame.width == 36 && element("segments").frame.width == 36)
+    expect(element("cat.love").frame.width == 30 && element("searchField").frame.height == 30)
+    tap("cat.love")
+    expect(searchActive() && searchRequest() == "" && searchValues() == ["❤️"])
+    tap("u.se_0_❤️")
+    expectCall("emojiPanel.insertEmoji", args: ["❤️", "u.se_0_❤️"])
+    expect(!element("packTabs").exists && element("closeCategory").visible)
+    key("escape")
+    expect(!searchActive() && searchValues() == nil)
+    expect(element("packTabs").visible && element("searchField").visible)
+    handle("queryChanged", args: ["cat"])
+    expect(!element("cat.love").exists && !element("packTabs").exists)
+}
+
+test "a carried custom emoji retains its preview target through appearance" {
+    set(data: ["mode": "emoji", "packs": [
+        ["id": "42", "kind": "featured", "title": "Animals",
+         "items": [["id": "cat", "customText": "Cat", "isCustomEmoji": true, "media": "emojies:cat"]]]
+    ]])
+    handle("playAppearance", args: [["a.set_42.cat": true], false])
+    expect(carriedReactions["a.set_42.cat"] && element("a.set_42.cat").frame.width == animatedCellWidth(false))
+    advance(801)
+    expect(count(carriedReactions) == 0 && element("a.set_42.cat").frame.height == 34)
+    handle("animatedLongPress", args: [data.packs[0].items[0], "a.set_42.cat"])
+    expectCall("emojiPanel.peekEmoji", args: ["cat"])
+    tap("headerAction.42")
+    expectCall("stickers.install", args: [["42"]])
+    tap("packHeader.42")
+    expectCall("emojiPanel.openEmojiSet", args: ["42"])
+}
+
+test "changing a skin tone updates the visible Unicode row and leaves recent emoji alone" {
+    set(data: ["mode": "emoji", "segments": [["id": 1, "glyphs": ["👍"]]], "recentEmoji": ["👍🏻"]])
+    expect(element("u.s1_0_👍").exists)
+    set(data: [...data, "skins": [["base": "👍", "modifier": "🏾"]]])
+    expect(element("u.s0_0_👍🏻").exists && !element("u.s1_0_👍").exists)
+    tap("u.s1_0_👍🏾")
+    expectCall("emojiPanel.insertEmoji", args: ["👍🏾", "u.s1_0_👍🏾"])
+}
+
+test "the keyboard inserts the highlighted emoji once and clamps short rows" {
+    set(width: 345, data: ["mode": "emoji", "segments": [["id": 1, "glyphs": ["😀", "😃", "😄", "😁", "😆", "🥹", "😅", "😂", "🤣"]]]])
+    key("down")
+    key("right")
+    key("return")
+    expectCall("emojiPanel.insertEmoji", args: ["😃", "u.s1_1_😃"], count: 1)
+    key("end")
+    expect(cursor.item.emoji == "🤣")
+    key("pageUp")
+    expect(cursor.item.emoji == "😀")
+    key("pageDown")
+    expect(cursor.item.emoji == "🤣")
+    key("home")
+    expect(cursor.item.emoji == "😀")
+    handle("queryChanged", args: ["cat"])
+    expect(cursor == nil)
+}
+
+test "emoji grid fills panel width across panel sizes and left-aligns partial rows" {
+    set(width: 345, data: ["mode": "emoji", "segments": [["id": 1, "glyphs": ["😀", "😃", "😄", "😁", "😆", "🥹", "😅", "😂", "🤣"]]]])
+    expect(unicodeColumns() == 8 && animatedColumns(false) == 8)
+    expect(abs(unicodeColumns() * unicodeCellWidth() - 325) < 0.01)
+    expect(element("u.s1_0_😀").frame.x == 10 && element("u.s1_8_🤣").frame.x == 10)
+    set(width: 420)
+    expect(unicodeColumns() == 10 && animatedColumns(false) == 10)
+    expect(abs(unicodeColumns() * unicodeCellWidth() - 400) < 0.01)
+    expect(element("u.s1_0_😀").frame.x == 10)
+    set(width: 500)
+    expect(unicodeColumns() == 12 && animatedColumns(false) == 12)
+    expect(abs(unicodeColumns() * unicodeCellWidth() - 480) < 0.01)
+}
+
+test "status, reaction, tag and effect pickers use the transparent background" {
+    set(data: ["mode": "status", "isGlass": false])
+    expect(isClearBg())
+    set(data: ["mode": "messageEffects", "isGlass": false])
+    expect(isClearBg())
+    set(data: ["mode": "emoji", "isGlass": false])
+    expect(!isClearBg())
+    set(data: ["mode": "stories", "isGlass": true])
+    expect(isClearBg())
+}
+
+test "animated media follow the gift backdrop, then the picker's custom colour, then the text colour" {
+    set(data: ["mode": "emoji", "customTint": nil])
+    expect(animatedTint(["giftColors": nil], false) == "text")
+    expect(animatedTint(["giftColors": ["#112233ff", "#445566ff"]], true) == "#112233ff")
+    expect(animatedTint(["giftColors": []], true) == "text")
+    set(data: ["mode": "backgroundIcon", "customTint": "#ff3366ff"])
+    expect(animatedTint(["giftColors": nil], false) == "#ff3366ff")
+    expect(animatedTint(["giftColors": ["#112233ff", "#445566ff"]], false) == "#112233ff")
+    expect(animatedTint(["giftColors": nil], true) == "text")
+}
+
+test "typed search sends the query with every Unicode whitespace run collapsed and lowercased" {
+    handle("queryChanged", args: ["  Hello\tWorld "])
+    expect(searchRequest() == "hello world")
+    handle("queryChanged", args: [fromCodepoints([97, 13, 10, 98, 133, 99, 160, 100, 8232, 101, 12288, 102, 5760, 103, 8239, 104, 8287, 105, 8192, 106, 8202, 107, 8233, 108, 11, 109, 12, 110])])
+    expect(searchRequest() == "a b c d e f g h i j k l m n")
+    handle("queryChanged", args: [fromCodepoints([97, 8203, 98, 65279, 99, 6158, 100])])
+    expect(searchRequest() == fromCodepoints([97, 8203, 98, 65279, 99, 6158, 100]))
+    handle("queryChanged", args: ["ПРИВЕТ  мир"])
+    expect(searchRequest() == "привет мир")
+    handle("queryChanged", args: ["İstanbul"])
+    expect(searchRequest() == fromCodepoints([105, 775, 115, 116, 97, 110, 98, 117, 108]))
+    handle("queryChanged", args: [fromCodepoints([101, 769, 32, 769, 120])])
+    expect(searchRequest() == fromCodepoints([101, 769, 32, 120]))
+}
+
+test "the Unicode emoji menu offers the default and five skin tones only for emoji the font tones" {
+    handle("unicodeMenu", args: [["emoji": "👍", "unmodified": "👍", "source": "👍"], false])
+    expectCall("ui.menu", args: ["unicodeMenuAction", [
+        ["id": "skin_0", "title": "👍"],
+        ["id": "skin_1", "title": "👍🏻"],
+        ["id": "skin_2", "title": "👍🏼"],
+        ["id": "skin_3", "title": "👍🏽"],
+        ["id": "skin_4", "title": "👍🏾"],
+        ["id": "skin_5", "title": "👍🏿"]
+    ]])
+    handle("unicodeMenu", args: [["emoji": "✌️", "unmodified": "✌️", "source": "x"], false])
+    expectCall("ui.menu", args: ["unicodeMenuAction", [
+        ["id": "skin_0", "title": "✌️"],
+        ["id": "skin_1", "title": "✌🏻"],
+        ["id": "skin_2", "title": "✌🏼"],
+        ["id": "skin_3", "title": "✌🏽"],
+        ["id": "skin_4", "title": "✌🏾"],
+        ["id": "skin_5", "title": "✌🏿"]
+    ]])
+    handle("unicodeMenu", args: [["emoji": "👩🏽‍💻", "unmodified": "👩‍💻", "source": "y"], false])
+    expectCall("ui.menu", args: ["unicodeMenuAction", [
+        ["id": "skin_0", "title": "👩‍💻"],
+        ["id": "skin_1", "title": "👩🏻‍💻"],
+        ["id": "skin_2", "title": "👩🏼‍💻"],
+        ["id": "skin_3", "title": "👩🏽‍💻"],
+        ["id": "skin_4", "title": "👩🏾‍💻"],
+        ["id": "skin_5", "title": "👩🏿‍💻"]
+    ]])
+    handle("unicodeMenu", args: [["emoji": "👩‍❤️‍👨", "unmodified": "👩‍❤‍👨", "source": "👩‍❤️‍👨"], false])
+    expectCall("ui.menu", args: ["unicodeMenuAction", [
+        ["id": "skin_0", "title": "👩‍❤️‍👨"],
+        ["id": "skin_1", "title": "👩🏻‍❤️‍👨🏻"],
+        ["id": "skin_2", "title": "👩🏼‍❤️‍👨🏼"],
+        ["id": "skin_3", "title": "👩🏽‍❤️‍👨🏽"],
+        ["id": "skin_4", "title": "👩🏾‍❤️‍👨🏾"],
+        ["id": "skin_5", "title": "👩🏿‍❤️‍👨🏿"]
+    ]])
+    handle("unicodeMenu", args: [["emoji": "🧑‍🤝‍🧑", "unmodified": "🧑‍🤝‍🧑", "source": "🧑‍🤝‍🧑"], false])
+    expectCall("ui.menu", args: ["unicodeMenuAction", [
+        ["id": "skin_0", "title": "🧑‍🤝‍🧑"],
+        ["id": "skin_1", "title": "🧑🏻‍🤝‍🧑🏻"],
+        ["id": "skin_2", "title": "🧑🏼‍🤝‍🧑🏼"],
+        ["id": "skin_3", "title": "🧑🏽‍🤝‍🧑🏽"],
+        ["id": "skin_4", "title": "🧑🏾‍🤝‍🧑🏾"],
+        ["id": "skin_5", "title": "🧑🏿‍🤝‍🧑🏿"]
+    ]])
+    handle("unicodeMenu", args: [["emoji": "🏃‍♀️‍➡️", "unmodified": "🏃‍♀‍➡", "source": "🏃‍♀️‍➡️"], false])
+    expectCall("ui.menu", args: ["unicodeMenuAction", [
+        ["id": "skin_0", "title": "🏃‍♀️‍➡️"],
+        ["id": "skin_1", "title": "🏃🏻‍♀️‍➡️"],
+        ["id": "skin_2", "title": "🏃🏼‍♀️‍➡️"],
+        ["id": "skin_3", "title": "🏃🏽‍♀️‍➡️"],
+        ["id": "skin_4", "title": "🏃🏾‍♀️‍➡️"],
+        ["id": "skin_5", "title": "🏃🏿‍♀️‍➡️"]
+    ]])
+    handle("unicodeMenu", args: [["emoji": "❤️", "unmodified": "❤️", "source": "❤️"], false])
+    handle("unicodeMenu", args: [["emoji": "👨‍👩‍👧", "unmodified": "👨‍👩‍👧", "source": "👨‍👩‍👧"], false])
+    handle("unicodeMenu", args: [["emoji": "a", "unmodified": "a", "source": "a"], false])
+    expectCall("ui.menu", count: 6)
+}
+
+test "copying sends the plain sticker text or the custom emoji text with its animation, and removal archives only sticker-style packs" {
+    handle("animatedMenu", args: ["42", false, ["id": "c1", "customText": "🔥", "stickerText": nil, "isCustomEmoji": true, "isAnimatedSticker": false, "isBundle": false, "isPremium": false, "placeholder": false], "a.c1"])
+    handle("animatedMenuAction", args: ["copy"])
+    expectCall("emojiPanel.copyPackEmoji", args: ["c1", "42", "🔥", true])
+    handle("animatedMenu", args: ["42", false, ["id": "s1", "customText": nil, "stickerText": "😀", "isCustomEmoji": false, "isAnimatedSticker": true, "isBundle": false, "isPremium": false, "placeholder": false], "a.s1"])
+    handle("animatedMenuAction", args: ["copy"])
+    expectCall("emojiPanel.copyPackEmoji", args: ["s1", "42", "😀", false])
+    handle("packTabMenu", args: [["id": "42", "archive": true]])
+    handle("packTabMenuAction", args: ["remove"])
+    expectCall("stickers.remove", args: ["emoji", "42", true])
+    expectCall("ui.ask", count: 0)
+    handle("packTabMenu", args: [["id": "43", "archive": false]])
+    handle("packTabMenuAction", args: ["remove"])
+    expectCall("ui.ask", count: 1)
+    expectCall("stickers.remove", count: 1)
+}
+
+test "an emoji pack is removed from the panel after a yes" {
+    scenario("confirmed")
+    handle("packTabMenu", args: [["id": "43", "archive": false]])
+    handle("packTabMenuAction", args: ["remove"])
+    expectCall("stickers.remove", args: ["emoji", "43", false])
+}
+
+test "status timer menu entries send the matching duration" {
+    set(data: ["mode": "status"])
+    handle("animatedMenu", args: ["42", false, ["id": "c1", "customText": "🔥", "isCustomEmoji": true, "isAnimatedSticker": false, "isBundle": false, "isPremium": false, "placeholder": false], "a.c1"])
+    handle("animatedMenuAction", args: ["timer_28800"])
+    expectCall("emojiPanel.insertCustomEmoji", args: ["c1", "42", 28800, "a.c1"])
+    handle("animatedMenu", args: ["42", false, ["id": "c1", "customText": "🔥", "isCustomEmoji": true, "isAnimatedSticker": false, "isBundle": false, "isPremium": false, "placeholder": false], "a.c1"])
+    handle("animatedMenuAction", args: ["timer_99"])
+    expectCall("emojiPanel.insertCustomEmoji", count: 1)
+}
+
+test "inside the tabbed panel the pack strip still selects packs wherever the skin docks it" {
+    set(data: ["ready": true, "mode": "emoji", "bottomInset": 56, "packs": [
+        ["id": "installed", "kind": "installed", "title": "Cats", "cover": "emoji:1", "items": [["id": "1_1"]]]
+    ]])
+    expect(element("packTabs").exists && element("pack_installed").exists)
+    tap("pack_installed")
+    expect(activeTab == "pack_installed")
+    expectCall("scroll.to", args: ["set_installed", "top"])
+}
+
+test "a long pack strip builds only the tabs near the view and reveals the selected one" {
+    set(width: 350, activeTab: "pack_100", data: ["ready": true, "mode": "emoji", "packs": [
+        ["id": "100", "kind": "installed", "items": [["id": "1_1"]]], ["id": "101", "kind": "installed", "items": [["id": "1_1"]]], ["id": "102", "kind": "installed", "items": [["id": "1_1"]]], ["id": "103", "kind": "installed", "items": [["id": "1_1"]]],
+        ["id": "104", "kind": "installed", "items": [["id": "1_1"]]], ["id": "105", "kind": "installed", "items": [["id": "1_1"]]], ["id": "106", "kind": "installed", "items": [["id": "1_1"]]], ["id": "107", "kind": "installed", "items": [["id": "1_1"]]],
+        ["id": "108", "kind": "installed", "items": [["id": "1_1"]]], ["id": "109", "kind": "installed", "items": [["id": "1_1"]]], ["id": "110", "kind": "installed", "items": [["id": "1_1"]]], ["id": "111", "kind": "installed", "items": [["id": "1_1"]]],
+        ["id": "112", "kind": "installed", "items": [["id": "1_1"]]], ["id": "113", "kind": "installed", "items": [["id": "1_1"]]], ["id": "114", "kind": "installed", "items": [["id": "1_1"]]], ["id": "115", "kind": "installed", "items": [["id": "1_1"]]],
+        ["id": "116", "kind": "installed", "items": [["id": "1_1"]]], ["id": "117", "kind": "installed", "items": [["id": "1_1"]]], ["id": "118", "kind": "installed", "items": [["id": "1_1"]]], ["id": "119", "kind": "installed", "items": [["id": "1_1"]]],
+        ["id": "120", "kind": "installed", "items": [["id": "1_1"]]], ["id": "121", "kind": "installed", "items": [["id": "1_1"]]], ["id": "122", "kind": "installed", "items": [["id": "1_1"]]], ["id": "123", "kind": "installed", "items": [["id": "1_1"]]],
+        ["id": "124", "kind": "installed", "items": [["id": "1_1"]]], ["id": "125", "kind": "installed", "items": [["id": "1_1"]]], ["id": "126", "kind": "installed", "items": [["id": "1_1"]]], ["id": "127", "kind": "installed", "items": [["id": "1_1"]]],
+        ["id": "128", "kind": "installed", "items": [["id": "1_1"]]], ["id": "129", "kind": "installed", "items": [["id": "1_1"]]], ["id": "130", "kind": "installed", "items": [["id": "1_1"]]], ["id": "131", "kind": "installed", "items": [["id": "1_1"]]]
+    ]])
+    expect(element("pack_100").visible && !element("pack_131").exists)
+    move("pack_100", to: 2)
+    expectCall("stickers.reorder", count: 1)
+    set(activeTab: "pack_131")
+    expect(element("pack_131").visible)
+    expect(element("pack_131").frame.width == 36)
+}
+
+test "moving a pack tab sends the packs in their new order" {
+    set(width: 350, activeTab: "pack_100", data: ["ready": true, "mode": "emoji", "packs": [
+        ["id": "100", "kind": "installed", "items": [["id": "1_1"]]], ["id": "101", "kind": "installed", "items": [["id": "1_1"]]], ["id": "102", "kind": "installed", "items": [["id": "1_1"]]], ["id": "103", "kind": "installed", "items": [["id": "1_1"]]]
+    ]])
+    move("pack_100", to: 2)
+    expectCall("stickers.reorder", args: ["emoji", ["101", "102", "100", "103"]])
+}
+
+test "custom emoji status writes the chosen item and reports the result" {
+    set(menuTarget: ["kind": "animated", "itemId": "0_42"])
+    handle("animatedMenuAction", args: ["setStatus"])
+    expectCall("account.setEmojiStatus", args: ["statusUpdated", "0_42"])
+    handle("statusUpdated", args: [true])
+    expectCall("ui.toast", args: ["Your emoji status has been updated."])
+    handle("statusUpdated", args: [false])
+    expectCall("ui.toast", args: ["An error occurred, please try again later."])
+}
+
+test "planned section edges match the laid out rows in both header styles and in the popup" {
+    set(width: 350, data: ["ready": true, "mode": "status", "statusDefaults": [["id": "1_1"]], "gifts": [["id": "1_9", "giftColors": ["#ff0000ff"]]], "packs": [
+        ["id": "42", "kind": "installed", "title": "A", "items": [["id": "1_12"]]],
+        ["id": "43", "kind": "installed", "title": "", "items": [["id": "1_13"]]],
+        ["id": "44", "kind": "featured", "title": "B", "hasPremium": true, "items": [["id": "1_14"]]],
+        ["id": "45", "kind": "featured", "title": "C", "items": [["id": "1_15"]]]
+    ]])
+    expect(sectionEdges(pickerSections())[2].top == element("collectibles").frame.y - element("status_banner").frame.y)
+    expect(sectionEdges(pickerSections())[4].top == element("set_43").frame.y - element("status_banner").frame.y)
+    expect(sectionEdges(pickerSections())[5].top == element("set_44").frame.y - element("status_banner").frame.y)
+    expect(sectionEdges(pickerSections())[6].top == element("set_45").frame.y - element("status_banner").frame.y)
+    set(width: 320, popupMaterial: "glass", data: ["ready": true, "mode": "reactions", "ignorePremium": true, "topReactions": [["kind": "custom", "id": "9", "item": ["id": "1_9"]]],
+        "recentReactions": [["kind": "custom", "id": "8", "item": ["id": "1_8"]]], "packs": [
+        ["id": "42", "kind": "installed", "title": "A", "items": [["id": "1_12"]]],
+        ["id": "45", "kind": "featured", "title": "C", "items": [["id": "1_15"]]],
+        ["id": "46", "kind": "featured", "title": "D", "items": [["id": "1_16"]]]
+    ]])
+    expect(sectionEdges(pickerSections())[1].top == element("reactions_recent_header").frame.y - element("reactions_popular").frame.y)
+    expect(sectionEdges(pickerSections())[3].top == element("set_42").frame.y - element("reactions_popular").frame.y)
+    expect(sectionEdges(pickerSections())[4].top == element("set_45").frame.y - element("reactions_popular").frame.y)
+    expect(sectionEdges(pickerSections())[5].top == element("set_46").frame.y - element("reactions_popular").frame.y)
+}
+
+test "a replayed session keeps its pack, ignores a stale search and sends the emoji once" {
+    set(width: 350, activeTab: "pack_42", data: ["ready": true, "mode": "emoji", "userIsPremium": false, "packs": [
+        ["id": "42", "kind": "installed", "title": "Cats", "count": 2, "items": [["id": "1_12"], ["id": "1_13"]]],
+        ["id": "43", "kind": "featured", "title": "Dogs", "count": 1, "hasPremium": true, "items": [["id": "1_20", "isPremium": true]]]
+    ]])
+    handle("change", args: ["data"])
+    expect(activeTab == "pack_42" && packTabBadge(filterEq(packTabs(), "isInstalled", false)[0]) == "lock")
+
+    handle("queryChanged", args: ["cat"])
+    set(keywords: ["query": "ca", "values": ["🎂"]], found: ["query": "ca", "values": ["🎂"], "loading": false, "more": false, "items": [["id": "1_90"]], "local": []])
+    expect(searchLoading() && element("searchLoading").exists && !element("a.search_ae_0.1_90").exists)
+    set(keywords: ["query": "cat", "values": ["🐈"]])
+    expect(searchLoading() && !element("a.search_ae_0.1_90").exists)
+    set(found: ["query": "cat", "values": ["🐈"], "loading": false, "more": true, "items": [["id": "1_12"], ["id": "1_30"], ["id": "1_12"], ["id": "1_30"]], "local": [["id": "1_30"]]])
+    expect(!searchLoading() && count(pickerSections()[3].items) == 2)
+    expect(element("a.search_ae_0.1_12").exists && element("a.search_ae_0.1_30").exists)
+    handle("queryChanged", args: [""])
+    expect(activeTab == "pack_42" && pickerSections()[count(pickerSections()) - 1].id == "set_43")
+
+    set(data: ["ready": true, "mode": "emoji", "userIsPremium": false, "packs": [
+        ["id": "43", "kind": "installed", "title": "Dogs", "count": 1, "hasPremium": true, "items": [["id": "1_20", "isPremium": true]]],
+        ["id": "42", "kind": "installed", "title": "Cats", "count": 2, "items": [["id": "1_12"], ["id": "1_13"]]],
+        ["id": "43", "kind": "featured", "title": "Dogs", "count": 1, "hasPremium": true, "items": [["id": "1_20", "isPremium": true]]]
+    ]])
+    handle("change", args: ["data"])
+    expect(count(packTabs()) == 2 && count(installedTabs()) == 2 && activeTab == "pack_43" && packTabBadge(installedTabs()[0]) == "lock")
+    handle("selectPackTab", args: ["42"])
+    expectCall("scroll.to", args: ["set_42", "top"])
+    set(data: ["ready": true, "mode": "emoji", "userIsPremium": true, "isPremium": true, "packs": [
+        ["id": "43", "kind": "installed", "title": "Dogs", "count": 1, "hasPremium": true, "items": [["id": "1_20", "isPremium": true]]],
+        ["id": "42", "kind": "installed", "title": "Cats", "count": 2, "items": [["id": "1_12"], ["id": "1_13"]]]
+    ]])
+    handle("change", args: ["data"])
+    expect(activeTab == "pack_42" && packTabBadge(installedTabs()[0]) == "")
+
+    tap("a.set_42.1_12")
+    expectCall("emojiPanel.insertCustomEmoji", count: 1, args: ["1_12", "42", nil, "a.set_42.1_12"])
+    set(activeTab: "recent")
+    handle("willAppear")
+    expect(activeTab == "pack_42")
+    expectCall("scroll.to", args: ["set_42", "top", false])
+    expectCall("emojiPanel.insertCustomEmoji", count: 1)
+}

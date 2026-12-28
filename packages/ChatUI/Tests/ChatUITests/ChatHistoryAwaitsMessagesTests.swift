@@ -2,8 +2,8 @@ import XCTest
 import Postbox
 import TelegramCore
 import TelegramContext
-import ChatHistoryModel
-@testable import ChatUI
+import ChatCore
+@testable import ChatHistoryModel
 
 final class ChatHistoryAwaitsMessagesTests: XCTestCase {
     private let peerId = PeerId(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(100))
@@ -12,13 +12,13 @@ final class ChatHistoryAwaitsMessagesTests: XCTestCase {
         return .thread(ChatReplyThreadMessage(peerId: peerId, threadId: 1, channelMessageId: nil, isChannelPost: false, isForumPost: forum, isMonoforumPost: false, maxMessage: nil, maxReadIncomingMessageId: nil, maxReadOutgoingMessageId: nil, unreadCount: 0, initialFilledHoles: IndexSet(), initialAnchor: .automatic, isNotAvailable: false))
     }
 
-    private func message(_ action: TelegramMediaActionType? = nil, replyingTo target: Message? = nil) -> Message {
+    private func message(_ action: TelegramMediaActionType? = nil, replyingTo target: Message? = nil, in peerId: PeerId? = nil, threadId: Int64 = 1) -> Message {
         var associated = SimpleDictionary<MessageId, Message>()
         if let target {
             associated[target.id] = target
         }
         let id: Int32 = target == nil ? 1 : 2
-        return Message(stableId: UInt32(id), stableVersion: 0, id: MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: id), globallyUniqueId: nil, groupingKey: nil, groupInfo: nil, threadId: 1, timestamp: 0, flags: [.Incoming], tags: [], globalTags: [], localTags: [], customTags: [], forwardInfo: nil, author: nil, text: action == nil ? "Message" : "", attributes: [], media: action.map { [TelegramMediaAction(action: $0)] } ?? [], peers: SimpleDictionary(), associatedMessages: associated, associatedMessageIds: target.map { [$0.id] } ?? [], associatedMedia: [:], associatedThreadInfo: nil, associatedStories: [:])
+        return Message(stableId: UInt32(id), stableVersion: 0, id: MessageId(peerId: peerId ?? self.peerId, namespace: Namespaces.Message.Cloud, id: id), globallyUniqueId: nil, groupingKey: nil, groupInfo: nil, threadId: threadId, timestamp: 0, flags: [.Incoming], tags: [], globalTags: [], localTags: [], customTags: [], forwardInfo: nil, author: nil, text: action == nil ? "Message" : "", attributes: [], media: action.map { [TelegramMediaAction(action: $0)] } ?? [], peers: SimpleDictionary(), associatedMessages: associated, associatedMessageIds: target.map { [$0.id] } ?? [], associatedMedia: [:], associatedThreadInfo: nil, associatedStories: [:])
     }
 
     func testOverviewHidesImplicitTopicCreationRepliesAndPreservesQuotes() {
@@ -30,6 +30,9 @@ final class ChatHistoryAwaitsMessagesTests: XCTestCase {
         XCTAssertFalse(ChatMessageEligibility.hidesReply(to: quoted, in: reply, threadId: nil))
         XCTAssertFalse(ChatMessageEligibility.hidesReply(to: implicit, in: message(replyingTo: message()), threadId: nil))
         XCTAssertFalse(ChatMessageEligibility.hidesReply(to: implicit, in: message(), threadId: nil))
+        XCTAssertFalse(ChatMessageEligibility.hidesReply(to: implicit, in: message(replyingTo: root, threadId: 3), threadId: nil))
+        let otherChat = PeerId(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(200))
+        XCTAssertFalse(ChatMessageEligibility.hidesReply(to: implicit, in: message(replyingTo: root, in: otherChat), threadId: nil))
     }
 
     private func view(_ messages: [Message], loading: Bool = false, earlier: Bool = false, later: Bool = false) -> MessageHistoryView {

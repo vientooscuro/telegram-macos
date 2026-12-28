@@ -1,34 +1,101 @@
 import AppKit
-import KeyboardKey
+import Strings
 import XCTest
 @testable import LoomAppKit
 
 final class ControllerWindowTests: XCTestCase {
+    func testFilledTitlebarRestoresLatestRequestedChrome() {
+        let window = makeWindow()
+        window.applyChrome(.standard)
+        window.showsFilledTitlebar = true
+        XCTAssertEqual(window.titleVisibility, .visible)
+        XCTAssertTrue(window.titlebarAppearsTransparent)
+        window.applyChrome(.compact)
+        window.showsFilledTitlebar = false
+        XCTAssertEqual(window.titleVisibility, .visible)
+        XCTAssertFalse(window.titlebarAppearsTransparent)
+        window.showsFilledTitlebar = true
+        window.applyChrome(.standard)
+        XCTAssertEqual(window.titleVisibility, .visible)
+        window.showsFilledTitlebar = false
+        XCTAssertEqual(window.titleVisibility, .hidden)
+    }
+
     func testControllerLoadsOnceAndPublishesLifecycle() {
         let controller = FocusController()
-        let host: any LoomControllerHost = controller
         var stage: [Bool] = []
-        let subscription = host.viewOnStage.start(next: { stage.append($0) })
+        let subscription = controller.viewOnStage.start(next: { stage.append($0) })
         defer { subscription.dispose() }
 
         XCTAssertFalse(controller.isLoaded())
         let frame = NSRect(x: 0, y: 0, width: 120, height: 100)
-        host.loadViewIfNeeded(frame)
-        host.loadViewIfNeeded(.zero)
-        XCTAssertEqual(host.view.frame, frame)
+        controller.loadViewIfNeeded(frame)
+        controller.loadViewIfNeeded(.zero)
+        XCTAssertEqual(controller.view.frame, frame)
         XCTAssertEqual(controller.loadCount, 1)
         XCTAssertEqual(controller.view.accessibilityLabel(), "Composer")
         XCTAssertEqual(controller.view.accessibilityIdentifier(), "composer")
 
-        host.viewWillAppear(false)
-        host.viewDidAppear(false)
-        host.viewWillDisappear(false)
-        host.viewDidDisappear(false)
-        host.viewWillAppear(false)
-        host.viewDidAppear(false)
+        controller.viewWillAppear(false)
+        controller.viewDidAppear(false)
+        controller.viewWillDisappear(false)
+        controller.viewDidDisappear(false)
+        controller.viewWillAppear(false)
+        controller.viewDidAppear(false)
         XCTAssertEqual(stage, [false, true, false, true])
         XCTAssertEqual(controller.loadCount, 1)
         XCTAssertEqual(controller.view.accessibilityIdentifier(), "composer")
+    }
+
+    func testResizeIgnoresMovesAndStopsTrackingReplacedView() {
+        let controller = FocusController()
+        controller.loadViewIfNeeded(NSRect(x: 0, y: 0, width: 120, height: 100))
+        let original = controller.view
+        original.setFrameOrigin(NSPoint(x: 10, y: 20))
+        original.setFrameSize(NSSize(width: 140, height: 100))
+        controller.installView(controller.composer)
+        original.setFrameSize(NSSize(width: 160, height: 100))
+        controller.composer.setFrameSize(NSSize(width: 80, height: 25))
+        XCTAssertEqual(controller.resizeWidths, [120, 140, 80])
+        XCTAssertEqual(controller.atomicSize.with { $0 }, controller.composer.frame.size)
+    }
+
+    func testDeinitReleasesRespondersInBothWindowsWithoutDisappearance() {
+        let first = makeWindow()
+        let second = makeWindow()
+        defer {
+            first.close()
+            second.close()
+        }
+        weak var retainedByResponders: NSObject?
+        autoreleasepool {
+            let controller = LoomController()
+            controller._window = first
+            controller.viewDidAppear(false)
+            controller._window = second
+            let capture = NSObject()
+            retainedByResponders = capture
+            for window in [first, second] {
+                window.set(responder: { [capture] in withExtendedLifetime(capture) { nil } }, with: controller, priority: .low)
+            }
+        }
+        XCTAssertNil(retainedByResponders)
+    }
+
+    func testLatestEqualPriorityResponderWinsUntilItDisappears() {
+        let window = makeWindow()
+        defer { window.close() }
+        let first = mount(in: window, priority: .modal)
+        let second = mount(in: window, priority: .modal)
+        let last = mount(in: window, priority: .low)
+        XCTAssertTrue(window.firstResponder === second.composer)
+        second.viewWillDisappear(false)
+        window.applyResponderIfNeeded()
+        XCTAssertTrue(window.firstResponder === first.composer)
+        first.viewWillDisappear(false)
+        window.applyResponderIfNeeded()
+        XCTAssertTrue(window.firstResponder === last.composer)
+        last.viewWillDisappear(false)
     }
 
     func testFocusReturnsFromModalAndPreservesAnActiveEditor() throws {
@@ -138,13 +205,13 @@ final class ControllerWindowTests: XCTestCase {
         _ = window.routeKeyDown(try key(.Return, in: window), isKeyWindow: { true })
         XCTAssertEqual(invoked, 2)
 
-        window.remove(object: owner, for: .Return, modifierFlags: .command, forceCheckFlags: true)
+        window.remove(.Return, .command, of: owner)
         _ = window.routeKeyDown(try key(.KeypadEnter, in: window, modifiers: .command), isKeyWindow: { true })
         XCTAssertEqual(invoked, 2)
 
-        let event = try key(.Space, in: window)
-        window.isPushToTalkEquaivalent = { $0 === event }
-        XCTAssertTrue(window.performKeyEquivalent(with: event))
+        window.shortcuts = Shortcuts()
+        window.shortcuts.callKey = { KeyboardShortcut(.Space) }
+        XCTAssertTrue(window.performKeyEquivalent(with: try key(.Space, in: window)))
         XCTAssertFalse(window.performKeyEquivalent(with: try key(.Escape, in: window)))
     }
 
@@ -196,20 +263,14 @@ final class ControllerWindowTests: XCTestCase {
         }
     }
 
-    func testAttachmentTracksIdentityWithoutRetainingWindow() {
-        var attachment = WindowAttachment()
+    func testAClosedWindowIsReleased() {
         weak var weakWindow: Window?
         autoreleasepool {
             let window = makeWindow()
             weakWindow = window
-            XCTAssertTrue(attachment.update(window))
-            XCTAssertFalse(attachment.update(window))
-            XCTAssertTrue(attachment.window === window)
             window.close()
         }
         XCTAssertNil(weakWindow)
-        XCTAssertNil(attachment.window)
-        XCTAssertFalse(attachment.update(nil))
     }
 
     func testRestoresLegacyArchiveAndWritesCompatibleClassName() throws {
@@ -231,6 +292,16 @@ final class ControllerWindowTests: XCTestCase {
         oldReader.finishDecoding()
     }
 
+    func testOnlyASavedFrameIsRestored() {
+        let window = makeWindow(), saved = WindowSaver(name: UUID().uuidString, rect: NSRect(x: 8, y: 9, width: 300, height: 200), isFullScreen: false)
+        window.name = saved.requiredName
+        XCTAssertFalse(window.initSaver())
+        UserDefaults.standard.set(saved.archivedData(), forKey: "window_saver_\(window.name)")
+        defer { UserDefaults.standard.removeObject(forKey: "window_saver_\(window.name)") }
+        XCTAssertTrue(window.initSaver())
+        XCTAssertEqual(window.frame, saved.rect)
+    }
+
     private func makeWindow() -> Window {
         _ = NSApplication.shared
         let window = KeyWindow(contentRect: NSRect(x: 0, y: 0, width: 120, height: 100), styleMask: [.borderless], backing: .buffered, defer: false)
@@ -246,14 +317,6 @@ final class ControllerWindowTests: XCTestCase {
         controller.viewDidAppear(false)
         return controller
     }
-
-    private func key(_ key: KeyboardKey, in window: Window, modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
-        try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 1, windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: key.rawValue))
-    }
-}
-
-private final class KeyWindow: Window {
-    override var isKeyWindow: Bool { true }
 }
 
 private final class PasteProbeEditor: NSTextView {
@@ -269,6 +332,12 @@ private final class PasteProbeEditor: NSTextView {
 private final class FocusController: LoomController {
     let composer = NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 25))
     var loadCount = 0
+    var resizeWidths: [CGFloat] = []
+
+    override func viewDidResized(_ size: NSSize) {
+        super.viewDidResized(size)
+        resizeWidths.append(size.width)
+    }
     var priority = HandlerPriority.low
 
     override func viewDidLoad() {
@@ -281,7 +350,7 @@ private final class FocusController: LoomController {
 
     override var responderPriority: HandlerPriority { priority }
     override var hasNextResponder: Bool { true }
-    override func firstResponder() -> NSResponder? { composer }
+    override func firstResponder() -> LoomFocusTarget? { composer }
     override func nextResponder() -> NSResponder? { composer }
     override func becomeFirstResponder() -> Bool? { true }
 }

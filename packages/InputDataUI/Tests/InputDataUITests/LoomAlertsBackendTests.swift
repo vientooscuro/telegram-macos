@@ -1,0 +1,72 @@
+import ColorPalette
+import LoomCore
+import LoomUI
+import TelegramTheme
+import XCTest
+@testable import InputDataUI
+
+final class LoomAlertsBackendTests: XCTestCase {
+    override func setUp() { UITestBootstrap.install() }
+
+    private func session(_ data: ModalAlertData, completion: @escaping (ModalAlertResult) -> Void = { _ in }, cancel: @escaping () -> Void = {}, onDeinit: (() -> Void)? = nil) -> ModalAlertHostBackend.Session {
+        ModalAlertHostBackend.Session(ModalAlertRequest(data: data, presentation: theme, completion: completion, cancel: cancel, onDeinit: onDeinit, takeNewData: nil))
+    }
+
+    func testEachAnswerReachesItsOwnHandlerAndClosingReportsOnce() {
+        var answers: [String] = []
+        let alert = session(ModalAlertData(title: "Title", info: "Info"), completion: { answers.append("ok \($0.selected[0] == true)") }, cancel: { answers.append("cancel") }, onDeinit: { answers.append("closed") })
+        alert.finish(.record(["action": .string("confirm"), "selected": .list([.bool(true)])]))
+        for action in ["confirm", "third", "cancel", "unknown"] { alert.finish(.record(["action": .string(action)])) }
+        alert.close()
+        alert.close()
+        XCTAssertEqual(answers, ["ok true", "ok false", "ok true", "cancel", "closed"])
+    }
+
+    func testNewDataRaisesTheRevisionUntilTheAlertCloses() {
+        let alert = session(ModalAlertData(title: "First", info: ""))
+        alert.apply(ModalAlertData(title: "Second", info: ""))
+        guard case let .record(shown) = alert.makeRecord() else { return XCTFail("no record") }
+        XCTAssertEqual(shown["title"], .string("Second"))
+        XCTAssertEqual(shown["revision"], .int(2))
+        alert.close()
+        alert.apply(ModalAlertData(title: "Third", info: ""))
+        XCTAssertEqual(alert.data.title, "Second")
+    }
+
+    func testAQuestionBelowAFullHeaderFollowsTheTheme() throws {
+        let first = theme, environment = LoomUIEnvironment { LoomUIContext(theme: .light, localize: { $0 }) }
+        defer { telegramUpdateTheme(first, animated: false) }
+        var data = ModalAlertData(title: "Log out?", info: ""); data.fullHeader = true
+        let modal = try XCTUnwrap(LoomScreens.modal("alerts.modal", environment: environment, native: ["alert": session(data)]))
+        telegramUpdateTheme(first.withUpdatedColors(darkPalette), animated: false)
+        XCTAssertNil(modal.presentation)
+        XCTAssertEqual(recordFields(modal.screen.slotValue("data"))["dark"], .bool(true))
+    }
+
+#if os(macOS)
+    func testATableFooterMeasuresItsRowsFromTheDocument() {
+        let row = ModalAlertData.TableRow(title: "Fee", value: "10")
+        let heights = [[row], [row, row]].map { LoomAlertsBackend.makeTableFooterRegion(rows: $0, titleColor: nil, onEvent: nil).height?(300) ?? 0 }
+        XCTAssertGreaterThan(heights[0], 0)
+        XCTAssertGreaterThan(heights[1], heights[0])
+    }
+#endif
+
+    func testAToastWithNothingToPressLetsTheMouseThrough() throws {
+        let window = UITestBootstrap.window(420, 420), content = try XCTUnwrap(window.contentView), page = LoomHostView(frame: content.bounds), previous = (InputDataUIHooks.mainWindow, InputDataUIHooks.loomEnvironment)
+        defer { InputDataUIHooks.install(mainWindow: previous.0, loomEnvironment: previous.1) }
+        InputDataUIHooks.install(mainWindow: { window }, loomEnvironment: { look in LoomUIEnvironment { LoomUIContext(theme: look.colors.isDark ? .dark : .light, localize: { $0 }) } })
+        content.addSubview(page)
+        for pressable in [false, true] {
+            let close = try XCTUnwrap(LoomAlertsBackend.presentToast(ToastRequest(text: "Copied to Clipboard", callback: pressable ? { _ in } : nil), for: window))
+            XCTAssertEqual(content.hitTest(CGPoint(x: content.bounds.midX, y: content.bounds.midY)) === page, !pressable, "pressable: \(pressable)")
+            close(); RunLoop.current.run(until: Date(timeIntervalSinceNow: 1))
+        }
+        defer { LoomSkinHost.official = false; LoomModals.closeAll(in: window) }
+        (LoomSkinHost.official, _, _) = (true, LoomModals.darkStages.add(window), LoomAlertsBackend.presentToast(ToastRequest(text: "Copied to Clipboard"), for: window))
+        LoomAppUI.ask("Delete this story?", for: window)
+        let boxes = LoomModals.controllers(in: window).compactMap { $0 as? LoomScreenModal }, question = try XCTUnwrap(boxes.last)
+        XCTAssertEqual(boxes.map { $0.presentation != nil }, [false, true])
+        XCTAssertEqual([question.screen.loomView?.theme.isDark, ModalChromeState.context(controller: question, interactions: nil).theme.isDark], [true, true])
+    }
+}

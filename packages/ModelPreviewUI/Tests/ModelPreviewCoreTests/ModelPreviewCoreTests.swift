@@ -1,12 +1,8 @@
 import XCTest
-import simd
-import SceneKit
-import Metal
 @testable import ModelPreviewCore
 @testable import ModelPreviewImport
 
 final class ModelPreviewCoreTests: XCTestCase {
-
     private var directory: URL!
 
     override func setUpWithError() throws {
@@ -55,7 +51,8 @@ final class ModelPreviewCoreTests: XCTestCase {
         var lines = ["solid cube"]
         for triangle in cubeTriangles {
             let a = cubeVertices[triangle.0], b = cubeVertices[triangle.1], c = cubeVertices[triangle.2]
-            let normal = simd_normalize(simd_cross(b - a, c - a))
+            let u = b - a, v = c - a, cross = SIMD3(u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x)
+            let normal = cross / (cross * cross).sum().squareRoot()
             lines.append("facet normal \(normal.x) \(normal.y) \(normal.z)")
             lines.append("outer loop")
             for vertex in [a, b, c] {
@@ -107,14 +104,7 @@ final class ModelPreviewCoreTests: XCTestCase {
         XCTAssertEqual(stats.center.x, 1, accuracy: 0.001, file: file, line: line)
         XCTAssertEqual(stats.center.y, 2, accuracy: 0.001, file: file, line: line)
         XCTAssertEqual(stats.center.z, 3, accuracy: 0.001, file: file, line: line)
-        XCTAssertEqual(model.radius, simd_length(SIMD3<Float>(2, 4, 6)) / 2, accuracy: 0.001, file: file, line: line)
-
-        let node = model.makeContentNode()
-        guard let centered = ModelPreviewStatistics.measure(node) else {
-            XCTFail("centered bounds", file: file, line: line)
-            return
-        }
-        XCTAssertEqual(simd_length(centered.center), 0, accuracy: 0.001, file: file, line: line)
+        XCTAssertEqual(model.radius, Float(56).squareRoot() / 2, accuracy: 0.001, file: file, line: line)
     }
 
     func testLoadsObjCube() throws {
@@ -175,110 +165,5 @@ final class ModelPreviewCoreTests: XCTestCase {
         for ext in ["usdz", "usd", "usda", "usdc", "obj", "stl", "ply"] {
             XCTAssertTrue(ModelPreviewFormat.canPreview(fileName: "a.\(ext)", mimeType: nil), ext)
         }
-    }
-
-    func testFramingFitsSphereInFrustum() {
-        let radius: Float = 2
-        let fov: Float = 40
-        for aspect: Float in [0.5, 1, 2] {
-            let distance = ModelPreviewOrbit.framingDistance(radius: radius, fieldOfView: fov, aspect: aspect, margin: 1)
-            let vertical = fov * .pi / 180
-            let horizontal = 2 * atan(tan(vertical / 2) * aspect)
-            let narrowest = min(vertical, horizontal)
-            XCTAssertEqual(sin(narrowest / 2) * distance, radius, accuracy: 0.0001)
-        }
-        XCTAssertGreaterThan(ModelPreviewOrbit.framingDistance(radius: 1, fieldOfView: 40, aspect: 0.5), ModelPreviewOrbit.framingDistance(radius: 1, fieldOfView: 40, aspect: 2))
-    }
-
-    func testOrbitPositionKeepsDistanceAndClampsPitch() {
-        var orbit = ModelPreviewOrbit(radius: 1, fieldOfView: 35, aspect: 1.5)
-        XCTAssertEqual(simd_length(orbit.position - orbit.target), orbit.distance, accuracy: 0.0001)
-        orbit.rotate(dx: 120, dy: 10_000)
-        XCTAssertLessThanOrEqual(orbit.pitch, ModelPreviewOrbit.maxPitch)
-        XCTAssertEqual(simd_length(orbit.position - orbit.target), orbit.distance, accuracy: 0.0001)
-        XCTAssertEqual(simd_dot(orbit.right, orbit.direction), 0, accuracy: 0.0001)
-        XCTAssertEqual(simd_dot(orbit.up, orbit.direction), 0, accuracy: 0.0001)
-        orbit.rotate(dx: 0, dy: -100_000)
-        XCTAssertGreaterThanOrEqual(orbit.pitch, -ModelPreviewOrbit.maxPitch)
-    }
-
-    func testZoomIsClampedAndResetRestoresFraming() {
-        var orbit = ModelPreviewOrbit(radius: 1, fieldOfView: 35, aspect: 1)
-        let framed = orbit.distance
-        orbit.zoom(scale: 1000)
-        XCTAssertEqual(orbit.distance, orbit.minDistance, accuracy: 0.0001)
-        orbit.zoom(scale: 0.0001)
-        XCTAssertEqual(orbit.distance, orbit.maxDistance, accuracy: 0.0001)
-        orbit.zoom(scale: .nan)
-        XCTAssertEqual(orbit.distance, orbit.maxDistance, accuracy: 0.0001)
-        orbit.pan(dx: 50, dy: 20, viewHeight: 200)
-        XCTAssertNotEqual(orbit.target, .zero)
-        orbit.rotate(dx: 30, dy: 30)
-        orbit.reset()
-        XCTAssertEqual(orbit.distance, framed, accuracy: 0.0001)
-        XCTAssertEqual(orbit.target, .zero)
-        XCTAssertEqual(orbit.yaw, ModelPreviewOrbit.defaultYaw)
-    }
-
-    func testRefitKeepsZoomFactor() {
-        var orbit = ModelPreviewOrbit(radius: 1, fieldOfView: 35, aspect: 1)
-        orbit.zoom(scale: 2)
-        let factor = orbit.zoomFactor
-        orbit.refit(aspect: 0.5)
-        XCTAssertEqual(orbit.zoomFactor, factor, accuracy: 0.0001)
-    }
-
-    func testDegenerateRadiusFallsBack() {
-        let orbit = ModelPreviewOrbit(radius: 0, fieldOfView: 35, aspect: 1)
-        XCTAssertEqual(orbit.radius, 1)
-        XCTAssertTrue(orbit.distance.isFinite)
-    }
-
-    func testSnapshotRendersFramedModel() throws {
-        let url = try write(objCube(), name: "render.obj")
-        let model = try load(url)
-        let renderer = SCNRenderer(device: MTLCreateSystemDefaultDevice(), options: nil)
-        let size = CGSize(width: 80, height: 60)
-        guard let image = ModelPreviewStage.renderSnapshot(model: model, size: size, scale: 1, isDark: false, renderer: renderer), let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-            XCTFail("snapshot")
-            return
-        }
-        XCTAssertEqual(image.size, size)
-        let width = cgImage.width, height = cgImage.height
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        let context = CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-        func alpha(_ x: Int, _ y: Int) -> UInt8 {
-            return pixels[(y * width + x) * 4 + 3]
-        }
-        XCTAssertGreaterThan(alpha(width / 2, height / 2), 200)
-        XCTAssertLessThan(alpha(0, 0), 10)
-        XCTAssertLessThan(alpha(width - 1, height - 1), 10)
-        var covered = 0
-        for y in 0 ..< height {
-            for x in 0 ..< width where alpha(x, y) > 128 {
-                covered += 1
-            }
-        }
-        let ratio = Double(covered) / Double(width * height)
-        XCTAssertGreaterThan(ratio, 0.15)
-        XCTAssertLessThan(ratio, 0.9)
-    }
-
-    func testStageAppliesOrbitToCamera() throws {
-        let url = try write(objCube(), name: "stage.obj")
-        let model = try load(url)
-        var orbit = ModelPreviewOrbit(radius: model.radius, aspect: 1)
-        let stage = ModelPreviewStage(model: model, orbit: orbit, isDark: true)
-        XCTAssertEqual(simd_distance(stage.cameraNode.simdPosition, orbit.position), 0, accuracy: 0.0001)
-        orbit.rotate(dx: 40, dy: 25)
-        orbit.zoom(scale: 1.5)
-        stage.apply(orbit: orbit)
-        XCTAssertEqual(simd_distance(stage.cameraNode.simdPosition, orbit.position), 0, accuracy: 0.0001)
-        let forward = stage.cameraNode.simdWorldFront
-        XCTAssertEqual(simd_dot(simd_normalize(forward), -orbit.direction), 1, accuracy: 0.001)
-        stage.update(lighting: .dramatic, isDark: false)
-        XCTAssertEqual(stage.lighting, .dramatic)
-        XCTAssertNotNil(stage.scene.lightingEnvironment.contents)
     }
 }

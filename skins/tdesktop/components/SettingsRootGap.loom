@@ -1,0 +1,5 @@
+component SettingsRootGap(height, joined = false) {
+    VStack(spacing: 0) {
+        if !joined { ListSectionBand(part: "divider") { Rect().frame(height: 8).fillWidth() } }
+    }.fillWidth().margin(v: joined ? 0 : 6).accessibility(role: "none")
+}

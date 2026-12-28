@@ -1,96 +1,49 @@
+import FeatureNavigation
+import LoomUI
 import Foundation
-import AVFoundation
-import ImageIO
-import CoreServices
+import PlatformServices
+import LoomCore
+import TelegramMedia
+import TelegramMediaImages
 import SwiftSignalKit
-
-struct EditedAvatarVideoRange {
-    let timeRange: CMTimeRange
-    let thumbnailTime: CMTime
-    let keyFrame: Double?
-
-    init?(duration: Double, leftTrim: Double, rightTrim: Double, keyFrame: Double?) {
-        guard duration.isFinite, duration > 0, leftTrim.isFinite, rightTrim.isFinite, leftTrim >= 0, rightTrim <= 1, leftTrim < rightTrim, keyFrame?.isFinite != false else { return nil }
-        let start = CMTime(seconds: leftTrim * duration, preferredTimescale: 1000)
-        let end = CMTime(seconds: rightTrim * duration, preferredTimescale: 1000)
-        guard start.isNumeric, end.isNumeric, end > start else { return nil }
-        self.timeRange = CMTimeRange(start: start, end: end)
-        let thumbnail = min(max(start.seconds, (keyFrame ?? leftTrim) * duration), max(start.seconds, end.seconds - 0.05))
-        guard thumbnail.isFinite else { return nil }
-        let thumbnailTime = CMTime(seconds: thumbnail, preferredTimescale: 1000)
-        self.thumbnailTime = thumbnailTime
-        self.keyFrame = keyFrame.map { _ in max(0, thumbnailTime.seconds - start.seconds) }
-    }
-}
-
-private final class EditedAvatarVideoFiles {
-    let videoPath = NSTemporaryDirectory() + "avatar_\(UUID().uuidString).mp4"
-    let thumbnailPath = NSTemporaryDirectory() + "avatar_\(UUID().uuidString).jpg"
-    private let transferred = Atomic(value: false)
-
-    func transfer() {
-        _ = self.transferred.swap(true)
-    }
-
-    func removeUnclaimed() {
-        guard !self.transferred.with({ $0 }) else { return }
-        try? FileManager.default.removeItem(atPath: self.videoPath)
-        try? FileManager.default.removeItem(atPath: self.thumbnailPath)
-    }
-
-    deinit {
-        self.removeUnclaimed()
-    }
-}
 
 private final class EditedAvatarVideoExport {
     static let queue = Queue(name: "org.telegram.edited-avatar-export")
     private let cancelled = Atomic(value: false)
-    private let files = EditedAvatarVideoFiles()
-    private let subscriber: Subscriber<VideoAvatarGeneratorState, NoError>
-    private var exportSession: AVAssetExportSession?
+    private let files = AvatarVideoFiles()
+    private let subscriber: Subscriber<VideoAvatarState, NoError>
+    private var exportSession: PlatformVideoFileExport?
     private var timer: SwiftSignalKit.Timer?
     private var started = false
     private var finished = false
 
-    init(subscriber: Subscriber<VideoAvatarGeneratorState, NoError>) {
+    init(subscriber: Subscriber<VideoAvatarState, NoError>) {
         self.subscriber = subscriber
     }
 
     deinit {
         self.timer?.invalidate()
-        self.exportSession?.cancelExport()
+        self.exportSession?.cancel()
         self.files.removeUnclaimed()
     }
 
-    func start(asset: AVComposition, composition: AVVideoComposition, quality: String, range: EditedAvatarVideoRange) {
+    func start(session: PlatformVideoEditSession, composition: AnyObject, range: EditedAvatarVideoRange) {
         guard !self.started, !self.finished else { return }
         self.started = true
-        guard !self.cancelled.with({ $0 }), let exportSession = AVAssetExportSession(asset: asset, presetName: quality), exportSession.supportedFileTypes.contains(.mp4) else {
+        guard !self.cancelled.with({ $0 }),
+              let startTime = PlatformVideoTime(ticks: range.startTicks, timescale: EditedAvatarVideoRange.timescale),
+              let endTime = PlatformVideoTime(ticks: range.endTicks, timescale: EditedAvatarVideoRange.timescale),
+              let thumbnailTime = PlatformVideoTime(ticks: range.thumbnailTicks, timescale: EditedAvatarVideoRange.timescale),
+              let request = PlatformVideoFileExportRequest(asset: session.nativeAsset, composition: composition,
+                  output: URL(fileURLWithPath: self.files.videoPath), startTime: startTime,
+                  endTime: endTime, maximumBytes: 2 * 1024 * 1024),
+              let exportSession = Platform.current.makeVideoFileExport(request) else {
             self.finish(keyFrame: nil, succeeded: false)
             return
         }
         self.exportSession = exportSession
-        exportSession.outputFileType = .mp4
-        exportSession.shouldOptimizeForNetworkUse = true
-        exportSession.outputURL = URL(fileURLWithPath: self.files.videoPath)
-        exportSession.videoComposition = composition
-        exportSession.timeRange = range.timeRange
-        if #available(OSX 10.14, *) {
-            exportSession.fileLengthLimit = 2 * 1024 * 1024
-        }
-        let imageGenerator = AVAssetImageGenerator(asset: asset)
-        imageGenerator.maximumSize = CGSize(width: 640, height: 640)
-        imageGenerator.appliesPreferredTrackTransform = true
-        imageGenerator.requestedTimeToleranceBefore = .zero
-        imageGenerator.requestedTimeToleranceAfter = .zero
-        imageGenerator.videoComposition = composition
-        guard let image = try? imageGenerator.copyCGImage(at: range.thumbnailTime, actualTime: nil), let destination = CGImageDestinationCreateWithURL(URL(fileURLWithPath: self.files.thumbnailPath) as CFURL, kUTTypeJPEG, 1, nil) else {
-            self.finish(keyFrame: nil, succeeded: false)
-            return
-        }
-        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.3] as CFDictionary)
-        guard CGImageDestinationFinalize(destination), !self.cancelled.with({ $0 }) else {
+        guard let thumbnail = session.thumbnail(composition: composition, time: thumbnailTime, maximumSize: CGSize(width: 640, height: 640)), let image = thumbnail.cgImage,
+              writeCachedImage(image, to: URL(fileURLWithPath: self.files.thumbnailPath), quality: 0.3), !self.cancelled.with({ $0 }) else {
             self.finish(keyFrame: nil, succeeded: false)
             return
         }
@@ -101,12 +54,12 @@ private final class EditedAvatarVideoExport {
         }
         let timer = SwiftSignalKit.Timer(timeout: 0.05, repeat: true, completion: { [weak self] in
             guard let self, !self.finished, !self.cancelled.with({ $0 }), let progress = self.exportSession?.progress, progress.isFinite else { return }
-            self.subscriber.putNext(.progress(min(1, max(0, progress))))
+            self.subscriber.putNext(.progress(Float(min(1, max(0, progress)))))
         }, queue: Self.queue)
         self.timer = timer
         timer.start()
         let files = self.files
-        exportSession.exportAsynchronously { [weak self, files] in
+        exportSession.start { [weak self, files] succeeded in
             Self.queue.async {
                 guard let self else {
                     files.removeUnclaimed()
@@ -116,7 +69,6 @@ private final class EditedAvatarVideoExport {
                     files.removeUnclaimed()
                     return
                 }
-                let succeeded = self.exportSession?.status == .completed && self.exportSession?.error == nil
                 self.finish(keyFrame: range.keyFrame, succeeded: succeeded)
             }
         }
@@ -127,15 +79,10 @@ private final class EditedAvatarVideoExport {
         self.finished = true
         self.timer?.invalidate()
         self.timer = nil
-        var completed = succeeded && !self.cancelled.with({ $0 })
+        let completed = succeeded && !self.cancelled.with({ $0 })
         var keyFrame = keyFrame
-        if completed {
-            let asset = AVURLAsset(url: URL(fileURLWithPath: self.files.videoPath))
-            let duration = asset.duration.seconds
-            completed = duration.isFinite && duration > 0 && !asset.tracks(withMediaType: .video).isEmpty
-            if let value = keyFrame {
-                keyFrame = max(0, min(value, duration - 0.05))
-            }
+        if completed, let value = keyFrame, let duration = self.exportSession?.duration {
+            keyFrame = max(0, min(value, duration - 0.05))
         }
         if completed && !self.cancelled.with({ $0 }) {
             self.exportSession = nil
@@ -143,7 +90,7 @@ private final class EditedAvatarVideoExport {
             self.subscriber.putNext(.complete(thumb: self.files.thumbnailPath, video: self.files.videoPath, keyFrame: keyFrame))
             self.subscriber.putCompletion()
         } else {
-            self.exportSession?.cancelExport()
+            self.exportSession?.cancel()
             self.exportSession = nil
             self.files.removeUnclaimed()
             if !self.cancelled.with({ $0 }) {
@@ -161,19 +108,88 @@ private final class EditedAvatarVideoExport {
     }
 }
 
-func generateEditedAvatarVideo(_ asset: AVComposition, composition: AVVideoComposition, quality: String, leftTrim: Double, rightTrim: Double, keyFrame: Double?) -> Signal<VideoAvatarGeneratorState, NoError> {
+func generateEditedAvatarVideo(_ session: PlatformVideoEditSession, composition: AnyObject, leftTrim: Double, rightTrim: Double, keyFrame: Double?) -> Signal<VideoAvatarState, NoError> {
     return Signal { subscriber in
         let operation = EditedAvatarVideoExport(subscriber: subscriber)
         EditedAvatarVideoExport.queue.justDispatch {
-            guard let range = EditedAvatarVideoRange(duration: asset.duration.seconds, leftTrim: leftTrim, rightTrim: rightTrim, keyFrame: keyFrame) else {
+            guard let range = EditedAvatarVideoRange(duration: session.duration, leftTrim: leftTrim, rightTrim: rightTrim, keyFrame: keyFrame) else {
                 subscriber.putNext(.error)
                 subscriber.putCompletion()
                 return
             }
-            operation.start(asset: asset, composition: composition, quality: quality, range: range)
+            operation.start(session: session, composition: composition, range: range)
         }
         return ActionDisposable {
             operation.cancel()
         }
+    }
+}
+
+private final class EditedAvatarVideoLayer: LoomLayerProvider {
+    let nativeContent: LoomHostLayer
+    init(_ layer: LoomHostLayer) { nativeContent = layer }
+    func update(_ element: Element, size: CGSize, scale: CGFloat, space: LoomColorSpace, theme: LoomTheme) {
+        if size.width.isFinite, size.height.isFinite, nativeContent.bounds.size != size { nativeContent.bounds = CGRect(origin: .zero, size: size) }
+    }
+}
+
+final class EditedAvatarVideo {
+    let duration: Double
+    let renderSize: CGSize
+    private let session: PlatformVideoEditSession
+    private let geometry: EditedAvatarVideoGeometry
+
+    init?(path: String) {
+        guard let session = Platform.current.makeVideoEditSession(url: URL(fileURLWithPath: path)),
+              canStartAvatarVideo(duration: session.duration) else { return nil }
+        guard let geometry = EditedAvatarVideoGeometry(naturalSize: session.naturalSize, transform: session.transform),
+              let composition = Self.composition(session, geometry),
+              session.configurePlayback(composition: composition) else { return nil }
+        self.session = session
+        self.geometry = geometry
+        self.duration = session.duration
+        self.renderSize = geometry.size
+    }
+
+    func playerLayer() -> LoomHostedLayer? { (session.playbackLayer() as? LoomHostLayer).map(EditedAvatarVideoLayer.init) }
+
+    func seek(to position: Double, in trim: VideoAvatarTrim) -> Double? {
+        guard let range = range(trim, keyFrame: position),
+              let time = PlatformVideoTime(ticks: range.thumbnailTicks, timescale: EditedAvatarVideoRange.timescale),
+              let end = PlatformVideoTime(ticks: range.endTicks, timescale: EditedAvatarVideoRange.timescale) else { return nil }
+        session.seek(time: time, end: end)
+        return range.thumbnailTime
+    }
+
+    func play(progress: @escaping (Double) -> Void, ended: @escaping () -> Void) {
+        session.play(progress: progress, ended: ended)
+    }
+
+    func stop() { session.stop() }
+
+    func thumbnails(crop: VideoAvatarCrop, count: Int, tile: Double) -> Signal<([LoomPixelImage], Bool), NoError>? {
+        composition(crop).flatMap { generatePlatformVideoScrubberThumbs(asset: session.nativeAsset, composition: $0, size: CGSize(width: tile, height: tile), count: count) }
+    }
+
+    func preview(at frame: Double, in trim: VideoAvatarTrim, crop: VideoAvatarCrop, small: Double) -> Signal<(LoomPixelImage?, LoomPixelImage?), NoError>? {
+        guard let composition = composition(crop), let range = range(trim, keyFrame: frame) else { return nil }
+        return generatePlatformVideoAvatarPreview(asset: session.nativeAsset, composition: composition, highSize: crop.rect.size, lowSize: CGSize(width: small, height: small), seconds: range.thumbnailTime)
+    }
+
+    func export(crop: VideoAvatarCrop, trim: VideoAvatarTrim, frame: Double?) -> Signal<VideoAvatarState, NoError>? {
+        guard let composition = composition(crop), range(trim, keyFrame: frame) != nil else { return nil }
+        return generateEditedAvatarVideo(session, composition: composition, leftTrim: trim.start, rightTrim: trim.end, keyFrame: frame)
+    }
+
+    private static func composition(_ session: PlatformVideoEditSession, _ geometry: EditedAvatarVideoGeometry) -> AnyObject? {
+        session.composition(size: geometry.size, transform: geometry.transform)
+    }
+
+    private func composition(_ crop: VideoAvatarCrop) -> AnyObject? {
+        geometry.cropped(selection: crop.rect, viewSize: crop.size).flatMap { Self.composition(session, $0) }
+    }
+
+    private func range(_ trim: VideoAvatarTrim, keyFrame: Double?) -> EditedAvatarVideoRange? {
+        EditedAvatarVideoRange(duration: duration, leftTrim: trim.start, rightTrim: trim.end, keyFrame: keyFrame)
     }
 }

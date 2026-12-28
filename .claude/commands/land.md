@@ -1,13 +1,12 @@
 ---
-description: Prepare a change for landing (checks, commit, squash); never pushes on its own
-argument-hint: [base revision, default origin/beta]
+description: Prepare and commit a change, leaving push for explicit approval
+argument-hint: "[base revision, default origin/beta]"
 ---
 # Land a change
 
-Base: $ARGUMENTS (default `origin/beta`)
+$ARGUMENTS
 
-1. Read `tools/tgdocs/tgdocs how "land a change"` and `docs/START_HERE.md` §11.
-2. `tools/tgprecommit --base <base>` must pass, and the tests it lists must pass (`--run-tests` for the swift and testcache ones). A markup-only change (`.loom`, mocks, strings, docs) lists no tests: look at it in the running Debug app and land it.
-3. Commit with explicit paths as `TZ=Asia/Dubai git -c user.name=tmacos -c user.email= commit -- <paths>`; no co-author or "Generated with" lines. Squash a branch into one commit when the owner asks for it.
-4. Check that no submodule pointer moved by accident and nothing became a symlink: `git -c diff.ignoreSubmodules=none diff --raw <base> HEAD | awk '$2=="120000" || $1==":160000" || $2=="160000"'` lists only an intended `packages/Loom` or `tools/agent-harness` move.
-5. Do not push unless the user explicitly asked for this change to be pushed. Report the commit hashes and the worktree path.
+1. Read [AGENTS.md](../../AGENTS.md) and run `tools/tgdocs/tgdocs how "land a change"`. Use the supplied base or `origin/beta`. Check the branch and separate your work from other changes.
+2. Run `tools/tgprecommit --base <base>` and the applicable checks in [START_HERE §7](../../docs/START_HERE.md#7-testing). For markup alone, verify day and night in the isolated Debug app.
+3. Stage explicit paths. Commit only those paths with `TZ=Asia/Dubai git -c user.name=tmacos -c user.email= commit --only -m "<message>" -- <paths>`. Omit trailers. Check the committed diff and gitlinks per [§11](../../docs/START_HERE.md#11-landing).
+4. Report the branch, commit IDs and results. Push only on explicit request. For a beta release follow [SHIPPING_BETA.md](../../docs/SHIPPING_BETA.md), including confirmation of the release notes.

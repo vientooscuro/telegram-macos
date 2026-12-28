@@ -1,3 +1,4 @@
+import sys
 import os
 from pathlib import Path
 import subprocess
@@ -56,6 +57,7 @@ class FreeDiskTests(unittest.TestCase):
             env=dict(self.env, **environment), capture_output=True, text=True,
         )
 
+    @unittest.skipUnless(sys.platform == "darwin", "free-disk.sh dates the Mac CI caches with BSD stat -f")
     def test_preflight_reclaims_old_inactive_caches_until_there_is_space(self):
         active = self.make_cache("Loom/DerivedData", 100)
         oldest = self.make_cache("Stable/DerivedData", 200)
@@ -75,6 +77,7 @@ class FreeDiskTests(unittest.TestCase):
         for directory in (active, recent, outputs, uploads):
             self.assertTrue(directory.is_dir())
 
+    @unittest.skipUnless(sys.platform == "darwin", "free-disk.sh dates the Mac CI caches with BSD stat -f")
     def test_postflight_can_reclaim_active_cache_and_preserves_overrides_and_links(self):
         active = self.make_cache("Loom/CompilationCache", 200)
         shared = self.make_cache("Stable/DerivedData", 100)
@@ -94,6 +97,29 @@ class FreeDiskTests(unittest.TestCase):
         self.assertTrue(configured.is_dir())
         self.assertTrue(local.is_dir())
         self.assertTrue(linked.is_symlink())
+
+    def test_postflight_drops_finished_build_outputs_but_keeps_sources_and_caches(self):
+        cache = self.make_cache("Beta/DerivedData", 100)
+        build = self.root / "build-Beta"
+        source = build / "telegrammacos"
+        source.mkdir(parents=True)
+        archive = build / "telegrammacos.xcarchive"
+        archive.mkdir()
+        app = build / "Telegram.app"
+        app.mkdir()
+        harness = self.root / "build-Beta-HARNESS"
+        harness.mkdir()
+
+        self.assertEqual(self.cleanup("--best-effort", TEST_FREE_GB="40").returncode, 0)
+        self.assertTrue(source.is_dir())
+        self.assertFalse(archive.exists())
+        self.assertFalse(app.exists())
+        self.assertTrue(harness.is_dir())
+        self.assertTrue(cache.is_dir())
+
+        archive.mkdir()
+        self.assertEqual(self.cleanup("--best-effort", CI="false", TEST_FREE_GB="40").returncode, 0)
+        self.assertTrue(archive.is_dir())
 
     def test_healthy_postflight_and_local_run_keep_ci_caches(self):
         candidate = self.make_cache("Stable/DerivedData", 100)

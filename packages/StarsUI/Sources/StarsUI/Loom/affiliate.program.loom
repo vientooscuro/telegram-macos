@@ -1,0 +1,93 @@
+meta presentation = "modal"
+meta width = 340
+meta height = 300
+meta background = "card"
+meta modalBackground = "card"
+meta ready = "preview"
+meta analytics = "affiliate.program"
+meta host = "StarsUI.AffiliatePage"
+
+import amounts from "telegram:amounts"
+import format
+import navigate
+import peers
+import ui
+import "./affiliate.shared.loom"
+
+state peerId = ""
+state botId = ""
+state preview = nil from peers.affiliateProgram(peerId, botId)
+state joining = false
+
+func isTrimChar(c) = c == ":" || c == "#" || c == "*" || trim(c) == ""
+func trimTitle(s) = count(s) == 0 ? "" : isTrimChar(substring(s, 0, 1)) ? trimTitle(substring(s, 1)) : isTrimChar(substring(s, count(s) - 1)) ? trimTitle(substring(s, 0, count(s) - 1)) : s
+func cutAt(s, i) = i >= 0 ? substring(s, 0, i) : s
+func revenueTitle(raw) = trimTitle(trim(cutAt(raw, findIndex(range(count(raw)), i => substring(raw, i, i + 1) == "\n"))))
+func subtitleText(p) = l10n("AffiliateProgram.JoinSubtitle", affiliateBotTitle(p.bot), "\(fixed(p.commission / 10, 1))%", affiliateDuration(p.months))
+on join() {
+    if preview != nil && !joining {
+        joining = true
+        try {
+            await peers.connectAffiliate(peerId, botId)
+            ui.toast(l10n("AffiliateProgram.Alert.Connected"))
+            ui.done(true)
+        } catch err {
+            joining = false
+            if err != "cancelled" { ui.info(l10n("UnknownError")) }
+        }
+    }
+}
+
+Surface(role: .card) {
+    ScrollView {
+        VStack(spacing: 0, alignment: .leading) {
+            if preview.peer != nil {
+                ZStack(alignment: .topLeading) {
+                    VStack(spacing: 0, alignment: .center) {
+                        Spacer().frame(height: 20)
+                        HStack(spacing: 0) {
+                            Avatar(image: preview.bot.avatar, size: 80).contentMode("fill").accessibility(role: "none")
+                            HStack(spacing: 0) {
+                                Icon(name: "theme:Icon_Affiliate_Chevron:grayIcon", size: 20).flipsForRightToLeft()
+                            }.frame(width: 40, height: 80).justify(.center)
+                            ZStack(alignment: .bottomTrailing) {
+                                Avatar(image: preview.peer.avatar, size: 80).contentMode("fill").accessibility(role: "none")
+                                Icon(name: "icon.affiliateBadge", size: 35)
+                            }.frame(width: 80, height: 80)
+                        }.frame(width: 200, height: 80)
+                        Label(text: l10n("AffiliateProgram.JoinTitle"), role: .heading).lineLimit(1).textAlign(.center).padding(h: 40, top: 20, bottom: 2).fillWidth()
+                        Label(text: subtitleText(preview)).markdown("medium").textAlign(.center).padding(h: 40, top: 10, bottom: 1).fillWidth()
+                    }.fillWidth()
+                    AffiliateCloseButton(id: "close")
+                }.fillWidth().id("header")
+            }
+            SectionGap()
+            if preview != nil {
+                let revLabel = revenueTitle(l10n("AffiliateProgram.DailyRevenueText", "\n"))
+                let revenue = amounts.stars(preview.revenue.whole, preview.revenue.nanos)
+                VStack(spacing: 0) {
+                    AffiliateStatsTable(
+                        monthlyLabel: l10n("AffiliateProgram.MonthlyText"),
+                        revenueLabel: revLabel,
+                        users: preview.bot.monthlyUsers != nil ? format.number(preview.bot.monthlyUsers) : nil,
+                        revenue: revenue,
+                        spoken: "\(revenue) \(l10n("VoiceOver.Common.Stars"))"
+                    )
+                }.padding(h: infoInset).fillWidth().id("stats")
+            }
+            Spacer().frame(height: 10)
+            VStack(spacing: 0) {
+                ActionButton(title: l10n("AffiliateProgram.ActionJoin"), loading: joining, variant: .cta)
+                    .onTap { emit("join") }
+                    .id("join")
+            }.padding(h: infoInset, v: 10).fillWidth()
+            Label(text: l10n("AffiliateProgram.JoinTerms"), role: .footnote).markdown()
+                .textAlign(.center)
+                .onLink { navigate.link(url) }
+                .padding(h: infoInset, top: 3, bottom: 4)
+                .fillWidth()
+                .id("terms")
+            Spacer().frame(height: 20)
+        }.fillWidth()
+    }.fillHeight()
+}

@@ -1,0 +1,1189 @@
+use std::borrow::Cow;
+use std::num::NonZeroU32;
+
+use crate::clusters::sorts_within;
+use crate::commands::{self, Command};
+use crate::formula::*;
+use telegram_characters::{cluster_end, joins_the_next};
+
+pub const MAXIMUM_DEPTH: u32 = 64;
+pub const MAXIMUM_CELLS: u32 = 100_000;
+pub const MAXIMUM_BYTES: usize = 1 << 24;
+const LONGEST_SPACE: f64 = 1800.0;
+const UNITS: [(&str, f64); 9] = [
+    ("mu", 1.0),
+    ("em", 18.0),
+    ("ex", 7.75),
+    ("pt", 1.8),
+    ("bp", 1.807),
+    ("pc", 21.6),
+    ("mm", 5.121),
+    ("cm", 51.21),
+    ("in", 130.1),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorCode {
+    MismatchedBraces = 1,
+    InvalidCommand = 2,
+    CharacterNotFound = 3,
+    MissingDelimiter = 4,
+    InvalidDelimiter = 5,
+    MissingRight = 6,
+    MissingLeft = 7,
+    InvalidEnvironment = 8,
+    MissingBegin = 10,
+    MissingEnd = 11,
+    InvalidColumnCount = 12,
+    InvalidLimits = 14,
+    NestingTooDeep = 15,
+    InvalidTableState = 16,
+    TableTooLarge = 17,
+    TooLong = 18,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Error {
+    pub code: ErrorCode,
+    pub message: Cow<'static, str>,
+}
+
+type Fallible<T> = Result<T, Box<Error>>;
+
+fn error(code: ErrorCode, message: impl Into<Cow<'static, str>>) -> Box<Error> {
+    Box::new(Error { code, message: message.into() })
+}
+
+pub fn read(latex: &str) -> Result<Formula, Error> {
+    read_checking_lines(latex).map(|(formula, _)| formula).map_err(|error| *error)
+}
+
+pub fn read_for_authoring(latex: &str) -> Option<Formula> {
+    match read_checking_lines(latex) {
+        Ok((formula, false)) => Some(formula),
+        _ => None,
+    }
+}
+
+fn read_checking_lines(latex: &str) -> Fallible<(Formula, bool)> {
+    if latex.len() > MAXIMUM_BYTES {
+        return Err(error(ErrorCode::TooLong, "The formula is too long."));
+    }
+    let (source, is_inline) = without_delimiters(latex);
+    let mut reader = Reader::new(source);
+    let mut list = reader.read_list(Until::End)?;
+    if reader.at < source.len() {
+        return Err(error(ErrorCode::MismatchedBraces, format!("Mismatched braces: {source}")));
+    }
+    if is_inline && !list.first.is_empty() {
+        reader.prepend(&mut list, Atom::new(Kind::Style, Content::Style(LineStyle::Text)));
+    }
+    reader.formula.root = list.first;
+    Ok((reader.formula, reader.breaks_line))
+}
+
+fn without_delimiters(latex: &str) -> (&str, bool) {
+    let is_space = |character: char| character.is_whitespace() || character == '\u{200B}';
+    let start = latex.trim_start_matches(is_space);
+    if !start.starts_with(['$', '\\']) {
+        return (latex, false);
+    }
+    let trimmed = start.trim_end_matches(is_space);
+    let opens = |open: &str| trimmed.starts_with(open) && cluster_end(trimmed, open.len() - 1) == open.len();
+    let inside = |open: &str, close: &str| {
+        let content = trimmed.strip_prefix(open)?.strip_suffix(close)?;
+        let last = content.chars().next_back()?;
+        (opens(open) && !joins_the_next(last)).then_some(content)
+    };
+    if let Some(content) = inside("\\[", "\\]").or_else(|| inside("$$", "$$")) {
+        return (content, false);
+    }
+    match inside("\\(", "\\)").or_else(|| inside("$", "$").filter(|_| !opens("$$"))) {
+        Some(content) => (content, true),
+        None => (latex, false),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Until {
+    One,
+    End,
+    Brace,
+    Bracket,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sign {
+    Ascii(u8),
+    Other,
+}
+
+#[derive(Clone, Copy)]
+struct Draft {
+    first: List,
+    last: List,
+}
+
+impl Draft {
+    const EMPTY: Self = Self { first: List::EMPTY, last: List::EMPTY };
+}
+
+#[derive(Clone, Copy)]
+struct Environment<'a> {
+    name: Option<&'a str>,
+    has_ended: bool,
+    row_breaks: u32,
+}
+
+#[derive(Clone, Copy)]
+enum Inner {
+    Closed,
+    Open(Option<Delimiter>),
+}
+
+struct Reader<'a> {
+    source: &'a str,
+    at: usize,
+    depth: u32,
+    font: FontStyle,
+    keeps_spaces: bool,
+    breaks_line: bool,
+    inner: Inner,
+    inner_depth: u32,
+    middles: usize,
+    environment: Option<Environment<'a>>,
+    formula: Formula,
+}
+
+impl<'a> Reader<'a> {
+    fn new(source: &'a str) -> Self {
+        let mut text = String::with_capacity(source.len() + source.len() / 2);
+        text.push_str(source);
+        Self {
+            source,
+            at: 0,
+            depth: 0,
+            font: FontStyle::Default,
+            keeps_spaces: false,
+            breaks_line: false,
+            inner: Inner::Closed,
+            inner_depth: 0,
+            middles: 0,
+            environment: None,
+            formula: Formula {
+                text,
+                atoms: Vec::with_capacity(source.len().min(1 << 17) / 2 + 1),
+                tables: Vec::new(),
+                cells: Vec::new(),
+                root: List::EMPTY,
+            },
+        }
+    }
+
+    fn take(&mut self) -> Option<Sign> {
+        let bytes = self.source.as_bytes();
+        let byte = *bytes.get(self.at)?;
+        let next = bytes.get(self.at + 1).copied().unwrap_or(0);
+        if (byte | next) < 0x80 && !(byte == b'\r' && next == b'\n') {
+            self.at += 1;
+            return Some(Sign::Ascii(byte));
+        }
+        let end = cluster_end(self.source, self.at);
+        let is_ascii = byte < 0x80 && end == self.at + 1;
+        self.at = end;
+        Some(if is_ascii { Sign::Ascii(byte) } else { Sign::Other })
+    }
+
+    fn next_is(&mut self, byte: u8) -> bool {
+        let start = self.at;
+        let is_same = self.take() == Some(Sign::Ascii(byte));
+        self.at = start;
+        is_same
+    }
+
+    fn takes(&mut self, byte: u8) -> bool {
+        let start = self.at;
+        let is_same = self.take() == Some(Sign::Ascii(byte));
+        if !is_same {
+            self.at = start;
+        }
+        is_same
+    }
+
+    fn skip_spaces(&mut self) {
+        loop {
+            let start = self.at;
+            match self.take() {
+                Some(Sign::Ascii(0x21..=0x7E)) => {
+                    self.at = start;
+                    return;
+                }
+                None => return,
+                _ => {}
+            }
+        }
+    }
+
+    fn skip_whitespace(&mut self) {
+        while self.source[self.at..].starts_with(char::is_whitespace) {
+            self.take();
+        }
+    }
+
+    fn expects(&mut self, byte: u8, message: &'static str) -> Fallible<()> {
+        self.skip_spaces();
+        if self.takes(byte) { Ok(()) } else { Err(error(ErrorCode::CharacterNotFound, message)) }
+    }
+
+    fn read_letters(&mut self) -> &'a str {
+        let start = self.at;
+        let bytes = self.source.as_bytes();
+        while bytes.get(self.at).is_some_and(u8::is_ascii_alphabetic) {
+            self.at += 1;
+        }
+        let is_joined = bytes.get(self.at).is_some_and(|byte| *byte >= 0x80);
+        if self.at > start && is_joined && cluster_end(self.source, self.at - 1) != self.at {
+            self.at -= 1;
+        }
+        &self.source[start..self.at]
+    }
+
+    fn read_command(&mut self) -> &'a str {
+        let start = self.at;
+        let name = self.read_letters();
+        if name.is_empty() {
+            match self.take() {
+                Some(Sign::Ascii(byte)) if b"{}$#%&_| ,>:;!\\".contains(&byte) => {}
+                Some(Sign::Other) if &self.source[start..self.at] == "\u{37E}" => {}
+                _ => self.at = start,
+            }
+        } else if name == "operatorname" {
+            self.takes(b'*');
+        }
+        &self.source[start..self.at]
+    }
+
+    fn read_environment(&mut self) -> Fallible<&'a str> {
+        self.expects(b'{', "Missing {")?;
+        self.skip_spaces();
+        let start = self.at;
+        self.read_letters();
+        self.takes(b'*');
+        let name = &self.source[start..self.at];
+        self.expects(b'}', "Missing }")?;
+        Ok(name)
+    }
+
+    fn read_color(&mut self) -> Fallible<()> {
+        self.expects(b'{', "Missing {")?;
+        self.skip_spaces();
+        loop {
+            let start = self.at;
+            let is_named = match self.take() {
+                Some(Sign::Ascii(byte)) => byte == b'#' || byte.is_ascii_alphanumeric(),
+                Some(Sign::Other) => {
+                    let cluster = &self.source[start..self.at];
+                    [('A', 'Z'), ('a', 'z'), ('0', '9')].iter().any(|range| sorts_within(cluster, range.0, range.1))
+                }
+                None => break,
+            };
+            if !is_named {
+                self.at = start;
+                break;
+            }
+        }
+        self.expects(b'}', "Missing }")
+    }
+
+    fn read_column_letter(&mut self) -> Option<Alignment> {
+        let rest = self.source[self.at..].strip_prefix('[')?.trim_start_matches(' ');
+        let alignment = match rest.as_bytes().first()? {
+            b'l' => Alignment::Left,
+            b'c' => Alignment::Center,
+            b'r' => Alignment::Right,
+            _ => return None,
+        };
+        let rest = rest[1..].trim_start_matches(' ').strip_prefix(']')?;
+        self.at = self.source.len() - rest.len();
+        Some(alignment)
+    }
+
+    fn skip_row_distance(&mut self) {
+        let after = |rest: &'a str| {
+            let rest = rest.strip_prefix('[')?.trim_start_matches(' ');
+            let number = rest.strip_prefix(['-', '+']).unwrap_or(rest);
+            let unit = number.trim_start_matches(|character: char| character.is_ascii_digit() || character == '.');
+            let rest =
+                unit.trim_start_matches(' ').trim_start_matches(|character: char| character.is_ascii_lowercase());
+            let unit_length = unit.trim_start_matches(' ').len() - rest.len();
+            let rest = rest.trim_start_matches(' ').strip_prefix(']')?;
+            (unit.len() < number.len() && unit_length == 2).then_some(rest)
+        };
+        if let Some(rest) = after(&self.source[self.at..]) {
+            self.at = self.source.len() - rest.len();
+        }
+    }
+
+    fn read_length(&mut self) -> Option<i16> {
+        let rest = self.source[self.at..].trim_start_matches(' ');
+        let number = rest.trim_start_matches(['-', '+', ' ']);
+        let is_negative = rest[..rest.len() - number.len()].matches('-').count() % 2 == 1;
+        let unit = number.trim_start_matches(|character: char| character.is_ascii_digit() || character == '.');
+        let value: f64 = number[..number.len() - unit.len()].parse().ok()?;
+        let unit = unit.trim_start_matches(' ');
+        let (_, scale) = UNITS.iter().find(|(name, _)| unit.starts_with(name))?;
+        self.at = self.source.len() - unit.len() + 2;
+        let length = (value * scale).round().min(LONGEST_SPACE);
+        Some(if is_negative { -length } else { length } as i16)
+    }
+
+    fn read_space(&mut self, name: &str, in_braces: bool) -> Fallible<Atom> {
+        if in_braces {
+            self.takes(b'*');
+            self.expects(b'{', "Missing {")?;
+        }
+        let length = self
+            .read_length()
+            .ok_or_else(|| error(ErrorCode::InvalidCommand, format!("Invalid length for \\{name}")))?;
+        if in_braces {
+            self.expects(b'}', "Missing }")?;
+        }
+        Ok(Atom::new(Kind::Space, Content::Space(length)))
+    }
+
+    fn read_label(&mut self) -> Fallible<()> {
+        self.expects(b'{', "Missing {")?;
+        while !self.takes(b'}') {
+            self.take().ok_or_else(|| error(ErrorCode::MismatchedBraces, "Missing closing brace"))?;
+        }
+        Ok(())
+    }
+
+    fn read_tag(&mut self) -> Fallible<Draft> {
+        let has_brackets = !self.takes(b'*');
+        let mut list = self.single(Atom::new(Kind::Space, Content::Space(36)));
+        let bracket = |reader: &mut Self, list: &mut Draft, sign: char| {
+            if has_brackets {
+                let sign = reader.sign(Kind::Ordinary, sign);
+                reader.append(list, Atom { font: FontStyle::Roman, ..sign });
+            }
+        };
+        bracket(self, &mut list, '(');
+        let text = self.read_styled(Command::Font { style: FontStyle::Roman, keeps_spaces: true })?;
+        self.link(&mut list, text);
+        bracket(self, &mut list, ')');
+        Ok(list)
+    }
+
+    fn takes_rules(&mut self) -> bool {
+        let mut has_rule = false;
+        loop {
+            let start = self.at;
+            self.skip_whitespace();
+            if self.take() != Some(Sign::Ascii(b'\\')) || self.read_command() != "hline" {
+                self.at = start;
+                return has_rule;
+            }
+            has_rule = true;
+        }
+    }
+
+    fn read_delimiter(&mut self, command: &str, is_sized: bool) -> Fallible<Delimiter> {
+        self.skip_spaces();
+        let start = self.at;
+        let name = match self.take() {
+            None => return Err(error(ErrorCode::MissingDelimiter, format!("Missing delimiter for \\{command}"))),
+            Some(Sign::Ascii(b'\\')) => match self.read_command() {
+                "|" => "||",
+                name => name,
+            },
+            _ => &self.source[start..self.at],
+        };
+        commands::delimiter(name).ok_or_else(|| {
+            let slash = if is_sized { "\\" } else { "" };
+            error(ErrorCode::InvalidDelimiter, format!("Invalid delimiter for {slash}{command}: {name}"))
+        })
+    }
+
+    fn store(&mut self, atom: Atom) -> List {
+        self.formula.atoms.push(atom);
+        List::starting_at(self.formula.atoms.len() - 1)
+    }
+
+    fn atom(&mut self, list: List) -> Option<&mut Atom> {
+        self.formula.atoms.get_mut(list.first()?)
+    }
+
+    fn link(&mut self, list: &mut Draft, more: Draft) {
+        match self.atom(list.last) {
+            Some(last) => last.rest = more.first,
+            None => list.first = more.first,
+        }
+        if !more.last.is_empty() {
+            list.last = more.last;
+        }
+    }
+
+    fn append(&mut self, list: &mut Draft, atom: Atom) {
+        let added = self.store(atom);
+        self.link(list, Draft { first: added, last: added });
+    }
+
+    fn append_text(&mut self, list: &mut Draft, kind: Kind, text: Span) {
+        self.append(list, Atom { font: self.font, ..Atom::new(kind, Content::Text(text)) });
+    }
+
+    fn append_structure(&mut self, list: &mut Draft, atom: Atom) {
+        if let Content::Accent { list: inner, .. } = atom.content {
+            self.set_default_font(inner);
+        }
+        self.append(list, Atom { font: self.font, ..atom });
+    }
+
+    fn prepend(&mut self, list: &mut Draft, atom: Atom) {
+        let added = self.store(Atom { rest: list.first, ..atom });
+        list.first = added;
+        if list.last.is_empty() {
+            list.last = added;
+        }
+    }
+
+    fn single(&mut self, atom: Atom) -> Draft {
+        let added = self.store(atom);
+        Draft { first: added, last: added }
+    }
+
+    fn added_text(&mut self, text: &str) -> Span {
+        let start = self.formula.text.len() as u32;
+        self.formula.text.push_str(text);
+        Span { start, end: self.formula.text.len() as u32 }
+    }
+
+    fn added_sign(&mut self, sign: char) -> Span {
+        let start = self.formula.text.len() as u32;
+        self.formula.text.push(sign);
+        Span { start, end: self.formula.text.len() as u32 }
+    }
+
+    fn sign(&mut self, kind: Kind, sign: char) -> Atom {
+        Atom::new(kind, Content::Text(self.added_sign(sign)))
+    }
+
+    fn read(&mut self) -> Fallible<List> {
+        self.read_list(Until::One).map(|list| list.first)
+    }
+
+    fn read_optional_list(&mut self) -> Fallible<Option<List>> {
+        self.skip_whitespace();
+        if self.takes(b'[') { Ok(Some(self.read_list(Until::Bracket)?.first)) } else { Ok(None) }
+    }
+
+    fn read_list(&mut self, until: Until) -> Fallible<Draft> {
+        if self.depth == MAXIMUM_DEPTH {
+            let message = "Formula nesting exceeds maximum depth of 64.";
+            return Err(error(ErrorCode::NestingTooDeep, message));
+        }
+        self.depth += 1;
+        let list = self.read_atoms(until)?;
+        self.depth -= 1;
+        Ok(list)
+    }
+
+    fn read_atoms(&mut self, until: Until) -> Fallible<Draft> {
+        let mut list = Draft::EMPTY;
+        let mut previous = List::EMPTY;
+        loop {
+            let start = self.at;
+            let Some(sign) = self.take() else { break };
+            match sign {
+                Sign::Ascii(b'^' | b'_' | b'}' | b'&') if until == Until::One => {
+                    self.at = start;
+                    return Ok(list);
+                }
+                Sign::Ascii(b'}') if until == Until::Brace => return Ok(list),
+                Sign::Ascii(b']') if until == Until::Bracket => return Ok(list),
+                Sign::Ascii(mark @ (b'^' | b'_')) => {
+                    let is_free = self.atom(previous).is_some_and(|atom| {
+                        let script = if mark == b'^' { atom.superscript } else { atom.subscript };
+                        script.is_none() && atom.kind.takes_scripts()
+                    });
+                    if !is_free {
+                        self.append(&mut list, Atom::new(Kind::Ordinary, Content::Text(Span::EMPTY)));
+                        previous = list.last;
+                    }
+                    let script = Some(self.read()?);
+                    if let Some(atom) = self.atom(previous) {
+                        *(if mark == b'^' { &mut atom.superscript } else { &mut atom.subscript }) = script;
+                    }
+                    continue;
+                }
+                Sign::Ascii(b'{') => {
+                    let group = self.read_list(Until::Brace)?;
+                    self.link(&mut list, group);
+                    if until == Until::One {
+                        return Ok(list);
+                    }
+                    previous = group.last;
+                    continue;
+                }
+                Sign::Ascii(b'}') => match &mut self.environment {
+                    Some(environment) if environment.name.is_none() => {
+                        environment.has_ended = true;
+                        return Ok(list);
+                    }
+                    _ => return Err(error(ErrorCode::MismatchedBraces, "Mismatched braces.")),
+                },
+                Sign::Ascii(b'&') => {
+                    if self.environment.is_some() {
+                        return Ok(list);
+                    }
+                    let table = self.read_table(None, None, Some(list), false)?;
+                    return Ok(self.single(table));
+                }
+                Sign::Ascii(b'\\') => {
+                    let name = self.read_command();
+                    let command = *commands::command(name)
+                        .ok_or_else(|| error(ErrorCode::InvalidCommand, format!("Invalid command \\{name}")))?;
+                    match command {
+                        Command::Sign(kind, sign) => {
+                            let text = self.added_sign(sign);
+                            self.append_text(&mut list, kind, text);
+                        }
+                        Command::Font { .. } | Command::Colored | Command::Tag => {
+                            if command == Command::Colored {
+                                self.read_color()?;
+                            }
+                            let group =
+                                if command == Command::Tag { self.read_tag()? } else { self.read_styled(command)? };
+                            self.link(&mut list, group);
+                            if until == Until::One {
+                                return Ok(list);
+                            }
+                            previous = group.last;
+                            continue;
+                        }
+                        Command::Limits(limits) => {
+                            self.set_limits(previous, limits)?;
+                            continue;
+                        }
+                        Command::Label => {
+                            self.read_label()?;
+                            continue;
+                        }
+                        Command::NoNumber => continue,
+                        Command::Middle => {
+                            if until != Until::End || self.depth != self.inner_depth {
+                                return Err(error(ErrorCode::MissingLeft, "Missing matching \\left"));
+                            }
+                            let delimiter = self.read_delimiter("middle", false)?;
+                            self.append(&mut list, Atom::new(Kind::Open, Content::Middle(delimiter)));
+                            self.middles += 1;
+                            previous = List::EMPTY;
+                            continue;
+                        }
+                        Command::Right => {
+                            if matches!(until, Until::Brace | Until::Bracket) || matches!(self.inner, Inner::Closed) {
+                                return Err(error(ErrorCode::MissingLeft, "Missing matching \\left"));
+                            }
+                            self.inner = Inner::Open(Some(self.read_delimiter("right", false)?));
+                            return Ok(list);
+                        }
+                        Command::Over { has_rule, brackets } => {
+                            let rest = if until == Until::One { Until::End } else { until };
+                            let denominator = self.read_list(rest)?.first;
+                            let content = Content::Fraction {
+                                numerator: list.first,
+                                denominator,
+                                has_rule,
+                                brackets,
+                                continued: None,
+                            };
+                            return Ok(self.single(Atom::new(Kind::Fraction, content)));
+                        }
+                        Command::End => {
+                            self.end_environment()?;
+                            return Ok(list);
+                        }
+                        Command::LineBreak | Command::CarriageReturn => {
+                            if command == Command::LineBreak {
+                                self.skip_row_distance();
+                            }
+                            if let Some(environment) = &mut self.environment {
+                                environment.row_breaks += 1;
+                                return Ok(list);
+                            }
+                            if command == Command::CarriageReturn {
+                                let table = self.read_table(None, None, Some(list), true)?;
+                                return Ok(self.single(table));
+                            }
+                            self.breaks_line = true;
+                            self.append_text(&mut list, Kind::Relation, Span::EMPTY);
+                        }
+                        command => {
+                            let atom = self.read_structure(command, name)?;
+                            self.append_structure(&mut list, atom);
+                        }
+                    }
+                }
+                Sign::Ascii(byte) => match self.character(byte, start) {
+                    Some((kind, text)) => self.append_text(&mut list, kind, text),
+                    None => continue,
+                },
+                Sign::Other => match self.composed_character(start) {
+                    Some(atom) => self.append_structure(&mut list, atom),
+                    None => continue,
+                },
+            }
+            previous = list.last;
+            if until == Until::One {
+                return Ok(list);
+            }
+        }
+        match until {
+            Until::Brace => Err(error(ErrorCode::MismatchedBraces, "Missing closing brace")),
+            Until::Bracket => Err(error(ErrorCode::CharacterNotFound, "Expected character not found: ]")),
+            Until::One | Until::End => Ok(list),
+        }
+    }
+
+    fn read_styled(&mut self, command: Command) -> Fallible<Draft> {
+        self.skip_whitespace();
+        let before = (self.font, self.keeps_spaces);
+        if let Command::Font { style, keeps_spaces } = command {
+            (self.font, self.keeps_spaces) = (style, keeps_spaces);
+        }
+        let group = self.read_list(Until::One)?;
+        (self.font, self.keeps_spaces) = before;
+        Ok(group)
+    }
+
+    fn set_limits(&mut self, previous: List, value: bool) -> Fallible<()> {
+        if let Some(atom) = self.atom(previous)
+            && let Content::Operator { limits, .. } | Content::Stack { limits, .. } = &mut atom.content
+        {
+            *limits = value;
+            return Ok(());
+        }
+        let message = if value {
+            "Limits can only be applied to an operator."
+        } else {
+            "No limits can only be applied to an operator."
+        };
+        Err(error(ErrorCode::InvalidLimits, message))
+    }
+
+    fn set_default_font(&mut self, list: List) {
+        let font = self.font;
+        let mut rest = if font == FontStyle::Default { List::EMPTY } else { list };
+        while let Some(atom) = self.atom(rest) {
+            if atom.font == FontStyle::Default {
+                atom.font = font;
+            }
+            rest = atom.rest;
+        }
+    }
+
+    fn end_environment(&mut self) -> Fallible<()> {
+        let Some(environment) = self.environment else {
+            return Err(error(ErrorCode::MissingBegin, "Missing \\begin"));
+        };
+        let name = self.read_environment()?;
+        if environment.name != Some(name) {
+            let begun = environment.name.unwrap_or("(none)");
+            let message = format!("Begin environment name {begun} does not match end name: {name}");
+            return Err(error(ErrorCode::InvalidEnvironment, message));
+        }
+        self.environment = Some(Environment { has_ended: true, ..environment });
+        Ok(())
+    }
+
+    fn character(&mut self, byte: u8, start: usize) -> Option<(Kind, Span)> {
+        let kind = match byte {
+            b'~' => return Some((Kind::Ordinary, self.added_sign(' '))),
+            b'\t'..=b'\r' | b' ' if self.keeps_spaces => return Some((Kind::Ordinary, self.added_sign(' '))),
+            b'0'..=b'9' => Kind::Number,
+            b'a'..=b'z' | b'A'..=b'Z' => Kind::Variable,
+            _ if self.keeps_spaces => Kind::Ordinary,
+            b'\0'..=b' ' | 0x7F | b'$' | b'%' | b'#' => return None,
+            b'(' | b'[' => Kind::Open,
+            b')' | b']' | b'!' | b'?' => Kind::Close,
+            b',' | b';' => Kind::Punctuation,
+            b'=' | b'<' | b'>' => Kind::Relation,
+            b':' => return Some((Kind::Relation, self.added_sign('\u{2236}'))),
+            b'-' => return Some((Kind::BinaryOperator, self.added_sign('\u{2212}'))),
+            b'+' | b'*' => Kind::BinaryOperator,
+            b'.' => Kind::Number,
+            _ => Kind::Ordinary,
+        };
+        Some((kind, Span { start: start as u32, end: self.at as u32 }))
+    }
+
+    fn composed_character(&mut self, start: usize) -> Option<Atom> {
+        let cluster = &self.source[start..self.at];
+        if self.keeps_spaces && cluster.starts_with(char::is_whitespace) {
+            return Some(self.sign(Kind::Ordinary, ' '));
+        }
+        match accented_letter(cluster) {
+            Some((letter, None)) => Some(self.sign(Kind::Ordinary, letter)),
+            Some((letter, Some(mark))) => {
+                let atom = match letter {
+                    'i' => self.sign(Kind::Ordinary, '\u{131}'),
+                    'j' => self.sign(Kind::Ordinary, '\u{237}'),
+                    letter => self.sign(Kind::Variable, letter),
+                };
+                let list = self.store(atom);
+                Some(Atom::new(Kind::Accent, Content::Accent { mark, list }))
+            }
+            None => {
+                let text = Content::Text(Span { start: start as u32, end: self.at as u32 });
+                let is_drawn = self.keeps_spaces || sorts_within(cluster, '\u{410}', '\u{44F}');
+                is_drawn.then(|| Atom::new(Kind::Ordinary, text))
+            }
+        }
+    }
+
+    fn fraction(&mut self, style: Option<LineStyle>, content: Content) -> Fallible<Atom> {
+        let mut parts = [List::EMPTY; 2];
+        for part in &mut parts {
+            let mut list = self.read_list(Until::One)?;
+            if let Some(style) = style {
+                self.prepend(&mut list, Atom::new(Kind::Style, Content::Style(style)));
+            }
+            *part = list.first;
+        }
+        let [numerator, denominator] = parts;
+        let content = match content {
+            Content::Fraction { has_rule, brackets, continued, .. } => {
+                Content::Fraction { numerator, denominator, has_rule, brackets, continued }
+            }
+            content => content,
+        };
+        Ok(Atom::new(Kind::Fraction, content))
+    }
+
+    fn stack(&mut self, mut base: Draft, spacing: i8) -> Atom {
+        if spacing > 0 {
+            if let Some(atom) = self.atom(base.first) {
+                atom.kind = Kind::Ordinary;
+            }
+            self.prepend(&mut base, Atom::new(Kind::Space, Content::Space(spacing.into())));
+        }
+        Atom::new(Kind::LargeOperator, Content::Stack { base: base.first, spacing, limits: true })
+    }
+
+    fn read_continued_alignment(&mut self) -> Fallible<Alignment> {
+        self.skip_whitespace();
+        if !self.next_is(b'[') {
+            return Ok(Alignment::Center);
+        }
+        self.read_column_letter()
+            .ok_or_else(|| error(ErrorCode::InvalidCommand, "Invalid continued fraction alignment"))
+    }
+
+    fn read_operator_name(&mut self, limits: bool) -> Fallible<Atom> {
+        let mark = (self.formula.atoms.len(), self.formula.tables.len(), self.formula.cells.len());
+        let before = self.formula.text.len();
+        let list = self.read()?;
+        let mut name = String::new();
+        for atom in self.formula.atoms(list) {
+            match atom.content {
+                Content::Text(span) | Content::Operator { name: span, .. } => name.push_str(self.formula.text(span)),
+                Content::Accent { mark, .. } => name.push(mark.character()),
+                Content::Space(1..) => name.push(' '),
+                _ => {}
+            }
+        }
+        if name.is_empty() {
+            return Err(error(ErrorCode::InvalidCommand, "Missing operator name for \\operatorname"));
+        }
+        self.formula.atoms.truncate(mark.0);
+        self.formula.tables.truncate(mark.1);
+        self.formula.cells.truncate(mark.2);
+        self.formula.text.truncate(before);
+        let name = self.added_text(&name);
+        Ok(Atom::new(Kind::LargeOperator, Content::Operator { name, limits }))
+    }
+
+    fn read_inner(&mut self) -> Fallible<Atom> {
+        let outer = (self.inner, self.inner_depth, self.middles);
+        (self.inner, self.inner_depth, self.middles) = (Inner::Open(None), self.depth + 1, 0);
+        let left = self.read_delimiter("left", false)?;
+        let list = self.read_list(Until::End)?.first;
+        let Inner::Open(Some(right)) = self.inner else {
+            return Err(error(ErrorCode::MissingRight, "Missing \\right"));
+        };
+        let is_middle = |atom: &&Atom| matches!(atom.content, Content::Middle(_));
+        if self.middles > 0 && self.formula.atoms(list).filter(is_middle).count() != self.middles {
+            return Err(error(ErrorCode::MissingLeft, "Missing matching \\left"));
+        }
+        (self.inner, self.inner_depth, self.middles) = outer;
+        Ok(Atom::new(Kind::Inner, Content::Inner { list, left, right, size: DelimiterSize::Fitting }))
+    }
+
+    fn read_structure(&mut self, command: Command, name: &'a str) -> Fallible<Atom> {
+        const BAR: Delimiter = Delimiter::new('|');
+        const OPEN_ANGLE: Delimiter = Delimiter::new('\u{2329}');
+        const CLOSE_ANGLE: Delimiter = Delimiter::new('\u{232A}');
+        let inner = |list, left, right| {
+            Atom::new(Kind::Inner, Content::Inner { list, left, right, size: DelimiterSize::Fitting })
+        };
+        let plain = |has_rule, brackets, continued| Content::Fraction {
+            numerator: List::EMPTY,
+            denominator: List::EMPTY,
+            has_rule,
+            brackets,
+            continued,
+        };
+        Ok(match command {
+            Command::Operator { name, limits } => {
+                let name = self.added_text(name);
+                Atom::new(Kind::LargeOperator, Content::Operator { name, limits })
+            }
+            Command::Space(space) => Atom::new(Kind::Space, Content::Space(space.into())),
+            Command::Length { in_braces } => self.read_space(name, in_braces)?,
+            Command::Style(style) => Atom::new(Kind::Style, Content::Style(style)),
+            Command::Accent(mark) => {
+                let list = self.read()?;
+                Atom::new(Kind::Accent, Content::Accent { mark, list })
+            }
+            Command::Fraction(style) => self.fraction(style, plain(true, Brackets::None, None))?,
+            Command::ContinuedFraction => {
+                let alignment = self.read_continued_alignment()?;
+                self.fraction(None, plain(true, Brackets::None, Some(alignment)))?
+            }
+            Command::Binomial => self.fraction(None, plain(false, Brackets::Round, None))?,
+            Command::Bra => inner(self.read()?, OPEN_ANGLE, BAR),
+            Command::Ket => inner(self.read()?, BAR, CLOSE_ANGLE),
+            Command::BraKet => {
+                let mut list = self.read_list(Until::One)?;
+                let right = self.read_list(Until::One)?;
+                let bar = self.sign(Kind::Ordinary, '|');
+                self.append(&mut list, bar);
+                self.link(&mut list, right);
+                inner(list.first, OPEN_ANGLE, CLOSE_ANGLE)
+            }
+            Command::OperatorName { limits } => self.read_operator_name(limits)?,
+            Command::Root => {
+                let degree = self.read_optional_list()?;
+                let radicand = self.read()?;
+                Atom::new(Kind::Radical, Content::Radical { radicand, degree })
+            }
+            Command::Left => self.read_inner()?,
+            Command::Sized { size, closes } => {
+                let delimiter = self.read_delimiter(name, true)?;
+                let (left, right) =
+                    if closes { (Delimiter::INVISIBLE, delimiter) } else { (delimiter, Delimiter::INVISIBLE) };
+                Atom::new(Kind::Inner, Content::Inner { list: List::EMPTY, left, right, size })
+            }
+            Command::Overline => Atom::new(Kind::Overline, Content::Overline(self.read()?)),
+            Command::Underline => Atom::new(Kind::Underline, Content::Underline(self.read()?)),
+            Command::Boxed => Atom::new(Kind::Underline, Content::Boxed(self.read()?)),
+            Command::Brace { is_above } => {
+                let list = self.read()?;
+                let base = self.single(Atom::new(Kind::Underline, Content::Brace { list, is_above }));
+                Atom { kind: Kind::Underline, ..self.stack(base, 0) }
+            }
+            Command::Phantom { has_width, has_height } => {
+                Atom::new(Kind::Underline, Content::Phantom { list: self.read()?, has_width, has_height })
+            }
+            Command::Cross { rises, falls } => {
+                Atom::new(Kind::Underline, Content::Crossed { list: self.read()?, rises, falls })
+            }
+            Command::SubStack => {
+                self.expects(b'{', "Missing {")?;
+                self.read_table(None, None, None, false)?
+            }
+            Command::Begin => self.read_begin()?,
+            Command::OverSet | Command::UnderSet => {
+                let limit = Some(self.read()?);
+                let base = self.read_list(Until::One)?;
+                let spacing = match self.atom(base.first) {
+                    Some(atom) if base.first == base.last => atom.kind.operator_spacing(),
+                    _ => 0,
+                };
+                let stack = self.stack(base, spacing);
+                if command == Command::OverSet {
+                    Atom { superscript: limit, ..stack }
+                } else {
+                    Atom { subscript: limit, ..stack }
+                }
+            }
+            Command::Arrow(arrow) => {
+                let arrow = self.sign(Kind::Relation, arrow);
+                let base = self.single(arrow);
+                let stack = self.stack(base, Kind::Relation.operator_spacing());
+                let subscript = self.read_optional_list()?;
+                Atom { subscript, superscript: Some(self.read()?), ..stack }
+            }
+            Command::BinaryMod => {
+                let base = self.read_mod();
+                self.stack(base, Kind::BinaryOperator.operator_spacing())
+            }
+            Command::ParenthesizedMod => {
+                let mut list = self.read_mod();
+                self.append(&mut list, Atom::new(Kind::Space, Content::Space(6)));
+                let argument = self.read_list(Until::One)?;
+                self.link(&mut list, argument);
+                inner(list.first, Delimiter::new('('), Delimiter::new(')'))
+            }
+            Command::Not => {
+                self.skip_whitespace();
+                let start = self.at;
+                let relation = match self.take() {
+                    Some(Sign::Ascii(b'\\')) => self.read_command(),
+                    _ => &self.source[start..self.at],
+                };
+                let negation = commands::negation(relation).ok_or_else(|| {
+                    error(ErrorCode::InvalidCommand, format!("Unsupported \\not combination: {relation}"))
+                })?;
+                match negation {
+                    Command::Sign(kind, sign) => self.sign(kind, sign),
+                    negation => self.read_structure(negation, relation)?,
+                }
+            }
+            _ => return Err(error(ErrorCode::InvalidCommand, format!("Invalid command \\{name}"))),
+        })
+    }
+
+    fn read_mod(&mut self) -> Draft {
+        let name = self.added_text("mod");
+        self.single(Atom::new(Kind::LargeOperator, Content::Operator { name, limits: false }))
+    }
+
+    fn read_begin(&mut self) -> Fallible<Atom> {
+        let name = self.read_environment()?;
+        if name != "array" {
+            let alignment = if name.ends_with("matrix*") {
+                self.skip_whitespace();
+                self.read_column_letter()
+            } else {
+                None
+            };
+            return self.read_table(Some(name), alignment, None, false);
+        }
+        self.expects(b'{', "Missing {")?;
+        let start = self.at;
+        while self.at < self.source.len() && !self.next_is(b'}') {
+            self.take();
+        }
+        let columns = Span { start: start as u32, end: self.at as u32 };
+        let letters = &self.source[start..self.at];
+        if !self.takes(b'}') || !letters.bytes().all(|letter| b"lcr| ".contains(&letter)) {
+            let message = format!("Unsupported columns of an array: {letters}");
+            return Err(error(ErrorCode::InvalidEnvironment, message));
+        }
+        let table = self.read_table(Some(name), None, None, false)?;
+        if let Content::Table(id) = table.content {
+            self.formula.tables[id.0 as usize].alignments = Columns::Letters(columns);
+        }
+        Ok(table)
+    }
+
+    fn read_cells(&mut self, mut first: Option<Draft>, separates_pairs: bool) -> Fallible<Table> {
+        let mut table = Table {
+            cell_style: None,
+            columns: 0,
+            rows: 0,
+            column_spacing: 0,
+            row_spacing: 0,
+            ends_with_rule: false,
+            alignments: Columns::Centered,
+            first_cell: None,
+        };
+        let mut column = 0;
+        let mut last: Option<usize> = None;
+        loop {
+            let has_ended = self.environment.is_none_or(|environment| environment.has_ended);
+            if first.is_none() && (self.at == self.source.len() || has_ended) {
+                break;
+            }
+            let has_rule_above = first.is_none()
+                && column == 0
+                && self.environment.is_some_and(|environment| environment.name.is_some())
+                && self.takes_rules();
+            let mut list = match first.take() {
+                Some(list) => list,
+                None => self.read_list(Until::End)?,
+            };
+            let has_ended = self.environment.is_none_or(|environment| environment.has_ended);
+            if has_rule_above && has_ended && list.first.is_empty() {
+                table.ends_with_rule = true;
+                break;
+            }
+            let row_breaks = self.environment.map_or(0, |environment| environment.row_breaks);
+            if row_breaks > 1 {
+                return Err(error(ErrorCode::InvalidTableState, "Invalid table row transition"));
+            }
+            table.columns = table.columns.max(column + 1);
+            let rows = table.rows + 1 + row_breaks;
+            if rows > MAXIMUM_CELLS || table.columns > MAXIMUM_CELLS / rows {
+                return Err(error(ErrorCode::TableTooLarge, "Table exceeds supported dimensions"));
+            }
+            if separates_pairs && column % 2 == 1 {
+                self.prepend(&mut list, Atom::new(Kind::Ordinary, Content::Text(Span::EMPTY)));
+            }
+            let index = self.formula.cells.len();
+            self.formula.cells.push(Cell { list: list.first, ends_row: row_breaks == 1, has_rule_above, next: None });
+            match last {
+                Some(last) => self.formula.cells[last].next = NonZeroU32::new(index as u32),
+                None => table.first_cell = Some(index as u32),
+            }
+            last = Some(index);
+            column += 1;
+            if row_breaks == 1 {
+                table.rows += 1;
+                column = 0;
+                if let Some(environment) = &mut self.environment {
+                    environment.row_breaks = 0;
+                }
+            }
+        }
+        if let Some(last) = last
+            && column > 0
+        {
+            table.rows += 1;
+            self.formula.cells[last].ends_row = true;
+        }
+        Ok(table)
+    }
+
+    fn read_table(
+        &mut self,
+        name: Option<&'a str>,
+        alignment: Option<Alignment>,
+        first: Option<Draft>,
+        starts_new_row: bool,
+    ) -> Fallible<Atom> {
+        let outer = self.environment;
+        self.environment = Some(Environment { name, has_ended: false, row_breaks: starts_new_row.into() });
+        let separates_pairs = matches!(name, Some("eqalign" | "split" | "aligned" | "align" | "align*"));
+        let table = self.read_cells(first, separates_pairs)?;
+        let has_ended = self.environment.is_some_and(|environment| environment.has_ended);
+        self.environment = outer;
+
+        let Some(name) = name else {
+            if !has_ended && first.is_none() {
+                return Err(error(ErrorCode::MismatchedBraces, "Missing closing brace"));
+            }
+            return Ok(self.table(Table { row_spacing: 1, alignments: Columns::All(Alignment::Left), ..table }));
+        };
+        if !has_ended {
+            return Err(error(ErrorCode::MissingEnd, "Missing \\end"));
+        }
+        let matrix = Table {
+            cell_style: Some(LineStyle::Text),
+            column_spacing: 18,
+            alignments: alignment.map_or(Columns::Centered, Columns::All),
+            ..table
+        };
+        const BAR: Delimiter = Delimiter::new('|');
+        const DOUBLE_BAR: Delimiter = Delimiter::new('\u{2016}');
+        let (left, right) = match name {
+            "matrix" | "matrix*" | "array" => return Ok(self.table(matrix)),
+            "smallmatrix" => {
+                return Ok(self.table(Table { cell_style: Some(LineStyle::Script), column_spacing: 6, ..matrix }));
+            }
+            "pmatrix" | "pmatrix*" => (Delimiter::new('('), Delimiter::new(')')),
+            "bmatrix" | "bmatrix*" => (Delimiter::new('['), Delimiter::new(']')),
+            "Bmatrix" | "Bmatrix*" => (Delimiter::new('{'), Delimiter::new('}')),
+            "vmatrix" | "vmatrix*" => (BAR, BAR),
+            "Vmatrix" | "Vmatrix*" => (DOUBLE_BAR, DOUBLE_BAR),
+            _ => return self.aligned_table(name, table),
+        };
+        let table = self.table(matrix);
+        let list = self.store(table);
+        Ok(Atom::new(Kind::Inner, Content::Inner { list, left, right, size: DelimiterSize::Fitting }))
+    }
+
+    fn aligned_table(&mut self, name: &str, table: Table) -> Fallible<Atom> {
+        let limited = |is_allowed, columns: &str| {
+            let message = || format!("{name} environment can {columns}");
+            if is_allowed { Ok(()) } else { Err(error(ErrorCode::InvalidColumnCount, message())) }
+        };
+        let table = match name {
+            "eqalign" | "split" | "aligned" | "align" | "align*" => {
+                limited(name != "split" || table.columns <= 2, "have at most 2 columns")?;
+                Table { row_spacing: 1, alignments: Columns::Alternating, ..table }
+            }
+            "displaylines" | "gather" | "gather*" | "equation" | "equation*" => {
+                limited(table.columns == 1, "only have 1 column")?;
+                Table { row_spacing: 1, ..table }
+            }
+            "eqnarray" => {
+                limited(table.columns == 3, "only have 3 columns")?;
+                Table { row_spacing: 1, column_spacing: 18, alignments: Columns::Equations, ..table }
+            }
+            "cases" | "dcases" | "rcases" | "drcases" => {
+                limited(table.columns == 1 || table.columns == 2, "have 1 or 2 columns")?;
+                let alignments = Columns::All(Alignment::Left);
+                let style = if name.starts_with('d') { LineStyle::Display } else { LineStyle::Text };
+                let row_spacing = i8::from(style == LineStyle::Display);
+                let table = Table { column_spacing: 18, row_spacing, cell_style: Some(style), alignments, ..table };
+                let mut sides = [Delimiter::new('{'), Delimiter::INVISIBLE];
+                let table = self.table(table);
+                let mut list = Draft::EMPTY;
+                if name.ends_with("rcases") {
+                    sides = [Delimiter::INVISIBLE, Delimiter::new('}')];
+                } else {
+                    self.append(&mut list, Atom::new(Kind::Space, Content::Space(3)));
+                }
+                let [left, right] = sides;
+                self.append(&mut list, table);
+                let content = Content::Inner { list: list.first, left, right, size: DelimiterSize::Fitting };
+                return Ok(Atom::new(Kind::Inner, content));
+            }
+            _ => return Err(error(ErrorCode::InvalidEnvironment, format!("Unknown environment {name}"))),
+        };
+        Ok(self.table(table))
+    }
+
+    fn table(&mut self, table: Table) -> Atom {
+        let id = TableId(self.formula.tables.len() as u32);
+        self.formula.tables.push(table);
+        Atom::new(Kind::Table, Content::Table(id))
+    }
+}
+
+fn accented_letter(cluster: &str) -> Option<(char, Option<Mark>)> {
+    const PLAIN: &str = "çøåæœßÇØÅÆŒ";
+    const MARKED: [(Mark, &str, &str); 5] = [
+        (Mark::Acute, "áéíóúýÁÉÍÓÚÝ", "aeiouyAEIOUY"),
+        (Mark::Grave, "àèìòùÀÈÌÒÙ", "aeiouAEIOU"),
+        (Mark::Hat, "âêîĵôûÂÊÎÔÛ", "aeijouAEIOU"),
+        (Mark::DoubleDot, "äëïöüÿÄËÏÖÜ", "aeiouyAEIOU"),
+        (Mark::Tilde, "ãñõÃÑÕ", "anoANO"),
+    ];
+    let mut characters = cluster.chars();
+    let first = characters.next()?;
+    let Some(accent) = characters.next() else {
+        if first == '\u{212B}' {
+            return Some(('\u{C5}', None));
+        }
+        if !('\u{C0}'..='\u{178}').contains(&first) {
+            return None;
+        }
+        return PLAIN.contains(first).then_some((first, None)).or_else(|| {
+            MARKED.iter().find_map(|(mark, composed, letters)| {
+                let index = composed.chars().position(|character| character == first)?;
+                Some((char::from(letters.as_bytes()[index]), Some(*mark)))
+            })
+        });
+    };
+    if characters.next().is_some() {
+        return None;
+    }
+    let mark = match (first, accent) {
+        ('a', '\u{30A}') => return Some(('\u{E5}', None)),
+        ('A', '\u{30A}') => return Some(('\u{C5}', None)),
+        ('c', '\u{327}') => return Some(('\u{E7}', None)),
+        ('C', '\u{327}') => return Some(('\u{C7}', None)),
+        (_, '\u{300}' | '\u{340}') => Mark::Grave,
+        (_, '\u{301}' | '\u{341}') => Mark::Acute,
+        (_, '\u{302}') => Mark::Hat,
+        (_, '\u{303}') => Mark::Tilde,
+        (_, '\u{308}') => Mark::DoubleDot,
+        _ => return None,
+    };
+    let (_, _, letters) = MARKED.iter().find(|row| row.0 == mark)?;
+    letters.contains(first).then_some((first, Some(mark)))
+}

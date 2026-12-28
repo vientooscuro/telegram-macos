@@ -1,0 +1,15 @@
+export func messageConfigured(mute, tone, previews) = mute != "default" || tone != "default" || (previews ?? "default") != "default"
+
+export func storiesConfigured(kind, mute, hideSender, sound) = kind != "community" && (mute != "default" || hideSender != "default" || (sound ?? "default") != "default")
+
+export func belongsToCategory(kind, category) =
+    category == "privateChats" ? contains(["user", "secretChat"], kind) :
+    category == "groupChats" ? contains(["legacyGroup", "supergroup"], kind) :
+    category == "channels" && kind == "broadcast"
+
+export func orderedExceptions(list, category) {
+    let configured = category == "stories"
+        ? filter(list, e => storiesConfigured(e.kind, e.storyMute, e.hideSender, e.storySound))
+        : filter(list, e => belongsToCategory(e.kind, category) && messageConfigured(e.mute, e.tone, e.previews))
+    return sortBy(configured, e => lower(e.title))
+}

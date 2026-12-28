@@ -1,0 +1,168 @@
+import packs from "./entertainment.emoji.pack.geometry.loom"
+import glyphs from "./entertainment.emoji.glyphs.loom"
+
+let segmentAssets = [
+    "Icon_EmojiTabRecent", "Icon_EmojiTabSmiles", "Icon_EmojiTabNature", "Icon_EmojiTabFood", "Icon_EmojiTabSports",
+    "Icon_EmojiTabCar", "Icon_EmojiTabObjects", "Icon_EmojiTabSymbols", "Icon_EmojiTabFlag"
+]
+
+let categoryAssets = [
+    "love": "msg_emoji_heart", "approval": "msg_emoji_like", "disapproval": "msg_emoji_dislike", "cheers": "msg_emoji_party",
+    "laughter": "msg_emoji_haha", "astonishment": "msg_emoji_omg", "sadness": "msg_emoji_sad", "anger": "msg_emoji_angry",
+    "neutral": "msg_emoji_neutral", "doubt": "msg_emoji_what", "silly": "msg_emoji_tongue", "hi": "msg_emoji_hi2",
+    "dnd": "msg_emoji_busy", "work / on call": "msg_emoji_work", "eat": "msg_emoji_food", "away / bath": "msg_emoji_bath",
+    "sleep": "msg_emoji_sleep", "travel & vacation": "msg_emoji_vacation", "activities": "msg_emoji_activities",
+    "home": "msg_emoji_home", "premium": "msg_emoji_premium"
+]
+
+func categoryIcon(title) = categoryAssets[lower(title)] == nil ? "" : "theme:" + categoryAssets[lower(title)] + ":grayIcon"
+func categoryTabs(groups) = map(groups, group => [
+    "id": group.id, "title": group.title, "icon": categoryIcon(group.title),
+    "media": categoryIcon(group.title) == "" ? "emojiesCat:" + group.id : ""
+])
+func segmentTabs(segments) = map(sortBy(segments, "id"), segment => [
+    "id": segment.id, "icon": "theme:" + segmentAssets[segment.id] + ":grayIcon:0.8",
+    "activeIcon": "theme:" + segmentAssets[segment.id] + ":grayIcon"
+])
+func recentTabIcon() = "theme:" + segmentAssets[0]
+func pickerTints(mode, glass, dark, custom) {
+    let chrome = (packs.transparentMode(mode) || glass) && !dark ? "text" : nil
+    return [
+        "icon": chrome ?? "", "activeIcon": "text",
+        "media": chrome ?? color("grayIcon", opacity: 0.8),
+        "recent": color(custom ?? chrome ?? "grayIcon", opacity: 0.8),
+        "recentActive": custom ?? chrome ?? darker("grayIcon")
+    ]
+}
+
+func uniqueBy(items, key) {
+    let ids = unique(map(items, item => item[key]))
+    let groups = count(ids) == count(items) ? nil : groupBy(items, item => item[key])
+    return groups == nil ? items : map(ids, id => groups[str(id)][0])
+}
+
+func animatedBlock(id, items, facts) = mergeRecord([
+    "id": id, "kind": "animatedBlock", "packId": "", "title": "", "groupEmojiPack": false, "hasPremium": false,
+    "isInstalled": true, "isBig": false, "isRecent": false, "isCollectibles": false, "isStatusCap": false,
+    "items": items, "totalCount": count(items)
+], facts)
+func stickyHeader(id, clearable) = ["id": id, "kind": "stickyHeader", "clearable": clearable]
+func spacer(id) = ["id": id, "kind": "spacer", "height": packs.packGap()]
+
+func packEntry(pack, items, total) = ["id": pack.id, "pack": pack, "items": items, "total": total]
+func previewEntry(pack, remaining) {
+    let preview = remaining > 0 && pack.hasCover == true
+    let items = preview && count(pack.items) == 0 && pack.first != nil ? [pack.first] : pack.items
+    return packEntry(pack, items, preview ? max(count(items), min(remaining, pack.count ?? 0)) : count(items))
+}
+func loadedEntries(packs) = map(filter(packs, pack => count(pack.items) > 0), pack => packEntry(pack, pack.items, count(pack.items)))
+func installedEntries(installed, budget) = budget <= 0 ? loadedEntries(installed) : reduce(installed, ["entries": [], "remaining": budget], (acc, pack) =>
+    previewStep(acc, previewEntry(pack, acc.remaining), acc.remaining > 0 && pack.hasCover == true)).entries
+func previewStep(acc, entry, preview) = count(entry.items) == 0 ? acc
+    : ["entries": acc.entries + [entry], "remaining": preview ? acc.remaining - entry.total : acc.remaining]
+func featuredEntry(pack, mode) {
+    let items = mode == "backgroundIcon" ? filter(pack.items, item => item.isTemplate == true) : pack.items
+    return packEntry(pack, items, count(items))
+}
+func browsePacks(all, budget, mode) {
+    let group = map(filter(all, pack => pack.kind == "group"), pack => packEntry(pack, pack.items, count(pack.items)))
+    let installed = installedEntries(filter(all, pack => pack.kind == "installed"), budget ?? 0)
+    let featured = map(filter(all, pack => pack.kind == "featured"), pack => featuredEntry(pack, mode))
+    return uniqueBy(group + installed + filter(featured, entry => count(entry.items) > 0), "id")
+}
+
+func packIsInstalled(pack) = pack.kind != "featured"
+func packSection(entry) = animatedBlock("set_" + entry.id, entry.items, [
+    "packId": entry.id, "title": entry.pack.title ?? "", "groupEmojiPack": entry.pack.kind == "group",
+    "hasPremium": entry.pack.hasPremium == true, "isInstalled": packIsInstalled(entry.pack),
+    "totalCount": entry.total, "materialized": entry.total
+])
+func packGapRow(entries, index) = index > 0 && (entries[index].pack.title ?? "") != "" ? spacer("gap_" + entries[index].id) : nil
+func packSections(entries) = filter(map(range(count(entries) * 2), slot =>
+    slot % 2 == 0 ? packGapRow(entries, floor(slot / 2)) : packSection(entries[floor(slot / 2)])), row => row != nil)
+
+func packTabMedia(pack, topic) = pack.cover != nil ? pack.cover
+    : pack.thumbnail == true ? "emojiesTab:thumb:" + pack.id + ":" + topic
+    : pack.thumbnailFile != nil ? "emojiesTab:fid:" + pack.thumbnailFile + ":" + topic
+    : pack.hasCover == true || count(pack.items) > 0 ? "emojiesTab:top:" + pack.id + ":" + topic : ""
+func packTabTint(mode, customTint) = customTint ?? (mode == "emoji" ? "text" : "accent")
+func packTabs(entries, mode, customTint) = map(entries, entry => [
+    "id": entry.id, "title": entry.pack.title ?? "", "isInstalled": packIsInstalled(entry.pack), "isGroup": entry.pack.kind == "group", "hasPremium": entry.pack.hasPremium == true,
+    "archive": entry.pack.emojiPack == false, "tint": packTabTint(mode, customTint),
+    "media": packTabMedia(entry.pack, mode == "forumTopic" || mode == "backgroundIcon" ? "1" : "0")
+])
+
+func reactionKey(entry) = entry.kind + ":" + entry.id
+func resolveReactions(entries, enabledByEmoji) =
+    filter(map(entries, entry => entry.kind == "builtin" ? enabledByEmoji[entry.id][0].item : entry.kind == "custom" ? entry.item : nil), item => item != nil)
+func reactionPlan(top, recent, available, mode, premium, ignorePremium) {
+    let includesCustom = premium || ignorePremium || mode == "defaultTags"
+    let popular = slice(filter(top, entry => includesCustom || (entry.kind == "builtin" && entry.id != "")), 0, 16)
+    let seen = groupBy(popular + recent, entry => reactionKey(entry))
+    let enabled = filter(available ?? [], "enabled")
+    let older = filter(top, entry => count(recent) > 0 || entry.kind == "builtin")
+    let backfill = filter(older + filter(enabled, entry => entry.kind == "builtin"), entry => seen[reactionKey(entry)] == nil)
+    let byKey = groupBy(backfill, entry => reactionKey(entry))
+    let fallback = map(unique(map(backfill, entry => reactionKey(entry))), key => byKey[key][0])
+    let enabledByEmoji = groupBy(enabled, entry => entry.kind == "builtin" ? entry.id : "")
+    let popularItems = resolveReactions(popular, enabledByEmoji)
+    let shown = groupBy(popularItems, "id")
+    let recentItems = filter(resolveReactions(slice(recent + fallback, 0, 80), enabledByEmoji), item => shown[item.id] == nil)
+    return ["popular": popularItems, "recent": recentItems, "clearable": any(recentItems, item => reactionIsCustom(item))]
+}
+func reactionIsCustom(item) = item.stickerText == nil
+
+func clearStatus(mode) = [
+    "id": "0_0", "isBundle": true, "clear": true,
+    "media": "emojiesClear:" + (mode == "backgroundIcon" ? "Icon_NoPeerIcon" : "Icon_Premium_StickerPack")
+]
+func statusItems(clear, defaults, recent, featured) {
+    let suggested = map(filter(recent, entry => !entry.fromDefaultPack), "item") + featured
+    return [clear] + slice(slice(defaults, 0, 7) + uniqueBy(suggested, "id"), 0, 103)
+}
+
+func recentsVisible(mode) = contains(["emoji", "stories", "channelReactions", "forumTopic", "selectAvatar"], mode)
+func recentAnimated(recent, available, topics, topicIcon, mode, premium) {
+    let eligible = recentsVisible(mode) ? filter(recent, item => !item.isPremium || premium) : []
+    let reactions = filter(available ?? [], entry => entry.enabled || entry.kind == "stars")
+    return mode == "channelReactions" && available != nil ? map(reactions, "item")
+        : mode == "forumTopic" ? (topicIcon != nil ? [topicIcon] : []) + eligible + topics
+        : eligible
+}
+
+func unicodeItem(emoji, index, segment, dyes) {
+    let base = emojiStripSkinTone(emoji)
+    let dyed = segment == 0 || dyes[base] == nil ? nil : glyphs.dyedGlyph(base, dyes[base][0].modifier)
+    let display = segment == 0 ? emoji : dyed ?? emojiNormalize(emoji)
+    return ["id": "s" + str(segment) + "_" + str(index) + "_" + display, "emoji": display, "unmodified": base, "source": emoji]
+}
+func unicodeCells(section, start, end) {
+    let items = slice(section.items, start, end)
+    return section.segmentId == nil ? items : map(items, (emoji, index) =>
+        unicodeItem(emoji, section.offset + start + index, section.segmentId, section.dyes))
+}
+func unicodeSegment(segment, entries, dyes, titled, columns) {
+    let blockSize = columns * 8
+    let rows = map(chunk(entries, blockSize), (block, index) => [
+        "id": "seg_block_" + str(segment) + "_" + str(index), "kind": "unicodeBlock", "isRecent": segment == 0,
+        "segmentId": segment, "offset": index * blockSize, "items": block, "dyes": dyes
+    ])
+    let header = ["id": "seg_" + str(segment), "kind": "stickyHeader", "clearable": false, "segmentId": segment]
+    return count(entries) > 0 && titled ? [header] + rows : rows
+}
+func unicodeSections(segments, recent, skins, titledRecents, columns) {
+    let dyes = groupBy(skins ?? [], "base")
+    return reduce(sortBy(segments, "id"), unicodeSegment(0, recent ?? [], dyes, titledRecents, columns), (rows, segment) =>
+        rows + unicodeSegment(segment.id, segment.glyphs, dyes, true, columns))
+}
+
+func reactionSections(plan) =
+    (count(plan.popular) > 0 ? [animatedBlock("reactions_popular", plan.popular, [:])] : [])
+    + (count(plan.recent) > 0 ? [stickyHeader("reactions_recent_header", plan.clearable), animatedBlock("reactions_recent", plan.recent, [:])] : [])
+func statusSections(items, banner, expirationDate, timestamp) =
+    (banner ? [["id": "status_banner", "kind": "statusBanner", "expirationDate": expirationDate, "timestamp": timestamp]] : [])
+    + [animatedBlock("status_recent_block", items, ["isStatusCap": banner])]
+func recentSections(items, clearable) = count(items) > 0 ? [animatedBlock("recent_animated", items, ["isRecent": clearable])] : []
+func giftSections(items) = count(items) > 0 ? [
+    spacer("collectibles_gap_top"), animatedBlock("collectibles", items, ["isCollectibles": true]), spacer("collectibles_gap_bottom")
+] : []

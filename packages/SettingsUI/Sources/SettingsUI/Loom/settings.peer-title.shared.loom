@@ -1,0 +1,6 @@
+import people from "telegram:people"
+
+func peerTitle(peer) = peer.user != nil ? people.longName(peer.user)
+    : peer.category == "premiumUsers" ? l10n("ChatList.Filter.PremiumUsers")
+    : peer.category == "miniApps" ? l10n("ChatList.Filter.MiniApps")
+    : (peer.title ?? "") == "" ? " " : peer.title

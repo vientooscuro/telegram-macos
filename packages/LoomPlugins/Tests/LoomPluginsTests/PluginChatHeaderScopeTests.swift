@@ -1,20 +1,14 @@
 import Foundation
-import LoomAssetServer
-import LoomStore
+import LoomUI
 import XCTest
 @_spi(LoomPluginTools) @testable import LoomPlugins
 
-final class PluginChatHeaderScopeTests: XCTestCase {
+final class PluginChatHeaderScopeTests: PluginArchiveTestCase {
     private typealias JSON = [String: Any]
     private let pluginID = "org.example.scope"
     private let user = LoomPluginPeer(namespace: 0, id: 42)
     private let team = LoomPluginPeer(namespace: 2, id: 77)
     private let otherGroup = LoomPluginPeer(namespace: 2, id: 78)
-
-    override func setUp() {
-        super.setUp()
-        LoomPluginArchive.installLocalParser(archive: LoomAssetArchiveParser.files, installed: LoomAssetArchiveParser.installedFiles)
-    }
 
     private func header(_ id: String, chats: [String]? = nil, point: LoomPluginPoint = .chatHeader) -> JSON {
         var entry: JSON = ["id": id, "point": point.rawValue, "document": "main", "title": "Button"]
@@ -23,25 +17,26 @@ final class PluginChatHeaderScopeTests: XCTestCase {
     }
 
     private func files(grants: [String] = [], entries: [JSON]) throws -> [String: Data] {
-        let manifest: JSON = [
-            "format": 1, "id": pluginID, "name": "Scope", "version": "1.0.0", "author": "Tests",
-            "minimumEngineVersion": "1.0.0", "documents": ["main": "documents/main.loom"],
-            "permissions": grants.map { ["id": $0, "required": false, "reason": "Needed for the test"] },
-            "extensions": entries
-        ]
-        return ["plugin.json": try JSONSerialization.data(withJSONObject: manifest, options: .sortedKeys),
-                "documents/main.loom": Data("state context = [:]\nText(context.point)".utf8)]
-    }
-
-    private func scratch() throws -> URL {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("loom-plugin-scope-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
-        return directory
+        try pluginFixtureFiles(id: pluginID, name: "Scope", source: "state context = [:]\nText(context.point)",
+                               permissions: pluginFixturePermissions(grants), entries: entries)
     }
 
     private func shown(_ runtime: LoomPluginRuntime, _ peer: LoomPluginPeer, _ kind: LoomPluginChatKind?) -> [String] {
         runtime.chatHeaderContributions(peer, kind: kind).map(\.entryID)
+    }
+
+    func testHeaderLeavesTheGlassBackgroundVisible() throws {
+        let package = try LoomPluginPackage(files: files(entries: [header("plain")]))
+        let root = try pluginTestDirectory(prefix: "loom-plugin-header-")
+        let registry = try LoomPluginRegistry(pluginTestRoot: root)
+        try registry.install(registry.prepare(package), consent: [])
+        let runtime = LoomPluginRuntime(registry: registry, backend: { nil }, isPeerVisible: { _ in true })
+        let window = pluginTestWindow(.zero)
+        defer { window.close() }
+        let interface = LoomPluginInterface(runtime: runtime, parent: window, placementFile: root.appendingPathComponent("panels.json"),
+                                            theme: { .dark }, dock: { _, _ in false })
+        let view = try XCTUnwrap(interface.header(for: user, kind: .users) as? LoomView)
+        XCTAssertEqual(view.backgroundToken, "clear")
     }
 
     func testTheManifestAcceptsKindsAndChatIdsOnlyOnChatHeaderEntries() throws {
@@ -74,8 +69,7 @@ final class PluginChatHeaderScopeTests: XCTestCase {
             header("team", chats: [team.id]),
             header("bots", chats: ["bots"])
         ]))
-        let store = LoomStore(backend: LoomStoreMemoryBackend())
-        let registry = try LoomPluginRegistry(root: scratch(), store: { store })
+        let registry = try LoomPluginRegistry(pluginTestRoot: pluginTestDirectory(prefix: "loom-plugin-scope-"))
         let plan = try registry.prepare(package)
         try registry.install(plan, consent: plan.added)
         var hidden: Set<String> = []

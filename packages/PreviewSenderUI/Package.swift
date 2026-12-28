@@ -2,72 +2,80 @@
 
 import PackageDescription
 
+let rules: [Target] = [
+    .target(name: "PreviewSenderRules", dependencies: [.product(name: "LoomCore", package: "Loom"), "LoomTelegram"]),
+    .testTarget(name: "PreviewSenderRulesTests", dependencies: ["PreviewSenderRules", .product(name: "LoomCompiler", package: "Loom"), .product(name: "LoomCore", package: "Loom")]),
+]
+let loom: [Package.Dependency] = [.package(name: "Loom", path: "../Loom"), .package(name: "LoomTelegram", path: "../LoomTelegram")]
+
+#if os(macOS)
+let portableOnly = Context.environment["LOOM_PORTABLE"] == "1"
+#else
+let portableOnly = true
+#endif
+let hasEngine = Context.environment["TELEGRAM_ENGINE"]?.isEmpty == false
+
+let package: Package
+if portableOnly && !hasEngine {
+package = Package(name: "PreviewSenderUI", dependencies: loom, targets: rules)
+} else {
 let deps: [(String, String)] = [
+    ("LoomTelegramAPI", "../LoomTelegramAPI"),
     ("AppAnalytics", "../AppAnalytics"),
     ("SharedCore", "../SharedCore"),
-    ("HostedRows", "../HostedRows"),
     ("TelegramTheme", "../TelegramTheme"),
     ("TelegramContext", "../TelegramContext"),
-    ("InlineStickers", "../InlineStickers"),
+    ("InlineStickerLayer", "../InlineStickerLayer"),
     ("TelegramUtils", "../TelegramUtils"),
-    ("LottiePlayer", "../LottiePlayer"),
     ("TelegramMediaImages", "../TelegramMediaImages"),
-    ("StickerPreview", "../StickerPreview"),
-    ("MediaSenderTypes", "../MediaSenderTypes"),
+    ("TelegramMedia", "../TelegramMedia"),
+    ("ChatCore", "../ChatCore"),
+    ("ChatInputPanel", "../ChatInputPanel"),
+    ("ChatMessageContent", "../ChatMessageContent"),
+    ("TelegramHelpers", "../TelegramHelpers"),
+    ("ChatModeTypes", "../ChatModeTypes"),
     ("InputDataUI", "../InputDataUI"),
     ("FeatureNavigation", "../FeatureNavigation"),
-    ("FilePanelHooks", "../FilePanelHooks"),
-    ("BasicAlerts", "../BasicAlerts"),
     ("InputTextView", "../InputTextView"),
     ("ChatHistoryModel", "../ChatHistoryModel"),
-    ("ShortPeerRow", "../ShortPeerRow"),
-    ("InlineStickerLayer", "../InlineStickerLayer"),
 ]
 
-let package = Package(
+package = Package(
     name: "PreviewSenderUI",
     platforms: [.macOS(.v10_13)],
     products: [
         .library(name: "PreviewSenderUI", targets: ["PreviewSenderUI"]),
     ],
-    dependencies: [
-        .package(path: "../ChatModeTypes"),
-        .package(name: "Loom", path: "../Loom"),
-        .package(name: "LoomTelegram", path: "../LoomTelegram"),
-        .package(name: "rnoise", path: "../../submodules/telegram-ios/third-party/rnnoise"),
+    dependencies: loom + [
+        .package(name: "PlatformServices", path: "../PlatformServices"),
+        .package(name: "LottiePlayer", path: "../LottiePlayer"), .package(name: "InputView", path: "../InputView"),
     ] + deps.map { .package(name: $0.0, path: $0.1) },
-    targets: [
+    targets: rules + [
         .target(
             name: "PreviewSenderUI",
             dependencies: [
+                "PreviewSenderRules",
                 .product(name: "ChatPermissions", package: "ChatModeTypes"),
                 .product(name: "LoomCore", package: "Loom"),
                 .product(name: "LoomTelegram", package: "LoomTelegram"),
-                .product(name: "LoomUI", package: "Loom"),
+                .product(name: "LoomUI", package: "Loom"), .product(name: "InputView", package: "InputView"), .product(name: "PlatformServices", package: "PlatformServices"),
             ] + deps.map { .product(name: $0.0, package: $0.0, condition: nil) },
             path: "Sources/PreviewSenderUI",
             exclude: ["Loom"],
             sources: [
                 "CanCollage.swift",
-                "CollageHooks.swift",
                 "MediaGroupPreviewRowItem.swift",
-                "MediaPaidPriceLoomLibrary.swift",
-                "MediaPreviewEditControl.swift",
                 "MediaPreviewRowItem.swift",
-                "PreviewSenderAttachmentEdits.swift",
                 "PreviewSenderChildAction.swift",
-                "PreviewSenderController.swift",
-                "PhotoPreviewRevision.swift",
-                "PreviewSenderLoomLibrary.swift",
+                "PreviewSenderSession.swift",
                 "PreviewSenderLoomScreens.swift",
-                "PreviewSenderPendingActions.swift",
                 "Strings+PreviewSenderUI.swift",
             ],
             plugins: [.plugin(name: "LoomScreensPlugin", package: "LoomTelegram")]),
         .testTarget(
             name: "PreviewSenderUITests",
             dependencies: [
-                "PreviewSenderUI",
+                "PreviewSenderRules", "PreviewSenderUI",
                 .product(name: "SharedCore", package: "SharedCore"),
                 .product(name: "TelegramContext", package: "TelegramContext"),
                 .product(name: "TelegramTheme", package: "TelegramTheme"),
@@ -75,7 +83,8 @@ let package = Package(
                 .product(name: "LottiePlayer", package: "LottiePlayer"),
                 .product(name: "InputDataUI", package: "InputDataUI"),
                 .product(name: "LoomCore", package: "Loom"),
-                .product(name: "rnoise", package: "rnoise"),
+                .product(name: "LoomUI", package: "Loom"),
             ]),
     ]
 )
+}

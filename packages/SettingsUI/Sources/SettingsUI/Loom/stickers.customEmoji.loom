@@ -1,0 +1,81 @@
+title "InstalledStickers.CustomEmoji"
+meta analytics = "settings.stickers_emoji.custom_emoji"
+meta ready = "packs"
+meta priority = "medium"
+meta backKeyPassThrough = true
+meta swipeBackUsesDistanceThreshold = true
+
+import stickers
+import settings
+import navigate
+import ui
+import removals from "telegram:removals"
+import "./stickers.shared.loom"
+
+state snapshot = nil from stickers.packs("emoji")
+state packs = ["ready": false, "items": []]
+state suggest = false from settings.get("emoji.suggest_custom")
+state visible = false
+
+func shouldDismiss() = visible && packs.ready && count(packs.items) == 0
+
+on willAppear() {
+    visible = true
+    emit("checkEmptyPacks")
+}
+on willDisappear() {
+    visible = false
+}
+on change(name) {
+    if name == "snapshot" {
+        let wasReady = packs.ready
+        let hadPacks = count(packs.items) > 0
+        packs = ["ready": snapshot != nil, "items": filter(snapshot ?? [], pack => pack.stored > 0)]
+        if !wasReady || hadPacks { emit("checkEmptyPacks") }
+    }
+}
+on checkEmptyPacks() {
+    if shouldDismiss() {
+        debounce("emptyPacks", 0) {
+            if shouldDismiss() { ui.done() }
+        }
+    }
+}
+on toggle(id) {
+    if id == "suggest" {
+        suggest = !suggest
+        settings.set("emoji.suggest_custom", suggest)
+    }
+}
+on link(url) { navigate.url("https://t.me/stickers") }
+on removePack(id) {
+    let answer = await ui.ask(removals.emojiPack())
+    if answer.ok && any(packs.items, pack => pack.id == id) { stickers.remove("emoji", id) }
+}
+on reorder(from, to) {
+    let items = packs.items
+    if from != to && from >= 0 && to >= 0 && from < count(items) && to < count(items) {
+        let fromPack = items[from]
+        let toPack = items[to]
+        let all = snapshot ?? []
+        let source = findIndex(all, pack => pack == fromPack)
+        let target = findIndex(all, pack => pack == toPack)
+        snapshot = moved(all, source, target)
+        packs["items"] = moved(items, from, to)
+        stickers.reorder("emoji", map(snapshot, pack => pack.id))
+    }
+}
+
+SettingsPage(ready: packs.ready, sections: [
+    ["rows": [["kind": "switch", "id": "suggest", "title": l10n("CustomEmoji.Suggest"), "on": suggest]]],
+    ["id": "packs"]
+]) {
+    slot section(s) {
+        if count(packs.items) > 0 {
+            StickerPackListCard(items: packs.items, reorderable: true) {
+                slot row(pack) { RemovableStickerPackRow(pack: pack, itemCount: pack.stored, urlPrefix: "https://t.me/addemoji/") }
+            }
+        }
+    }
+    Footer(text: l10n("CustomEmoji.Info")).id("pack-info")
+}

@@ -6,6 +6,14 @@ import XCTest
 @testable import LoomTools
 import LoomTelegram
 
+extension XCTestCase {
+    func firstText(_ view: LoomView) -> Element {
+        var found: Element?
+        view.runtime.root.forEachDescendant { if found == nil, $0.kind == .text { found = $0 } }
+        return found!
+    }
+}
+
 final class AttributedCopyTests: XCTestCase {
     private final class Box {
         var copied: [NSAttributedString] = []
@@ -27,18 +35,12 @@ final class AttributedCopyTests: XCTestCase {
         return (view, window, box)
     }
 
-    private func text(_ view: LoomView) -> Element {
-        var found: Element?
-        view.runtime.root.forEachDescendant { if found == nil, $0.kind == .text { found = $0 } }
-        return found!
-    }
-
     private let source = "VStack { Text(\"Pay **now** via [the site](https://telegram.org) today\").markdown().selectable().padding(16) }"
 
     func testCopyHandsTheSelectionWithFontsAndLinks() throws {
         let (view, window, box) = try makeView(source)
         _ = window
-        let e = text(view)
+        let e = firstText(view)
         let string = (e.textLayout as! TextBox).string
         view.setTextSelection(e, NSRange(location: 0, length: string.length))
         view.copy(nil)
@@ -46,7 +48,7 @@ final class AttributedCopyTests: XCTestCase {
         let copied = try XCTUnwrap(box.copied.first)
         XCTAssertEqual(copied.string, "Pay now via the site today")
         let site = (copied.string as NSString).range(of: "the site")
-        XCTAssertEqual(copied.attribute(.link, at: site.location, effectiveRange: nil) as? LoomMarkdownLink, LoomMarkdownLink(target: "https://telegram.org"))
+        XCTAssertEqual(copied.attribute(.link, at: site.location, effectiveRange: nil) as? LoomUI.LoomMarkdownLink, LoomUI.LoomMarkdownLink(target: "https://telegram.org"))
         var linkRange = NSRange()
         _ = copied.attribute(.link, at: site.location, effectiveRange: &linkRange)
         XCTAssertEqual(linkRange, site)
@@ -60,7 +62,7 @@ final class AttributedCopyTests: XCTestCase {
 
     func testAPartialSelectionKeepsOnlyItsPartOfTheLink() throws {
         let (view, _, box) = try makeView(source)
-        let e = text(view)
+        let e = firstText(view)
         let string = (e.textLayout as! TextBox).string
         let start = string.range(of: "site").location
         view.setTextSelection(e, NSRange(location: start, length: string.length - start))
@@ -68,13 +70,13 @@ final class AttributedCopyTests: XCTestCase {
         let copied = try XCTUnwrap(box.copied.first)
         XCTAssertEqual(copied.string, "site today")
         var range = NSRange()
-        XCTAssertEqual(copied.attribute(.link, at: 0, effectiveRange: &range) as? LoomMarkdownLink, LoomMarkdownLink(target: "https://telegram.org"))
+        XCTAssertEqual(copied.attribute(.link, at: 0, effectiveRange: &range) as? LoomUI.LoomMarkdownLink, LoomUI.LoomMarkdownLink(target: "https://telegram.org"))
         XCTAssertEqual(range, NSRange(location: 0, length: 4))
     }
 
     func testWithoutAnAttributedCopierCopyStaysPlain() throws {
         let (view, _, box) = try makeView(source, attributed: false)
-        let e = text(view)
+        let e = firstText(view)
         view.setTextSelection(e, NSRange(location: 0, length: 3))
         view.copy(nil)
         XCTAssertEqual(box.plain, ["Pay"])
@@ -83,7 +85,7 @@ final class AttributedCopyTests: XCTestCase {
 
     func testTheTextMenuCarriesTheAttributedSelection() throws {
         let (view, window, box) = try makeView(source)
-        let e = text(view)
+        let e = firstText(view)
         let textBox = e.textLayout as! TextBox
         view.setTextSelection(e, NSRange(location: 0, length: 3))
         let index = 1

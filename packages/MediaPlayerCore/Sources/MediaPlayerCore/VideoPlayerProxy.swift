@@ -1,127 +1,82 @@
 import Foundation
-import SwiftSignalKit
-import AVFoundation
-import TelegramMediaPlayer
 
-private final class VideoPlayerProxyContext {
-    private let queue: Queue
-    
-    var updateVideoInHierarchy: ((Bool) -> Void)?
-    
-    var node: MediaPlayerSurface? {
-        didSet {
-            self.node?.takeFrameAndQueue = self.takeFrameAndQueue
-            self.node?.state = state
-            self.updateVideoInHierarchy?(node?.videoInHierarchy ?? false)
-            self.node?.updateVideoInHierarchy = { [weak self] value in
-                self?.updateVideoInHierarchy?(value)
-            }
-        }
-    }
-    
-    var takeFrameAndQueue: (Queue, () -> MediaTrackFrameResult)? {
-        didSet {
-            self.node?.takeFrameAndQueue = self.takeFrameAndQueue
-        }
-    }
-    
-    var state: (timebase: CMTimebase, requestFrames: Bool, rotationAngle: Double, aspect: Double)? {
-        didSet {
-            self.node?.state = self.state
-        }
-    }
-    
-    init(queue: Queue) {
-        self.queue = queue
-    }
-    
-    deinit {
-        assert(self.queue.isCurrent())
-    }
+protocol VideoPlayerSurface: AnyObject {
+    associatedtype PlaybackState
+    associatedtype FrameSource
+    var playerContext: VideoPlayerProxyContext<Self>? { get set }
+    var videoInHierarchy: Bool { get }
+    var updateVideoInHierarchy: ((Bool) -> Void)? { get set }
+    var takeFrameAndQueue: FrameSource? { get set }
+    var state: PlaybackState? { get set }
+    func reset(removeImage: Bool)
 }
 
-final class VideoPlayerProxy {
-    var takeFrameAndQueue: (Queue, () -> MediaTrackFrameResult)? {
+final class VideoPlayerProxyContext<Surface: VideoPlayerSurface> {
+    var updateVideoInHierarchy: ((Bool) -> Void)?
+    var node: Surface? {
         didSet {
-            let updatedTakeFrameAndQueue = self.takeFrameAndQueue
-            self.withContext { context in
-                context?.takeFrameAndQueue = updatedTakeFrameAndQueue
+            if oldValue !== node {
+                oldValue?.updateVideoInHierarchy = nil
+                oldValue?.takeFrameAndQueue = nil
+                oldValue?.state = nil
+                oldValue?.playerContext = nil
+                node?.playerContext?.node = nil
+                node?.playerContext = self
             }
+            node?.takeFrameAndQueue = takeFrameAndQueue
+            node?.state = state
+            updateVideoInHierarchy?(node?.videoInHierarchy ?? false)
+            node?.updateVideoInHierarchy = { [weak self] value in self?.updateVideoInHierarchy?(value) }
         }
     }
-    
-    var state: (timebase: CMTimebase, requestFrames: Bool, rotationAngle: Double, aspect: Double)? {
-        didSet {
-            let updatedState = self.state
-            self.withContext { context in
-                context?.state = updatedState
-            }
-        }
+    var takeFrameAndQueue: Surface.FrameSource? {
+        didSet { node?.takeFrameAndQueue = takeFrameAndQueue }
     }
-    
-    private let queue: Queue
-    private let contextQueue = Queue.mainQueue()
-    private var contextRef: Unmanaged<VideoPlayerProxyContext>?
-    
-    var visibility: Bool = false
+    var state: Surface.PlaybackState? {
+        didSet { node?.state = state }
+    }
+
+    deinit { assert(Thread.isMainThread) }
+}
+
+final class VideoPlayerProxy<Surface: VideoPlayerSurface> {
+    private let onMain: (@escaping () -> Void) -> Void
+    private var context: VideoPlayerProxyContext<Surface>?
+    private var visibility = false
     var visibilityUpdated: ((Bool) -> Void)?
-    
-    init(queue: Queue) {
-        self.queue = queue
-        
-        self.contextQueue.async { [self] in
-            let context = VideoPlayerProxyContext(queue: self.contextQueue)
+    var takeFrameAndQueue: Surface.FrameSource? {
+        didSet { onMain { [self, takeFrameAndQueue] in context?.takeFrameAndQueue = takeFrameAndQueue } }
+    }
+    var state: Surface.PlaybackState? {
+        didSet { onMain { [self, state] in context?.state = state } }
+    }
+
+    init(onMain: @escaping (@escaping () -> Void) -> Void, onPlayer: @escaping (@escaping () -> Void) -> Void) {
+        self.onMain = onMain
+        onMain { [self] in
+            let context = VideoPlayerProxyContext<Surface>()
             context.updateVideoInHierarchy = { [weak self] value in
-                queue.async {
-                    if let strongSelf = self {
-                        if strongSelf.visibility != value {
-                            strongSelf.visibility = value
-                            strongSelf.visibilityUpdated?(value)
-                        }
-                    }
+                onPlayer {
+                    guard let self, self.visibility != value else { return }
+                    self.visibility = value
+                    self.visibilityUpdated?(value)
                 }
             }
-            self.contextRef = Unmanaged.passRetained(context)
-        }
-    }
-    
-    deinit {
-        let contextRef = self.contextRef
-        self.contextQueue.async {
-            if let contextRef = contextRef {
-                let context = contextRef.takeUnretainedValue()
-                context.state = nil
-                contextRef.release()
-            }
-        }
-    }
-    
-    private func withContext(_ f: @escaping (VideoPlayerProxyContext?) -> Void) {
-        self.contextQueue.async {
-            if let contextRef = self.contextRef {
-                let context = contextRef.takeUnretainedValue()
-                f(context)
-            } else {
-                f(nil)
-            }
-        }
-    }
-    
-    func attachNodeAndRelease(_ nodeRef: Unmanaged<MediaPlayerSurface>) {
-        self.withContext { context in
-            if let context = context {
-                context.node = nodeRef.takeUnretainedValue()
-            }
-            nodeRef.release()
-        }
-    }
-    
-    func flush(removeImage: Bool = false) {
-        self.withContext { context in
-            if let context = context {
-                context.node?.reset(removeImage: removeImage)
-            }
+            self.context = context
         }
     }
 
+    deinit {
+        let handoff = QueueHandoff(context)
+        context = nil
+        onMain { handoff.take()?.node = nil }
+    }
+
+    func attachNode(_ handoff: QueueHandoff<Surface>) {
+        onMain { [self] in context?.node = handoff.take() }
+    }
+
+    func flush(removeImage: Bool = false) {
+        onMain { [self] in context?.node?.reset(removeImage: removeImage) }
+    }
 }

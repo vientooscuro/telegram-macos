@@ -1,24 +1,24 @@
 title "News.Settings.TranslateTo"
+requires account
 
+import searchField from "telegram:searchfield"
 import newsSettings
 import ui
+import "./news.settings.parts.loom"
 
 state selected = []
 state multiple = false
 state excluded = []
 state query = ""
+state mark = nil
 
 func languages() = filter(newsSettings.languages(), l => !contains(excluded, l.code))
 
-func needle() = lower(trim(query))
-
-func shown() = needle() == "" ? languages() : filter(languages(), l => contains(lower(l.title), needle()) || contains(lower(l.code), needle()))
-
-func pick(code) = multiple ? (contains(selected, code) ? filter(selected, c => c != code) : selected + [code]) : [code]
+func pick(code) = multiple ? newsSettingsToggle(selected, code) : [code]
 
 on open(id) {
     if id == "done" {
-        ui.done(selected)
+        ui.done(filter(selected, code => !contains(excluded, code)))
     } else {
         let match = filter(languages(), l => "lang_\(l.code)" == id)
         if count(match) > 0 {
@@ -30,14 +30,25 @@ on open(id) {
     }
 }
 
-Screen {
-    SectionGap()
-    Card { SearchRow(text: $query, id: "search", placeholder: l10n("SearchField.Search")) }
-    SectionGap()
-    Card {
-        for l in slice(shown(), 0, 150) key l.code {
-            Row(id: "lang_\(l.code)") { RowTitle(text: l.title); Spacer(); RowCheck(on: contains(selected, l.code)) }
-        }
+func rows() = map(languages(), l => ["id": "lang_\(l.code)", "title": l.title, "code": l.code, "check": contains(selected, l.code)])
+
+let searched = ["title", "code"]
+
+on key(name, modifiers, repeated) {
+    let hit = searchField.pressResult(name, modifiers, repeated, map(slice(listMatches(rows(), query, searched), 0, 150), "id"), mark, query)
+    if hit == nil {
+        ui.pass()
+    } else if hit.open != nil {
+        emit("open", hit.open)
+    } else if hit.mark != nil {
+        mark = hit.mark
+        ui.revealMinimal(mark.id, hit.edge)
+    }
+}
+
+ListPage(items: rows(), query: $query, match: searched, placeholder: l10n("SearchField.Search"), limit: 150) {
+    slot row(x) {
+        Surface(role: searchField.marksResult(mark, query, x.id) ? "selection" : "plain") { ListRow(item: x) }
     }
     if multiple {
         SectionGap()

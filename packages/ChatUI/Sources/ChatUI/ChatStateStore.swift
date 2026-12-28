@@ -1,8 +1,8 @@
-import Cocoa
 import Postbox
 import TelegramCore
 import SwiftSignalKit
 import OnDeviceSpeech
+import ChatHeaderPanels
 import ChatHistoryModel
 import InAppSettings
 import TelegramMedia
@@ -10,68 +10,39 @@ import TelegramTheme
 import TelegramUtils
 import ThemeSettings
 
-struct ChatControllerState : Equatable {
-    var transribe: [MessageId: TranscribeAudioState] = [:]
+struct ChatHistoryStyle: Equatable {
+    var appearance = appAppearance
+    var presentation: TelegramPresentationTheme = theme
     var useLocalVoiceTranscription = false
+    var prefersLocalVoiceTranscription = false
     var localVoiceTranscriptions: [MessageId: LocalVoiceTranscriptionState] = [:]
     var topicCreatorId: PeerId?
-    var threadLoading: MessageId?
-    var pollAnswers: [MessageId : ChatPollStateData] = [:]
-    var mediaRevealed: Set<MessageId> = Set()
     var translate: ChatLiveTranslateContext.State?
-    var storyState: PeerExpiringStoryListContext.State?
-    var presentation:TelegramPresentationTheme = theme
-    var presentation_genuie:TelegramPresentationTheme = theme
-    var bespoke_wallpaper: ThemeWallpaper?
-    var presentation_emoticon: ChatTheme? = nil
-    var factCheck: Set<MessageId> = Set()
-    var solutionRevealed: Set<MessageId> = Set()
-    
-    var quoteRevealed: Set<QuoteMessageIndex> = Set()
-    var detailsExpanded: Set<DetailsMessageIndex> = Set()
-
+    var storyReadId: Int32?
+    var quoteRevealed: Set<QuoteMessageIndex> = []
+    var detailsExpanded: Set<DetailsMessageIndex> = []
     var codeSyntaxes = ChatVersionedCodeSyntaxes()
-    
-    var peerStatus: PeerStatusSettings? = nil
-    
+    var peerStatus: PeerStatusSettings?
     var commonGroups: GroupsInCommonState?
-    
     var monoforumState: MonoforumUIState?
-
     var walletFiatRate: WalletFiatRateProjection?
-
-    var lockdownGeneration: Int = 0
-
-    var presentationResolved: Bool = false
+    var lockdownGeneration = 0
 }
 
-struct ChatControllerHeaderState : Equatable {
-    var storyState: PeerExpiringStoryListContext.State?
-    var answersAndOnline: ChatTitleCounters = .init()
-    var monoforumState: MonoforumUIState?
-}
-
-struct ChatHistoryOverlay : Equatable {
-    var mediaRevealed: Set<MessageId>
-    var factCheck: Set<MessageId>
-    var solutionRevealed: Set<MessageId>
-    var pollAnswers: [MessageId : ChatPollStateData]
+struct ChatHistoryOverlay: Equatable {
+    var mediaRevealed: Set<MessageId> = []
+    var factCheck: Set<MessageId> = []
+    var solutionRevealed: Set<MessageId> = []
+    var spoilersRevealed: Set<MessageId> = []
+    var pollAnswers: [MessageId: ChatPollStateData] = [:]
     var threadLoading: MessageId?
-    var transribe: [MessageId: TranscribeAudioState]
-
-    init(_ state: ChatControllerState) {
-        self.mediaRevealed = state.mediaRevealed
-        self.factCheck = state.factCheck
-        self.solutionRevealed = state.solutionRevealed
-        self.pollAnswers = state.pollAnswers
-        self.threadLoading = state.threadLoading
-        self.transribe = state.transribe
-    }
+    var transribe: [MessageId: TranscribeAudioState] = [:]
 
     func changedIds(from previous: ChatHistoryOverlay) -> Set<MessageId> {
         var ids = mediaRevealed.symmetricDifference(previous.mediaRevealed)
         ids.formUnion(factCheck.symmetricDifference(previous.factCheck))
         ids.formUnion(solutionRevealed.symmetricDifference(previous.solutionRevealed))
+        ids.formUnion(spoilersRevealed.symmetricDifference(previous.spoilersRevealed))
         for id in Set(pollAnswers.keys).union(previous.pollAnswers.keys) where pollAnswers[id] != previous.pollAnswers[id] {
             ids.insert(id)
         }
@@ -86,7 +57,7 @@ struct ChatHistoryOverlay : Equatable {
     }
 
     func data(for id: MessageId, _ data: MessageEntryAdditionalData) -> MessageEntryAdditionalData {
-        data.withOverlay(isRevealed: mediaRevealed.contains(id), factCheckRevealed: factCheck.contains(id), solutionRevealed: solutionRevealed.contains(id), pollStateData: pollAnswers[id] ?? ChatPollStateData(), isThreadLoading: threadLoading == id, transribeState: transribe[id])
+        data.withOverlay(isRevealed: mediaRevealed.contains(id), factCheckRevealed: factCheck.contains(id), solutionRevealed: solutionRevealed.contains(id), pollStateData: pollAnswers[id] ?? ChatPollStateData(), isThreadLoading: threadLoading == id, transribeState: transribe[id], spoilerRevealed: spoilersRevealed.contains(id))
     }
 }
 
@@ -110,27 +81,45 @@ struct ChatVersionedCodeSyntaxes : Equatable {
     }
 }
 
-final class ChatStateStore {
-    let current: Atomic<ChatControllerState> = Atomic(value: ChatControllerState())
-    let value: ValuePromise<ChatControllerState> = ValuePromise(ignoreRepeated: true)
-    let header: ValuePromise<ChatControllerHeaderState> = ValuePromise(ignoreRepeated: true)
-    private var headerCounters: ChatTitleCounters = .init()
-
-    func update(_ f: (ChatControllerState) -> ChatControllerState) {
-        let state = current.modify(f)
-        value.set(state)
-        publishHeader(state)
-    }
-
-    func publishHeader(_ state: ChatControllerState) {
-        guard state.presentationResolved else {
-            return
+@dynamicMemberLookup
+struct ChatControllerState {
+    var history = ChatHistoryStyle()
+    var overlay = ChatHistoryOverlay()
+    var header = ChatHeaderInputs() {
+        didSet {
+            headerVersion &+= 1
+            if header.peer !== oldValue.peer { historyPeer = header.peer.map(ChatHistoryPeer.init) }
+            history.storyReadId = header.stories?.maxReadId
+            history.topicCreatorId = header.topic?.author
+            history.monoforumState = header.topicLayout
+            history.translate = header.translate
         }
-        header.set(ChatControllerHeaderState(storyState: state.storyState, answersAndOnline: headerCounters, monoforumState: state.monoforumState))
+    }
+    private(set) var headerVersion = 0
+    private(set) var historyPeer: ChatHistoryPeer?
+    var ads = ChatAds() {
+        didSet { if ads.feed.fixed !== oldValue.feed.fixed { header.ad = ads.feed.fixed } }
+    }
+    var emoticon: ChatTheme?
+    var awaited: Set<AnyKeyPath> = [], followsEverySource = false
+
+    var isResolved: Bool { followsEverySource && awaited.isEmpty }
+
+    subscript<Value>(dynamicMember path: WritableKeyPath<ChatHistoryStyle, Value>) -> Value {
+        get { history[keyPath: path] }
+        _modify { yield &history[keyPath: path] }
     }
 
-    func updateHeaderCounters(_ counters: ChatTitleCounters) {
-        headerCounters = counters
-        publishHeader(current.with { $0 })
+    subscript<Value>(dynamicMember path: WritableKeyPath<ChatHistoryOverlay, Value>) -> Value {
+        get { overlay[keyPath: path] }
+        _modify { yield &overlay[keyPath: path] }
+    }
+
+    mutating func setLocalVoiceTranscription(preferred: Bool, enabled: Bool) {
+        guard history.prefersLocalVoiceTranscription != preferred || history.useLocalVoiceTranscription != enabled else { return }
+        history.prefersLocalVoiceTranscription = preferred
+        history.useLocalVoiceTranscription = enabled
+        history.localVoiceTranscriptions.removeAll()
+        overlay.transribe.removeAll()
     }
 }

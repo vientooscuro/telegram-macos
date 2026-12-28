@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 enum DocumentRelayArchivePeerRetryRequest {
     static func make(origin: URL, token: String, accountId: Int64, retry: DocumentRelayArchivePeerRetryToken) -> URLRequest? {
@@ -62,7 +65,7 @@ public struct ArchivePeerRetryRelayClient {
             case let .failure(error):
                 deliver(.failure(error))
             case let .success(data):
-                let parse = documentClient.parseNativeValue(data: data, kind: .relayArchivePeerRetry, decode: DocumentRelayArchivePeerRetryWire.decode) { value in
+                let parse = documentClient.parseNative(data: data, kind: .relayArchivePeerRetry, decode: DocumentRelayArchivePeerRetryWire.decode) { value in
                     guard let value else { deliver(.failure(.invalidResponse)); return }
                     deliver(.success(value))
                 }

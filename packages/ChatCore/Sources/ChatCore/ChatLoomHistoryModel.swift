@@ -1,0 +1,1445 @@
+import Foundation
+import HostedRows
+import InputDataUI
+import PlatformServices; import FoundationUtils
+import SwiftSignalKit
+import TelegramMedia
+import ChatModeTypes
+import LoomUI
+import LoomCore
+import ChatHistoryPosition
+import ChatHistoryChanges
+
+public struct ChatLoomHistoryStableMap<Value> {
+    private var messages: [UInt32: Value] = [:]
+    private var other: [AnyHashable: Value] = [:]
+
+    public init() {}
+
+    public var count: Int { messages.count + other.count }
+
+    public subscript(id: AnyHashable) -> Value? {
+        get {
+            if case let .message(message)? = id.base as? ChatHistoryEntryId {
+                return messages[message.stableId]
+            }
+            return other[id]
+        }
+        set {
+            if case let .message(message)? = id.base as? ChatHistoryEntryId {
+                messages[message.stableId] = newValue
+            } else {
+                other[id] = newValue
+            }
+        }
+    }
+
+    public mutating func removeAll(keepingCapacity: Bool) {
+        messages.removeAll(keepingCapacity: keepingCapacity)
+        other.removeAll(keepingCapacity: keepingCapacity)
+    }
+}
+
+public protocol ChatLoomHistorySurface: AnyObject {
+    var surfaceView: LoomView { get }
+    var surfaceDocumentCoordinates: ChatHistoryDocumentCoordinates? { get }
+    var surfaceDistance: CGFloat? { get }
+    var surfaceScrollLag: CGFloat { get }
+    func surfacePresent(_ items: [HostedRowItem], animated: Bool, hold: (item: HostedRowItem, rowTop: CGFloat)?, inserted: Set<AnyHashable>, morphing: Set<AnyHashable>)
+    func surfaceShow(distance: CGFloat)
+    func surfaceAnimate(distance: CGFloat, from start: CGFloat?, duration: Double, timing: PlatformCurve, completion: @escaping (Bool) -> Void)
+    func surfaceFreezeScroll()
+    func surfaceBeginMotion(_ items: [HostedRowItem], range: NSRange, removing: Set<AnyHashable>, reshaping: Set<AnyHashable>)
+    func surfaceEndMotion(_ motion: ChatLoomHistoryMotion, items: [HostedRowItem], range: NSRange)
+    func surfaceLayout(frame: NSRect, insets: PlatformEdgeInsets)
+    func surfaceReload(_ item: HostedRowItem)
+    func surfaceDidChange()
+    func surfaceDidMeasure(width: CGFloat)
+    func surfaceDidEndLiveResize()
+    func surfaceIsRealized(_ item: HostedRowItem) -> Bool
+    func surfacePlayFocus(_ item: HostedRowItem, innerId: AnyHashable?, text: String?, range: NSRange?) -> Bool
+    func surfaceReload(items: [HostedRowItem])
+    var surfaceAppliesScrollUpdates: Bool { get }
+    var surfaceSyncsWidthLayout: Bool { get }
+    var surfaceLayoutGeneration: Int? { get }
+    func surfaceScrollsHorizontally(atWindowPoint windowPoint: NSPoint) -> Bool
+    func surfaceHistoryDetached()
+    func surfaceDrawnInteractionRegion(for item: HostedRowItem, innerId: AnyHashable) -> InteractionContentAnchor.Region?
+    func surfaceDrawnFile(atWindow point: NSPoint) -> QuickPreviewTarget?
+    func surfaceLoomOffsets(scale: PixelScale, rowCount: Int) -> (model: Px, presented: Px)?
+    func surfaceLoomDistance(for target: Px, scale: PixelScale) -> CGFloat?
+    var surfaceHasLoomScroll: Bool { get }
+}
+
+public extension ChatLoomHistorySurface {
+    var surfaceAppliesScrollUpdates: Bool { false }
+    var surfaceSyncsWidthLayout: Bool { false }
+    var surfaceScrollLag: CGFloat { 0 }
+    func surfaceDidEndLiveResize() {}
+    func surfaceFreezeScroll() {}
+    var surfaceLayoutGeneration: Int? { nil }
+    func surfaceReload(items: [HostedRowItem]) {
+        for item in items {
+            surfaceReload(item)
+        }
+    }
+
+    func surfaceScrollsHorizontally(atWindowPoint windowPoint: NSPoint) -> Bool { false }
+    func surfaceHistoryDetached() {}
+    func surfaceDrawnInteractionRegion(for item: HostedRowItem, innerId: AnyHashable) -> InteractionContentAnchor.Region? { nil }
+    func surfaceDrawnFile(atWindow point: NSPoint) -> QuickPreviewTarget? { nil }
+    func surfaceLoomOffsets(scale: PixelScale, rowCount: Int) -> (model: Px, presented: Px)? { nil }
+    func surfaceLoomDistance(for target: Px, scale: PixelScale) -> CGFloat? { nil }
+    var surfaceHasLoomScroll: Bool { false }
+}
+
+final class ChatLoomHistoryRowNode: PlatformAccessibilityNode {
+    weak var model: ChatLoomHistoryModel?
+    private let stableId: AnyHashable
+    private var item: HostedRowItem? { model?.item(stableId: stableId) }
+    private lazy var wrapper = accessibilityWrapper()
+    var element: AnyObject { wrapper ?? self }
+
+    init(model: ChatLoomHistoryModel, item: HostedRowItem) {
+        self.model = model
+        stableId = item.stableId
+    }
+
+    var isElement: Bool { item?.accessibilityHasContent == true }
+    var role: PlatformAccessibilityRole { item?.accessibilityRole ?? .group }
+    var label: String? { item?.accessibilitySpokenLabel }
+    var value: Any? { item?.accessibilitySpokenValue }
+    var help: String? { item?.accessibilityHelp }
+    var isEnabled: Bool { item?.accessibilityIsEnabled == true }
+    var isSelected: Bool { item?.accessibilityIsSelected == true }
+    var actions: [PlatformAccessibilityAction]? { item?.accessibilityCustomActions }
+    var parent: Any? { item == nil ? nil : model?.container }
+    var index: Int { item.flatMap { model?.index(of: $0) } ?? 0 }
+    var commands: [PlatformAccessibilityCommand] {
+        guard let item else { return [] }
+        return [.press, .reveal] + (item.accessibilityIsAdjustable ? [.increment, .decrement] : [])
+    }
+
+    var screenFrame: CGRect {
+        guard let item, let model, let row = model.index(of: item), let window = model.container.hostWindow else { return .zero }
+        let rect = model.viewportRect(ofRow: row), height = model.container.bounds.height
+        return window.convertToScreen(model.container.rect(CGRect(x: 0, y: height - rect.maxY, width: rect.width, height: rect.height), toHost: nil))
+    }
+
+    private func reveal() -> Bool {
+        guard let item, let row = model?.index(of: item) else { return false }
+        model?.scrollRowToVisible(row)
+        return true
+    }
+
+    func focusChanged(_ focused: Bool) {
+        if focused { _ = reveal() }
+    }
+
+    func perform(_ command: PlatformAccessibilityCommand) -> Bool {
+        switch command {
+        case .reveal: return reveal()
+        case .press:
+            _ = reveal()
+            return item?.accessibilityPerformPress() == true
+        case .showMenu: return false
+        case .increment: return item?.accessibilityPerformIncrement() == true
+        case .decrement: return item?.accessibilityPerformDecrement() == true
+        }
+    }
+}
+
+public final class ChatLoomHistoryModel: HostedRowOwner, InteractionContentViewProtocol, QuickPreviewSource {
+    public static let duration: Double = 0.2
+    static let bottomPinTolerance: CGFloat = 0.01
+
+    public static let defaultViewportFrame = NSRect(x: 0, y: 0, width: 100, height: 100)
+    private static let viewportOwners = NSMapTable<AnyObject, ChatLoomHistoryModel>.weakToWeakObjects()
+    private var mountedViewport: LoomView?
+    private let initialViewportFrame: NSRect
+    public var onFrameSize: ((NSSize) -> Void)?
+    public var onWindowChange: ((PlatformWindow?) -> Void)?
+    private var liveResizing = false
+    private var liveResizeWidth: CGFloat = 0
+
+    public var isLiveResizing: Bool { liveResizing || container.inLiveResize || mountedViewport?.isLiveResizing == true }
+
+    public var viewportFrame: NSRect { mountedViewport?.frame ?? initialViewportFrame }
+
+    public var container: LoomView {
+        if let mountedViewport { return mountedViewport }
+        let view = LoomView(document: Document(nodes: [Node(kind: .group)]), frame: initialViewportFrame,
+                            trust: .app, startsSources: false, rendersInitially: false)
+        view.acceptsFocus = false
+        view.autoresizesSubviews = false
+        bindViewport(view, direct: false)
+        return view
+    }
+
+    static func owner(of viewportOrAccessory: PlatformHost) -> ChatLoomHistoryModel? {
+        viewportOwners.object(forKey: viewportOrAccessory)
+    }
+
+    public func attachViewport(_ view: LoomView) {
+        let previous = mountedViewport
+        let target = viewportFrame
+        view.frame = target
+        bindViewport(view, direct: true)
+        if let previous, let parent = previous.superview {
+            view.autoresizingMask = previous.autoresizingMask
+            parent.addSubview(view, positioned: .above, relativeTo: previous)
+            previous.removeFromSuperview()
+        }
+    }
+
+    private func bindViewport(_ view: LoomView, direct: Bool) {
+        mountedViewport = view
+        Self.viewportOwners.setObject(self, forKey: view)
+        view.horizontalScrollClaim = { [weak self] point in
+            self?.surface?.surfaceScrollsHorizontally(atWindowPoint: point) == true
+        }
+        view.onWindowWillChange = { [weak self] _ in
+            self?.surface?.surfaceHistoryDetached()
+        }
+        view.onWindowChange = { [weak self, weak view] event in
+            guard let self, case .attachment = event else { return }
+            self.onWindowChange?(view?.hostWindow)
+            self.containerDidMoveToWindow()
+        }
+        view.onLiveResize = { [weak self] event in
+            guard let self else { return }
+            switch event {
+            case .began:
+                self.liveResizing = true; self.liveResizeWidth = self.container.frame.width
+                self.staleRowsLayout?.cancel(); self.staleRowsLayout = nil
+            case .ended:
+                self.liveResizing = false
+                if self.liveResizeWidth != self.container.frame.width {
+                    self.liveResizeWidth = self.container.frame.width; self.layoutItemsAfterLiveResize()
+                } else {
+                    self.surface?.surfaceDidEndLiveResize(); self.scheduleStaleRowsLayout()
+                }
+            }
+        }
+        view.onFrameSizeChange = { [weak self] previous, current in
+            guard let self else { return }
+            self.frameDidChange(from: previous)
+            self.onFrameSize?(current)
+        }
+        view.hostedAccessibilityList = LoomHostedAccessibilityList(
+            isEnabled: { Platform.accessibilityTreeEnabled },
+            rows: { [weak self] in self?.accessibilityRowElements() ?? [] },
+            supplementaryViews: { [weak self, weak view] in
+                direct ? [] : view?.subviews.filter { $0 !== self?.surface?.surfaceView } ?? []
+            }
+        )
+    }
+
+    public weak var surface: ChatLoomHistorySurface? {
+        didSet { applyScrollerInsets() }
+    }
+    public var scrollerInsets = NSEdgeInsets() {
+        didSet { applyScrollerInsets() }
+    }
+
+    private func applyScrollerInsets() {
+        guard let loom = surface?.surfaceView else { return }
+        guard !NSEdgeInsetsEqual(loom.scrollerInsets, scrollerInsets) else { return }
+        loom.scrollerInsets = scrollerInsets
+    }
+
+    public private(set) var list: [HostedRowItem] = []
+    private var listhash = ChatLoomHistoryStableMap<HostedRowItem>()
+    private var geometry: (offsets: [CGFloat], heights: [CGFloat], total: CGFloat)?
+
+    private var clipY: CGFloat = 0
+    private var destinationY: CGFloat?
+    private var scrollAnimationId = 0
+    private var applyingSurface = 0
+
+    private var currentpos = ScrollPosition()
+    private var previousScrollRect: NSRect?
+    private var scrollHandler: (ScrollPosition) -> Void = { _ in }
+    private var scrollListeners: [TableScrollListener] = []
+    private var listenerRanges: [ObjectIdentifier: NSRange] = [:]
+    private var scrollUpdateScheduled = false
+    private var appliedScrollPending = false
+    private var scrollCrossing: ScrollCrossing?
+
+    private struct ScrollCrossing: Equatable {
+        let rows: NSRange
+        let layout: Int
+        let size: NSSize
+        let document: CGFloat
+        let moving: Bool
+    }
+
+    private var lastAppliedScroll: TableScrollState?
+    private var first = true
+    public private(set) var mergingTransition: ChatHistoryTransition?
+    private let changeCache = ChatHistoryChangeCache()
+    public private(set) lazy var positionBridge = ChatHistoryPositionBridge(model: self)
+
+    public var positionWindow: ChatHistoryPositionWindow = .whole {
+        didSet {
+            positionBridge.windowEdges = positionWindow.edges
+        }
+    }
+
+    func resolvedStableId(_ stableId: AnyHashable) -> AnyHashable? {
+        findItem(stableId)?.stableId
+    }
+
+    public var promptRole: ((HostedRowItem) -> ChatHistoryPromptRole)?
+    public var liftsSentPrompts = false
+
+    private var staleRowsLayout: DispatchWorkItem?
+    public var hasPendingMeasurement: Bool { staleRowsLayout != nil }
+    private var accessibilityProxies: [AnyHashable: ChatLoomHistoryRowNode] = [:]
+
+    public var contentInsets: PlatformEdgeInsets = PlatformEdgeInsets() {
+        didSet {
+            guard oldValue != contentInsets else { return }
+            surface?.surfaceLayout(frame: container.frame, insets: contentInsets)
+            if list.isEmpty {
+                presentClip()
+            } else {
+                presentEngine(cause: .insets, animated: true)
+            }
+        }
+    }
+
+    public private(set) var liveScrolling = false
+    public private(set) var userScrollRevision: UInt64 = 0
+    public var stayAtLatestDistance: Double? { surface?.surfaceDistance.map { Double($0) } }
+    public var stayAtLatestIsScrolling: Bool {
+        liveScrolling || isAnimateScrolling || positionBridge.tracking != nil || positionBridge.summary.tracking != nil || positionBridge.glide != nil
+    }
+    public var stayAtLatestHasTarget: Bool { positionBridge.summary.navigating != nil || positionBridge.openingTarget != nil }
+    public var onEmpty: ((_ empty: Bool, _ animated: Bool) -> Void)?
+    public var emptyChecker: (([HostedRowItem]) -> Bool)?
+    public weak var delegate: ChatHistoryGroupResolver?
+    public var onScroll: (() -> Void)?
+    public var instantRowGeometry = false
+
+    public convenience init() {
+        self.init(frame: Self.defaultViewportFrame)
+    }
+
+    public init(frame: NSRect) {
+        initialViewportFrame = frame
+    }
+
+    deinit {
+        staleRowsLayout?.cancel()
+    }
+
+    public var view: LoomView { container }
+    public var frame: NSRect { viewportFrame }
+    public var documentCoordinates: ChatHistoryDocumentCoordinates? { surface?.surfaceDocumentCoordinates }
+    private var observedViewport: CGRect?
+    private lazy var viewportUpdates = ValuePipe<Void>()
+
+    public var viewportChanges: Signal<Void, NoError> {
+        observedViewport = clipBounds
+        return viewportUpdates.signal()
+    }
+
+    public func historyRowIsRealized(_ row: Int) -> Bool {
+        optionalItem(at: row).flatMap { surface?.surfaceIsRealized($0) } ?? false
+    }
+
+    private func publishViewportChange() {
+        guard let previous = observedViewport, previous != clipBounds else { return }
+        observedViewport = clipBounds
+        viewportUpdates.putNext(())
+    }
+
+    public var count: Int { list.count }
+
+    public var isEmpty: Bool {
+        emptyChecker?(list) ?? (list.count <= 1)
+    }
+
+    public func item(at index: Int) -> HostedRowItem { list[index] }
+
+    public func optionalItem(at index: Int) -> HostedRowItem? {
+        list.indices.contains(index) ? list[index] : nil
+    }
+
+    public func item(stableId: AnyHashable) -> HostedRowItem? { listhash[stableId] }
+
+    public func index(of item: HostedRowItem) -> Int? {
+        if let index = item._index, index < list.count, list[index] === item {
+            return index
+        }
+        guard let current = listhash[item.stableId], let index = current._index else { return nil }
+        return index
+    }
+
+    private func findItem(_ stableId: AnyHashable) -> HostedRowItem? {
+        item(stableId: stableId) ?? delegate?.findGroupStableId(for: stableId).flatMap { item(stableId: $0) }
+    }
+
+    static func rowHeight(_ item: HostedRowItem) -> CGFloat {
+        let h = item.height
+        if h.isNaN || h.isInfinite { return 1 }
+        return max(ceil(h), 1)
+    }
+
+
+    private var rows: (offsets: [CGFloat], heights: [CGFloat], total: CGFloat) {
+        if let geometry { return geometry }
+        var offsets: [CGFloat] = []
+        var heights: [CGFloat] = []
+        offsets.reserveCapacity(list.count)
+        heights.reserveCapacity(list.count)
+        var y: CGFloat = 0
+        for item in list {
+            let height = ChatLoomHistoryModel.rowHeight(item)
+            offsets.append(y)
+            heights.append(height)
+            y += height
+        }
+        let result = (offsets, heights, y)
+        geometry = result
+        return result
+    }
+
+    func invalidateGeometry() {
+        geometry = nil
+    }
+
+    public func rectOf(index: Int) -> NSRect {
+        let rows = self.rows
+        guard index >= 0, index < rows.offsets.count else { return .zero }
+        return NSMakeRect(0, rows.offsets[index], frame.width, rows.heights[index])
+    }
+
+    public func rectOf(item: HostedRowItem) -> NSRect {
+        index(of: item).map { rectOf(index: $0) } ?? .zero
+    }
+
+    public var listHeight: CGFloat { rows.total }
+
+    private var minimumY: CGFloat { -contentInsets.bottom }
+
+    public var documentHeight: CGFloat {
+        max(rows.total, frame.height - contentInsets.top - contentInsets.bottom)
+    }
+
+    private var maximumY: CGFloat {
+        max(minimumY, documentHeight + contentInsets.top - frame.height)
+    }
+
+    public var documentSize: NSSize { NSMakeSize(frame.width, documentHeight) }
+
+    public func constrain(_ y: CGFloat) -> CGFloat {
+        min(max(y, minimumY), maximumY)
+    }
+
+    public var clipBounds: NSRect { NSMakeRect(0, clipY, frame.width, frame.height) }
+    public var documentOffset: NSPoint { NSMakePoint(0, destinationY ?? clipY) }
+    public var isAnimateScrolling: Bool { destinationY != nil }
+
+    public var isAtBottom: Bool {
+        (destinationY ?? clipY) <= 0.5
+    }
+
+    public var followsLiveEdge: Bool {
+        if positionBridge.isPinned {
+            return true
+        }
+        let distance = surface?.surfaceDistance ?? max(0, (destinationY ?? clipY) - minimumY)
+        return distance <= ChatHistoryChangeEvents.followTolerance
+    }
+
+    private func firstRow(endingAfter y: CGFloat) -> Int {
+        let rows = self.rows
+        var a = 0
+        var b = rows.offsets.count
+        while a < b {
+            let m = (a + b) / 2
+            if rows.offsets[m] + rows.heights[m] <= y { a = m + 1 } else { b = m }
+        }
+        return a
+    }
+
+    private func rows(in rect: NSRect) -> NSRange {
+        let rows = self.rows
+        let count = rows.offsets.count
+        let lower = max(rect.minY, 0)
+        let upper = min(rect.maxY, documentHeight)
+        guard count > 0, upper > lower else { return NSMakeRange(0, 0) }
+        let first = firstRow(endingAfter: lower)
+        var end = first
+        while end < count, rows.offsets[end] < upper {
+            end += 1
+        }
+        return end > first ? NSMakeRange(first, end - first) : NSMakeRange(0, 0)
+    }
+
+    public func visibleRows(_ insetHeight: CGFloat = 0) -> NSRange {
+        var rect = NSMakeRect(0, documentOffset.y, frame.width, frame.height).insetBy(dx: 0, dy: -insetHeight)
+        if insetHeight == 0, contentInsets.top > 0 {
+            rect.size.height -= contentInsets.top
+        }
+        return rows(in: rect)
+    }
+
+    public func rowOwnerVisibleRows() -> NSRange { visibleRows() }
+
+    public func visibleItems() -> [(HostedRowItem, CGFloat, CGFloat)] {
+        let visible = visibleRows(), offset = documentOffset.y
+        return (visible.min ..< visible.max).map { index in
+            let rect = rectOf(index: index), bottom = rect.minY - offset
+            return (list[index], frame.height - bottom - rect.height, bottom)
+        }
+    }
+
+    public var topVisibleRow: Int? {
+        let visible = visibleRows()
+        return visible.length > 0 ? list[visible.location].index : nil
+    }
+
+    public func viewportRect(ofRow row: Int) -> NSRect {
+        let rect = rectOf(index: row)
+        return NSMakeRect(0, rect.minY - clipY, rect.width, rect.height)
+    }
+
+    public func visibleRect(of item: HostedRowItem) -> NSRect {
+        guard let index = index(of: item) else { return .zero }
+        let viewport = viewportRect(ofRow: index)
+        let lower = max(viewport.minY, 0)
+        let upper = min(viewport.maxY, frame.height - contentInsets.top)
+        guard upper > lower else { return .zero }
+        if lower == viewport.minY, upper == viewport.maxY {
+            return NSMakeRect(0, 0, viewport.width, item.height)
+        }
+        return NSMakeRect(0, viewport.maxY - upper, viewport.width, upper - lower)
+    }
+
+    public func visibleHeight(of item: HostedRowItem) -> CGFloat {
+        visibleRect(of: item).height
+    }
+
+    public func row(at point: NSPoint) -> Int {
+        let rows = self.rows
+        let y = point.y
+        guard y >= 0, y < rows.total else { return -1 }
+        let row = firstRow(endingAfter: y)
+        return row < rows.offsets.count ? row : -1
+    }
+
+    public func documentPoint(fromWindow point: NSPoint) -> NSPoint {
+        if let document = documentCoordinates, document.view.hostWindow != nil {
+            return document.point(fromWindow: point)
+        }
+        let local = container.convert(point, from: nil)
+        return NSMakePoint(local.x, clipY + (container.bounds.height - local.y))
+    }
+
+    public func enumerateItems(reversed: Bool = false, with callback: (HostedRowItem) -> Bool) {
+        if reversed {
+            for item in list.reversed() where !callback(item) { break }
+        } else {
+            for item in list where !callback(item) { break }
+        }
+    }
+
+    public func enumerateVisibleItems(inset: CGFloat = 0, with callback: (HostedRowItem) -> Bool) {
+        let visible = visibleRows(inset)
+        for item in list[visible.min ..< visible.max] where !callback(item) { break }
+    }
+
+    public var rowOwnerWidth: CGFloat { frame.width }
+
+    public func rowOwnerReload(_ item: HostedRowItem, animated: Bool, presentAsNew: Bool) {
+        guard let index = index(of: item) else { return }
+        reloadRow(index, animated: animated)
+    }
+
+    public func rowOwnerNoteHeight(of item: HostedRowItem, animated: Bool) {
+        guard let index = index(of: item) else { return }
+        noteHeightOfRow(index, animated)
+    }
+
+    public func rowOwnerView(for item: HostedRowItem, makeIfNecessary _: Bool) -> HostedRowView? {
+        nil
+    }
+
+    public func prepareEngineRepublish(cause: TransactionCause) -> (hold: (item: HostedRowItem, rowTop: CGFloat)?, decision: Decision)? {
+        let bridge = positionBridge
+        guard !list.isEmpty, bridge.hasRows, mergingTransition == nil else { return nil }
+        let decision = bridge.transact(cause: cause, animated: false, defaultLocation: cause == .width ? .reflow : .end)
+        return (bridge.hold(for: decision), decision)
+    }
+
+    public func finishEngineRepublish(_ decision: Decision) {
+        applyingSurface += 1
+        positionBridge.reconcile(decision)
+        applyingSurface -= 1
+        syncClipFromSurface()
+        positionBridge.perform(decision)
+        clipDidChange()
+    }
+
+    public func presentClip() {
+        syncClipFromSurface()
+    }
+
+    public func surfaceDidScroll() {
+        guard applyingSurface == 0, let distance = surface?.surfaceDistance else { return }
+        let reported = ChatLoomHistoryModel.reportedY(distance: distance, minimum: minimumY, current: clipY)
+        guard reported != clipY else { return }
+        userScrollRevision &+= 1
+        clipY = reported
+        positionBridge.didScroll(leavingGlide: destinationY.map { abs(reported - $0) > 1 } ?? false)
+        clipDidChange(updateSurface: false)
+    }
+
+    public static func reportedY(distance: CGFloat, minimum: CGFloat, current: CGFloat) -> CGFloat {
+        if distance <= bottomPinTolerance, current < minimum - bottomPinTolerance {
+            return current
+        }
+        return minimum + distance
+    }
+
+    private func clipDidChange(updateSurface: Bool = true) {
+        publishViewportChange()
+        onScroll?()
+        if updateSurface {
+            scrollCrossing = nil
+            surface?.surfaceDidChange()
+        }
+        if !updateSurface, surface?.surfaceAppliesScrollUpdates == true {
+            appliedScrollPending = true
+            return
+        }
+        scheduleScrollUpdate()
+    }
+
+    private func scheduleScrollUpdate() {
+        guard !scrollUpdateScheduled else { return }
+        scrollUpdateScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.scrollUpdateScheduled = false
+            self.updateScroll()
+        }
+    }
+
+    public func surfaceDidApplyScroll(withinRows: Bool) {
+        guard appliedScrollPending else { return }
+        appliedScrollPending = false
+        if withinRows, !scrollUpdateScheduled {
+            updateScroll()
+        } else {
+            scheduleScrollUpdate()
+        }
+    }
+
+    public func setClipOrigin(_ point: NSPoint, cancel: Bool) {
+        userScrollRevision &+= 1
+        let bridge = positionBridge
+        applyingSurface += 1
+        if let surface {
+            surface.surfaceShow(distance: max(0, constrain(point.y) - minimumY))
+            syncClipFromSurface()
+        } else {
+            clipY = constrain(point.y)
+        }
+        applyingSurface -= 1
+        bridge.inputStep(.scroller, settleAfter: 0)
+        clipDidChange()
+    }
+
+    private func clipScroll(to y: CGFloat) {
+        guard y != destinationY else { return }
+        scrollAnimationId &+= 1
+        guard y >= 0, let surface else {
+            destinationY = nil
+            let target = max(y, 0)
+            guard clipY != target else { return }
+            clipY = constrain(target)
+            presentClip()
+            clipDidChange()
+            return
+        }
+        let animationId = scrollAnimationId
+        destinationY = y
+        let current = clipY
+        let start: CGFloat? = abs(current - y) <= frame.height ? nil : (current < y ? y - frame.height : y + frame.height)
+        if let start {
+            clipY = start
+        }
+        surface.surfaceAnimate(distance: max(0, constrain(y) - minimumY), from: start.map { max(0, constrain($0) - minimumY) }, duration: 0.35,
+                               timing: start == nil ? .linear : .spring, completion: { [weak self] completed in
+            guard let self, self.scrollAnimationId == animationId else { return }
+            self.destinationY = nil
+            if completed {
+                self.clipY = min(y, self.maximumY)
+                self.presentClip()
+            }
+            self.clipDidChange()
+        })
+        clipDidChange()
+    }
+
+    public func surfaceLiveScroll(started: Bool) {
+        if started { userScrollRevision &+= 1 }
+        let bridge = positionBridge
+        if started {
+            guard !liveScrolling else { return }
+            liveScrolling = true
+            bridge.inputBegan(.trackpad)
+        } else if liveScrolling {
+            liveScrolling = false
+            bridge.inputEnded(.trackpad)
+        }
+    }
+
+    public func addScroll(listener: TableScrollListener) {
+        guard !scrollListeners.contains(where: { $0 === listener }) else { return }
+        scrollListeners.append(listener)
+        listenerRanges[ObjectIdentifier(listener)] = nil
+    }
+
+    public func removeScroll(listener: TableScrollListener) {
+        scrollListeners.removeAll { $0 === listener }
+        listenerRanges.removeValue(forKey: ObjectIdentifier(listener))
+    }
+
+    public func setScrollHandler(_ handler: @escaping (ScrollPosition) -> Void) {
+        scrollHandler = handler
+    }
+
+    public func scrollPosition(_ visibleRange: NSRange = NSMakeRange(NSNotFound, 0)) -> (current: ScrollPosition, previous: ScrollPosition) {
+        let bounds = clipBounds
+        let rect = NSMakeRect(bounds.minX, bounds.maxY, frame.width, documentHeight)
+        var direction = currentpos.direction
+        if currentpos.rect.minY > rect.minY {
+            direction = .top
+        } else if currentpos.rect.minY < rect.minY {
+            direction = .bottom
+        }
+        let next = ScrollPosition(rect, direction, visibleRange)
+        let previous = currentpos
+        currentpos = next
+        return (next, previous)
+    }
+
+    private func resetScroll(_ visibleRange: NSRange = NSMakeRange(NSNotFound, 0)) {
+        let bounds = clipBounds
+        currentpos = ScrollPosition(NSMakeRect(bounds.minX, bounds.maxY, frame.width, documentHeight), .none, visibleRange)
+    }
+
+    public func notifyScrollHandlers() {
+        let scroll = scrollPosition(visibleRows()).current
+        for listener in scrollListeners {
+            listener.handler(scroll)
+        }
+    }
+
+    private func updateScroll() {
+        let reqCount = count / 6
+        appliedScrollPending = false
+        let visible = visibleRows()
+        let crossing = surface?.surfaceLayoutGeneration.map {
+            ScrollCrossing(rows: visible, layout: $0, size: frame.size, document: documentHeight, moving: mergingTransition != nil || isAnimateScrolling)
+        }
+        if crossing == nil || crossing != scrollCrossing {
+            scrollCrossing = crossing
+            surface?.surfaceDidChange()
+        }
+        let scroll = scrollPosition(visible)
+        if mergingTransition == nil, !isAnimateScrolling {
+            let range = scroll.current.visibleRows
+            guard range.location != NSNotFound else { return }
+            if scroll.current.rect != previousScrollRect {
+                let newer = range.location, older = count - range.location - range.length
+                let nearsEnd = switch scroll.current.direction {
+                case .top: newer <= reqCount
+                case .bottom: older <= reqCount
+                case .none: true
+                }
+                if nearsEnd || newer == 0 || older <= 0 {
+                    scrollHandler(nearsEnd ? scroll.current : ScrollPosition(scroll.current.rect, .none, range))
+                    previousScrollRect = scroll.current.rect
+                }
+            }
+        }
+        for listener in scrollListeners {
+            let id = ObjectIdentifier(listener)
+            if !listener.dispatchWhenVisibleRangeUpdated || listenerRanges[id] != scroll.current.visibleRows {
+                listener.handler(scroll.current)
+                listenerRanges[id] = scroll.current.visibleRows
+            }
+        }
+    }
+
+    public func scrollUp(offset: CGFloat = 30) {
+        userScrollRevision &+= 1
+        positionBridge.inputStep(.keyboard, settleAfter: 0.4)
+        clipScroll(to: min(documentOffset.y + offset, clipBounds.maxY))
+    }
+
+    public func scrollDown(offset: CGFloat = 30) {
+        userScrollRevision &+= 1
+        positionBridge.inputStep(.keyboard, settleAfter: 0.4)
+        clipScroll(to: max(documentOffset.y - offset, 0))
+    }
+
+    func scrollRowToVisible(_ row: Int) {
+        guard row >= 0, row < count else { return }
+        let key = positionBridge.key(list[row])
+        submitEngine(positionBridge.makeIntent(.reveal(key, animated: false)))
+    }
+
+
+    private var motionRange: NSRange {
+        visibleRows(frame.height)
+    }
+
+    private var motionAnchor: AnyHashable?
+
+    private func beginMotion(removing: Set<AnyHashable> = [], capture: Bool = true, reshaping: Set<AnyHashable> = []) {
+        motionAnchor = nil
+        Platform.current.compositor.begin(animated: nil)
+        surface?.surfaceBeginMotion(list, range: capture ? motionRange : NSRange(location: 0, length: 0), removing: removing, reshaping: capture ? reshaping : [])
+    }
+
+    private func endMotion(_ motion: ChatLoomHistoryMotion, then follow: (() -> Void)? = nil) {
+        var motion = motion
+        motion.anchor = motion.anchor ?? motionAnchor
+        motionAnchor = nil
+        surface?.surfaceEndMotion(motion, items: list, range: motionRange)
+        follow?()
+        Platform.current.compositor.commit()
+    }
+
+    private func withMotion(_ enabled: Bool, _ motion: ChatLoomHistoryMotion, _ body: () -> Void) {
+        guard enabled else {
+            body()
+            return
+        }
+        beginMotion()
+        body()
+        endMotion(motion)
+    }
+
+    public func noteHeightOfRow(_ row: Int, _ animated: Bool = true) {
+        guard row >= 0, row < count else { return }
+        withMotion(animated && !instantRowGeometry, ChatLoomHistoryMotion(slides: true, resizes: true)) {
+            applyNoteHeight(row: row, animated: animated)
+        }
+    }
+
+    private func startsWithSentPrompt(_ transition: ChatHistoryTransition) -> Bool {
+        guard case .none(liveUpdate: true) = transition.state else { return false }
+        return liftsSentPrompts && promptRole != nil && transition.animated
+    }
+
+    public func noteStructuralHeight(of item: HostedRowItem, redraw: () -> Void) {
+        guard let row = index(of: item) else {
+            redraw()
+            return
+        }
+        withMotion(!liveScrolling, ChatLoomHistoryMotion(slides: true, resizes: true, clips: [item.stableId])) {
+            applyNoteHeight(row: row, animated: true)
+            redraw()
+        }
+    }
+
+    private func applyNoteHeight(row: Int, animated: Bool) {
+        invalidateGeometry()
+        let item = self.item(at: row)
+        presentEngine(cause: .history, animated: animated, locations: [item.stableId: .end])
+    }
+
+    public func noteHeightOfRowWithVerticalAnimation(_ row: Int) {
+        guard row >= 0, row < count else { return }
+        withMotion(true, ChatLoomHistoryMotion(slides: true)) {
+            invalidateGeometry()
+            presentEngine(cause: .insets, animated: true, locations: [list[row].stableId: .start])
+        }
+    }
+
+    func reloadRow(_ row: Int, animated: Bool = false) {
+        guard let item = optionalItem(at: row) else { return }
+        withMotion(animated && !instantRowGeometry && visibleRows().contains(row), ChatLoomHistoryMotion(slides: true, resizes: true)) {
+            invalidateGeometry()
+            surface?.surfaceReload(item)
+            presentEngine(cause: .history, animated: animated && visibleRows().contains(row), locations: [item.stableId: .whole])
+        }
+    }
+
+    public func reloadData() {
+        guard !list.isEmpty else { return }
+        for item in list {
+            _ = item.makeSize(frame.width)
+        }
+        invalidateGeometry()
+        surface?.surfaceReload(items: list)
+        presentEngine(cause: .theme, animated: false, defaultLocation: .reflow)
+    }
+
+    func frameDidChange(from old: NSSize) {
+        let size = frame.size
+        let widthChanged = old.width != size.width && size.width > 0 && size.height > 0
+        if widthChanged { remeasure(visibleRows(), oldWidth: old.width) }
+        let snapshot = widthChanged ? nil : positionBridge.snapshot()
+        surface?.surfaceLayout(frame: container.frame, insets: contentInsets)
+        if size.width > 0, size.height > 0, (!widthChanged || surface?.surfaceSyncsWidthLayout != true) {
+            presentEngine(cause: widthChanged ? .width : .insets, animated: false, defaultLocation: .reflow, snapshot: snapshot)
+        }
+        if old.width != size.width, size.width > 0, !isLiveResizing { scheduleStaleRowsLayout() }
+    }
+
+    private func remeasure(_ range: NSRange, oldWidth: CGFloat) {
+        var changed = false
+        for i in range.min ..< min(range.max, list.count) {
+            let item = list[i]
+            let before = ChatLoomHistoryModel.rowHeight(item)
+            let updated = item.makeSize(frame.width, oldWidth: oldWidth)
+            let after = ChatLoomHistoryModel.rowHeight(item)
+            if (before != after && updated) || item.instantlyResize || isLiveResizing {
+                changed = true
+            }
+        }
+        if changed {
+            invalidateGeometry()
+        }
+    }
+
+    public var scheduleStaleLayout: (DispatchWorkItem) -> Void = { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: $0) }
+
+    func scheduleStaleRowsLayout() {
+        staleRowsLayout?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.staleRowsLayout = nil
+            self?.layoutStaleRows()
+        }
+        staleRowsLayout = work
+        scheduleStaleLayout(work)
+    }
+
+    private func layoutStaleRows() {
+        let width = frame.width
+        guard width > 0, !isLiveResizing else { return }
+        let stale = list.filter { $0.oldWidth > 0 && $0.oldWidth != width }
+        guard !stale.isEmpty else {
+            if !list.isEmpty { surface?.surfaceDidMeasure(width: width) }
+            return
+        }
+        for item in stale { _ = item.makeSize(width, oldWidth: item.oldWidth) }
+        finishWidthLayout(width)
+    }
+
+    private func finishWidthLayout(_ width: CGFloat) {
+        invalidateGeometry()
+        presentEngine(cause: .width, animated: false, defaultLocation: .reflow)
+        if width > 0, width == frame.width, !list.isEmpty { surface?.surfaceDidMeasure(width: width) }
+    }
+
+    func layoutItemsAfterLiveResize() {
+        let width = frame.width
+        for item in list {
+            _ = item.makeSize(width, oldWidth: item.width)
+        }
+        finishWidthLayout(width)
+    }
+
+    public func updateEmpties(animated: Bool = false) {
+        guard let onEmpty else { return }
+        onEmpty(isEmpty, animated)
+        surface?.surfaceView.runtime.handle("cover", [.bool(isEmpty), .bool(animated)])
+    }
+
+    @discardableResult public func merge(with transition: ChatHistoryTransition, appearAnimated: Bool = false) -> Bool {
+        applyEngineMerge(transition, appearAnimated: appearAnimated, opening: nil, remainder: false, bridge: positionBridge)
+    }
+
+    public func mergeOpening(_ transition: ChatHistoryTransition, appearAnimated: Bool, id: AnyHashable, offset: CGFloat, remainder: Bool = false) {
+        _ = applyEngineMerge(transition, appearAnimated: appearAnimated, opening: (id, offset), remainder: remainder, bridge: positionBridge)
+    }
+
+    private func applyEngineMerge(_ transition: ChatHistoryTransition, appearAnimated: Bool, opening: (id: AnyHashable, offset: CGFloat)?, remainder: Bool, bridge: ChatHistoryPositionBridge) -> Bool {
+        let rests = switch transition.state {
+        case .none, .saveVisible: true
+        default: false
+        }
+        if transition.isEmpty, opening == nil, rests, lastAppliedScroll == transition.state {
+            return false
+        }
+        lastAppliedScroll = transition.state
+        assert(Thread.isMainThread)
+
+        let outer = mergingTransition
+        mergingTransition = transition
+        defer { mergingTransition = outer }
+
+        let deleted = transition.deleted
+        let updated = transition.updated
+        previousScrollRect = nil
+        resetScroll()
+
+        let preSnapshot = bridge.snapshot()
+        let oldEmpty = isEmpty
+        let visibleRange = visibleRows()
+        let opensHistory = !bridge.hasRows && !startsWithSentPrompt(transition)
+        let animatesRows = !first && opening == nil && !transition.isPartOfTransition && !opensHistory
+        let isLiveUpdate = transition.state == .none(liveUpdate: true)
+        let rowsAnimate = animatesRows && !instantRowGeometry && (transition.animated || isLiveUpdate)
+        let previousChangeRows = changeCache.sync(list)
+        let changeViewport = HistoryChangeViewport(visible: visibleStableIds(in: visibleRange), following: followsLiveEdge, containsNewest: changeCache.containsNewest)
+
+        var fadingOut = Set<AnyHashable>()
+        if rowsAnimate {
+            for index in deleted where index < list.count && (visibleRange.indexIn(index) || !transition.animateVisibleOnly) && list[index].animatable {
+                fadingOut.insert(list[index].stableId)
+            }
+        }
+        beginMotion(removing: fadingOut, capture: animatesRows && !instantRowGeometry && !transition.isEmpty, reshaping: Set(updated.map { $0.1.stableId }))
+
+        let scale = bridge.scale
+        var locations: [AnyHashable: ChangeLocation] = [:]
+        for (_, item) in updated {
+            guard let previous = self.item(stableId: item.stableId), let anchor = item.resizeAnchor(previous: previous) else { continue }
+            locations[item.stableId] = ChatHistoryPositionBridge.location(anchor, oldHeight: ChatLoomHistoryModel.rowHeight(previous), scale: scale)
+        }
+
+        let structural = !deleted.isEmpty || !transition.inserted.isEmpty
+        if structural {
+            for item in list {
+                item._index = nil
+            }
+        }
+
+        var inserted: [HostedRowItem] = []
+        var removed: [HostedRowItem] = []
+        var instantFades = Set<AnyHashable>()
+        var insertedItems: [HostedRowItem] = []
+        var insertSignal = Set<AnyHashable>()
+        for rdx in deleted.reversed() {
+            guard rdx < list.count else { continue }
+            let item = list.remove(at: rdx)
+            removed.append(item)
+            changeCache.remove(at: rdx)
+            listhash[item.stableId] = nil
+            item._index = nil
+        }
+        if structural {
+            reindexRows()
+        }
+        if list.isEmpty, !transition.inserted.isEmpty {
+            list.reserveCapacity(transition.inserted.count)
+            inserted.reserveCapacity(transition.inserted.count)
+        }
+        for (idx, item) in transition.inserted {
+            let animates = rowsAnimate && !isLiveUpdate && (visibleRange.indexIn(idx) || visibleRange.isNone || !transition.animateVisibleOnly)
+            if animates && item.animatable {
+                insertSignal.insert(item.stableId)
+            }
+            if animatesRows, instantRowGeometry, transition.animated, item.animatable {
+                instantFades.insert(item.stableId)
+            }
+            insert(item, at: idx)
+            changeCache.insert(item, at: idx)
+            insertedItems.append(item)
+            if item.animatable {
+                inserted.append(item)
+            }
+        }
+        if structural {
+            reindexRows()
+        }
+        invalidateGeometry()
+
+        var morphable = Set<AnyHashable>()
+        var replacements: [(Int, HostedRowItem, Bool)] = []
+        for (index, item) in updated {
+            var animated = visibleRange.indexIn(index) || !transition.animateVisibleOnly
+            switch transition.state {
+            case .saveVisible, .none(liveUpdate: false):
+                animated = transition.animated
+            default:
+                break
+            }
+            animated = animated && animatesRows
+            if animated, let previous = self.item(stableId: item.stableId) {
+                animated = surface?.surfaceIsRealized(previous) == true
+                if animated, !instantRowGeometry, !liveScrolling,
+                   (item as? ChatHistoryMessageRow)?.presentation.bubbled == (previous as? ChatHistoryMessageRow)?.presentation.bubbled {
+                    morphable.insert(item.stableId)
+                }
+            }
+            replacements.append((index, item, animated))
+        }
+        for (index, item, _) in replacements {
+            replace(item: item, at: index)
+        }
+
+        if animatesRows, isLiveUpdate, !oldEmpty {
+            insertSignal.formUnion(inserted.lazy.map { $0.stableId })
+        } else if animatesRows, !isLiveUpdate, appearAnimated {
+            for item in inserted {
+                let index = item.index
+                guard !deleted.contains(index) else { continue }
+                if let current = updated.first(where: { $0.0 == index })?.1, type(of: current) == type(of: item) {
+                    continue
+                }
+                insertSignal.insert(item.stableId)
+            }
+        }
+
+        if structural {
+            listhash.removeAll(keepingCapacity: true)
+            for item in list {
+                listhash[item.stableId] = item
+            }
+        }
+
+        var intents: [Intent] = []
+        if let opening {
+            if !remainder, let intent = bridge.openingIntent(id: opening.id, offsetBelowTop: opening.offset - contentInsets.top) {
+                intents.append(intent)
+            }
+        } else if !bridge.answersWindowRequest(transition.state), let intent = bridge.intent(for: transition.state, opening: opensHistory) {
+            intents.append(intent)
+        }
+        if opensHistory, intents.isEmpty, !list.isEmpty, let intent = bridge.openingTargetIntent(in: list) {
+            intents.append(intent)
+        }
+        if opensHistory, !intents.isEmpty {
+            bridge.openingTarget = nil
+        }
+        if opensHistory, intents.isEmpty, !list.isEmpty {
+            intents.append(bridge.defaultOpening())
+        }
+        #if DEBUG
+        if ChatHistoryPositionBridge.traces {
+            ChatHistoryTrace.log("engine.merge state=\(transition.state) +\(transition.inserted.count) -\(transition.deleted.count) ~\(transition.updated.count) animated=\(transition.animated) opening=\(opening.map { "\($0.id)" } ?? "-") remainder=\(remainder) opens=\(opensHistory) intents=\(intents.map { $0.kind }) updated=\(transition.updated.prefix(6).map { "\($0.1.stableId)" }) prompt=\(promptRole == nil ? "no" : "yes")")
+        }
+        if ChatHistoryTrace.enabled, LoomView.glideActive {
+            ChatHistoryTrace.log("merge during glide state=\(transition.state) +\(transition.inserted.count) -\(transition.deleted.count) ~\(transition.updated.count) animated=\(transition.animated) anchor=\(intents.map { $0.kind }) opening=\(opening.map { "\($0.id)" } ?? "-") remainder=\(remainder)")
+        }
+        #endif
+        if intents.isEmpty, !opensHistory, opening == nil, let promptRole, let intent = bridge.promptIntent(inserted: insertedItems, role: promptRole, liftsSentPrompts: liftsSentPrompts) {
+            intents.append(intent)
+        }
+        let cause: TransactionCause = remainder && !opensHistory ? .remainder : opensHistory || opening != nil ? .opening : .history
+        let historyChanges = changeCache.session.classify(previous: previousChangeRows, next: changeCache.sync(list), viewport: changeViewport)
+        let arrivalsAnimate = animatesRows && !instantRowGeometry && changeViewport.following && historyChanges.hasLiveEdgeArrivals
+        let engineAnimates = rowsAnimate || arrivalsAnimate
+        let changes = ChatHistoryPositionBridge.RowChanges(removed: removed.map { $0.stableId }, inserted: insertedItems, updated: replacements.map { $0.1 })
+        let decision = bridge.transact(intents: intents, cause: cause, animated: engineAnimates, locations: locations, allowArrivals: !opensHistory, snapshot: preSnapshot, changes: changes)
+        let navigates = ChatLoomHistoryModel.movesContent(decision)
+        if navigates {
+            instantFades.removeAll()
+        }
+        let followHold = engineAnimates && !navigates ? bridge.followHold(for: decision) : nil
+        if let followHold {
+            presentForEngine(nil, hold: followHold, anchored: true, inserted: insertSignal, morphing: morphable)
+        } else {
+            presentForEngine(decision, hold: bridge.hold(for: decision), anchored: bridge.holdsDisplayed(decision), inserted: navigates ? [] : insertSignal, morphing: morphable)
+        }
+        let plan = changePlan(historyChanges, viewport: changeViewport, decision: decision, animatesRows: animatesRows, animatesChanges: rowsAnimate,
+                              navigates: navigates, follows: followHold != nil, bridge: bridge)
+        var motion = ChatHistoryChangeEvents.motion(plan, ghosts: fadingOut, maximumTravel: frame.height)
+        motion.resizes = motion.resizes && replacements.contains { $0.2 }
+
+        if !navigates {
+            bridge.perform(decision)
+        }
+
+        if oldEmpty != isEmpty || first {
+            updateEmpties(animated: !first)
+        }
+        first = false
+        motion.fadeIn.formUnion(instantFades)
+        endMotion(motion, then: {
+            if navigates {
+                bridge.perform(decision)
+            }
+            if followHold != nil {
+                bridge.startFollow(decision)
+            }
+        })
+        changeCache.containsNewest = positionWindow.containsNewest
+        resetScroll(visibleRows())
+        surface?.surfaceDidChange()
+        clipDidChange()
+        return true
+    }
+
+    private func reindexRows() {
+        for (index, item) in list.enumerated() {
+            item._index = index
+        }
+    }
+
+    private func visibleStableIds(in range: NSRange) -> Set<AnyHashable> {
+        Set(list.indices.clamped(to: range.min ..< range.max).map { list[$0].stableId })
+    }
+
+    private func changePlan(_ changes: HistoryChanges<AnyHashable>, viewport: HistoryChangeViewport<AnyHashable>, decision: Decision, animatesRows: Bool,
+                            animatesChanges: Bool, navigates: Bool, follows: Bool, bridge: ChatHistoryPositionBridge) -> HistoryMotionPlan<AnyHashable> {
+        let visibleAfter = visibleStableIds(in: visibleRows())
+        let suppression = ChatHistoryChangeEvents.suppression(animatesRows: animatesRows, instantGeometry: instantRowGeometry, navigates: navigates, decision: decision)
+        let composerGap = min(Double(bridge.bottomSpacer?.composerInset ?? 0), ChatHistoryChangeEvents.composerRise)
+        let items = listhash
+        let context = HistoryMotionContext<AnyHashable>(suppression: suppression, engineFollows: follows, animatesChanges: animatesChanges, composerGap: composerGap,
+                                                        visibleAfter: { visibleAfter.contains($0) },
+                                                        height: { id in items[id].map { Double(ChatLoomHistoryModel.rowHeight($0)) } ?? 0 })
+        return changeCache.session.plan(changes, viewport: viewport, context: context)
+    }
+
+    static func movesContent(_ decision: Decision) -> Bool {
+        switch decision.navigation {
+        case .start, .retarget:
+            return true
+        case .none, .cancel:
+            return false
+        }
+    }
+
+    private func presentForEngine(_ decision: Decision?, hold: (item: HostedRowItem, rowTop: CGFloat)?, anchored: Bool = false, inserted: Set<AnyHashable> = [], morphing: Set<AnyHashable> = []) {
+        if anchored, let hold {
+            motionAnchor = hold.item.stableId
+        }
+        applyingSurface += 1
+        surface?.surfacePresent(list, animated: false, hold: hold, inserted: inserted, morphing: morphing)
+        if let decision {
+            positionBridge.reconcile(decision)
+        }
+        syncClipFromSurface()
+        applyingSurface -= 1
+        #if DEBUG
+        if ChatHistoryTrace.enabled {
+            ChatHistoryTrace.log("engine.present rows=\(list.count) hold=\(hold.map { "\($0.item.stableId)@\($0.rowTop)" } ?? "-") inserted=\(inserted.count) morphing=\(morphing.count) clip=\(clipY) engine=\(positionBridge.engine.offsetPx)")
+            if LoomView.glideActive {
+                ChatHistoryTrace.log("present during glide rows=\(list.count) hold=\(hold.map { "\($0.item.stableId)@\($0.rowTop)" } ?? "-") inserted=\(inserted.count) morphing=\(morphing.count) engine=\(positionBridge.engine.offsetPx)")
+            }
+        }
+        #endif
+        publishViewportChange()
+    }
+
+    private func syncClipFromSurface() {
+        if let distance = surface?.surfaceDistance {
+            clipY = minimumY + distance
+        } else if positionBridge.hasRows {
+            clipY = minimumY + positionBridge.distance(forEngineOffset: positionBridge.engine.offsetPx)
+        }
+    }
+
+    private func presentEngine(cause: TransactionCause, animated: Bool, locations: [AnyHashable: ChangeLocation] = [:], defaultLocation: ChangeLocation = .end, snapshot: Snapshot? = nil) {
+        let bridge = positionBridge
+        let decision = bridge.transact(cause: cause, animated: animated, locations: locations, defaultLocation: defaultLocation, snapshot: snapshot)
+        if cause == .insets, animated, bridge.glide == nil, bridge.tracking == nil, decision.mode.kind != .pinned, decision.mode.navigating == nil,
+           case .none = decision.navigation, let target = bridge.loomDistance(for: decision.offsetPx), let current = surface?.surfaceDistance, abs(target - current) > 0.5 {
+            presentForEngine(nil, hold: nil)
+            moveEngineOffset(decision, animated: true)
+        } else {
+            presentForEngine(decision, hold: bridge.hold(for: decision), anchored: bridge.holdsDisplayed(decision))
+        }
+        bridge.perform(decision)
+        clipDidChange()
+    }
+
+    func resolveEngineWindow(_ resolution: TargetResolution) {
+        let bridge = positionBridge
+        let decision = bridge.transact(resolutions: [resolution], cause: .history, animated: true)
+        presentForEngine(decision, hold: bridge.hold(for: decision))
+        bridge.perform(decision)
+        clipDidChange()
+    }
+
+    func republishForEngine(_ decision: Decision) {
+        let bridge = positionBridge
+        presentForEngine(decision, hold: bridge.hold(for: decision))
+        clipDidChange()
+    }
+
+    func startEngineGlide(to distance: CGFloat?, duration: Double, timing: PlatformCurve, completion: @escaping (Bool) -> Void) {
+        guard let distance, let surface else {
+            if let distance {
+                clipY = minimumY + distance
+                clipDidChange()
+            }
+            completion(false)
+            return
+        }
+        destinationY = minimumY + distance
+        applyingSurface += 1
+        surface.surfaceAnimate(distance: distance, from: nil, duration: duration, timing: timing, completion: completion)
+        syncClipFromSurface()
+        applyingSurface -= 1
+        clipDidChange()
+    }
+
+    func freezeEngineScroll() {
+        applyingSurface += 1
+        surface?.surfaceFreezeScroll()
+        syncClipFromSurface()
+        applyingSurface -= 1
+    }
+
+    func engineGlideStopped() {
+        guard destinationY != nil else { return }
+        destinationY = nil
+        syncClipFromSurface()
+        clipDidChange()
+    }
+
+    func moveEngineOffset(_ decision: Decision, animated: Bool) {
+        guard let distance = positionBridge.loomDistance(for: decision.offsetPx) else { return }
+        guard let surface else {
+            clipY = minimumY + distance
+            clipDidChange()
+            return
+        }
+        applyingSurface += 1
+        if animated {
+            surface.surfaceAnimate(distance: distance, from: nil, duration: ChatLoomHistoryModel.duration, timing: .easeOut, completion: { _ in })
+        } else {
+            surface.surfaceShow(distance: distance)
+        }
+        syncClipFromSurface()
+        applyingSurface -= 1
+        clipDidChange()
+    }
+
+    private var engineFocusToken = 0
+    public var defersFocusUntilAppear = false
+    private var hasAppeared = false
+    private var focusAfterAppear: (() -> Void)?
+
+    public func historyDidAppear() {
+        hasAppeared = true
+        let pending = focusAfterAppear
+        focusAfterAppear = nil
+        pending?()
+    }
+
+    func playEngineFocus(_ item: HostedRowItem, innerId: AnyHashable?, text: String?, range: NSRange?, action: (() -> Void)?) {
+        if defersFocusUntilAppear, !hasAppeared {
+            focusAfterAppear = { [weak self] in
+                self?.playEngineFocus(item, innerId: innerId, text: text, range: range, action: action)
+            }
+            ChatHistoryTrace.log("engine.focus \(item.stableId) waits for the chat to appear")
+            return
+        }
+        engineFocusToken += 1
+        let token = engineFocusToken
+        let stableId = item.stableId
+        let started = PlatformClock.now
+        func attempt(_ number: Int) {
+            guard token == engineFocusToken, let current = self.item(stableId: stableId) else { return }
+            let played = surface?.surfacePlayFocus(current, innerId: innerId, text: text, range: range) == true
+            ChatHistoryTrace.log("engine.focus \(stableId) attempt=\(number) played=\(played)")
+            if played || PlatformClock.now - started >= 1.5 {
+                action?()
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60.0) { attempt(number + 1) }
+            }
+        }
+        attempt(0)
+    }
+
+
+    func containerDidMoveToWindow() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.positionBridge.visibility(self.container.window != nil)
+        }
+    }
+
+    private func submitEngine(_ intent: Intent?) {
+        guard let intent else { return }
+        let bridge = positionBridge
+        let before = bridge.engine.offsetPx
+        let decision = bridge.transact(intents: [intent], cause: .history, animated: true)
+        if bridge.slackChanged {
+            presentForEngine(decision, hold: bridge.hold(for: decision))
+        }
+        var starts = false
+        if case .start = decision.navigation {
+            starts = true
+        }
+        if !starts, decision.offsetPx != before {
+            moveEngineOffset(decision, animated: false)
+        }
+        bridge.perform(decision)
+    }
+
+    private func measure(_ item: HostedRowItem, oldWidth: CGFloat) {
+        guard frame.width > 0 else { return }
+        if item.premeasuredWidth != frame.width {
+            _ = item.makeSize(frame.width, oldWidth: oldWidth)
+        }
+        item.premeasuredWidth = nil
+    }
+
+    private func insert(_ item: HostedRowItem, at index: Int) {
+        listhash[item.stableId] = item
+        let at = min(index, list.count)
+        list.insert(item, at: at)
+        item.owner = self
+        item._index = at
+        measure(item, oldWidth: item.oldWidth)
+    }
+
+    private func replace(item: HostedRowItem, at index: Int) {
+        guard index < count else { return }
+        let previous = list[index]
+        listhash[previous.stableId] = nil
+        list[index] = item
+        listhash[item.stableId] = item
+        item.owner = self
+        item._index = index
+        measure(item, oldWidth: previous.oldWidth)
+        invalidateGeometry()
+    }
+
+    public func scroll(to state: TableScrollState, toVisible: Bool = false, completion: @escaping (Bool) -> Void = { _ in }) {
+        let bridge = positionBridge
+        guard let intent = bridge.intent(for: state, opening: !bridge.hasRows, skipsWhenVisible: toVisible, completion: completion) else {
+            completion(false)
+            return
+        }
+        submitEngine(intent)
+    }
+
+    public func contentInteractionAnchor(for stableId: AnyHashable, animateIn: Bool) -> InteractionContentAnchor? {
+        return InteractionContentAnchor(region: { [weak self] in
+            guard let self, let item = self.findItem(stableId) else { return nil }
+            return self.surface?.surfaceDrawnInteractionRegion(for: item, innerId: stableId)
+        })
+    }
+
+    public func interactionControllerDidFinishAnimation(interactive _: Bool, for stableId: AnyHashable) {}
+
+    public func previewTarget(atWindowPoint point: NSPoint) -> QuickPreviewTarget? {
+        let index = row(atWindowPoint: point)
+        guard index != -1, optionalItem(at: index) != nil else { return nil }
+        return surface?.surfaceDrawnFile(atWindow: point)
+    }
+
+    public func accessibilityRowElements() -> [Any] {
+        let visible = visibleRows()
+        let center = visible.length == 0 ? 0 : visible.location
+        let upper = min(list.count, center + visible.length + 100)
+        let lower = max(0, min(center, upper) - 100)
+        var current: [AnyHashable: ChatLoomHistoryRowNode] = [:]
+        var result: [Any] = []
+        for item in list[lower ..< upper] where item.accessibilityHasContent && !item.accessibilityIsSpacer {
+            let proxy = accessibilityProxies[item.stableId] ?? ChatLoomHistoryRowNode(model: self, item: item)
+            current[item.stableId] = proxy
+            result.append(proxy.element)
+        }
+        accessibilityProxies = current
+        return result.reversed()
+    }
+}

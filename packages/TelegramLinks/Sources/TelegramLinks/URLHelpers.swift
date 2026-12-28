@@ -1,16 +1,15 @@
+import SwiftSignalKit
 import Foundation
 import TelegramCore
-import MtProtoKit
+import NetworkPrimitives
 import Strings
 
 public func escape(with link:String, addPercent: Bool = true) -> String {
-    var escaped = addPercent ? link.addingPercentEncoding(withAllowedCharacters: .urlHostAllowed) ?? link : link
-
-    escaped = escaped.removingPercentEncoding ?? escaped
-    return escaped
+    let escaped = addPercent ? link.addingPercentEncoding(withAllowedCharacters: .urlHostAllowed) ?? link : link
+    return escaped.removingPercentEncoding ?? escaped
 }
 
-public func urlVars(with url: String) -> ([String: String], Set<String>) {
+public func urlVars(with url: String, formEncoded: Bool = false) -> ([String: String], Set<String>) {
     var vars: [String: String] = [:]
     let range = url.nsstring.range(of: "?")
     let ns: NSString = range.location != NSNotFound ? url.nsstring.substring(from: range.location + 1).nsstring : url.nsstring
@@ -21,18 +20,16 @@ public func urlVars(with url: String) -> ([String: String], Set<String>) {
         let param = hash.components(separatedBy: "=")
         if param.count > 1 {
             let key = param[0].lowercased()
-            let rawValue = param[1...].joined(separator: "=")
+            let joined = param[1...].joined(separator: "=")
+            let rawValue = formEncoded ? joined.replacingOccurrences(of: "+", with: " ") : joined
             vars[key] = rawValue.removingPercentEncoding ?? rawValue
         } else if param.count == 1 {
-            emptyVars.insert(param[0])
+            emptyVars.insert(param[0].lowercased())
         }
     }
     return (vars, emptyVars)
 }
 
-/// Telegram links reach us with the query introduced by "&" as often as by "?",
-/// and a strict URL parser reads the whole tail as the host. Give the query the
-/// separator it needs so such a link can be understood.
 public func normalizedTelegramLinkQuery(_ url: String) -> String {
     guard !url.contains("?"), let separator = url.range(of: "&") else {
         return url
@@ -44,56 +41,30 @@ public func normalizedTelegramLinkQuery(_ url: String) -> String {
     return url.replacingCharacters(in: separator, with: "?")
 }
 
-public func addUrlParameter(value: String, to url: String) -> String {
-    if let _ = url.range(of: "?") {
-        return url + "&" + value
-    } else {
-        if url.hasSuffix("/") {
-            return url + value
-        } else {
-            return url + "/" + value
-        }
-    }
+public func affiliateReferrer(in link: String, startPrefixes: [String]) -> String? {
+    let vars = urlVars(with: String(link.prefix { $0 != "#" })).0
+    if let referrer = vars["ref"], !referrer.isEmpty { return referrer }
+    guard let start = vars["start"], let prefix = startPrefixes.first(where: { !$0.isEmpty && start.hasPrefix($0) }) else { return nil }
+    let referrer = start.dropFirst(prefix.count)
+    return referrer.isEmpty ? nil : String(referrer)
 }
 
-public func proxySettings(from url:String) -> (ProxyServerSettings?, Bool) {
-    if let settings = webProxySettings(from: url) {
+public func isAddressedTelegramLink(_ link: String) -> Bool {
+    URLComponents(string: link)?.scheme != nil || link.hasPrefix("@") || telegram_me.contains { link.lowercased().hasPrefix($0) }
+}
+
+public func proxySettings(from url: String) -> (ProxyServerSettings?, Bool) {
+    if let settings = parseWebProxySettingsLink(url) { return (settings, true) }
+    guard URL(string: url) != nil else { return (nil, false) }
+    let link = url.nsstring
+    guard link.hasPrefix(telegram_scheme) else {
+        guard case let .socks(_, settings) = parseInAppLink(link, options: InAppLinkParsingOptions(hasApplyProxy: true)) else { return (nil, false) }
         return (settings, true)
     }
-    let url = url.nsstring
-    if url.hasPrefix(telegram_scheme), let _ = URL(string: url as String) {
-        let action = url.substring(from: telegram_scheme.length)
-
-        let (vars, _) = urlVars(with: url as String)
-        if action.hasPrefix("socks") {
-            if let server = vars[keyURLHost], let maybePort = vars[keyURLPort], let port = Int32(maybePort) {
-                let server = escape(with: server)
-                return (ProxyServerSettings(host: server, port: port, connection: .socks5(username: vars[keyURLUser], password: vars[keyURLPass])), true)
-            }
-            return (nil , true)
-        } else if action.hasPrefix("proxy") {
-            if let server = vars[keyURLHost], let maybePort = vars[keyURLPort], let port = Int32(maybePort), let rawSecret = vars[keyURLSecret] {
-                let server = escape(with: server)
-                if let secret = MTProxySecret.parse(rawSecret)?.serialize() {
-                    return (ProxyServerSettings(host: server, port: port, connection: .mtp(secret: secret)), true)
-                }
-            }
-        }
-
-    } else if let _ = URL(string: url as String) {
-        let link = parseInAppLink(url, options: InAppLinkParsingOptions(hasApplyProxy: true))
-        switch link {
-        case let .socks(_, settings):
-            return (settings, true)
-        default:
-            break
-        }
-    }
-    return (nil, false)
-}
-
-func webProxySettings(from value: String) -> ProxyServerSettings? {
-    return parseWebProxySettingsLink(value)
+    let action = link.substring(from: telegram_scheme.length), vars = urlVars(with: url).0
+    if action.hasPrefix("socks") { return (parseProxySettings(vars, mtp: false), true) }
+    guard action.hasPrefix("proxy"), let settings = parseProxySettings(vars, mtp: true) else { return (nil, false) }
+    return (settings, true)
 }
 
 public struct ParsedWalletUrl {
@@ -232,28 +203,12 @@ func parseSendGramsLink(_ vars: [String: String]) -> ParsedSendGramsLink {
 }
 
 public func explicitUrl(_ url: String) -> String {
-    var url = url
-    if !url.hasPrefix("http") && !url.hasPrefix("https") && url.range(of: "://") == nil {
-        url = "https://\(url)"
-    }
-    return url
+    url.hasPrefix("http:") || url.hasPrefix("https:") || url.range(of: "://") != nil ? url : "https://\(url)"
 }
 
 public func urlWithoutScheme(from url: URL) -> (url: String, host: String)? {
-    guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-        return nil
-    }
-
-    guard let host = components.host else {
-        return nil
-    }
-
-    var urlString = host
-
-    if !components.path.isEmpty {
-        urlString += components.path
-    }
-
+    guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false), let host = components.host else { return nil }
+    var urlString = host + components.path
     if let query = components.query, !query.isEmpty {
         urlString += "?" + query
     }
@@ -267,4 +222,23 @@ public func urlWithoutScheme(from url: URL) -> (url: String, host: String)? {
     }
 
     return (url: urlString, host: host)
+}
+
+public func autologinLink(_ link: String, token: String, domains: [String], isTestServer: Bool) -> String? {
+    guard var components = URLComponents(string: link), let scheme = components.scheme?.lowercased(), scheme == "https" || scheme == "http",
+          let host = components.host?.lowercased(), domains.contains(where: { $0.lowercased() == host }),
+          components.user == nil, components.password == nil else { return nil }
+    components.scheme = "https"
+    components.queryItems = (components.queryItems ?? []) + [URLQueryItem(name: "autologin_token", value: token)] + (isTestServer ? [URLQueryItem(name: "_test", value: "1")] : [])
+    guard let result = components.url, result.scheme == "https" else { return nil }
+    return result.absoluteString
+}
+
+public func instantViewPage(account: Account, url: String) -> Signal<TelegramMediaWebpage?, NoError> {
+    webpagePreview(account: account, urls: [url]) |> mapToSignal { result in
+        guard case let .result(result) = result else { return .complete() }
+        guard let page = result?.webpage else { return .single(nil) }
+        guard case let .Loaded(content) = page.content else { return .complete() }
+        return .single(content.instantPage == nil ? nil : page)
+    }
 }

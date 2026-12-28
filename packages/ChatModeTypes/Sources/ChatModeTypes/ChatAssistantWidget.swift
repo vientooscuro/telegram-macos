@@ -1,8 +1,8 @@
-import Cocoa
+import Foundation; import LoomCore; import LoomUI
 import Postbox
 
 public struct ChatAssistantCard: Equatable {
-    public enum Kind {
+    public enum Kind: String {
         case status
         case loop
         case plan
@@ -58,7 +58,7 @@ public struct ChatAssistantCard: Equatable {
 public final class ChatAssistantWidgetAttribute: MessageAttribute {
     public enum Content {
         case card(ChatAssistantCard)
-        case html(CGImage, CGSize)
+        case html(LoomPixelImage, CGSize)
     }
 
     public let content: Content?
@@ -78,7 +78,7 @@ public protocol ChatEmbeddedCard: AnyObject {
     var revision: Int { get }
     func estimatedHeight(for width: CGFloat) -> CGFloat
     func measure(width: CGFloat) -> CGFloat
-    func view(width: CGFloat) -> NSView
+    func view(width: CGFloat) -> LoomView?
 }
 
 public final class ChatEmbeddedCardAttribute: MessageAttribute {

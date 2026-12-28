@@ -12,8 +12,6 @@
         "compactMemory": true,
         "debugWebApp": false,
         "network": false,
-        "engine": "mtProtoKit",
-        "activeEngine": "mtProtoKit",
         "downloads": false,
         "showPeerId": false,
         "newsSkipReadHistory": false,
@@ -38,8 +36,6 @@
       "compactMemory": true,
       "debugWebApp": false,
       "network": false,
-      "engine": "mtProtoKit",
-      "activeEngine": "mtProtoKit",
       "downloads": false,
       "showPeerId": false,
       "newsSkipReadHistory": false,
@@ -66,6 +62,80 @@
         "developer.settings": {
           "value": {
             "ready": false
+          }
+        }
+      }
+    },
+    "debug": {
+      "height": 2000,
+      "libraries": {
+        "developer.settings": {
+          "value": {
+            "ready": true,
+            "logs": false,
+            "animateInputEmoji": false,
+            "nativeGraphicContext": false,
+            "remoteVideo": true,
+            "remoteAudio": true,
+            "compactMemory": true,
+            "debugWebApp": false,
+            "network": null,
+            "downloads": true,
+            "showPeerId": false,
+            "newsSkipReadHistory": false,
+            "accessibilityTree": true,
+            "newsFeed": true,
+            "debug": true,
+            "loomTools": true,
+            "loomMockups": true,
+            "loomOverrides": true,
+            "loomPermissions": true,
+            "freshLogin": true,
+            "inspector": {
+              "enabled": true,
+              "input": false
+            },
+            "loomUpdates": {
+              "flavour": "beta",
+              "appBuild": 283811,
+              "revision": 12,
+              "screenCount": 3,
+              "rejected": {
+                "chat.list": "format"
+              }
+            }
+          }
+        }
+      }
+    },
+    "tall": {
+      "height": 2000,
+      "libraries": {
+        "developer.settings": {
+          "value": {
+            "ready": true,
+            "logs": false,
+            "animateInputEmoji": false,
+            "nativeGraphicContext": false,
+            "remoteVideo": true,
+            "remoteAudio": true,
+            "compactMemory": true,
+            "debugWebApp": false,
+            "network": false,
+            "downloads": false,
+            "showPeerId": false,
+            "newsSkipReadHistory": false,
+            "accessibilityTree": true,
+            "newsFeed": false,
+            "debug": true,
+            "loomTools": false,
+            "loomMockups": true,
+            "loomOverrides": true,
+            "loomPermissions": true,
+            "inspector": {
+              "enabled": false,
+              "input": false
+            }
           }
         }
       }

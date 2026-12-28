@@ -42,6 +42,9 @@ def check(tag, info_path, deploy_path):
     implementation = deploy_path / "stable-versions/Utils.swift"
     if not implementation.is_file() or "sparkle-signatures" not in implementation.read_text():
         raise ValueError(f"{deploy_path} cannot sign Sparkle feeds; update deploy before building {tag}")
+    generator = deploy_path / "stable-versions/convertToXML.swift"
+    if info.get("SURequireFeedBundleIdentifier") is True and (not generator.is_file() or "sparkle:bundleIdentifier" not in generator.read_text()):
+        raise ValueError(f"{info_path} requires sparkle:bundleIdentifier in the feed, but {deploy_path} does not write it; update deploy before building {tag}")
 
 
 def main(arguments):
