@@ -584,7 +584,6 @@ final class ChatLoomDrawnAudioLive: NSObject, APDelegate {
                 if case .Fetching = status {
                     fields["a"] = .string("text")
                     fields["at"] = .string(progress == 0 ? L.message.statusArchivePreparing : L.message.statusArchiving1("\(Int(progress * 100))%"))
-                    fields["p"] = .number(0.1)
                 }
             case .none?, .waiting?:
                 fields["a"] = .string("text")

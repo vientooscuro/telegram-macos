@@ -299,6 +299,7 @@ public class Zip {
         let chunkSize: Int = 16384
         
         // Progress handler set up
+        var reportedPercent = 0
         var currentPosition: Double = 0.0
         var totalSize: Double = 0.0
         // Get totalSize for progress handler
@@ -362,9 +363,6 @@ public class Zip {
                             zipInfo.tmz_date.tm_mon = Int32(components.month!) - 1
                             zipInfo.tmz_date.tm_year = Int32(components.year!)
                         }
-                        if let fileSize = fileAttributes[FileAttributeKey.size] as? Double {
-                            currentPosition += fileSize
-                        }
                     }
                     catch {}
                     let buffer = malloc(chunkSize)
@@ -381,15 +379,18 @@ public class Zip {
                     while (feof(input) == 0) {
                         length = fread(buffer, 1, chunkSize, input)
                         zipWriteInFileInZip(zip, buffer, UInt32(length))
+                        currentPosition += Double(length)
+                        if totalSize > 0 {
+                            let fraction = min(currentPosition / totalSize, 1)
+                            let percent = Int(fraction * 100)
+                            if percent > reportedPercent && percent < 100 {
+                                reportedPercent = percent
+                                progress?(fraction)
+                                progressTracker.completedUnitCount = Int64(currentPosition)
+                            }
+                        }
                     }
-                    
-                    // Update progress handler
-                    if let progressHandler = progress{
-                        progressHandler((currentPosition/totalSize))
-                    }
-                    
-                    progressTracker.completedUnitCount = Int64(currentPosition)
-                    
+
                     zipCloseFileInZip(zip)
                     free(buffer)
                     fclose(input)

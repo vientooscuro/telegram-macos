@@ -3,6 +3,7 @@ import ChatHistoryModel
 import ChatModeTypes
 import Postbox
 import TelegramCore
+import TelegramMediaResources
 import TelegramTheme
 import TelegramUtils
 import TGUIKit
@@ -10,6 +11,23 @@ import XCTest
 @testable import ChatUI
 
 extension ChatHistoryMediaModeTests {
+    func testOutgoingFolderUsesFileRowBeforeArchiveSizeIsKnown() throws {
+        try cardContext { context, peer, interaction in
+            let resource = LocalFileArchiveMediaResource(randomId: 7, path: "/tmp/Folder")
+            let file = TelegramMediaFile(fileId: MediaId(namespace: Namespaces.Media.LocalFile, id: 7),
+                                         partialReference: nil, resource: resource, previewRepresentations: [], videoThumbnails: [],
+                                         immediateThumbnailData: nil, mimeType: "application/zip", size: nil,
+                                         attributes: [.FileName(fileName: "Folder.zip")], alternativeRepresentations: [])
+            let message = bubbleMessage(namespace: Namespaces.Message.Local, flags: [.Unsent], peer: peer, author: user(context.account.peerId, name: "Me"), media: [file])
+            for render in [ChatItemRenderType.bubble, .list] {
+                let entry = ChatHistoryEntry.MessageEntry(message, message.index, true, render, .Full(rank: nil, rankType: .none, header: .normal), nil, .init())
+                let row = try XCTUnwrap(prepareRows([entry], interaction: interaction, width: 460).first as? ChatCompactAttachmentItem)
+                XCTAssertEqual(row.audioRow(width: 460, live: nil)?.kind, .file)
+                XCTAssertEqual(row.accessibilityLabel, "Folder.zip")
+            }
+        }
+    }
+
     func testWebPDocumentsAndStickersUseTheirMediaRows() throws {
         try cardContext { _, peer, interaction in
             let limit: Int64 = 512 * 1024
