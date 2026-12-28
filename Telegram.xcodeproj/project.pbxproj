@@ -1506,7 +1506,6 @@
 		57702D8BBF5B4FA88F799603 = {isa = PBXFileReference; lastKnownFileType = folder; name = LoomAppKit; path = packages/LoomAppKit; sourceTree = "<group>"; };
 		A7C1E5B2D94F3A6C8E0B1D27 = {isa = PBXFileReference; lastKnownFileType = folder; name = PlatformMac; path = packages/PlatformMac; sourceTree = "<group>"; };
 		B3D9F1A4C62E8B0D5F7A9C13 = {isa = PBXFileReference; lastKnownFileType = folder; name = PlatformServices; path = packages/PlatformServices; sourceTree = "<group>"; };
-		6230E233A1BA4B12899441F4 = {isa = PBXFileReference; lastKnownFileType = folder; name = LoomNativeShimmer; path = packages/LoomNativeShimmer; sourceTree = "<group>"; };
 		27F3B75A2739300C00B81F10 /* SSignalKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = SSignalKit; path = "submodules/telegram-ios/submodules/SSignalKit"; sourceTree = "<group>"; };
 		27F3BB752B48373A00BC37C2 /* TelegramMedia */ = {isa = PBXFileReference; lastKnownFileType = wrapper; name = TelegramMedia; path = packages/TelegramMedia; sourceTree = "<group>"; };
 		27F3BB8F2B4C3D6500BC37C2 /* show_status_profile.tgs */ = {isa = PBXFileReference; lastKnownFileType = file; path = show_status_profile.tgs; sourceTree = "<group>"; };
@@ -2701,7 +2700,6 @@
 				57702D8BBF5B4FA88F799603,
 				A7C1E5B2D94F3A6C8E0B1D27,
 				B3D9F1A4C62E8B0D5F7A9C13,
-				6230E233A1BA4B12899441F4,
 				27F3B75227391D7700B81F10 /* TelegramIconsTheme */,
 				277460EC2FDAB60400AEA204 /* RichTextEditorViews */,
 			);
@@ -4823,7 +4821,7 @@
 			outputPaths = ();
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "if [ \"$CONFIGURATION\" = Release ] && { [ \"$SOURCE\" != STABLE ] || [ \"$TELEGRAM_RELEASE_PROFILE\" != local-prod ]; }; then\n    echo \"error: Telegram Release requires STABLE and the local-prod profile\" >&2\n    exit 1\nfi\nif [ \"$CONFIGURATION\" = Debug ] && { [ \"$SOURCE\" != DEBUG ] || [ \"$TELEGRAM_BOOTSTRAP_PROFILE\" != local-prod ]; }; then\n    echo \"error: Telegram Debug requires DEBUG and the local-prod profile\" >&2\n    exit 1\nfi\n";
+			shellScript = "if [ \"$CONFIGURATION\" = Release ] && { [ \"$SOURCE\" != STABLE ] || [ \"$TELEGRAM_RELEASE_PROFILE\" != local-prod ]; }; then\n    echo \"error: Telegram Release requires STABLE and the local-prod profile\" >&2\n    exit 1\nfi\nif [ \"$CONFIGURATION\" = Debug ] && { [ \"$SOURCE\" != DEBUG ] || [ \"$TELEGRAM_BOOTSTRAP_PROFILE\" != \"${TG_ISOLATED_PROFILE:-local-prod}\" ]; }; then\n    echo \"error: Telegram Debug requires DEBUG and a matching isolated profile\" >&2\n    exit 1\nfi\n";
 		};
 		CE4D72C9B2A34D84A52D6A02 /* Check TelegramApi Sources */ = {
 			isa = PBXShellScriptBuildPhase;

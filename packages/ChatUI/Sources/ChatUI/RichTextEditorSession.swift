@@ -1,3 +1,4 @@
+import ChatHistoryModel
 import InAppSettings
 import TelegramEngineBackend
 import PlatformServices

@@ -50,7 +50,7 @@ enum PeerInfoHeaderInk {
         let filter = theme.contentFilter
         var facts: LoomRecord = ["named": .bool(peer?.profileColor != nil), "cover": false, "layout": false, "thread": false, "dark": .bool(dark),
                                  "themeText": rgb(theme.colors.text), "filter": .record(["saturation": .double(filter.saturation), "tint": filter.tint.map { .int(Int($0)) } ?? .null])]
-        if case let .starGift(_, _, title, _, _, inner, outer, pattern, text)? = badgePeer?.emojiStatus?.content {
+        if case let .starGift(_, _, title, _, _, inner, outer, pattern, text)? = peer?.emojiStatus?.content {
             facts["gift"] = .record(["inner": .int(Int(inner)), "outer": .int(Int(outer)), "pattern": .int(Int(pattern)), "text": .int(Int(text)), "title": .string(title)])
         }
         if let profileColor = peer?.profileColor, let nameColors {
@@ -160,7 +160,7 @@ final class PeerInfoProfileHeader<Context: AccountContextProtocol>: PeerInfoRowI
         let presence: Value = (peerView.peerPresences[arguments.peerId] as? TelegramUserPresence).map {
             .record(["kind": .string(UserPresenceFacts.word($0)), "hidden": .bool(UserPresenceFacts.isHidden($0))])
         } ?? .null
-        let giftSlug: Value = { if case let .starGift(_, _, _, slug, _, _, _, _, _)? = peer?.emojiStatus?.content { return .string(slug) }; return .null }()
+        let giftSlug: Value = { if case let .starGift(_, _, _, slug, _, _, _, _, _)? = badgePeer?.emojiStatus?.content { return .string(slug) }; return .null }()
         let rating: Value = cachedUser?.starRating.map { .record(["peerId": peer.map { .string(String($0.id.toInt64())) } ?? .null, "level": .int(Int($0.level))]) } ?? .null
         let facts: LoomRecord = [
             "flags": .record(["avatarSize": LoomSkinHost.token("profileAvatarSize", screen: "peerinfo.root").map(Value.int) ?? .null, "compactHeader": LoomSkinHost.token("profileCompactHeader", screen: "peerinfo.root").map(Value.int) ?? .null,

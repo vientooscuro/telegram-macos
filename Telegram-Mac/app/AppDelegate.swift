@@ -2,7 +2,6 @@ import AppWiring
 import ImageDecodeXPC
 import DocumentXPC
 import InAppSettings
-import AudioPlayerCore
 import FFMpegBinding
 import SwiftSignalKit
 import Postbox
