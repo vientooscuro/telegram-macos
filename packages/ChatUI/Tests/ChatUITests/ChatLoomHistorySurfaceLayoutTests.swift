@@ -43,32 +43,41 @@ extension ChatHistoryMediaModeTests {
 
     func testReplyClickFocusesOriginalMessage() throws {
         applyMacEnglishStrings()
-        try cardContext { _, peer, interaction in
-            let frame = CGRect(x: 0, y: 0, width: 460, height: 300)
-            let window = UITestBootstrap.window(size: frame.size, deferred: false)
-            defer { window.close() }
-            let host = try historyHost(in: window, interaction: interaction)
-            let view = try XCTUnwrap(host.list.loomView)
-            let original = plainTextMessage(chat: peer, text: "Meet on Saturday")
-            let quote = EngineMessageReplyQuote(text: "Saturday", offset: 8, entities: [], media: nil)
-            let reply = plainTextMessage(chat: peer, id: 2, text: "See you then", replyTo: original)
-                .withUpdatedAttributes([ReplyMessageAttribute(messageId: original.id, threadMessageId: nil, quote: quote, isQuote: true, innerSubject: nil)])
-            let item = try XCTUnwrap(ChatCompactTextItem(frame.size, entry: bubbleTestEntry(reply, isRead: false), interaction: interaction, presentation: theme, channelCommentButton: false))
-            _ = item.makeSize(frame.width)
-            host.model.merge(with: ChatHistoryTransition(deleted: [], inserted: [(0, item)], updated: [], state: .down(false)))
-            view.updateNow()
-            let key = try XCTUnwrap(host.list.drawnKey(for: item))
-            let rect = view.rect(of: try XCTUnwrap(host.list.drawnPressable(key: key, id: "reply-\(key)")))
-            let point = view.convert(CGPoint(x: rect.midX, y: rect.midY), to: nil)
-            var jumps = 0
-            interaction.focusMessageId = { source, target, state in
-                jumps += 1
-                XCTAssertTrue(source == reply.id && target.messageId == original.id && target.string == quote.text && target.range == NSRange(location: 8, length: 8))
-                guard case let .center(_, _, animated, focus, _) = state else { return XCTFail("Expected centered scroll") }
-                XCTAssertTrue(animated && focus.focus)
+        for incoming in [true, false] {
+            try cardContext { _, peer, interaction in
+                let frame = CGRect(x: 0, y: 0, width: 460, height: 300)
+                let window = UITestBootstrap.window(size: frame.size, deferred: false)
+                defer { window.close() }
+                let host = try historyHost(in: window, interaction: interaction)
+                let view = try XCTUnwrap(host.list.loomView)
+                let original = plainTextMessage(chat: peer, text: "Meet on Saturday")
+                let quote = EngineMessageReplyQuote(text: "Saturday", offset: 8, entities: [], media: nil)
+                let reply = plainTextMessage(chat: peer, id: 2, text: "See you then", incoming: incoming, replyTo: original)
+                    .withUpdatedAttributes([ReplyMessageAttribute(messageId: original.id, threadMessageId: nil, quote: quote, isQuote: true, innerSubject: nil)])
+                let item = try XCTUnwrap(ChatCompactTextItem(frame.size, entry: bubbleTestEntry(reply, isRead: false), interaction: interaction, presentation: theme, channelCommentButton: false))
+                _ = item.makeSize(frame.width)
+                host.model.merge(with: ChatHistoryTransition(deleted: [], inserted: [(0, item)], updated: [], state: .down(false)))
+                view.updateNow()
+                let key = try XCTUnwrap(host.list.drawnKey(for: item))
+                let target = try XCTUnwrap(host.list.drawnTarget(key: key))
+                let replyFrame = try XCTUnwrap(item.compactReply).frame
+                let registration = try XCTUnwrap(host.list.drawnRows.registration(for: key))
+                XCTAssertEqual(registration.regions.first { $0.region == .reply }?.frame, replyFrame)
+                XCTAssertEqual(target.regions.filter { $0.region == .reply }.map { $0.frame }, [replyFrame])
+                let rect = target.rootRect(replyFrame)
+                let header = try XCTUnwrap(host.list.drawnPressable(key: key, id: "reply-\(key)"))
+                XCTAssertTrue(rect.contains(CGPoint(x: view.rect(of: header).midX, y: view.rect(of: header).midY)))
+                let point = view.convert(CGPoint(x: rect.midX, y: rect.midY), to: nil)
+                var jumps = 0
+                interaction.focusMessageId = { source, target, state in
+                    jumps += 1
+                    XCTAssertTrue(source == reply.id && target.messageId == original.id && target.string == quote.text && target.range == NSRange(location: 8, length: 8))
+                    guard case let .center(_, _, animated, focus, _) = state else { return XCTFail("Expected centered scroll") }
+                    XCTAssertTrue(animated && focus.focus)
+                }
+                _ = host.list.handleNative(window.mouseEvent(.mouseDown, at: point)); XCTAssertEqual(jumps, 0)
+                _ = host.list.handleNative(window.mouseEvent(.mouseUp, at: point)); XCTAssertEqual(jumps, 1)
             }
-            _ = host.list.handleNative(window.mouseEvent(.mouseDown, at: point)); XCTAssertEqual(jumps, 0)
-            _ = host.list.handleNative(window.mouseEvent(.mouseUp, at: point)); XCTAssertEqual(jumps, 1)
         }
     }
 

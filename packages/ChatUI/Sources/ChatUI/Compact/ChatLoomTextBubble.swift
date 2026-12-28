@@ -1422,6 +1422,7 @@ final class ChatLoomDrawnRows: LoomRowDataSource {
                                                                remainingCost: committedCostLimit - committedCost - row.cost) {
                 value["reply"] = replyPresentation.value
                 row.value = .record(value)
+                row.regions.append((.reply, reply.frame))
                 row.registrations.append(contentsOf: replyPresentation.registrations)
                 row.cost += replyPresentation.cost
                 decision = .drawn(row)
