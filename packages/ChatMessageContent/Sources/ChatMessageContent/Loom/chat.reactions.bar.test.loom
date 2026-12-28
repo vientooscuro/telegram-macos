@@ -205,6 +205,7 @@ test "the reaction bubble rises from the cursor and reveals cells as it stretche
 test "the glass tail overlaps the same pill throughout the cursor reveal" {
     scenario("glass")
     handle("appearFrom", args: [170, 80])
+    expect(element("reactionBase").frame.width == 320 && element("reactionBase").frame.height == 40)
     expect(element("glassPill").frame.width == 320 && element("glassTail").frame.width == 20)
     expect(element("glassTail").frame.y == element("glassPill").frame.y + 30)
     expect(abs(state("opening").tailY[0] + state("opening").y[0]) < 0.001)
@@ -253,11 +254,13 @@ test "invokeFirst adds the first reaction and retire hides the strip" {
     expectEvent("add", args: ["stars"])
     handle("retire")
     expect(!element("reaction-b1").exists && element("showMore").exists)
+    expect(!element("reactionBase").exists)
 }
 
 test "with blur on and glass off the bar is a menu material masked to the bar and tail" {
     scenario("blur")
     expect(element("blurBar").exists)
+    expect(element("reactionBase").exists)
     expect(element("blurBar").frame.width == 340 && element("blurBar").frame.height == 60)
     expect(!element("fadeLeading").exists && !element("fadeTrailing").exists)
 }
