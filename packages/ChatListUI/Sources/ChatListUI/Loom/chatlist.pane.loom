@@ -81,7 +81,7 @@ on metrics(top, h, drag, status, searchY) {
     listTop = top
     listHeight = h
     dragWidth = drag
-    dragHeight = status
+    dragHeight = min(status, top)
     searchTop = max(0, searchY)
 }
 on searchCover(showing, animated) {

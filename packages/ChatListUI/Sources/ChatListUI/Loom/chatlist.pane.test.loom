@@ -8,6 +8,13 @@ test "contacts start below search while the chat list scrolls behind the header"
     expect(element("list.rows").frame.height == 550)
     expect(element("drag-region").frame.height == 50)
 }
+test "the embedded forum leaves its first topic outside the window drag region" {
+    set(width: 320, height: 600, list: "rows", header: true)
+    handle("metrics", args: [36, 600, 320, 50, 50])
+    expect(element("drag-region").frame.height == element("viewport").frame.y)
+    handle("metrics", args: [0, 600, 320, 50, 50])
+    expect(element("viewport").frame.y == 0 && !element("drag-region").exists)
+}
 test "search survives an outgoing search completing" {
     set(width: 320, height: 600, list: "rows")
     handle("metrics", args: [90, 600, 320, 50, 90])
