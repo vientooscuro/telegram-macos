@@ -87,9 +87,7 @@ private final class ChatLoomAvatarVideo: LoomHostedArtwork {
         player.attachPlayerSurface(surface)
     }
 
-    deinit {
-        player.pause()
-    }
+    deinit { player.pause() }
 
     override func playbackChanged() {
         guard playing != isPlayable else { return }
@@ -103,6 +101,7 @@ private final class ChatLoomAvatarVideo: LoomHostedArtwork {
 
     override func arrange(_ element: Element, size: CGSize, scale: CGFloat, theme: LoomTheme) {
         surface.bounds = CGRect(origin: .zero, size: size)
+        surface.corners = .init(radius: min(size.width, size.height) / 2)
     }
 }
 
