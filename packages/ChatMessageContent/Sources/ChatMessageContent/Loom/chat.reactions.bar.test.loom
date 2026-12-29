@@ -323,3 +323,18 @@ test "compact hover enlarges the icon without moving the cells and respects redu
     set(reducedMotion: true)
     expect(pressScale(itemOf("stars")) == 1)
 }
+
+test "the message menu keeps its standalone glass behind reactions after expansion" {
+    scenario("glass")
+    set(behindWindow: true, dark: true)
+    handle("appearFrom", args: [170, 80])
+    advance(1100)
+    expect(element("menuGlass").frame.width == 320 && element("menuGlass").frame.height == 40)
+    expect(element("menuGlassTail").exists && !element("reactionBase").exists)
+    tap("showMore")
+    set(collapseMs: 40)
+    handle("change", args: ["collapseMs"])
+    expect(element("menuGlass").exists && !element("menuGlassTail").exists)
+    handle("retire")
+    expect(!element("menuGlass").exists)
+}

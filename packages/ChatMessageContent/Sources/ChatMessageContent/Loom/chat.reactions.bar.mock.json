@@ -23,6 +23,8 @@
   "scenarios": {
     "plain": {},
     "dark": {"theme": "dark", "state": {"dark": true, "frostColor": "#2A2A2AFF"}},
+    "menuGlass": {"state": {"glass": true, "plain": false, "behindWindow": true}},
+    "menuGlassDark": {"theme": "dark", "state": {"glass": true, "plain": false, "behindWindow": true, "dark": true}},
     "glass": {"state": {"glass": true, "plain": false, "glassTint": "#FFFFFF66"}},
     "scroll": {"state": {"reveal": false}},
     "loading": {"state": {"loading": true, "bubble": false}},
