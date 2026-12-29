@@ -161,11 +161,14 @@ on backdropTab(key) {
     if index >= 0 && index != group.selected && !group.hidden { selectTabAt(index, key) }
 }
 
-on tabRepeat(index) {
+func activateTab(index) {
     emit("tabTap", index)
-    if index == group.selected { emit("repeatTab", index) }
-    else { selectTabAt(index, keyAt(index)) }
+    if index != group.selected { selectTabAt(index, keyAt(index)) }
+    else if tabs[index].id == "chats" { emit("allChats") }
+    else { emit("repeatTab", index) }
 }
+
+on tabRepeat(index) { activateTab(index) }
 
 on tabReorder(from, to) {
     let fromKey = keyAt(from)
@@ -254,10 +257,7 @@ ZStack(alignment: .top) {
                         .onHover { emit("hoverTab", tabs[i].key, hovering) }
                         .onMenu { emit("longHoverTab", tabs[i].key) }
                         .accessibility(tabs[i].title, role: "radioButton", value: i == group.selected)
-                        .onAccessibilityPress {
-                            emit("tabTap", i)
-                            if i == group.selected { emit("repeatTab", i) } else { emit("selectTabKey", tabs[i].key) }
-                        }
+                        .onAccessibilityPress { activateTab(i) }
                 }
             }.id("tabs")
                 .accessibility(l10n("VoiceOver.Common.Tabs"), role: "tabGroup")

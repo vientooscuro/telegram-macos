@@ -1,4 +1,5 @@
 import PlatformServices; import Foundation
+import FeatureNavigation
 import TelegramUtils
 import SwiftSignalKit
 import TelegramCore
@@ -194,12 +195,11 @@ final class MainTabBarModel {
             guard let id = args.first, let pick = menus?.pick else { return }
             menus?.pick = nil
             pick(id)
-        case "play":
-            lottie[args.first?.asString ?? ""]?.layer?.play()
+        case "play": lottie[args.first?.asString ?? ""]?.layer?.play()
         case "tabTap":
             if let index = index(of: args.first), (0 ..< container.count).contains(index) { container.didTapTab(index) }
-        case "repeatTab":
-            container.repeatTab()
+        case "allChats": context?.mainShell?.selectChatFilter(nil)
+        case "repeatTab": container.repeatTab()
         case "moveTab":
             guard let from = index(of: args.first), let to = index(of: args.count > 1 ? args[1] : nil) else { return }
             container.moveTab(from: from, to: to)

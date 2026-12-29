@@ -184,3 +184,15 @@ test "tab unread source prefers explicit zero global count over menu count, fall
     expect(state("group").selected == 1)
     expectEvent("selectTab", args: [1])
 }
+
+test "repeating Chats opens all chats only when Chats is already selected" {
+    handle("tabs", args: [[["key": "a", "id": "settings"], ["key": "b", "id": "chats"]], 0, false, false, 2, ".", false])
+    handle("tabRepeat", args: [0])
+    expectEvent("repeatTab", args: [0])
+    handle("tabSelect", args: [1, false])
+    expectEvent("selectTabKey", args: ["b"])
+    expectEvent("allChats", count: 0)
+    handle("tabRepeat", args: [1])
+    expectEvent("allChats", count: 1)
+    expectEvent("repeatTab", count: 1)
+}
